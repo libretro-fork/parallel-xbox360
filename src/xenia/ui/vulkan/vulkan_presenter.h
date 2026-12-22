@@ -21,6 +21,7 @@
 #include "xenia/base/assert.h"
 #include "xenia/ui/presenter.h"
 #include "xenia/ui/vulkan/vulkan_device.h"
+#include "libretro/core_readback_ring.h"
 #include "libretro/core_upscaler.h"
 #include "xenia/ui/vulkan/vulkan_gpu_completion_timeline.h"
 #include "xenia/ui/vulkan/vulkan_instance.h"
@@ -102,8 +103,11 @@ class VulkanPresenter final : public Presenter {
   bool CaptureGuestOutput(RawImage& image_out) override;
 
 #ifdef XENIA_LIBRETRO
-  // GPU blit capture: A2B10G10R10 ??? R8G8B8A8 with persistent resources.
-  // Returns pointer to readback buffer (valid until next call).
+  // GPU blit capture: A2B10G10R10 to R8G8B8A8 with persistent resources.
+  // Returns pointer to readback buffer (valid until next call). Never waits
+  // for the GPU: the picture is the newest whose copy is done, a call or so
+  // old, and false is none since the last (width and height are set all the
+  // same).
   bool CaptureGuestOutputGPUBlit(const void*& data_out, uint32_t& width_out,
                                  uint32_t& height_out);
 
@@ -256,14 +260,22 @@ class VulkanPresenter final : public Presenter {
   VulkanDevice* vulkan_device_;
 #ifdef XENIA_LIBRETRO
   struct GPUBlitResources {
-    VkImage blit_image = VK_NULL_HANDLE;
-    VkDeviceMemory blit_memory = VK_NULL_HANDLE;
-    VkBuffer readback_buffer = VK_NULL_HANDLE;
-    VkDeviceMemory readback_memory = VK_NULL_HANDLE;
-    void* readback_mapped = nullptr;
-    VkCommandPool cmd_pool = VK_NULL_HANDLE;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
+    // CaptureGuestOutputGPUBlit's: a picture's blit and copy to host memory,
+    // and the image it reads, kept until the slot's next copy.
+    struct ReadbackSlot {
+      VkImage blit_image = VK_NULL_HANDLE;
+      VkDeviceMemory blit_memory = VK_NULL_HANDLE;
+      VkBuffer readback_buffer = VK_NULL_HANDLE;
+      VkDeviceMemory readback_memory = VK_NULL_HANDLE;
+      void* readback_mapped = nullptr;
+      VkCommandPool cmd_pool = VK_NULL_HANDLE;
+      VkCommandBuffer cmd = VK_NULL_HANDLE;
+      std::shared_ptr<GuestOutputImage> source;
+    };
+    std::array<ReadbackSlot, XE_READBACK_RING_SLOTS> readback_slots;
+    // Which slot is copied into and which is returned; numbered by
+    // guest_output_blit_completion_timeline_.
+    xe_readback_ring ring = {};
     uint32_t width = 0;
     uint32_t height = 0;
     // BlitGuestOutputToImage's, one a slot, made on first use. A slot's
@@ -279,11 +291,13 @@ class VulkanPresenter final : public Presenter {
     std::array<DirectSlot, kGuestOutputBlitSlots> direct_slots;
   };
   GPUBlitResources gpu_blit_;
-  // BlitGuestOutputToImage's submissions; awaited only when the presenter
-  // goes.
+  // BlitGuestOutputToImage's and CaptureGuestOutputGPUBlit's submissions;
+  // awaited only when the presenter goes.
   VulkanGPUCompletionTimeline guest_output_blit_completion_timeline_;
   void DestroyGPUBlitResources();
-  bool CreateGPUBlitResources(uint32_t w, uint32_t h);
+  // The readback slots alone, with no copy into them in flight.
+  void DestroyGPUReadbackResources();
+  bool CreateGPUReadbackResources(uint32_t w, uint32_t h);
 #endif
 
   // Value monotonically increased every time a new guest output image is

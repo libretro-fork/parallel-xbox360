@@ -17,3 +17,7 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ithird_party/libretro-common/include \
   tools/tests/core_guest_path_test.c -o "$out/guest-path"
 "$out/guest-path"
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ithird_party/libretro-common/include \
+  tools/tests/core_readback_ring_test.c -o "$out/readback-ring"
+"$out/readback-ring"

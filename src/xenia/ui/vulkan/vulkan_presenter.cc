@@ -27,93 +27,96 @@ VulkanPresenter::~VulkanPresenter() {
   DestroyGPUBlitResources();
 }
 #ifdef XENIA_LIBRETRO
+void VulkanPresenter::DestroyGPUReadbackResources() {
+  const VulkanDevice::Functions& dfn = vulkan_device_->functions();
+  const VkDevice device = vulkan_device_->device();
+  for (GPUBlitResources::ReadbackSlot& slot : gpu_blit_.readback_slots) {
+    if (slot.readback_mapped && slot.readback_memory) {
+      dfn.vkUnmapMemory(device, slot.readback_memory);
+    }
+    if (slot.readback_buffer) dfn.vkDestroyBuffer(device, slot.readback_buffer, nullptr);
+    if (slot.readback_memory) dfn.vkFreeMemory(device, slot.readback_memory, nullptr);
+    if (slot.blit_image) dfn.vkDestroyImage(device, slot.blit_image, nullptr);
+    if (slot.blit_memory) dfn.vkFreeMemory(device, slot.blit_memory, nullptr);
+    if (slot.cmd_pool) dfn.vkDestroyCommandPool(device, slot.cmd_pool, nullptr);
+    slot = {};
+  }
+  xe_readback_ring_reset(&gpu_blit_.ring);
+  gpu_blit_.width = 0;
+  gpu_blit_.height = 0;
+}
+
 void VulkanPresenter::DestroyGPUBlitResources() {
   const VulkanDevice::Functions& dfn = vulkan_device_->functions();
   const VkDevice device = vulkan_device_->device();
 
-  // No wait here: every blit is submitted through a completion timeline and
-  // awaited before CaptureGuestOutputGPUBlit returns. gpu_blit_.fence is never
-  // submitted, so waiting on it (unsignaled, no timeout) hung every Vulkan
-  // unload forever (NNshi).
-  if (gpu_blit_.readback_mapped && gpu_blit_.readback_memory) {
-    dfn.vkUnmapMemory(device, gpu_blit_.readback_memory);
-  }
-  if (gpu_blit_.readback_buffer) dfn.vkDestroyBuffer(device, gpu_blit_.readback_buffer, nullptr);
-  if (gpu_blit_.readback_memory) dfn.vkFreeMemory(device, gpu_blit_.readback_memory, nullptr);
-  if (gpu_blit_.blit_image) dfn.vkDestroyImage(device, gpu_blit_.blit_image, nullptr);
-  if (gpu_blit_.blit_memory) dfn.vkFreeMemory(device, gpu_blit_.blit_memory, nullptr);
-  if (gpu_blit_.fence) dfn.vkDestroyFence(device, gpu_blit_.fence, nullptr);
-  if (gpu_blit_.cmd_pool) dfn.vkDestroyCommandPool(device, gpu_blit_.cmd_pool, nullptr);
-  // The slots' copies still in flight use what goes here.
+  // The copies still in flight use what goes here. Nothing else waits for
+  // them: this is for when the presenter goes.
   guest_output_blit_completion_timeline_.AwaitAllSubmissions();
+  DestroyGPUReadbackResources();
   for (GPUBlitResources::DirectSlot& slot : gpu_blit_.direct_slots) {
     if (slot.cmd_pool) dfn.vkDestroyCommandPool(device, slot.cmd_pool, nullptr);
   }
   gpu_blit_ = {};
 }
 
-bool VulkanPresenter::CreateGPUBlitResources(uint32_t w, uint32_t h) {
+bool VulkanPresenter::CreateGPUReadbackResources(uint32_t w, uint32_t h) {
   const VulkanDevice::Functions& dfn = vulkan_device_->functions();
   const VkDevice device = vulkan_device_->device();
   uint32_t qf = vulkan_device_->queue_family_graphics_compute();
 
-  // Command pool
-  VkCommandPoolCreateInfo pool_info = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-  pool_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-  pool_info.queueFamilyIndex = qf;
-  if (dfn.vkCreateCommandPool(device, &pool_info, nullptr, &gpu_blit_.cmd_pool) != VK_SUCCESS) {
-    XELOGE("VulkanPresenter: Failed to create GPU blit command pool");
-    return false;
-  }
+  for (GPUBlitResources::ReadbackSlot& slot : gpu_blit_.readback_slots) {
+    // Command pool
+    VkCommandPoolCreateInfo pool_info = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    pool_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    pool_info.queueFamilyIndex = qf;
+    if (dfn.vkCreateCommandPool(device, &pool_info, nullptr, &slot.cmd_pool) != VK_SUCCESS) {
+      XELOGE("VulkanPresenter: Failed to create GPU blit command pool");
+      return false;
+    }
 
-  VkCommandBufferAllocateInfo alloc_info = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-  alloc_info.commandPool = gpu_blit_.cmd_pool;
-  alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-  alloc_info.commandBufferCount = 1;
-  if (dfn.vkAllocateCommandBuffers(device, &alloc_info, &gpu_blit_.cmd) != VK_SUCCESS) {
-    XELOGE("VulkanPresenter: Failed to allocate GPU blit command buffer");
-    return false;
-  }
+    VkCommandBufferAllocateInfo alloc_info = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    alloc_info.commandPool = slot.cmd_pool;
+    alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc_info.commandBufferCount = 1;
+    if (dfn.vkAllocateCommandBuffers(device, &alloc_info, &slot.cmd) != VK_SUCCESS) {
+      XELOGE("VulkanPresenter: Failed to allocate GPU blit command buffer");
+      return false;
+    }
 
-  // Fence
-  VkFenceCreateInfo fence_info = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-  if (dfn.vkCreateFence(device, &fence_info, nullptr, &gpu_blit_.fence) != VK_SUCCESS) {
-    XELOGE("VulkanPresenter: Failed to create GPU blit fence");
-    return false;
-  }
+    // Intermediate R8G8B8A8 blit image (device-local)
+    VkImageCreateInfo img_info = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    img_info.imageType = VK_IMAGE_TYPE_2D;
+    img_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+    img_info.extent = {w, h, 1};
+    img_info.mipLevels = 1;
+    img_info.arrayLayers = 1;
+    img_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    img_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    img_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!util::CreateDedicatedAllocationImage(
+            vulkan_device_, img_info, util::MemoryPurpose::kDeviceLocal,
+            slot.blit_image, slot.blit_memory)) {
+      XELOGE("VulkanPresenter: Failed to create GPU blit image");
+      return false;
+    }
 
-  // Intermediate R8G8B8A8 blit image (device-local)
-  VkImageCreateInfo img_info = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-  img_info.imageType = VK_IMAGE_TYPE_2D;
-  img_info.format = VK_FORMAT_R8G8B8A8_UNORM;
-  img_info.extent = {w, h, 1};
-  img_info.mipLevels = 1;
-  img_info.arrayLayers = 1;
-  img_info.samples = VK_SAMPLE_COUNT_1_BIT;
-  img_info.tiling = VK_IMAGE_TILING_OPTIMAL;
-  img_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-  img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-  if (!util::CreateDedicatedAllocationImage(
-          vulkan_device_, img_info, util::MemoryPurpose::kDeviceLocal,
-          gpu_blit_.blit_image, gpu_blit_.blit_memory)) {
-    XELOGE("VulkanPresenter: Failed to create GPU blit image");
-    return false;
-  }
-
-  // Readback buffer
-  VkDeviceSize buf_size = VkDeviceSize(w) * h * 4;
-  if (!util::CreateDedicatedAllocationBuffer(
-          vulkan_device_, buf_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-          util::MemoryPurpose::kReadback, gpu_blit_.readback_buffer,
-          gpu_blit_.readback_memory)) {
-    XELOGE("VulkanPresenter: Failed to create GPU blit readback buffer");
-    return false;
-  }
-  if (dfn.vkMapMemory(device, gpu_blit_.readback_memory, 0, VK_WHOLE_SIZE, 0,
-                       &gpu_blit_.readback_mapped) != VK_SUCCESS) {
-    XELOGE("VulkanPresenter: Failed to map GPU blit readback buffer");
-    return false;
+    // Readback buffer
+    VkDeviceSize buf_size = VkDeviceSize(w) * h * 4;
+    if (!util::CreateDedicatedAllocationBuffer(
+            vulkan_device_, buf_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            util::MemoryPurpose::kReadback, slot.readback_buffer,
+            slot.readback_memory)) {
+      XELOGE("VulkanPresenter: Failed to create GPU blit readback buffer");
+      return false;
+    }
+    if (dfn.vkMapMemory(device, slot.readback_memory, 0, VK_WHOLE_SIZE, 0,
+                         &slot.readback_mapped) != VK_SUCCESS) {
+      XELOGE("VulkanPresenter: Failed to map GPU blit readback buffer");
+      return false;
+    }
   }
 
   gpu_blit_.width = w;
@@ -145,26 +148,55 @@ bool VulkanPresenter::CaptureGuestOutputGPUBlit(const void*& data_out,
   uint32_t w = extent.width;
   uint32_t h = extent.height;
   if (w == 0 || h == 0) return false;
+  width_out = w;
+  height_out = h;
 
-  // Ensure persistent resources match the current dimensions
+  // Nothing here waits for the GPU (core_readback_ring.h): the picture goes
+  // to a readback buffer, and what is returned is the newest one that got
+  // there.
+  const uint64_t completed =
+      guest_output_blit_completion_timeline_.UpdateAndGetCompletedSubmission();
+
+  // Ensure persistent resources match the current dimensions, once no copy
+  // into the ones there are is in flight.
   if (gpu_blit_.width != w || gpu_blit_.height != h) {
-    DestroyGPUBlitResources();
-    if (!CreateGPUBlitResources(w, h)) {
-      DestroyGPUBlitResources();
+    if (!xe_readback_ring_idle(&gpu_blit_.ring, completed)) {
+      return false;
+    }
+    DestroyGPUReadbackResources();
+    if (!CreateGPUReadbackResources(w, h)) {
+      DestroyGPUReadbackResources();
       return false;
     }
   }
+
+  // The newest finished picture. Its slot is not copied into by this call,
+  // so the caller reads it until the next.
+  const int newest = xe_readback_ring_newest(&gpu_blit_.ring, completed);
+  if (newest >= 0) {
+    xe_readback_ring_show(&gpu_blit_.ring, newest);
+    data_out = gpu_blit_.readback_slots[newest].readback_mapped;
+  }
+
+  // This call's picture, for a later one to return.
+  const int writable =
+      xe_readback_ring_writable(&gpu_blit_.ring, completed, newest);
+  if (writable < 0) {
+    return newest >= 0;
+  }
+  GPUBlitResources::ReadbackSlot& slot = gpu_blit_.readback_slots[writable];
+  slot.source.reset();
 
   const VulkanDevice::Functions& dfn = vulkan_device_->functions();
   const VkDevice device = vulkan_device_->device();
 
   // Reset command pool (implicitly resets the command buffer)
-  dfn.vkResetCommandPool(device, gpu_blit_.cmd_pool, 0);
+  dfn.vkResetCommandPool(device, slot.cmd_pool, 0);
 
   VkCommandBufferBeginInfo begin_info = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  if (dfn.vkBeginCommandBuffer(gpu_blit_.cmd, &begin_info) != VK_SUCCESS) {
-    return false;
+  if (dfn.vkBeginCommandBuffer(slot.cmd, &begin_info) != VK_SUCCESS) {
+    return newest >= 0;
   }
 
   VkImageMemoryBarrier barriers[2] = {};
@@ -187,10 +219,10 @@ bool VulkanPresenter::CaptureGuestOutputGPUBlit(const void*& data_out,
   barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  barriers[1].image = gpu_blit_.blit_image;
+  barriers[1].image = slot.blit_image;
   barriers[1].subresourceRange = util::InitializeSubresourceRange();
 
-  dfn.vkCmdPipelineBarrier(gpu_blit_.cmd,
+  dfn.vkCmdPipelineBarrier(slot.cmd,
       kGuestOutputInternalStageMask | VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT,
       0, 0, nullptr, 0, nullptr, 2, barriers);
@@ -203,9 +235,9 @@ bool VulkanPresenter::CaptureGuestOutputGPUBlit(const void*& data_out,
   blit_region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
   blit_region.dstSubresource.layerCount = 1;
   blit_region.dstOffsets[1] = {int32_t(w), int32_t(h), 1};
-  dfn.vkCmdBlitImage(gpu_blit_.cmd,
+  dfn.vkCmdBlitImage(slot.cmd,
       guest_output_image->image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-      gpu_blit_.blit_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      slot.blit_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       1, &blit_region, VK_FILTER_NEAREST);
 
   // Barrier: restore guest output, transition blit_image to TRANSFER_SRC
@@ -218,7 +250,7 @@ bool VulkanPresenter::CaptureGuestOutputGPUBlit(const void*& data_out,
   barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 
-  dfn.vkCmdPipelineBarrier(gpu_blit_.cmd,
+  dfn.vkCmdPipelineBarrier(slot.cmd,
       VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT | kGuestOutputInternalStageMask,
       0, 0, nullptr, 0, nullptr, 2, barriers);
@@ -228,9 +260,9 @@ bool VulkanPresenter::CaptureGuestOutputGPUBlit(const void*& data_out,
   copy_region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
   copy_region.imageSubresource.layerCount = 1;
   copy_region.imageExtent = {w, h, 1};
-  dfn.vkCmdCopyImageToBuffer(gpu_blit_.cmd, gpu_blit_.blit_image,
+  dfn.vkCmdCopyImageToBuffer(slot.cmd, slot.blit_image,
       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-      gpu_blit_.readback_buffer, 1, &copy_region);
+      slot.readback_buffer, 1, &copy_region);
 
   // Host visibility barrier
   VkBufferMemoryBarrier buf_barrier = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
@@ -238,37 +270,35 @@ bool VulkanPresenter::CaptureGuestOutputGPUBlit(const void*& data_out,
   buf_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
   buf_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   buf_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  buf_barrier.buffer = gpu_blit_.readback_buffer;
+  buf_barrier.buffer = slot.readback_buffer;
   buf_barrier.size = VK_WHOLE_SIZE;
-  dfn.vkCmdPipelineBarrier(gpu_blit_.cmd,
+  dfn.vkCmdPipelineBarrier(slot.cmd,
       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
       0, 0, nullptr, 1, &buf_barrier, 0, nullptr);
 
-  if (dfn.vkEndCommandBuffer(gpu_blit_.cmd) != VK_SUCCESS) {
-    return false;
+  if (dfn.vkEndCommandBuffer(slot.cmd) != VK_SUCCESS) {
+    return newest >= 0;
   }
 
-  // Submit and wait
-  {
-    VulkanGPUCompletionTimeline completion_timeline(vulkan_device_);
-    VkSubmitInfo submit_info = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit_info.commandBufferCount = 1;
-    submit_info.pCommandBuffers = &gpu_blit_.cmd;
-    const VkResult submit_result = completion_timeline.AcquireFenceAndSubmit(
-        vulkan_device_->queue_family_graphics_compute(), 0, 1, &submit_info);
-    if (submit_result != VK_SUCCESS) {
-      XELOGE("VulkanPresenter: Failed to submit GPU blit command buffer: {}",
-             vk::to_string(vk::Result(submit_result)));
-      return false;
-    }
-    // Destroying the completion timeline causes the submission to be awaited.
+  // Submit; the image read is kept until the slot's next copy, which is
+  // made only once this one is done.
+  VkSubmitInfo submit_info = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  submit_info.commandBufferCount = 1;
+  submit_info.pCommandBuffers = &slot.cmd;
+  const uint64_t submission =
+      guest_output_blit_completion_timeline_.GetUpcomingSubmission();
+  const VkResult submit_result =
+      guest_output_blit_completion_timeline_.AcquireFenceAndSubmit(
+          vulkan_device_->queue_family_graphics_compute(), 0, 1,
+          &submit_info);
+  if (submit_result != VK_SUCCESS) {
+    XELOGE("VulkanPresenter: Failed to submit GPU blit command buffer: {}",
+           vk::to_string(vk::Result(submit_result)));
+    return newest >= 0;
   }
-
-  // Return mapped readback pointer
-  data_out = gpu_blit_.readback_mapped;
-  width_out = w;
-  height_out = h;
-  return true;
+  slot.source = std::move(guest_output_image);
+  xe_readback_ring_submit(&gpu_blit_.ring, writable, submission);
+  return newest >= 0;
 }
 #endif  // XENIA_LIBRETRO
 

@@ -21,6 +21,7 @@
 #include "xenia/ui/presenter.h"
 #ifdef XENIA_LIBRETRO
 #include "libretro/core_d3d12_share.h"
+#include "libretro/core_readback_ring.h"
 #include "libretro/core_upscaler.h"
 #endif
 
@@ -79,7 +80,9 @@ class D3D12Presenter final : public Presenter {
 
 #ifdef XENIA_LIBRETRO
   // GPU blit capture: R10G10B10A2 readback with persistent resources,
-  // converted to 8bpc into memory lent for it.
+  // converted to 8bpc into memory lent for it. Never waits for the GPU: the
+  // picture lent to is the newest whose copy is done, a call or so old, and
+  // false is none since the last (width and height are set all the same).
   // @width by @height RGBA8 to be written: where, and the bytes between
   // rows; nullptr for nowhere.
   typedef void* (*GuestOutputLend)(void* data, uint32_t width,
@@ -147,11 +150,19 @@ class D3D12Presenter final : public Presenter {
 
 #ifdef XENIA_LIBRETRO
   struct GPUBlitResources {
-    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> command_allocator;
-    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> command_list;
+    // A picture's copy to host memory, and what it reads, kept until the
+    // slot's next copy.
+    struct Slot {
+      Microsoft::WRL::ComPtr<ID3D12CommandAllocator> command_allocator;
+      Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> command_list;
+      Microsoft::WRL::ComPtr<ID3D12Resource> readback_buffer;
+      Microsoft::WRL::ComPtr<ID3D12Resource> source;
+    };
+    Slot slots[XE_READBACK_RING_SLOTS];
+    // Which slot is copied into and which is shown; numbered by the fence.
+    xe_readback_ring ring = {};
     Microsoft::WRL::ComPtr<ID3D12Fence> fence;
     UINT64 fence_value = 0;
-    Microsoft::WRL::ComPtr<ID3D12Resource> readback_buffer;
     UINT64 readback_size = 0;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT readback_layout = {};
     uint32_t width = 0;

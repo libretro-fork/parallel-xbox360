@@ -62,7 +62,7 @@ space and an empty list.
 
 ## Formatting, paths and pixel rows
 
-`run_sweep_tests.sh` / `.cmd` build three C89 headers with their tests:
+`run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:
 
 - `libretro/core_format_double.h`, the float conversions of the guest's
   `sprintf` family: `f`, `e` and `g` in their default and `#` forms, and that
@@ -72,9 +72,14 @@ space and an empty list.
   and which paths canonicalizing would leave alone.
 - `libretro/core_unorm10.h`, 10-bit rows to RGBA8: all 1024 values against
   the float conversion it replaces, padded pitches, alpha and row padding.
+- `libretro/core_readback_ring.h`, which readback buffer the host-memory
+  frame paths copy into and which they show without waiting: against GPUs
+  that finish at once, a call late, in bursts, ever further behind and not
+  at all, no slot is written while its copy is in flight, no picture is
+  shown twice or out of order, and a GPU that keeps up shows every one.
 
-The exports and lookups that use them are C++ and are not built by these
-runners.
+The exports, lookups and presenters that use them are C++ and are not built
+by these runners.
 
 ## Raw SPIR-V operand storage
 

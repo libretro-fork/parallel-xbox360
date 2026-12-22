@@ -1459,7 +1459,12 @@ static void update_video_vulkan(void)
         !libretro_vk_capture_gpu_blit(lr_graphics->presenter(),
                                        blit_data, w, h) ||
         !blit_data || w == 0 || h == 0) {
-        core_state.video_cb(RETRO_HW_FRAME_BUFFER_VALID, 0, 0, 0);
+        /* The capture does not wait for the GPU: with no picture finished
+         * since the last one, the frontend keeps that one up. */
+        if (w && h)
+            core_state.video_cb(NULL, w, h, 0);
+        else
+            core_state.video_cb(RETRO_HW_FRAME_BUFFER_VALID, 0, 0, 0);
         return;
     }
 

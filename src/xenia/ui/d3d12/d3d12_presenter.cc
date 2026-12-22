@@ -47,17 +47,22 @@ D3D12Presenter::~D3D12Presenter() {
 
 #ifdef XENIA_LIBRETRO
 void D3D12Presenter::DestroyGPUBlitResources() {
-  // Wait for any in-flight work
+  // Wait for any in-flight work. Capturing only gets here with none: this
+  // waits when the presenter goes.
   if (gpu_blit_.fence && gpu_blit_.fence_value > 0) {
     if (gpu_blit_.fence->GetCompletedValue() < gpu_blit_.fence_value) {
       gpu_blit_.fence->SetEventOnCompletion(gpu_blit_.fence_value, nullptr);
     }
   }
-  gpu_blit_.command_list.Reset();
-  gpu_blit_.command_allocator.Reset();
+  for (GPUBlitResources::Slot& slot : gpu_blit_.slots) {
+    slot.command_list.Reset();
+    slot.command_allocator.Reset();
+    slot.readback_buffer.Reset();
+    slot.source.Reset();
+  }
   gpu_blit_.fence.Reset();
-  gpu_blit_.readback_buffer.Reset();
   gpu_blit_.fence_value = 0;
+  xe_readback_ring_reset(&gpu_blit_.ring);
   gpu_blit_.readback_size = 0;
   gpu_blit_.readback_layout = {};
   gpu_blit_.width = 0;
@@ -68,24 +73,6 @@ bool D3D12Presenter::CreateGPUBlitResources(
     uint32_t w, uint32_t h, const D3D12_RESOURCE_DESC& texture_desc) {
   ID3D12Device* device = provider_.GetDevice();
 
-  // Command allocator
-  if (FAILED(device->CreateCommandAllocator(
-          D3D12_COMMAND_LIST_TYPE_DIRECT,
-          IID_PPV_ARGS(&gpu_blit_.command_allocator)))) {
-    XELOGE("D3D12Presenter: Failed to create GPU blit command allocator");
-    return false;
-  }
-
-  // Command list
-  if (FAILED(device->CreateCommandList(
-          0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-          gpu_blit_.command_allocator.Get(), nullptr,
-          IID_PPV_ARGS(&gpu_blit_.command_list)))) {
-    XELOGE("D3D12Presenter: Failed to create GPU blit command list");
-    return false;
-  }
-  gpu_blit_.command_list->Close();
-
   // Fence
   if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
                                   IID_PPV_ARGS(&gpu_blit_.fence)))) {
@@ -93,26 +80,41 @@ bool D3D12Presenter::CreateGPUBlitResources(
     return false;
   }
 
-  // Readback buffer sized for the texture footprint
+  // Readback buffers sized for the texture footprint
   device->GetCopyableFootprints(&texture_desc, 0, 1, 0,
                                 &gpu_blit_.readback_layout, nullptr, nullptr,
                                 &gpu_blit_.readback_size);
-
   D3D12_RESOURCE_DESC buffer_desc;
   util::FillBufferResourceDesc(buffer_desc, gpu_blit_.readback_size,
                                D3D12_RESOURCE_FLAG_NONE);
-  if (FAILED(device->CreateCommittedResource(
-          &util::kHeapPropertiesReadback, D3D12_HEAP_FLAG_NONE, &buffer_desc,
-          D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-          IID_PPV_ARGS(&gpu_blit_.readback_buffer)))) {
-    XELOGE("D3D12Presenter: Failed to create GPU blit readback buffer");
-    return false;
+
+  for (GPUBlitResources::Slot& slot : gpu_blit_.slots) {
+    if (FAILED(device->CreateCommandAllocator(
+            D3D12_COMMAND_LIST_TYPE_DIRECT,
+            IID_PPV_ARGS(&slot.command_allocator)))) {
+      XELOGE("D3D12Presenter: Failed to create GPU blit command allocator");
+      return false;
+    }
+    if (FAILED(device->CreateCommandList(
+            0, D3D12_COMMAND_LIST_TYPE_DIRECT, slot.command_allocator.Get(),
+            nullptr, IID_PPV_ARGS(&slot.command_list)))) {
+      XELOGE("D3D12Presenter: Failed to create GPU blit command list");
+      return false;
+    }
+    slot.command_list->Close();
+    if (FAILED(device->CreateCommittedResource(
+            &util::kHeapPropertiesReadback, D3D12_HEAP_FLAG_NONE,
+            &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+            IID_PPV_ARGS(&slot.readback_buffer)))) {
+      XELOGE("D3D12Presenter: Failed to create GPU blit readback buffer");
+      return false;
+    }
   }
 
-  // Pre-allocate the converted pixel buffer
   gpu_blit_.width = w;
   gpu_blit_.height = h;
   gpu_blit_.fence_value = 0;
+  xe_readback_ring_reset(&gpu_blit_.ring);
   return true;
 }
 
@@ -139,26 +141,72 @@ bool D3D12Presenter::CaptureGuestOutputGPUBlit(GuestOutputLend lend,
   uint32_t w = uint32_t(texture_desc.Width);
   uint32_t h = uint32_t(texture_desc.Height);
   if (w == 0 || h == 0) return false;
+  width_out = w;
+  height_out = h;
 
-  // Ensure persistent resources match current dimensions
+  // Nothing here waits for the GPU (core_readback_ring.h): the picture goes
+  // to a readback buffer, and what is shown is the newest one that got there.
+  UINT64 completed =
+      gpu_blit_.fence ? gpu_blit_.fence->GetCompletedValue() : 0;
+
+  // Ensure persistent resources match current dimensions, once no copy
+  // into the ones there are is in flight.
   if (gpu_blit_.width != w || gpu_blit_.height != h) {
+    if (!xe_readback_ring_idle(&gpu_blit_.ring, completed)) {
+      return false;
+    }
     DestroyGPUBlitResources();
     if (!CreateGPUBlitResources(w, h, texture_desc)) {
       DestroyGPUBlitResources();
       return false;
     }
+    completed = 0;
   }
 
-  // Wait for previous blit if still in flight
-  if (gpu_blit_.fence_value > 0) {
-    if (gpu_blit_.fence->GetCompletedValue() < gpu_blit_.fence_value) {
-      gpu_blit_.fence->SetEventOnCompletion(gpu_blit_.fence_value, nullptr);
+  // The newest finished picture, converted 10bpc to 8bpc straight into the
+  // memory the caller lends, which may be write-combined.
+  bool shown = false;
+  const int newest = xe_readback_ring_newest(&gpu_blit_.ring, completed);
+  if (newest >= 0) {
+    GPUBlitResources::Slot& slot = gpu_blit_.slots[newest];
+    D3D12_RANGE read_range;
+    read_range.Begin = SIZE_T(gpu_blit_.readback_layout.Offset);
+    read_range.End = SIZE_T(gpu_blit_.readback_size);
+    void* mapping;
+    if (FAILED(slot.readback_buffer->Map(0, &read_range, &mapping))) {
+      XELOGE("D3D12Presenter: Failed to map GPU blit readback buffer");
+    } else {
+      size_t pitch = 0;
+      void* const lent = lend(lend_data, w, h, &pitch);
+      if (lent) {
+        xe_unorm10_rows_to_rgba8(
+            lent, pitch,
+            reinterpret_cast<const uint8_t*>(mapping) +
+                gpu_blit_.readback_layout.Offset,
+            gpu_blit_.readback_layout.Footprint.RowPitch, w, h);
+        xe_readback_ring_show(&gpu_blit_.ring, newest);
+        shown = true;
+      }
+      D3D12_RANGE written_range = {0, 0};
+      slot.readback_buffer->Unmap(0, &written_range);
     }
   }
 
-  // Record commands: copy guest output texture ??? readback buffer
-  gpu_blit_.command_allocator->Reset();
-  gpu_blit_.command_list->Reset(gpu_blit_.command_allocator.Get(), nullptr);
+  // This call's picture, for a later one to show. The one shown has been
+  // read by now, so its slot is as free as the others.
+  const int writable =
+      xe_readback_ring_writable(&gpu_blit_.ring, completed, -1);
+  if (writable < 0) {
+    return shown;
+  }
+  GPUBlitResources::Slot& slot = gpu_blit_.slots[writable];
+  slot.source.Reset();
+  if (FAILED(slot.command_allocator->Reset()) ||
+      FAILED(slot.command_list->Reset(slot.command_allocator.Get(),
+                                      nullptr))) {
+    XELOGE("D3D12Presenter: Failed to reset the GPU blit command list");
+    return shown;
+  }
 
   D3D12_RESOURCE_BARRIER barrier;
   barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -169,11 +217,11 @@ bool D3D12Presenter::CaptureGuestOutputGPUBlit(GuestOutputLend lend,
   barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
   if constexpr (kGuestOutputInternalState !=
                 D3D12_RESOURCE_STATE_COPY_SOURCE) {
-    gpu_blit_.command_list->ResourceBarrier(1, &barrier);
+    slot.command_list->ResourceBarrier(1, &barrier);
   }
 
   D3D12_TEXTURE_COPY_LOCATION copy_dest;
-  copy_dest.pResource = gpu_blit_.readback_buffer.Get();
+  copy_dest.pResource = slot.readback_buffer.Get();
   copy_dest.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
   copy_dest.PlacedFootprint = gpu_blit_.readback_layout;
 
@@ -181,63 +229,33 @@ bool D3D12Presenter::CaptureGuestOutputGPUBlit(GuestOutputLend lend,
   copy_source.pResource = guest_output_resource.Get();
   copy_source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
   copy_source.SubresourceIndex = 0;
-  gpu_blit_.command_list->CopyTextureRegion(&copy_dest, 0, 0, 0, &copy_source,
-                                            nullptr);
+  slot.command_list->CopyTextureRegion(&copy_dest, 0, 0, 0, &copy_source,
+                                       nullptr);
 
   if constexpr (kGuestOutputInternalState !=
                 D3D12_RESOURCE_STATE_COPY_SOURCE) {
     std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-    gpu_blit_.command_list->ResourceBarrier(1, &barrier);
+    slot.command_list->ResourceBarrier(1, &barrier);
   }
 
-  if (FAILED(gpu_blit_.command_list->Close())) {
+  if (FAILED(slot.command_list->Close())) {
     XELOGE("D3D12Presenter: Failed to close GPU blit command list");
-    return false;
+    return shown;
   }
 
-  // Submit and wait
+  // Submit; the texture read is kept until the slot's next copy, which is
+  // made only once this one is done.
   ID3D12CommandQueue* const direct_queue = provider_.GetDirectQueue();
-  ID3D12CommandList* execute_list = gpu_blit_.command_list.Get();
+  ID3D12CommandList* execute_list = slot.command_list.Get();
   direct_queue->ExecuteCommandLists(1, &execute_list);
+  slot.source = std::move(guest_output_resource);
   gpu_blit_.fence_value++;
+  xe_readback_ring_submit(&gpu_blit_.ring, writable, gpu_blit_.fence_value);
   if (FAILED(direct_queue->Signal(gpu_blit_.fence.Get(),
                                    gpu_blit_.fence_value))) {
     XELOGE("D3D12Presenter: Failed to signal GPU blit fence");
-    return false;
   }
-  if (FAILED(gpu_blit_.fence->SetEventOnCompletion(gpu_blit_.fence_value,
-                                                     nullptr))) {
-    XELOGE("D3D12Presenter: Failed to await GPU blit fence");
-    return false;
-  }
-
-  // Map, convert 10bpc???8bpc, unmap
-  D3D12_RANGE read_range;
-  read_range.Begin = gpu_blit_.readback_layout.Offset;
-  read_range.End = gpu_blit_.readback_size;
-  void* mapping;
-  if (FAILED(gpu_blit_.readback_buffer->Map(0, &read_range, &mapping))) {
-    XELOGE("D3D12Presenter: Failed to map GPU blit readback buffer");
-    return false;
-  }
-
-  // Straight into the memory the caller lends, which may be write-combined.
-  size_t pitch = 0;
-  void* const lent = lend(lend_data, w, h, &pitch);
-  if (lent) {
-    xe_unorm10_rows_to_rgba8(
-        lent, pitch,
-        reinterpret_cast<const uint8_t*>(mapping) +
-            gpu_blit_.readback_layout.Offset,
-        gpu_blit_.readback_layout.Footprint.RowPitch, w, h);
-  }
-
-  D3D12_RANGE written_range = {0, 0};
-  gpu_blit_.readback_buffer->Unmap(0, &written_range);
-
-  width_out = w;
-  height_out = h;
-  return lent != nullptr;
+  return shown;
 }
 #endif  // XENIA_LIBRETRO
 

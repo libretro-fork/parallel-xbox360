@@ -17,6 +17,10 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ithird_party/libre
 if not "%errorlevel%"=="0" goto fail
 %OUT%\guest-path-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ithird_party/libretro-common/include tools/tests/core_readback_ring_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\readback-ring-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\readback-ring-check.exe
+if not "%errorlevel%"=="0" goto fail
 popd
 exit /b 0
 :fail
