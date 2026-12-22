@@ -166,13 +166,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   VkDescriptorSetLayout upscaler_depth_source_layout() const {
     return descriptor_set_layout_sampled_image_x2_;
   }
-  // The key of the depth render target the last successful update bound,
-  // 0 when none.
-  uint32_t last_update_depth_render_target_key() const {
-    const RenderTarget* depth_render_target =
-        last_update_accumulated_render_targets()[0];
-    return depth_render_target ? depth_render_target->key().key : 0;
-  }
   // Makes that render target readable by a compute shader (until the next
   // draw into it takes it back) and gives its descriptor set, its size in
   // host pixels and the scale it is drawn at. False when it is not there

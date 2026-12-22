@@ -57,6 +57,17 @@ bool D3D12Provider::IsD3D12APIAvailable() {
   return true;
 }
 
+#ifdef XENIA_LIBRETRO
+static LUID preferred_adapter = {};
+static bool preferred_adapter_set = false;
+void D3D12Provider::PreferAdapter(const LUID* luid) {
+  preferred_adapter_set = luid != nullptr;
+  if (luid) {
+    preferred_adapter = *luid;
+  }
+}
+#endif
+
 const std::string& D3D12Provider::GetAdapterDescription() const {
   return adapter_description_;
 }
@@ -335,7 +346,29 @@ bool D3D12Provider::Initialize() {
   // Choose the adapter.
   uint32_t adapter_index = 0;
   IDXGIAdapter1* adapter = nullptr;
-  while (dxgi_factory->EnumAdapters1(adapter_index, &adapter) == S_OK) {
+#ifdef XENIA_LIBRETRO
+  if (preferred_adapter_set && cvars::d3d12_adapter == -1) {
+    while (dxgi_factory->EnumAdapters1(adapter_index, &adapter) == S_OK) {
+      DXGI_ADAPTER_DESC1 adapter_desc;
+      if (SUCCEEDED(adapter->GetDesc1(&adapter_desc)) &&
+          adapter_desc.AdapterLuid.LowPart == preferred_adapter.LowPart &&
+          adapter_desc.AdapterLuid.HighPart == preferred_adapter.HighPart &&
+          SUCCEEDED(pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0,
+                                             __uuidof(ID3D12Device),
+                                             nullptr))) {
+        break;
+      }
+      adapter->Release();
+      adapter = nullptr;
+      ++adapter_index;
+    }
+    if (adapter == nullptr) {
+      adapter_index = 0;
+    }
+  }
+#endif
+  while (adapter == nullptr &&
+         dxgi_factory->EnumAdapters1(adapter_index, &adapter) == S_OK) {
     DXGI_ADAPTER_DESC1 adapter_desc;
     if (SUCCEEDED(adapter->GetDesc1(&adapter_desc))) {
       if (SUCCEEDED(pfn_d3d12_create_device_(adapter, D3D_FEATURE_LEVEL_11_0,
@@ -373,6 +406,9 @@ bool D3D12Provider::Initialize() {
     dxgi_factory->Release();
     return false;
   }
+#ifdef XENIA_LIBRETRO
+  adapter_luid_ = adapter_desc.AdapterLuid;
+#endif
   adapter_vendor_id_ = GpuVendorID(adapter_desc.VendorId);
   adapter_device_id_ = adapter_desc.DeviceId;
 

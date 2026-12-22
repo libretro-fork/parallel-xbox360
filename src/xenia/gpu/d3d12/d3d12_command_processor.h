@@ -40,6 +40,9 @@
 #include "xenia/gpu/d3d12/d3d12_primitive_processor.h"
 #include "xenia/gpu/d3d12/d3d12_query_pool.h"
 #include "xenia/gpu/d3d12/d3d12_render_target_cache.h"
+#ifdef XENIA_LIBRETRO
+#include "xenia/gpu/d3d12/d3d12_upscaler.h"
+#endif
 #include "xenia/gpu/d3d12/d3d12_shared_memory.h"
 #include "xenia/gpu/d3d12/d3d12_texture_cache.h"
 #include "xenia/gpu/d3d12/deferred_command_list.h"
@@ -127,6 +130,9 @@ class D3D12CommandProcessor final : public CommandProcessor {
   void PopDebugMarker();
   void InsertDebugMarker(const char* format, ...);
   bool debug_markers_enabled() const { return debug_markers_enabled_; }
+
+  // The frontend's temporal upscaler: a resolve, before it copies or clears.
+  void OnUpscalerResolve();
 
   uint64_t GetCurrentFrame() const { return frame_current_; }
   uint64_t GetCompletedFrame() const { return frame_completed_; }
@@ -680,6 +686,10 @@ class D3D12CommandProcessor final : public CommandProcessor {
   std::unique_ptr<D3D12SharedMemory> shared_memory_;
 
   std::unique_ptr<D3D12RenderTargetCache> render_target_cache_;
+#ifdef XENIA_LIBRETRO
+  // The frontend's temporal upscaler; null where it cannot run.
+  std::unique_ptr<D3D12Upscaler> upscaler_;
+#endif
 
   std::unique_ptr<D3D12QueryPool> host_query_pool_;
   // Tracks the counter buffer captured by the current bindful page so we can

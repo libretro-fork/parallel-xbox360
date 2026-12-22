@@ -1,7 +1,8 @@
-Frontend temporal upscaler support (Vulkan)
-===========================================
+Frontend temporal upscaler support (Vulkan and Direct3D 12)
+===========================================================
 The core answers RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE on the
-Vulkan device it shares with the frontend. While the frontend's upscaler asks
+Vulkan device it shares with the frontend, and on Direct3D 12 where Xenia's
+device and the frontend's are the same adapter's. While the frontend's upscaler asks
 for frames, depth-tested scene draws are moved by a sub-pixel jitter (Halton
 2,3) through the vertex shader's existing NDC offset, and each picture is
 handed over with a depth image (R32F) and motion vectors (RG16F) of its size,
@@ -34,8 +35,29 @@ Known limits, by design of this first version
   starts and stands until it is started again; frames outside the range the
   upscaler takes are shown as they are.
 - Host render target path only, and the device must have two-channel float
-  storage images. Direct3D 12 is not covered: there the core renders on a
-  device of its own and frames reach the frontend through host memory.
+  storage images (typed unordered access to them on Direct3D 12).
+
+Direct3D 12
+- The scene logic (gpu/upscaler_scene) is one for both APIs. The capture pass
+  is the same arithmetic as the Vulkan shader, written as DXIL by the core's
+  own writer (gpu/dxil/upscaler_capture.c) when the renderer starts.
+- Xenia keeps a device and a queue of its own. A process has one device for an
+  adapter, so on the frontend's adapter Xenia's device is the frontend's and
+  only the queues differ. For a frontend with an upscaler the picture, its
+  motion vectors and its depth are copied by Xenia's queue into textures the
+  frontend's queue reads (libretro/core_d3d12_share.c): each queue waits on
+  the other's fence, the textures change hands in COMMON, and nothing is read
+  back or awaited on the CPU. The picture is handed over as R10G10B10A2.
+- Xenia's device is made on the frontend's adapter when the frontend has an
+  upscaler (d3d12_adapter still overrides). On two adapters nothing can be
+  shared: frames go through host memory as before, without upscaling, and the
+  log says so.
+- The game starts at the first context_reset, as with Vulkan, so the draw
+  resolution scale can follow the upscaler's request. A later context finds
+  the game running; it is not restarted.
+- A frontend without an upscaler interface gets its frames exactly as before
+  (readback and upload). The GPU hand-over could serve those too once it has
+  been seen working on Windows.
 
 Checks run (Linux x86-64, GCC 13; both tests also compile with MinGW-w64)
 - core_upscaler_test, strict C89, ASan+UBSan: factor selection and its ties
@@ -59,8 +81,27 @@ Checks run (Linux x86-64, GCC 13; both tests also compile with MinGW-w64)
   fill behave as specified.
 - The checked-in SPIR-V equals a fresh glslangValidator build of the source
   (disassembly compared), and passes spirv-val for Vulkan 1.0.
+- dxil_upscaler_capture_test, ASan+UBSan+LeakSan: both DXIL modules build,
+  are the same bytes each time, and failures free what they made.
+- core_upscaler_d3d12_test, built for Linux against vkd3d-proton (Direct3D 12
+  over Vulkan, its DXIL read by dxil-spirv) on lavapipe: both modules, bound
+  with the renderer's root signature, give the same results as the Vulkan
+  shaders - depth exact, motion within 0.016 pixels (plain) and 0.028
+  (multisampled, window offset, 2x), fill and second rectangle as specified.
+- core_d3d12_share_test, the same way, under ASan+UBSan: six frames over two
+  slots from one queue to another of one device, every texel of the picture,
+  motion and depth compared; a picture alone, a change of size, a version 1
+  hand-over and the release.
+- Both Direct3D 12 tests and the three C modules build with MinGW-w64 as
+  strict C89 and link; the Direct3D 12 renderer's touched translation units
+  pass a MinGW-w64 syntax check with the Makefile's flags.
 
 Not tested
+- Nothing of the Direct3D 12 path has run on Windows. Microsoft's runtime has
+  not validated the DXIL (no validator here; vkd3d-proton accepting and
+  running it is not the same check), MSVC has not compiled any of it, and
+  the two-device case of the share (another adapter that does share) has not
+  run anywhere. The Windows CI step for these is new and does not block.
 - No title was run and no frontend upscaler (DLSS, FSR, XeSS) evaluated a
   frame: the workspace had no GPU and no game content. The integration in the
   command processor, the presenter and libretro.cpp is built and linked for

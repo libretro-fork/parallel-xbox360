@@ -11,6 +11,18 @@ cl %FLAGS% /W4 /WX %INC% libretro/core_upscaler.c tools/tests/core_upscaler_test
 if not "%errorlevel%"=="0" goto fail
 %OUT%\upscaler-check.exe
 if not "%errorlevel%"=="0" goto fail
+if not "%D3D12_TESTS%"=="1" goto vulkan
+rem Direct3D 12 on WARP: the capture pass's DXIL, and frames between two queues.
+set DXIL=src\xenia\gpu\dxil
+cl %FLAGS% /W3 %INC% /I%DXIL% /I%DXIL%\bytecode tools/tests/core_upscaler_d3d12_test.c libretro/core_upscaler.c %DXIL%\upscaler_capture.c %DXIL%\guest_resources.c %DXIL%\shader_module.c %DXIL%\guest_alu.c %DXIL%\bytecode\*.c /Fo%OUT%\ /Fd%OUT%\d3d12.pdb /Fe%OUT%\upscaler-d3d12-check.exe /link d3d12.lib dxgi.lib dxguid.lib
+if not "%errorlevel%"=="0" goto fail
+%OUT%\upscaler-d3d12-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl %FLAGS% /W3 %INC% /Ilibretro tools/tests/core_d3d12_share_test.c libretro/core_d3d12_share.c libretro/core_d3d12_fence.c /Fo%OUT%\ /Fd%OUT%\share.pdb /Fe%OUT%\d3d12-share-check.exe /link d3d12.lib dxgi.lib dxguid.lib
+if not "%errorlevel%"=="0" goto fail
+%OUT%\d3d12-share-check.exe
+if not "%errorlevel%"=="0" goto fail
+:vulkan
 if not "%GPU_TESTS%"=="1" goto done
 cl %FLAGS% /W3 /WX %INC% /Ithird_party/Vulkan-Headers/include tools/tests/core_upscaler_vulkan_test.c libretro/core_upscaler.c /Fo%OUT%\ /Fd%OUT%\gpu.pdb /Fe%OUT%\upscaler-vulkan-check.exe
 if not "%errorlevel%"=="0" goto fail

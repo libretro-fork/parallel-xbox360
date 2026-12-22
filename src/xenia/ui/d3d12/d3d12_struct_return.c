@@ -37,3 +37,8 @@ D3D12_RESOURCE_ALLOCATION_INFO xe_d3d12_allocation_info(ID3D12Device *device,
   return result;
 
 }
+LUID xe_d3d12_adapter_luid(ID3D12Device *device) {
+  LUID result;
+  ID3D12Device_GetAdapterLuid(device, &result);
+  return result;
+}

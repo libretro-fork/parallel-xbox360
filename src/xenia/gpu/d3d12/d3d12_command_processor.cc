@@ -617,6 +617,14 @@ bool D3D12CommandProcessor::SetupContext() {
     XELOGE("Failed to initialize the render target cache");
     return false;
   }
+#ifdef XENIA_LIBRETRO
+  // The frontend's temporal upscaler: off, and nothing else affected, where
+  // it cannot run.
+  upscaler_ = std::make_unique<D3D12Upscaler>(*this, *register_file_, *memory_);
+  if (!upscaler_->Initialize(*render_target_cache_)) {
+    upscaler_.reset();
+  }
+#endif
 
   // Hybrid RTV queries count pre-test coverage in the pixel shader and clear
   // their counter slot with WriteBufferImmediate, so they need CommandList2.
@@ -1449,6 +1457,9 @@ void D3D12CommandProcessor::ShutdownContext() {
   }
   constant_buffer_pool_.reset();
 
+#ifdef XENIA_LIBRETRO
+  upscaler_.reset();
+#endif
   render_target_cache_.reset();
 
   shared_memory_.reset();
@@ -1927,6 +1938,14 @@ void D3D12CommandProcessor::OnGammaRampPWLValueWritten() {
   gamma_ramp_pwl_up_to_date_ = false;
 }
 
+void D3D12CommandProcessor::OnUpscalerResolve() {
+#ifdef XENIA_LIBRETRO
+  if (upscaler_) {
+    upscaler_->OnResolve(graphics_system_->presenter());
+  }
+#endif
+}
+
 void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                                       uint32_t frontbuffer_width,
                                       uint32_t frontbuffer_height) {
@@ -1970,6 +1989,25 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
         SwapPostEffect swap_post_effect = GetActualSwapPostEffect();
         bool use_fxaa = swap_post_effect == SwapPostEffect::kFxaa ||
                         swap_post_effect == SwapPostEffect::kFxaaExtreme;
+#ifdef XENIA_LIBRETRO
+        // The frontend's temporal upscaler is the picture's anti-aliasing
+        // while it has the frames: a pass of the core's own would fight it.
+        if (upscaler_) {
+          if (upscaler_->active()) {
+            use_fxaa = false;
+            swap_post_effect = SwapPostEffect::kNone;
+          }
+          upscaler_->OnSwap(
+              *static_cast<ui::d3d12::D3D12Presenter*>(
+                  graphics_system_->presenter()),
+              static_cast<
+                  ui::d3d12::D3D12Presenter::D3D12GuestOutputRefreshContext&>(
+                  context)
+                  .upscaler_images_version(),
+              uint32_t(swap_texture_desc.Width),
+              uint32_t(swap_texture_desc.Height));
+        }
+#endif
         if (use_fxaa) {
           // Make sure the texture of the correct size is available for FXAA.
           if (fxaa_source_texture_) {
@@ -2947,6 +2985,18 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal,
                            normalized_depth_control, normalized_color_mask,
                            bound_depth_and_color_render_target_bits);
+
+#ifdef XENIA_LIBRETRO
+  // The frontend's temporal upscaler: a scene draw lands a part of a pixel
+  // aside this frame (in the copy of the viewport info only: the cached one
+  // stays as the registers give it).
+  if (upscaler_ && host_render_targets_used) {
+    upscaler_->OnDraw(*vertex_shader, pixel_shader, normalized_depth_control,
+                      primitive_polygonal, primitive_processing_result,
+                      draw_resolution_scale_x, draw_resolution_scale_y,
+                      viewport_info);
+  }
+#endif
 
   // The native DXIL guest path fills shared system constants and binds the
   // native root signature itself.

@@ -211,3 +211,34 @@ int xe_d3d12_video_present(xe_d3d12_video *video, const void *pixels,
   }
   return 1;
 }
+
+int xe_d3d12_video_slot(xe_d3d12_video *video) {
+  const struct retro_hw_render_interface_d3d12 *frontend = video->frontend;
+  unsigned slot, mask;
+  if (!frontend) return -1;
+  if (video->fenced) {
+    slot = frontend->get_sync_index(frontend->handle);
+    mask = frontend->get_sync_index_mask(frontend->handle);
+    if (slot >= XE_D3D12_VIDEO_SLOTS || !(mask & (1u << slot))) return -1;
+    frontend->wait_sync_index(frontend->handle);
+  } else {
+    slot = video->legacy_slot;
+    video->legacy_slot = (slot + 1) % 2;
+  }
+  return (int)slot;
+}
+
+int xe_d3d12_video_hand_over(xe_d3d12_video *video, ID3D12Resource *texture,
+    DXGI_FORMAT format, ID3D12Fence *fence, UINT64 value,
+    unsigned width, unsigned height, retro_video_refresh_t refresh) {
+  const struct retro_hw_render_interface_d3d12 *frontend = video->frontend;
+  unsigned generation = video->generation;
+  int fenced = video->fenced;
+  if (!frontend || !texture || !refresh) return 0;
+  if (fenced)
+    frontend->set_texture_fenced(frontend->handle, texture, format, fence, value);
+  else
+    frontend->set_texture(frontend->handle, texture, format);
+  refresh(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
+  return !fenced && video->generation == generation;
+}

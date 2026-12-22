@@ -34,8 +34,23 @@ tiled and stretched resolves. Where `glslangValidator` and `spirv-dis` are
 installed the runner also checks that the two checked-in capture modules are
 what `upscaler_capture.cs.glsl` compiles to. With `GPU_TESTS=1` it runs both
 modules on the installed Vulkan driver against the same arithmetic in C
-(lavapipe in CI). None of this runs a game or a frontend upscaler; see
-`upscaler_results.txt` for what was measured and what was not.
+(lavapipe in CI).
+
+The Direct3D 12 capture shader is written as DXIL by
+`src/xenia/gpu/dxil/upscaler_capture.c`. The runner compiles that as strict
+C89 and `dxil_upscaler_capture_test.c` builds both modules, checks they are
+the same bytes every time and writes them out;
+`DXIL_VALIDATOR=/path/to/dxv` has Microsoft's validator confirm them byte
+for byte. On Windows, `D3D12_TESTS=1` adds two tests on WARP:
+`core_upscaler_d3d12_test.c` runs those modules against the same arithmetic
+in C, bound as the renderer binds them, and `core_d3d12_share_test.c` sends
+frames through `libretro/core_d3d12_share.c` from one queue to another (and
+between two devices where the machine has two adapters). Both take
+`/DXE_D3D12_TEST_DEFAULT_ADAPTER` to run on the default adapter instead. CI
+runs them as a step that reports without blocking until it has passed there.
+
+None of this runs a game or a frontend upscaler; see `upscaler_results.txt`
+for what was measured and what was not.
 
 ## Raw SPIR-V operand storage
 

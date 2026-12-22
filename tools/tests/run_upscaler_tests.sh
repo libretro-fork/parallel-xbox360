@@ -1,6 +1,7 @@
 #!/bin/sh
-# The frontend temporal upscaler's C89 logic, and with GPU_TESTS=1 its
-# capture shaders on the installed Vulkan driver.
+# The frontend temporal upscaler's C89 logic and its Direct3D 12 capture
+# shader's DXIL, and with GPU_TESTS=1 its Vulkan capture shaders on the
+# installed driver. DXIL_VALIDATOR=/path/to/dxv also validates the DXIL.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
@@ -12,6 +13,22 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san $inc \
   libretro/core_upscaler.c tools/tests/core_upscaler_test.c -lm -o "$out/upscaler"
 "$out/upscaler"
+# The Direct3D 12 capture shader is written as DXIL by C89 of the core's own.
+dxil=src/xenia/gpu/dxil
+${CC:-cc} -std=c89 -pedantic-errors -Wall -Wextra -Werror -I$dxil \
+  -isystem $dxil/bytecode -fsyntax-only $dxil/upscaler_capture.c
+${CC:-cc} -std=c89 -pedantic -Wall -Wextra -Werror -Wno-long-long -O2 -g $san -c \
+  -I$dxil tools/tests/dxil_upscaler_capture_test.c -o "$out/dxil-test.o"
+${CC:-cc} -w -O2 -g $san -I$dxil -I$dxil/bytecode -Ilibretro "$out/dxil-test.o" \
+  $dxil/upscaler_capture.c $dxil/guest_resources.c $dxil/shader_module.c \
+  $dxil/guest_alu.c $dxil/bytecode/*.c -lm -o "$out/dxil-test"
+"$out/dxil-test" "$out"
+if [ -n "${DXIL_VALIDATOR:-}" ]; then
+  for name in capture capture_ms; do
+    "$DXIL_VALIDATOR" "$out/$name.dxil" -o="$out/$name.validated.dxil"
+    cmp "$out/$name.dxil" "$out/$name.validated.dxil"
+  done
+fi
 shaders=src/xenia/gpu/shaders
 if command -v spirv-val >/dev/null 2>&1; then
   spirv-val --target-env vulkan1.0 "$shaders/bytecode/vulkan_spirv/upscaler_capture_cs.spv"

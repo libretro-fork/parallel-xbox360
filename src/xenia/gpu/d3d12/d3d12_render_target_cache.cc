@@ -1314,6 +1314,10 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
     return true;
   }
 
+  // The frontend's temporal upscaler takes the scene's depth before it is
+  // cleared.
+  command_processor_.OnUpscalerResolve();
+
   DeferredCommandList& command_list =
       command_processor_.GetDeferredCommandList();
 
@@ -1883,6 +1887,36 @@ DXGI_FORMAT D3D12RenderTargetCache::GetDepthSRVStencilDXGIFormat(
 
 bool D3D12RenderTargetCache::IsGammaFormatHostStorageSeparate() const {
   return gamma_render_target_as_unorm16_;
+}
+
+bool D3D12RenderTargetCache::UseDepthAsUpscalerSource(
+    uint32_t depth_key, D3D12_CPU_DESCRIPTOR_HANDLE& srv_out,
+    uint32_t& width_out, uint32_t& height_out, uint32_t& scale_x_out,
+    uint32_t& scale_y_out, bool& multisampled_out) {
+  RenderTargetKey key;
+  key.key = depth_key;
+  if (GetPath() != Path::kHostRenderTargets || key.IsEmpty() ||
+      !key.is_depth) {
+    return false;
+  }
+  RenderTarget* render_target = FindRenderTarget(key);
+  if (!render_target) {
+    return false;
+  }
+  auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(render_target);
+  command_processor_.PushTransitionBarrier(
+      d3d12_rt.resource(),
+      d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  srv_out = d3d12_rt.descriptor_srv().GetHandle();
+  scale_x_out = GetKeyScaleX(key);
+  scale_y_out = GetKeyScaleY(key);
+  width_out = key.GetWidth() * scale_x_out;
+  height_out =
+      GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples) *
+      scale_y_out;
+  multisampled_out = key.msaa_samples != xenos::MsaaSamples::k1X;
+  return true;
 }
 
 RenderTargetCache::RenderTarget* D3D12RenderTargetCache::CreateRenderTarget(

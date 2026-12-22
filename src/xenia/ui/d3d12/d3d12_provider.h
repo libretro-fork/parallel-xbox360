@@ -34,6 +34,14 @@ class D3D12Provider : public GraphicsProvider {
 
   static std::unique_ptr<D3D12Provider> Create();
 
+#ifdef XENIA_LIBRETRO
+  // The adapter of the frontend's device: the one a provider made after
+  // this is given, unless d3d12_adapter names another, so that the two
+  // devices can share textures. Null forgets it.
+  static void PreferAdapter(const LUID* luid);
+  LUID GetAdapterLuid() const { return adapter_luid_; }
+#endif
+
   std::unique_ptr<Presenter> CreatePresenter() override;
 
   uint32_t CreateUploadResource(
@@ -178,6 +186,9 @@ class D3D12Provider : public GraphicsProvider {
 
   uint32_t descriptor_sizes_[D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES];
 
+#ifdef XENIA_LIBRETRO
+  LUID adapter_luid_ = {};
+#endif
   GpuVendorID adapter_vendor_id_;
   uint32_t adapter_device_id_;
   std::string adapter_description_;

@@ -31,6 +31,13 @@ D3D12Presenter::~D3D12Presenter() {
 
 #ifdef XENIA_LIBRETRO
   DestroyGPUBlitResources();
+  // Copies to the frontend's textures still read theirs.
+  for (GuestOutputShareHold& hold : guest_output_share_holds_) {
+    if (hold.written &&
+        hold.written->GetCompletedValue() < hold.written_value) {
+      hold.written->SetEventOnCompletion(hold.written_value, nullptr);
+    }
+  }
 #endif
 }
 
@@ -234,6 +241,129 @@ bool D3D12Presenter::CaptureGuestOutputGPUBlit(const void*& data_out,
 }
 #endif  // XENIA_LIBRETRO
 
+#ifdef XENIA_LIBRETRO
+bool D3D12Presenter::AcquireWritableGuestOutputUpscalerImages(
+    uint32_t width, uint32_t height, GuestOutputUpscalerImages& images_out) {
+  if (!width || !height || width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+      height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+    return false;
+  }
+  const uint32_t mailbox_index = guest_output_mailbox_writable();
+  GuestOutputUpscaler& upscaler = guest_output_upscalers_[mailbox_index];
+  if (upscaler.depth && (upscaler.width != width || upscaler.height != height)) {
+    // The slot's last refresh follows every pass that wrote them; copies out
+    // of them hold their own references.
+    guest_output_resource_refresher_completion_timeline_
+        ->AwaitSubmissionAndUpdateCompleted(
+            guest_output_resources_[mailbox_index].first);
+    upscaler.motion.Reset();
+    upscaler.depth.Reset();
+  }
+  if (!upscaler.depth) {
+    ID3D12Device* device = provider_.GetDevice();
+    D3D12_RESOURCE_DESC desc;
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Alignment = 0;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.SampleDesc.Quality = 0;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    desc.Format = kUpscalerMotionFormat;
+    if (FAILED(device->CreateCommittedResource(
+            &util::kHeapPropertiesDefault, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+            IID_PPV_ARGS(&upscaler.motion)))) {
+      XELOGE("D3D12Presenter: Failed to create an upscaler input texture");
+      return false;
+    }
+    desc.Format = kUpscalerDepthFormat;
+    if (FAILED(device->CreateCommittedResource(
+            &util::kHeapPropertiesDefault, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+            IID_PPV_ARGS(&upscaler.depth)))) {
+      XELOGE("D3D12Presenter: Failed to create an upscaler input texture");
+      upscaler.motion.Reset();
+      return false;
+    }
+    upscaler.width = width;
+    upscaler.height = height;
+    upscaler.version = guest_output_upscaler_next_version_++;
+  }
+  images_out.motion = upscaler.motion.Get();
+  images_out.depth = upscaler.depth.Get();
+  images_out.version = upscaler.version;
+  return true;
+}
+
+bool D3D12Presenter::ShareGuestOutput(GuestOutputShare& share) {
+  Microsoft::WRL::ComPtr<ID3D12Resource> resources[XE_D3D12_SHARE_IMAGES];
+  xe_upscaler_frame frame = {};
+  uint32_t upscaler_width = 0, upscaler_height = 0;
+  {
+    uint32_t guest_output_mailbox_index;
+    auto guest_output_consumer_lease(
+        ConsumeGuestOutput(guest_output_mailbox_index));
+    if (guest_output_mailbox_index != UINT32_MAX) {
+      resources[0] = guest_output_resources_[guest_output_mailbox_index].second;
+      const GuestOutputUpscaler& upscaler =
+          guest_output_upscalers_[guest_output_mailbox_index];
+      resources[1] = upscaler.motion;
+      resources[2] = upscaler.depth;
+      upscaler_width = upscaler.width;
+      upscaler_height = upscaler.height;
+      frame = guest_output_upscaler_frames_[guest_output_mailbox_index];
+    }
+  }
+  share.frame = frame;
+  share.frame.flags &= ~uint32_t(XE_UPSCALER_FRAME_VALID);
+  if (!resources[0] || !share.share) {
+    return false;
+  }
+  const D3D12_RESOURCE_DESC desc = xe_d3d12_resource_desc(resources[0].Get());
+  const uint32_t w = uint32_t(desc.Width), h = uint32_t(desc.Height);
+  if (!w || !h) {
+    return false;
+  }
+  const bool with_inputs =
+      share.want_inputs && (frame.flags & XE_UPSCALER_FRAME_VALID) &&
+      resources[1] && resources[2] && upscaler_width == w &&
+      upscaler_height == h;
+  xe_d3d12_share_source sources[XE_D3D12_SHARE_IMAGES];
+  sources[0] = {resources[0].Get(), kGuestOutputFormat,
+                kGuestOutputInternalState};
+  sources[1] = {resources[1].Get(), kUpscalerMotionFormat,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
+  sources[2] = {resources[2].Get(), kUpscalerDepthFormat,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
+  const unsigned images = with_inputs ? XE_D3D12_SHARE_IMAGES : 1;
+  unsigned slot = 0;
+  ID3D12Fence* written = nullptr;
+  UINT64 written_value = 0;
+  if (!share.share(share.data, sources, images, w, h, &slot, &written,
+                   &written_value) ||
+      slot >= guest_output_share_holds_.size()) {
+    return false;
+  }
+  // The slot's copy before this one is done: its sources go.
+  GuestOutputShareHold& hold = guest_output_share_holds_[slot];
+  for (unsigned i = 0; i < XE_D3D12_SHARE_IMAGES; ++i) {
+    hold.sources[i] = i < images ? resources[i] : nullptr;
+  }
+  hold.written = written;
+  hold.written_value = written_value;
+  if (with_inputs) {
+    share.frame.flags |= XE_UPSCALER_FRAME_VALID;
+  }
+  share.width = w;
+  share.height = h;
+  return true;
+}
+#endif  // XENIA_LIBRETRO
+
 bool D3D12Presenter::CaptureGuestOutput(RawImage& image_out) {
   Microsoft::WRL::ComPtr<ID3D12Resource> guest_output_resource;
   {
@@ -428,8 +558,16 @@ bool D3D12Presenter::RefreshGuestOutputImpl(
       return false;
     }
   }
+#ifdef XENIA_LIBRETRO
+  // Until the refresher says otherwise, the picture has no motion or depth.
+  guest_output_upscaler_frames_[mailbox_index] = {};
+  D3D12GuestOutputRefreshContext context(
+      is_8bpc_out_ref, guest_output_resource_ref.second.Get(),
+      guest_output_upscalers_[mailbox_index].version);
+#else
   D3D12GuestOutputRefreshContext context(
       is_8bpc_out_ref, guest_output_resource_ref.second.Get());
+#endif
   bool refresher_succeeded = refresher(refresher_data, context);
   // Even if the refresher has returned false, it still might have submitted
   // some commands referencing the resource. It's better to put an excessive

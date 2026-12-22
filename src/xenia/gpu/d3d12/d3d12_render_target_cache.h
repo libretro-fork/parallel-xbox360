@@ -88,6 +88,17 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
 
   bool msaa_2x_supported() const { return msaa_2x_supported_; }
 
+  // The frontend's temporal upscaler: makes the depth render target of
+  // @depth_key readable by a compute shader (until the next draw into it
+  // takes it back) and gives its depth view, its size in host pixels and
+  // the scale it is drawn at. False when it is not there anymore.
+  // Submission must be open; the caller submits the barrier.
+  bool UseDepthAsUpscalerSource(uint32_t depth_key,
+                                D3D12_CPU_DESCRIPTOR_HANDLE& srv_out,
+                                uint32_t& width_out, uint32_t& height_out,
+                                uint32_t& scale_x_out, uint32_t& scale_y_out,
+                                bool& multisampled_out);
+
   void WriteEdramRawSRVDescriptor(D3D12_CPU_DESCRIPTOR_HANDLE handle);
   void WriteEdramRawUAVDescriptor(D3D12_CPU_DESCRIPTOR_HANDLE handle);
   void WriteEdramUintPow2SRVDescriptor(D3D12_CPU_DESCRIPTOR_HANDLE handle,

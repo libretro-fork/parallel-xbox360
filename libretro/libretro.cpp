@@ -415,6 +415,9 @@ static void xenia_vk_negotiate_context(void) {
 #ifdef _WIN32
 /* Frontend frame ownership and v1/v2 handoff live in the C89 driver. */
 static xe_d3d12_video d3d12_video = {};
+// Frames in textures the frontend's device opens, for its temporal upscaler
+static xe_d3d12_share d3d12_share = {};
+static bool d3d12_share_said = false;
 #endif
 static bool d3d12_hw_render_active = false;
 
@@ -654,25 +657,45 @@ static void upscaler_show_options(void) {
     core_state.environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &display);
 }
 
-static void upscaler_unbind(void) {
+// The context goes: its upscaler with it. The scale chosen for a game that
+// runs on (D3D12, on Xenia's own queue) stands
+static void upscaler_detach(void) {
     s_upscaler = nullptr;
     s_upscaler_serial_known = false;
     xe_upscaler_control_store(0, 0);
+}
+
+static void upscaler_unbind(void) {
+    upscaler_detach();
     if (s_upscaler_factor) {
         s_upscaler_factor = 0;
         upscaler_show_options();
     }
 }
 
+// Whether the picture reaches the frontend in a way its depth and motion can
+// go along: on the Vulkan device shared with it, or in textures its D3D12
+// device opens
+static bool upscaler_context(void) {
+#ifdef _WIN32
+    if (d3d12_hw_render_active)
+        return true;
+#endif
+    return libretro_vk_shared_device_active();
+}
+
 // At context_reset, before the game starts on the context: the frontend's
-// upscaler, where it has one for the device shared with it, and the draw
+// upscaler, where it has one for the context, and the draw
 // resolution scale whose frames suit what it asks for now. The scale stands
 // until the game is started again (a new context starts it again).
 static void upscaler_bind(void) {
     const struct retro_hw_render_upscaler_interface *iface = nullptr;
     struct retro_hw_upscaler_request request;
-    upscaler_unbind();
-    if (!libretro_vk_shared_device_active() ||
+    if (s_launch_on_context_reset)
+        upscaler_unbind();
+    else
+        upscaler_detach();
+    if (!upscaler_context() ||
         !core_state.environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, (void *)&iface) ||
         !iface || iface->interface_version != RETRO_HW_RENDER_UPSCALER_INTERFACE_VERSION ||
         !iface->get_request || !iface->set_inputs)
@@ -735,25 +758,19 @@ static bool upscaler_poll(uint32_t width, uint32_t height) {
 
 // The picture's depth, motion vectors and jitter to the frontend, before
 // the picture itself (vk_hand_over)
-static void upscaler_submit(const VulkanFrameResources &f, const xe_upscaler_frame &frame) {
+static void upscaler_submit(const struct retro_hw_upscaler_image &motion,
+                            const struct retro_hw_upscaler_image &depth,
+                            const xe_upscaler_frame &frame) {
     // The same picture again (a game drawing 30 a second): nothing moved
     // since it was shown, and its history stands
     const bool repeated = s_upscaler_serial_known && frame.serial == s_upscaler_serial;
-    struct retro_hw_upscaler_image *images[2] = {
-        &s_upscaler_inputs.motion_vectors, &s_upscaler_inputs.depth};
     memset(&s_upscaler_inputs, 0, sizeof(s_upscaler_inputs));
     if (frame.flags & XE_UPSCALER_FRAME_INVERTED)
         s_upscaler_inputs.flags |= RETRO_HW_UPSCALER_DEPTH_INVERTED;
     if ((frame.flags & XE_UPSCALER_FRAME_RESET) && !repeated)
         s_upscaler_inputs.flags |= RETRO_HW_UPSCALER_RESET;
-    for (int i = 0; i < 2; i++) {
-        images[i]->image = (uint64_t)f.upscaler_images[i];
-        images[i]->view = (uint64_t)f.upscaler_views[i];
-        images[i]->format = (unsigned)kUpscalerFormats[i];
-        images[i]->state = (unsigned)VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        images[i]->width = f.upscaler_width;
-        images[i]->height = f.upscaler_height;
-    }
+    s_upscaler_inputs.motion_vectors = motion;
+    s_upscaler_inputs.depth = depth;
     s_upscaler_inputs.jitter_x = frame.jitter_x;
     s_upscaler_inputs.jitter_y = frame.jitter_y;
     s_upscaler_inputs.mv_scale_x = s_upscaler_inputs.mv_scale_y = repeated ? 1.0e-6f : 1.0f;
@@ -850,6 +867,15 @@ static void vulkan_context_destroy(void) {
 /* ================================================================== */
 /*  D3D12 HW render helpers                                            */
 /* ================================================================== */
+// The game starts at the first context_reset, when what the frontend's
+// upscaler asks for is known; later contexts find it running
+static void d3d12_launch_pending(void) {
+    if (s_launch_on_context_reset) {
+        s_launch_on_context_reset = false;
+        launch_game();
+    }
+}
+
 static void d3d12_context_reset(void) {
     const struct retro_hw_render_interface *iface = NULL;
     d3d12_hw_render_active = false;
@@ -858,15 +884,28 @@ static void d3d12_context_reset(void) {
             (const struct retro_hw_render_interface_d3d12 *)iface)) {
         xe_d3d12_video_bind(&d3d12_video, NULL);
         xenia_log(RETRO_LOG_ERROR, "Failed to get a usable D3D12 HW render interface\n");
+        upscaler_detach();
+        d3d12_launch_pending();
         return;
     }
     d3d12_hw_render_active = true;
     xenia_log(RETRO_LOG_INFO, "D3D12 HW interface v%u, %s handoff\n",
         iface->interface_version, d3d12_video.fenced ? "fenced" : "legacy");
+    // The frontend's temporal upscaler reads the frames on its own device:
+    // Xenia's is made on the same adapter then, and the two share textures
+    upscaler_bind();
+    d3d12_share_said = false;
+    if (s_launch_on_context_reset)
+        libretro_d3d12_prefer_adapter(s_upscaler ? d3d12_video.frontend->device : nullptr);
+    d3d12_launch_pending();
 }
 
 static void d3d12_context_destroy(void) {
-    if (!xe_d3d12_video_detach(&d3d12_video, XE_D3D12_VIDEO_TIMEOUT_MS))
+    upscaler_detach();
+    // (the frontend's textures of the shared frames go with its device)
+    const bool shared_released =
+        xe_d3d12_share_release(&d3d12_share, XE_D3D12_SHARE_TIMEOUT_MS) != 0;
+    if (!xe_d3d12_video_detach(&d3d12_video, XE_D3D12_VIDEO_TIMEOUT_MS) || !shared_released)
         xenia_log(RETRO_LOG_ERROR, "D3D12: retaining in-flight frame resources after bounded wait\n");
     d3d12_hw_render_active = false;
 }
@@ -1373,9 +1412,18 @@ static void update_video_vulkan(void)
         shown_h = h;
         // A picture without depth and motion (a menu, a video, the first
         // frames) is shown as it is
-        if (upscaler_wanted && (upscaler_frame.flags & XE_UPSCALER_FRAME_VALID))
-            upscaler_submit(f, upscaler_frame);
-        else
+        if (upscaler_wanted && (upscaler_frame.flags & XE_UPSCALER_FRAME_VALID)) {
+            struct retro_hw_upscaler_image images[2];
+            for (int i = 0; i < 2; i++) {
+                images[i].image = (uint64_t)f.upscaler_images[i];
+                images[i].view = (uint64_t)f.upscaler_views[i];
+                images[i].format = (unsigned)kUpscalerFormats[i];
+                images[i].state = (unsigned)VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                images[i].width = f.upscaler_width;
+                images[i].height = f.upscaler_height;
+            }
+            upscaler_submit(images[0], images[1], upscaler_frame);
+        } else
             s_upscaler_serial_known = false;
         vk_hand_over(f, w, h);
         return;
@@ -1464,6 +1512,68 @@ static void update_video_vulkan(void)
 }
 
 #ifdef _WIN32
+// The picture, and its depth and motion when the frontend's temporal
+// upscaler takes it, copied on the GPU into textures the frontend's device
+// has open. False: nothing was handed over, and the frame goes the other way
+static bool update_video_d3d12_shared(void)
+{
+    static uint32_t shown_w = 0, shown_h = 0;
+    const struct retro_hw_render_interface_d3d12 *frontend = d3d12_video.frontend;
+    const D3D12_RESOURCE_STATES input_state =
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    xe_d3d12_shared_frame frame;
+    xe_upscaler_frame upscaler_frame = {};
+    unsigned images = 0;
+    uint32_t width = 0, height = 0;
+    if (!s_upscaler || !frontend || d3d12_share.unsupported ||
+        !lr_graphics || !lr_graphics->presenter())
+        return false;
+    const bool upscaler_wanted = upscaler_poll(shown_w, shown_h);
+    s_upscaler_runs++;
+    const int slot = xe_d3d12_video_slot(&d3d12_video);
+    if (slot < 0 ||
+        !libretro_d3d12_share_guest_output(lr_graphics->presenter(), &d3d12_share,
+            unsigned(slot), frontend->device, frontend->queue, frontend->required_state,
+            input_state, upscaler_wanted, &frame, &images, &upscaler_frame, &width, &height)) {
+        if (d3d12_share.unsupported && !d3d12_share_said) {
+            // Another adapter than Xenia's, or a driver that shares nothing
+            d3d12_share_said = true;
+            xe_upscaler_control_store(0, 0);
+            xenia_log(RETRO_LOG_WARN,
+                "D3D12: the frontend's device cannot open Xenia's textures (0x%08lx) - no temporal upscaling\n",
+                (unsigned long)d3d12_share.last_error);
+            return false;
+        }
+        // No picture yet, or a stalled GPU: the frontend shows its last
+        core_state.video_cb(NULL, shown_w ? shown_w : 1280, shown_h ? shown_h : 720, 0);
+        return true;
+    }
+    shown_w = width;
+    shown_h = height;
+    // A picture without depth and motion (a menu, a video, the first
+    // frames) is shown as it is
+    if (upscaler_wanted && images == XE_D3D12_SHARE_IMAGES &&
+        (upscaler_frame.flags & XE_UPSCALER_FRAME_VALID)) {
+        static const DXGI_FORMAT formats[2] = {DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32_FLOAT};
+        struct retro_hw_upscaler_image inputs[2];
+        for (int i = 0; i < 2; i++) {
+            inputs[i].image = (uint64_t)(uintptr_t)frame.textures[1 + i];
+            inputs[i].view = 0;
+            inputs[i].format = (unsigned)formats[i];
+            inputs[i].state = (unsigned)input_state;
+            inputs[i].width = width;
+            inputs[i].height = height;
+        }
+        upscaler_submit(inputs[0], inputs[1], upscaler_frame);
+    } else {
+        s_upscaler_serial_known = false;
+    }
+    if (xe_d3d12_video_hand_over(&d3d12_video, frame.textures[0], DXGI_FORMAT_R10G10B10A2_UNORM,
+            frame.fence, frame.value, width, height, core_state.video_cb))
+        xe_d3d12_share_consumed(&d3d12_share, unsigned(slot), frontend->queue);
+    return true;
+}
+
 static void update_video_d3d12(void)
 {
     const void *pixels = NULL;
@@ -1472,6 +1582,8 @@ static void update_video_d3d12(void)
         update_video();
         return;
     }
+    if (update_video_d3d12_shared())
+        return;
     if (!lr_graphics || !lr_graphics->presenter() ||
         !libretro_d3d12_capture_gpu_blit(lr_graphics->presenter(), pixels, width, height) ||
         !pixels || !width || !height) {
@@ -1786,6 +1898,11 @@ static void pause_watchdog_stop(void) {
 
 // The emulator only; the frontend's context stays (a reset keeps it).
 static void xenia_stop_emulator(void) {
+#ifdef _WIN32
+    // The shared frames' textures are Xenia's device's: before it goes
+    if (!xe_d3d12_share_release(&d3d12_share, XE_D3D12_SHARE_TIMEOUT_MS))
+        xenia_log(RETRO_LOG_ERROR, "D3D12: retaining in-flight shared frames after bounded wait\n");
+#endif
     // Release all guest disc requests before any worker can be joined.
     disc::release();
     pause_watchdog_stop();
@@ -1983,9 +2100,10 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info) {
     // The frame handed over is the guest output at the draw resolution
     // scale, up to 8x; the old fixed 3840x2160 (3x) was below it from 4x on
     unsigned scale = std::max(1, std::min(8, int(cvars::draw_resolution_scale_x)));
-    // On Vulkan the frontend's temporal upscaler may choose the scale once
-    // the context is there, after this was asked
-    if (hw_render_cb.context_type == RETRO_HW_CONTEXT_VULKAN)
+    // The frontend's temporal upscaler may choose the scale once the
+    // context is there, after this was asked
+    if (hw_render_cb.context_type == RETRO_HW_CONTEXT_VULKAN ||
+        hw_render_cb.context_type == RETRO_HW_CONTEXT_D3D12)
         scale = std::max(scale, unsigned(XE_UPSCALER_MAX_FACTOR));
     info->geometry.max_width    = 1280 * scale;
     info->geometry.max_height   = 720 * scale;
@@ -2133,6 +2251,12 @@ RETRO_API bool retro_load_game(const struct retro_game_info *info) {
             return fail_content_load();
         } else {
             xe_d3d12_video_negotiate(core_state.environ_cb);
+            // As with Vulkan: the game starts at context_reset, once the
+            // frontend's temporal upscaler has said what it asks for
+            s_launch_on_context_reset = true;
+            const struct retro_hw_render_upscaler_interface *upscaler = nullptr;
+            core_state.environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE,
+                                  (void *)&upscaler);
         }
     }
 #endif
@@ -2141,7 +2265,8 @@ RETRO_API bool retro_load_game(const struct retro_game_info *info) {
     s_rumble = {};
     core_state.environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &s_rumble);
 
-    // With Vulkan the game starts in context_reset, on RetroArch's device
+    // The game starts in context_reset: with Vulkan on RetroArch's device,
+    // with D3D12 on its adapter
     if (s_launch_on_context_reset)
         return true;
     launch_game();
@@ -2278,6 +2403,12 @@ RETRO_API void retro_run(void) {
             xe_libretro_notice_release(&notice);
         }
     }
+#ifdef _WIN32
+    // With D3D12 the game starts at context_reset; a frontend that runs
+    // without having called it still gets its game
+    if (s_launch_on_context_reset && hw_render_cb.context_type == RETRO_HW_CONTEXT_D3D12)
+        d3d12_launch_pending();
+#endif
     const auto run_start = std::chrono::steady_clock::now();
     if (s_run_stats.window_start == std::chrono::steady_clock::time_point{})
         s_run_stats.window_start = run_start;

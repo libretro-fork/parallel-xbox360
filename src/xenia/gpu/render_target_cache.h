@@ -252,6 +252,17 @@ class RenderTargetCache {
   }
   std::string GetLastUpdateDrawTargetName() const;
 
+  // The key of the depth render target the last successful update bound,
+  // 0 when none (or without host render targets).
+  uint32_t last_update_depth_render_target_key() const {
+    if (GetPath() != Path::kHostRenderTargets) {
+      return 0;
+    }
+    const RenderTarget* depth_render_target =
+        last_update_accumulated_render_targets_[0];
+    return depth_render_target ? depth_render_target->key().key : 0;
+  }
+
  protected:
   RenderTargetCache(const RegisterFile& register_file, const Memory& memory,
                     uint32_t draw_resolution_scale_x,

@@ -40,6 +40,17 @@ int xe_d3d12_video_detach(xe_d3d12_video *video, unsigned timeout_ms);
  * supplies its ordinary duplicate frame so retro_run still presents once. */
 int xe_d3d12_video_present(xe_d3d12_video *video, const void *pixels,
     unsigned width, unsigned height, retro_video_refresh_t refresh);
+/* For a frame the core has in a texture of the frontend's device already
+ * (core_d3d12_share.h). The slot it belongs to, once the frontend is done
+ * with what it had there last; -1 when there is none. */
+int xe_d3d12_video_slot(xe_d3d12_video *video);
+/* Hands that texture over and calls refresh once: complete, and in
+ * required_state, when @fence reaches @value. True when the frontend copied
+ * it before returning (version 1) and the binding is still the same: the
+ * caller's next use of the slot is to follow that copy. */
+int xe_d3d12_video_hand_over(xe_d3d12_video *video, ID3D12Resource *texture,
+    DXGI_FORMAT format, ID3D12Fence *fence, UINT64 value,
+    unsigned width, unsigned height, retro_video_refresh_t refresh);
 #ifdef __cplusplus
 }
 #endif
