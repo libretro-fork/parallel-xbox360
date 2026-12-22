@@ -78,8 +78,8 @@ it installs a fatal-error handler as the core does and checks that
 `xe::FatalErrorNoReturn` reaches it and goes no further, with the process
 alive through the rest of the test. The core's own handler in `libretro.cpp`
 and the call sites that now fail instead of exiting are not run by it. CI runs it on
-Linux x86_64 after the build; the A64 backend is built into it but has not
-been run.
+Linux x86_64 and arm64 after the build. The A64 backend's run of it has so
+far been a cross build under `qemu-aarch64`, not hardware.
 
 ## Formatting, paths and pixel rows
 

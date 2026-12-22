@@ -90,7 +90,6 @@ jobs:
         # Compiles and runs guest code with the objects just built. Same
         # variables as the build, or the objects are stale to make. A new
         # lane: it reports and does not block until it has passed here.
-        if: matrix.arch == 'x86_64'
         continue-on-error: true
         env:
           CC: gcc-14
