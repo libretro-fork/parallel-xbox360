@@ -15,6 +15,7 @@
 #include <cstring>
 #include <string>
 
+#include "libretro/core_upscaler.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -1002,6 +1003,8 @@ D3D12TextureCache::SamplerParameters D3D12TextureCache::GetSamplerParameters(
     }
   }
 
+  parameters.upscaler_lod_bias = xe_upscaler_lod_bias_load();
+
   LogSamplerParameters(binding.fetch_constant, parameters.value);
 
   return parameters;
@@ -1046,8 +1049,9 @@ void D3D12TextureCache::WriteSampler(SamplerParameters parameters,
   desc.AddressU = kAddressModeMap[uint32_t(parameters.clamp_x)];
   desc.AddressV = kAddressModeMap[uint32_t(parameters.clamp_y)];
   desc.AddressW = kAddressModeMap[uint32_t(parameters.clamp_z)];
-  // LOD biasing is performed in shaders.
-  desc.MipLODBias = 0.0f;
+  // The guest's LOD biasing is performed in shaders; this is the frontend
+  // temporal upscaler's.
+  desc.MipLODBias = -0.25f * float(parameters.upscaler_lod_bias);
   desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
   switch (parameters.border_color) {
     case xenos::BorderColor::k_ABGR_White:

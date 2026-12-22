@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <utility>
 
+#include "libretro/core_upscaler.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
@@ -787,6 +788,8 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
     }
   }
 
+  parameters.upscaler_lod_bias = xe_upscaler_lod_bias_load();
+
   LogSamplerParameters(binding.fetch_constant, parameters.value);
 
   return parameters;
@@ -904,7 +907,11 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters,
       kAddressModeMap[uint32_t(parameters.clamp_y)];
   sampler_create_info.addressModeW =
       kAddressModeMap[uint32_t(parameters.clamp_z)];
-  // LOD biasing is performed in shaders.
+  // The guest's LOD biasing is performed in shaders; this is the frontend
+  // temporal upscaler's.
+  sampler_create_info.mipLodBias =
+      -std::min(0.25f * float(parameters.upscaler_lod_bias),
+                vulkan_device->properties().maxSamplerLodBias);
   if (parameters.aniso_filter != xenos::AnisoFilter::kDisabled) {
     sampler_create_info.anisotropyEnable = VK_TRUE;
     sampler_create_info.maxAnisotropy =

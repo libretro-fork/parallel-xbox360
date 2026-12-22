@@ -19,6 +19,7 @@
 
 #include "libretro/core_draw_stats.h"
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -663,6 +664,7 @@ static void upscaler_detach(void) {
     s_upscaler = nullptr;
     s_upscaler_serial_known = false;
     xe_upscaler_control_store(0, 0);
+    xe_upscaler_lod_bias_store(0);
 }
 
 static void upscaler_unbind(void) {
@@ -737,14 +739,25 @@ static void upscaler_bind(void) {
 static bool upscaler_poll(uint32_t width, uint32_t height) {
     struct retro_hw_upscaler_request request;
     if (!s_upscaler || !s_upscaler->get_request(s_upscaler->handle, &request)) {
-        if (s_upscaler) xe_upscaler_control_store(0, 0);
+        if (s_upscaler) {
+            xe_upscaler_control_store(0, 0);
+            xe_upscaler_lod_bias_store(0);
+        }
         return false;
     }
     xe_upscaler_control_store(1, xe_upscaler_jitter_phase(
         request.output_width, width ? width : request.render_width));
-    if (width && (width < request.min_render_width || height < request.min_render_height ||
-                  width > request.max_render_width || height > request.max_render_height) &&
-        s_upscaler_said_width != request.render_width) {
+    const bool out_of_range =
+        width && (width < request.min_render_width || height < request.min_render_height ||
+                  width > request.max_render_width || height > request.max_render_height);
+    // Textures keep the detail of the size the picture is shown at: the
+    // bias for the frames as they are (log2(render / output) - 1), none for
+    // frames the frontend shows without upscaling
+    float mip_bias = request.mip_bias;
+    if (width && request.output_width)
+        mip_bias = std::log2(float(width) / float(request.output_width)) - 1.0f;
+    xe_upscaler_lod_bias_store(out_of_range ? 0 : xe_upscaler_lod_bias_quarters(mip_bias));
+    if (out_of_range && s_upscaler_said_width != request.render_width) {
         // Shown without upscaling by the frontend; the scale is the game's
         // for as long as it runs
         s_upscaler_said_width = request.render_width;
@@ -1539,6 +1552,7 @@ static bool update_video_d3d12_shared(void)
             // Another adapter than Xenia's, or a driver that shares nothing
             d3d12_share_said = true;
             xe_upscaler_control_store(0, 0);
+            xe_upscaler_lod_bias_store(0);
             xenia_log(RETRO_LOG_WARN,
                 "D3D12: the frontend's device cannot open Xenia's textures (0x%08lx) - no temporal upscaling\n",
                 (unsigned long)d3d12_share.last_error);

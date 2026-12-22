@@ -202,6 +202,18 @@ static void test_jitter(void)
    CHECK(xe_upscaler_control_load() == (XE_UPSCALER_WANTED | 32u));
    xe_upscaler_control_store(0, 32);
    CHECK(xe_upscaler_control_load() == 0);
+   /* the texture LOD bias: quarter levels below zero, bounded */
+   CHECK(xe_upscaler_lod_bias_quarters(0.0f) == 0 && xe_upscaler_lod_bias_quarters(0.75f) == 0);
+   CHECK(xe_upscaler_lod_bias_quarters(-1.0f) == 4 && xe_upscaler_lod_bias_quarters(-2.0f) == 8);
+   CHECK(xe_upscaler_lod_bias_quarters(-1.585f) == 6 && xe_upscaler_lod_bias_quarters(-0.1f) == 0);
+   CHECK(xe_upscaler_lod_bias_quarters(-2.585f) == 10 && xe_upscaler_lod_bias_quarters(-100.0f) == 15);
+   CHECK(xe_upscaler_lod_bias_quarters((float)(0.0 * HUGE_VAL)) == 0);
+   CHECK(xe_upscaler_lod_bias_load() == 0);
+   xe_upscaler_lod_bias_store(6);
+   CHECK(xe_upscaler_lod_bias_load() == 6);
+   xe_upscaler_lod_bias_store(99);
+   CHECK(xe_upscaler_lod_bias_load() == XE_UPSCALER_LOD_BIAS_MAX);
+   xe_upscaler_lod_bias_store(0);
 }
 
 static void test_probe(void)

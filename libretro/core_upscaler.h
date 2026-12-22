@@ -26,6 +26,13 @@ extern "C" {
 void xe_upscaler_control_store(int wanted, unsigned phase);
 unsigned xe_upscaler_control_load(void);
 
+/* The texture LOD bias the upscaler asks for, as a sampler's key carries it:
+ * quarter levels below zero, 0 (none) to XE_UPSCALER_LOD_BIAS_MAX. */
+#define XE_UPSCALER_LOD_BIAS_MAX 15u
+unsigned xe_upscaler_lod_bias_quarters(float mip_bias);
+void xe_upscaler_lod_bias_store(unsigned quarters);
+unsigned xe_upscaler_lod_bias_load(void);
+
 /* ---- The factor ---------------------------------------------------------- */
 /* What the upscaler asks of a frame, in render pixels. */
 typedef struct xe_upscaler_range {

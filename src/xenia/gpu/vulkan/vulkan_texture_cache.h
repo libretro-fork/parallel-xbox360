@@ -48,6 +48,9 @@ class VulkanTextureCache final : public TextureCache {
       // Force the border color alpha to 1.0 (only meaningful with a border
       // clamp mode).
       uint32_t force_bc_w_to_max : 1;  // 23
+      // The frontend temporal upscaler's LOD bias, quarter levels below zero
+      // (libretro/core_upscaler.h).
+      uint32_t upscaler_lod_bias : 4;  // 27
       // Maximum mip level is in the texture resource itself, but mip_base_map
       // limits fetching to mip_min_level (level 0 when the base is available).
     };

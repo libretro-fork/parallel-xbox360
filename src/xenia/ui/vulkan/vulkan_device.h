@@ -92,6 +92,7 @@ class VulkanDevice {
     uint32_t maxGeometryOutputComponents = 64;
     uint32_t maxFragmentInputComponents = 64;
     uint32_t maxFragmentCombinedOutputResources = 4;
+    float maxSamplerLodBias = 2.0f;
     float maxSamplerAnisotropy = 1.0f;
     // Nanoseconds per timestamp query tick; 0 if the device has no timestamps.
     float timestampPeriod = 0.0f;

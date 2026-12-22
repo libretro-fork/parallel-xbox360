@@ -5,6 +5,7 @@
 #include <retro_atomic.h>
 
 static retro_atomic_int_t upscaler_control;
+static retro_atomic_int_t upscaler_lod_bias;
 
 void xe_upscaler_control_store(int wanted, unsigned phase)
 {
@@ -15,6 +16,25 @@ void xe_upscaler_control_store(int wanted, unsigned phase)
 unsigned xe_upscaler_control_load(void)
 {
    return (unsigned)retro_atomic_load_acquire_int(&upscaler_control);
+}
+
+unsigned xe_upscaler_lod_bias_quarters(float mip_bias)
+{
+   /* (not a number compares false: none) */
+   if (!(mip_bias < 0.0f)) return 0;
+   if (mip_bias <= -0.25f * (float)XE_UPSCALER_LOD_BIAS_MAX) return XE_UPSCALER_LOD_BIAS_MAX;
+   return (unsigned)(-mip_bias * 4.0f + 0.5f);
+}
+
+void xe_upscaler_lod_bias_store(unsigned quarters)
+{
+   if (quarters > XE_UPSCALER_LOD_BIAS_MAX) quarters = XE_UPSCALER_LOD_BIAS_MAX;
+   retro_atomic_store_release_int(&upscaler_lod_bias, (int)quarters);
+}
+
+unsigned xe_upscaler_lod_bias_load(void)
+{
+   return (unsigned)retro_atomic_load_acquire_int(&upscaler_lod_bias);
 }
 
 unsigned xe_upscaler_factor(const xe_upscaler_range *range, unsigned native_w,

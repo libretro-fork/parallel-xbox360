@@ -20,6 +20,11 @@ pass reads the host depth render target (its first sample when multisampled)
 and writes the depth and, through that map, each pixel's motion. Predicated
 tiling is one capture per tile, placed by the window offset.
 
+While the upscaler takes the frames, host samplers carry its texture LOD bias
+(log2(render / output) - 1 for the frames as they are, in quarter levels down
+to -3.75, within the device's limit on Vulkan); the guest's own bias stays in
+the shaders. Frames the frontend shows without upscaling get none.
+
 Known limits, by design of this first version
 - What moves by itself (characters, vehicles, particles) gets the camera's
   motion, not its own. The upscaler can ghost behind fast movers.
