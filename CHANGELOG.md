@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A guest thread that needs a function another thread is already compiling is parked until that compile ends, instead of polling for it in a 10-microsecond sleep loop.
+
 - The emulator's fatal errors no longer end the frontend's process. `xe::FatalError` used to log and then `quick_exit` (`abort` on Android), taking RetroArch with it. It now reports to the frontend (an on-screen message with the reason) and has the title stopped by the next `retro_run`, through the path a title's own exit takes. What each caller does afterwards:
   - A full JIT code cache or unwind table places nothing and fails that function's compile instead of writing past the cache.
   - A thread whose context or fiber stack cannot be allocated fails to be created (`STATUS_NO_MEMORY` to the guest).

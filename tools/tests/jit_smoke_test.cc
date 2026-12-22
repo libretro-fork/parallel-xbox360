@@ -30,6 +30,8 @@ namespace {
 constexpr uint32_t kCodeBase = 0x82000000;
 constexpr uint32_t kCodeSize = 0x10000;
 constexpr uint32_t kFunctions = 300;
+// More of the same after those, which two threads race to compile.
+constexpr uint32_t kRacedFunctions = 200;
 constexpr uint32_t kStride = 0x80;
 constexpr uint32_t kCallerOffset = 0x40;
 
@@ -133,7 +135,7 @@ int main() {
     puts("FAIL: guest pages");
     return 1;
   }
-  for (uint32_t f = 0; f < kFunctions; ++f) {
+  for (uint32_t f = 0; f < kFunctions + kRacedFunctions; ++f) {
     const uint32_t sum = kCodeBase + f * kStride;
     const uint32_t caller = sum + kCallerOffset;
     for (uint32_t i = 0; i < sizeof(kSum) / 4; ++i) {
@@ -189,14 +191,67 @@ int main() {
   if (wrong) {
     return 1;
   }
+
+  // Two threads through functions neither has run, in the same order: each
+  // is compiled by whichever gets to it first while the other waits for that
+  // compile and then runs its result.
+  struct Racer {
+    std::unique_ptr<xe::cpu::ThreadState> state;
+    unsigned wrong = 0;
+  };
+  Racer racers[2];
+  for (uint32_t r = 0; r < 2; ++r) {
+    const uint32_t racer_stack = 0x70100000 + r * 0x100000;
+    const uint32_t racer_pcr = 0x7F100000 + r * 0x100000;
+    if (!Commit(memory.get(), racer_stack, 0x10000) ||
+        !Commit(memory.get(), racer_pcr, 0x10000)) {
+      puts("FAIL: guest pages");
+      return 1;
+    }
+    racers[r].state = std::make_unique<xe::cpu::ThreadState>(
+        processor.get(), 200 + r, racer_stack + 0x8000, racer_pcr);
+  }
+  std::atomic<int> go{0};
+  std::thread threads[2];
+  for (uint32_t r = 0; r < 2; ++r) {
+    threads[r] = std::thread([&, r] {
+      Racer& racer = racers[r];
+      auto racer_context = racer.state->context();
+      while (!go.load()) {
+        std::this_thread::yield();
+      }
+      for (uint32_t f = kFunctions; f < kFunctions + kRacedFunctions; ++f) {
+        const uint64_t n = 10 + f;
+        racer_context->r[3] = n;
+        if (!processor->Execute(racer.state.get(),
+                                kCodeBase + f * kStride + kCallerOffset) ||
+            racer_context->r[3] != n * (n + 1) / 2 + 1) {
+          ++racer.wrong;
+        }
+      }
+    });
+  }
+  go.store(1);
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  if (racers[0].wrong || racers[1].wrong) {
+    printf("FAIL: %u and %u wrong results from two threads compiling the "
+           "same functions\n",
+           racers[0].wrong, racers[1].wrong);
+    return 1;
+  }
+  racers[0].state.reset();
+  racers[1].state.reset();
+
   if (fatal_returned.load()) {
     puts("FAIL: a thread went on after FatalErrorNoReturn");
     return 1;
   }
   printf("PASS: %u guest functions compiled and run by the JIT, loops, "
-         "frames and calls between them; fatal errors reported without "
-         "ending the process\n",
-         kFunctions * 2);
+         "frames and calls between them, %u more by two threads at once; "
+         "fatal errors reported without ending the process\n",
+         kFunctions * 2, kRacedFunctions * 2);
   fflush(stdout);
   thread_state.reset();
   processor.reset();

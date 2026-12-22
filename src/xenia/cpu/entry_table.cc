@@ -17,12 +17,19 @@
 namespace xe {
 namespace cpu {
 
-EntryTable::EntryTable() = default;
+EntryTable::EntryTable() {
+  compiled_ready_ = retro_eventcount_init(&compiled_);
+}
 
 EntryTable::~EntryTable() {
-  auto global_lock = global_critical_region_.Acquire();
-  for (auto& [address, entry] : map_) {
-    delete entry;
+  {
+    auto global_lock = global_critical_region_.Acquire();
+    for (auto& [address, entry] : map_) {
+      delete entry;
+    }
+  }
+  if (compiled_ready_) {
+    retro_eventcount_free(&compiled_);
   }
 }
 
@@ -52,15 +59,26 @@ Entry::Status EntryTable::GetOrCreate(uint32_t address, Entry** out_entry) {
   Entry* entry = it != map_.end() ? it->second : nullptr;
   Entry::Status status;
   if (entry) {
-    // If we aren't ready yet spin and wait.
-    if (entry->status == Entry::STATUS_COMPILING) {
-      // Compiles run outside the lock, so another caller can land here.
-      do {
-        global_lock.unlock();
-        // TODO(benvanik): sleep for less time?
-        xe::threading::Sleep(std::chrono::microseconds(10));
+    // Compiles run outside the lock, so another caller can land here. It
+    // is parked until MarkReady or MarkFailed says a compile is done, and
+    // looks again: woken for any entry, it goes back to sleep for its own.
+    while (entry->status == Entry::STATUS_COMPILING) {
+      global_lock.unlock();
+      if (compiled_ready_) {
+        const int key = retro_eventcount_prepare_wait(&compiled_);
         global_lock.lock();
-      } while (entry->status == Entry::STATUS_COMPILING);
+        const bool compiling = entry->status == Entry::STATUS_COMPILING;
+        global_lock.unlock();
+        if (compiling) {
+          retro_eventcount_commit_wait(&compiled_, key);
+        } else {
+          retro_eventcount_cancel_wait(&compiled_);
+        }
+      } else {
+        // No eventcount to be had: as before it.
+        xe::threading::Sleep(std::chrono::microseconds(10));
+      }
+      global_lock.lock();
     }
     status = entry->status;
   } else {
@@ -84,6 +102,11 @@ void EntryTable::MarkReady(Entry* entry, Function* function,
   entry->function = function;
   entry->end_address = end_address;
   entry->status = Entry::STATUS_READY;
+  // Whoever waits for this compile reads the status under the lock held
+  // here, after this or not at all.
+  if (compiled_ready_) {
+    retro_eventcount_notify(&compiled_);
+  }
   // A module unload can remove the entry while it compiles.
   auto it = map_.find(entry->address);
   if (it == map_.end() || it->second != entry) {
@@ -98,6 +121,9 @@ void EntryTable::MarkReady(Entry* entry, Function* function,
 void EntryTable::MarkFailed(Entry* entry) {
   auto global_lock = global_critical_region_.Acquire();
   entry->status = Entry::STATUS_FAILED;
+  if (compiled_ready_) {
+    retro_eventcount_notify(&compiled_);
+  }
 }
 
 void EntryTable::Delete(uint32_t address) {
