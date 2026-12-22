@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12, frames through host memory: a frame the GPU still has is no longer waited for, for up to five seconds, before the next picture is written into it. That picture is left for the next `retro_run` and the frontend keeps the last one up. `ExCreateThread` puts its log line together only where it is logged.
+
 - Frames through host memory no longer wait for the GPU in `retro_run`, on Direct3D 12 (version 1 frontends, or Xenia and the frontend on different adapters) and on Vulkan (a frontend that does not share its device). The picture is copied to one of three readback buffers and the newest copy that has finished is the one handed over, so a frame arrives one `retro_run` later than before; where none has finished since the last, the frontend keeps that one up. A change of size waits its turn the same way instead of stalling. Not yet run with a frontend.
 
 - Format the guest's `sprintf` family straight into the game's buffer instead of into a string that grew a character at a time and was copied over afterwards; floating-point conversions no longer build a string stream each. As on the console, a format or argument that overlaps the destination is now read as it is being overwritten. A precision too long for the conversion buffer is cut to it rather than written past it (`%.1000d`, `%.600f`).

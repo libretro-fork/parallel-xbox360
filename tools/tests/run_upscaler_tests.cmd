@@ -22,6 +22,10 @@ cl %FLAGS% /W3 %INC% /Ilibretro tools/tests/core_d3d12_share_test.c libretro/cor
 if not "%errorlevel%"=="0" goto fail
 %OUT%\d3d12-share-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl %FLAGS% /W3 %INC% /Ilibretro tools/tests/core_d3d12_video_test.c libretro/core_d3d12_video.c libretro/core_d3d12_fence.c /Fo%OUT%\ /Fd%OUT%\video.pdb /Fe%OUT%\d3d12-video-check.exe /link d3d12.lib dxgi.lib dxguid.lib
+if not "%errorlevel%"=="0" goto fail
+%OUT%\d3d12-video-check.exe
+if not "%errorlevel%"=="0" goto fail
 :vulkan
 if not "%GPU_TESTS%"=="1" goto done
 cl %FLAGS% /W3 /WX %INC% /Ithird_party/Vulkan-Headers/include tools/tests/core_upscaler_vulkan_test.c libretro/core_upscaler.c /Fo%OUT%\ /Fd%OUT%\gpu.pdb /Fe%OUT%\upscaler-vulkan-check.exe

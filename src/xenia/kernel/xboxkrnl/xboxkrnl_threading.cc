@@ -128,19 +128,22 @@ uint32_t ExCreateThread(xe::be<uint32_t>* handle_ptr, uint32_t stack_size,
   // LPVOID   StartContext,
   // DWORD    CreationFlags // 0x80?
 
-  std::string summary = "ExCreateThread Active:";
-  uint32_t unused_flag = creation_flags;
+  // Put together only where it is logged.
+  if (xe::logging::ShouldLog(xe::LogLevel::Debug)) {
+    std::string summary = "ExCreateThread Active:";
+    uint32_t unused_flag = creation_flags;
 
-  for (const auto& entry : ex_thread_flag_map) {
-    if (creation_flags & entry.first) {
-      summary += fmt::format(" {},", entry.second);
-      unused_flag &= ~entry.first;
+    for (const auto& entry : ex_thread_flag_map) {
+      if (creation_flags & entry.first) {
+        summary += fmt::format(" {},", entry.second);
+        unused_flag &= ~entry.first;
+      }
     }
+    if (unused_flag) {
+      summary += fmt::format(" Unk flag: {:08X}", unused_flag);
+    }
+    XELOGD("{}", summary);
   }
-  if (unused_flag) {
-    summary += fmt::format(" Unk flag: {:08X}", unused_flag);
-  }
-  XELOGD("{}", summary);
 
   uint32_t thread_process = (creation_flags & SystemThread)
                                 ? kernel_state()->GetSystemProcess()

@@ -279,8 +279,10 @@ cl /TC /W4 /WX /external:anglebrackets /external:W0 /O2 /Ilibretro tools\tests\c
 frames byte-for-byte on the GPU. Coverage includes legacy structs against a
 guard page, sparse v2 sync indices, delayed frontend consumers, required resource
 states, padded and contiguous rows, frames copied in and frames written in
-place (lend and commit), resize, stale fence events and bounded teardown with
-a blocked queue. It does not measure gameplay performance.
+place (lend and commit), resize, stale fence events, bounded teardown with a
+blocked queue and a lend that is refused at once, not waited for, while the
+GPU has the frame. `run_upscaler_tests.cmd` builds and runs it with
+`D3D12_TESTS=1`, in the Direct3D 12 lane that reports without blocking. It does not measure gameplay performance.
 
 ```bat
 cl /TC /W4 /WX /external:anglebrackets /external:W0 /O2 /Ilibretro libretro\core_d3d12_fence.c libretro\core_d3d12_video.c tools\tests\core_d3d12_video_test.c /link d3d12.lib dxguid.lib

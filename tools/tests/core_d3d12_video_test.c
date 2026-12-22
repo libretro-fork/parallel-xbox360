@@ -129,6 +129,13 @@ static void RETRO_CALLCONV refresh(const void *data, unsigned width, unsigned he
   ++front.pictures;
   if (!front.expect_fenced) consume(&front.held[0]);
 }
+static void wait_nothing(void *handle) { (void)handle; }
+/* Everything on the frontend's queue so far, done: a frame is lent only when
+ * the GPU has finished with it, and is not waited for. */
+static int drain(void) {
+  if (FAILED(ID3D12CommandQueue_Signal(front.api.queue, front.completion, ++front.value))) return 0;
+  return xe_d3d12_wait_fence(front.completion, front.value, front.event, 5000) == XE_D3D12_FENCE_READY;
+}
 static void pixels(uint8_t *data, unsigned tag, unsigned width, unsigned height) {
   unsigned row, byte;
   for (row = 0; row < height; ++row) for (byte = 0; byte < width * 4; ++byte)
@@ -143,6 +150,8 @@ int main(void) {
   SYSTEM_INFO system_info;
   void *guarded;
   DWORD old_protection;
+  ULONGLONG started;
+  size_t blocked_pitch = 0;
   size_t legacy_size;
   struct retro_hw_render_interface_d3d12 *legacy_api;
   static const unsigned slots[6] = {0, 3, 1, 0, 3, 1};
@@ -187,6 +196,7 @@ int main(void) {
       front.index = slots[frame]; front.tag = mode * 31 + frame * 7;
       front.width = widths[frame]; front.height = 3;
       pixels(data, front.tag, front.width, front.height);
+      if (!drain()) return 20;
       if (frame & 1) {
         /* Written in place: no frame without a lend, none for no picture. */
         size_t pitch = 0, bytes = (size_t)front.width * 4;
@@ -217,6 +227,13 @@ int main(void) {
   front.index = 0; front.tag = 213; front.width = 13; front.height = 4;
   pixels(data, front.tag, front.width, front.height);
   if (!xe_d3d12_video_present(&video, data, front.width, front.height, refresh)) return 13;
+  /* Nor a lend wait for them: the frame the GPU still has is refused at once. */
+  front.api.wait_sync_index = wait_nothing;
+  started = GetTickCount64();
+  if (xe_d3d12_video_lend(&video, front.width, front.height, &blocked_pitch) ||
+      xe_d3d12_video_commit(&video, refresh)) return 21;
+  if (GetTickCount64() - started > XE_D3D12_VIDEO_TIMEOUT_MS / 2) return 22;
+  front.api.wait_sync_index = wait_index;
   if (xe_d3d12_video_detach(&video, 1)) return 14;
   ID3D12Fence_Signal(gate, 1); consume(&front.held[0]);
   if (!xe_d3d12_video_detach(&video, 5000) || front.error) return 15;
@@ -226,6 +243,6 @@ int main(void) {
   CloseHandle(front.event);
   RELEASE(ID3D12CommandQueue, front.api.queue);
   RELEASE(ID3D12Device, front.api.device);
-  puts("PASS: 25 GPU byte-checked v1/v2 frames, copied and written in place, deferred frontend ownership, resize/state changes, stale events and bounded blocked-queue teardown");
+  puts("PASS: 25 GPU byte-checked v1/v2 frames, copied and written in place, deferred frontend ownership, resize/state changes, stale events and bounded blocked-queue teardown, and no lend waiting on it");
   return 0;
 }

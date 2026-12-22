@@ -44,7 +44,9 @@ int xe_d3d12_video_present(xe_d3d12_video *video, const void *pixels,
 /* The same in two steps, for a picture written straight into the frame's
  * upload memory rather than copied into it. Lend gives @height rows of
  * @width RGBA8 pixels, *@pitch bytes apart, write-only (read it back and it
- * is slow); NULL when there is no frame to be had. Commit hands that frame
+ * is slow); NULL when there is no frame to be had, which includes the GPU
+ * not being done with this one's last picture: nothing here waits for it,
+ * and the caller shows no new picture instead. Commit hands that frame
  * over as present does, and is the only thing to call after a lend. */
 void *xe_d3d12_video_lend(xe_d3d12_video *video, unsigned width, unsigned height,
     size_t *pitch);

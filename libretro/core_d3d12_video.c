@@ -142,14 +142,16 @@ void *xe_d3d12_video_lend(xe_d3d12_video *video, unsigned width, unsigned height
   }
   frame = &video->frames[slot];
   if (frame->device != frontend->device || frame->width != width || frame->height != height) {
-    if (!release_frame(frame, XE_D3D12_VIDEO_TIMEOUT_MS)) return NULL;
+    /* Polled, as below: remade once the GPU is done with it. */
+    if (!release_frame(frame, 0)) return NULL;
     hr = create_frame(frame, frontend->device, width, height);
     if (FAILED(hr)) {
       video->last_error = hr; release_frame(frame, 0); return NULL;
     }
   }
-  if (xe_d3d12_wait_fence(frame->fence, frame->value, frame->event,
-        XE_D3D12_VIDEO_TIMEOUT_MS) <= 0) return NULL;
+  /* Not waited for: a frame the GPU still has is no frame this time. */
+  if (xe_d3d12_wait_fence(frame->fence, frame->value, frame->event, 0) <= 0)
+    return NULL;
   video->lent = frame;
   *pitch = frame->layout.Footprint.RowPitch;
   return (uint8_t *)frame->mapped + frame->layout.Offset;
