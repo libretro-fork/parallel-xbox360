@@ -45,6 +45,29 @@ static int64_t RETRO_CALLCONV file_read(struct retro_vfs_file_handle *file,
   memcpy(out, data + position, count); position += count;
   return (int64_t)count;
 }
+static unsigned read_ats, maps;
+/* VFS v6: at the offset, the cursor untouched; seven bytes at a time. */
+static int64_t RETRO_CALLCONV file_read_at(struct retro_vfs_file_handle *file,
+    void *out, uint64_t length, int64_t offset) {
+  size_t count;
+  (void)file; ++read_ats;
+  if (fault == 4) { fault = 0; errno = EINTR; return -1; }
+  if (fault == 1) return -1;
+  if (fault == 2) return 0;
+  if (fault == 6 && read_ats > 1) return -1;
+  if (offset < 0 || (uint64_t)offset > sizeof(data)) return -1;
+  count = length > 7 ? 7 : (size_t)length;
+  if (count > sizeof(data) - (size_t)offset) count = sizeof(data) - (size_t)offset;
+  memcpy(out, data + (size_t)offset, count);
+  return (int64_t)count;
+}
+/* VFS v7: the whole file. */
+static const uint8_t *RETRO_CALLCONV file_map(struct retro_vfs_file_handle *file,
+    int64_t *length) {
+  (void)file; ++maps;
+  if (length) *length = sizeof(data);
+  return data;
+}
 int main(int argc, char **argv) {
   struct retro_vfs_interface iface;
   struct retro_vfs_interface_info info;
@@ -116,6 +139,49 @@ int main(int argc, char **argv) {
   fault = 0;
   if (!xe_file_ranges_get(ranges, 100, 100)) return 29;
   xe_file_ranges_close(ranges);
+  /* A frontend with positional reads: no seek, no cursor read. */
+  iface.read_at = file_read_at;
+  info.required_interface_version = 6; info.iface = &iface;
+  filestream_vfs_init(&info);
+  file = xe_file_open("content://archive");
+  if (!file || xe_file_view(file, 0, 1)) return 40;
+  reads = seeks = read_ats = 0;
+  memset(buffer, 0xAD, sizeof(buffer));
+  if (!xe_file_read(file, 50, buffer + 1, 100) || read_ats != 15 || reads || seeks ||
+      memcmp(buffer + 1, data + 50, 100) || buffer[0] != 0xAD || buffer[101] != 0xAD) return 41;
+  if (!xe_file_read(file, 3, buffer, 3) || !xe_file_read(file, 200, buffer + 3, 3) ||
+      reads || seeks || memcmp(buffer, data + 3, 3) || memcmp(buffer + 3, data + 200, 3)) return 42;
+  fault = 4;
+  if (!xe_file_read(file, 106, buffer, 3) || memcmp(buffer, data + 106, 3) || reads || seeks) return 43;
+  /* A failure after a prefix is a failure, with the prefix told. */
+  fault = 6; read_ats = 0; transferred = 99;
+  if (xe_file_read_transfer(file, 9, buffer, 20, &transferred) || transferred != 7 ||
+      memcmp(buffer, data + 9, 7) || reads || seeks) return 44;
+  fault = 2;
+  if (xe_file_read(file, 9, buffer, 3) || reads || seeks) return 45;
+  /* No positional read for this stream: the cursor path from then on. */
+  fault = 1;
+  if (xe_file_read(file, 9, buffer, 3)) return 46;
+  fault = 0; read_ats = reads = seeks = 0;
+  if (!xe_file_read(file, 9, buffer, 3) || memcmp(buffer, data + 9, 3) || read_ats ||
+      !reads || seeks != 1) return 47;
+  xe_file_close(file);
+  /* ...and one that maps on request: views, and no read of any kind. */
+  iface.map = file_map;
+  info.required_interface_version = 7; info.iface = &iface;
+  filestream_vfs_init(&info);
+  reads = seeks = read_ats = maps = 0;
+  file = xe_file_open("content://archive");
+  if (!file || maps != 1 || xe_file_view(file, 7, 200) != data + 7 ||
+      xe_file_view(file, 250, 8)) return 48;
+  if (!xe_file_read(file, 11, buffer, 40) || memcmp(buffer, data + 11, 40) ||
+      reads || seeks || read_ats) return 49;
+  xe_file_close(file);
+  memset(&blob, 0, sizeof(blob));
+  if (!xe_file_blob_open(&blob, "content://archive") || blob.storage ||
+      blob.data != data || blob.size != sizeof(data) || reads || read_ats) return 50;
+  xe_file_blob_close(&blob);
+  iface.read_at = NULL; iface.map = NULL;
   info.iface = NULL; filestream_vfs_init(&info);
   output = fopen(argv[1], "wb");
   if (!output) return 9;
@@ -127,7 +193,7 @@ int main(int argc, char **argv) {
   if (!xe_file_read(file, 0, buffer + 1, sizeof(data)) || memcmp(buffer + 1, data, sizeof(data))) return 13;
   if (!xe_file_read(file, 200, buffer, 31) || memcmp(buffer, data + 200, 31) ||
       !xe_file_read(file, 7, buffer, 3) || memcmp(buffer, data + 7, 3)) return 15;
-  printf("PASS: VFS short reads, seek elision, errors, bounds and native %s\n", view ? "mapping" : "fallback");
+  printf("PASS: VFS short reads, seek elision, positional reads, frontend mapping, errors, bounds and native %s\n", view ? "mapping" : "fallback");
   xe_file_close(file);
   if (!xe_file_blob_open(&blob, argv[1]) || blob.size != sizeof(data) ||
       memcmp(blob.data, data, sizeof(data))) return 20;

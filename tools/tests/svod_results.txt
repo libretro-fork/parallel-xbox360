@@ -45,6 +45,10 @@ FileOpen, foreign VFS internals, OS paging and wait-backend initialization remai
 outside that claim. All handles close on partial mount failure and device teardown;
 users must stop/join before close. No view escapes owner lifetime.
 
+Since the libretro-common update, a frontend VFS v7 maps fragments on request
+(filestream_map) and they are borrowed like native mappings; a v6 one reads at
+the offset without the cursor (filestream_read_at), still inside the gate, as
+the fallback below it keeps per-file state. core_file_test covers both.
 Native mappings need no cursor gate. Unmapped VFS seek/read shares one cursor,
 so it retains per-fragment exclusion using common atomics/eventcount (not
 lock-free I/O). There is no new polling/sleep loop, frame/audio pacing or release

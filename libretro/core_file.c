@@ -9,6 +9,8 @@ struct xe_file {
   const uint8_t *mapping;
   uint64_t size;
   int64_t position;
+  /* filestream_read_at has answered -1 before any byte: seek and read */
+  int no_read_at;
 };
 
 xe_file *xe_file_open(const char *path) {
@@ -27,6 +29,8 @@ xe_file *xe_file_open(const char *path) {
   file->size = (uint64_t)size;
   file->position = -1;
   file->mapping = filestream_get_mapped_ptr(stream, &mapped_size);
+  /* A frontend's VFS (v7) maps on request what it did not map at open. */
+  if (!file->mapping) file->mapping = filestream_map(stream, &mapped_size);
   if (mapped_size != size || (uint64_t)size > (size_t)-1)
     file->mapping = NULL;
   return file;
@@ -56,6 +60,21 @@ int xe_file_read_transfer(xe_file *file, uint64_t offset, void *out, size_t size
     *read = size;
     return 1;
   }
+  /* At the offset, without the stream's cursor: no seek, and nothing for
+   * another reader of the stream to disturb. */
+  while (!file->no_read_at && size) {
+    errno = 0;
+    got = filestream_read_at(file->stream, destination, (int64_t)size,
+        (int64_t)offset);
+    if (got < 0 && errno == EINTR) continue;
+    if (got < 0 && !*read) { file->no_read_at = 1; break; }
+    if (got <= 0 || (uint64_t)got > size) return 0;
+    *read += (size_t)got;
+    destination += (size_t)got;
+    offset += (uint64_t)got;
+    size -= (size_t)got;
+  }
+  if (!size) return 1;
   if (file->position != (int64_t)offset) {
     position = filestream_seek(file->stream, (int64_t)offset,
         RETRO_VFS_SEEK_POSITION_START);
