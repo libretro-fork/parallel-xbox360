@@ -64,8 +64,7 @@ void DumpAllOpcodeCounts() {
       sb.AppendFormat("{:8d} : {}\n", translation_count, disasm_info.name);
     }
   }
-  fprintf(stdout, "%s", sb.to_string().c_str());
-  fflush(stdout);
+  XELOGI("{}", sb.to_string());
 }
 
 PPCHIRBuilder::PPCHIRBuilder(PPCFrontend* frontend)

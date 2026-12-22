@@ -1,0 +1,152 @@
+// The JIT itself, with the core's own objects (tools/tests/jit_smoke.mk): guest
+// functions are compiled and run, each from its own address so that the
+// emitter's per-function state (labels, tail code) is taken up again a few
+// hundred times, and each called again once compiled.
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+
+#include "xenia/base/memory.h"
+#include "xenia/base/platform.h"
+#if XE_ARCH_AMD64
+#include "xenia/cpu/backend/x64/x64_backend.h"
+#elif XE_ARCH_ARM64
+#include "xenia/cpu/backend/a64/a64_backend.h"
+#endif
+#include "xenia/cpu/ppc/ppc_context.h"
+#include "xenia/cpu/processor.h"
+#include "xenia/cpu/raw_module.h"
+#include "xenia/cpu/thread_state.h"
+#include "xenia/memory.h"
+
+namespace {
+
+constexpr uint32_t kCodeBase = 0x82000000;
+constexpr uint32_t kCodeSize = 0x10000;
+constexpr uint32_t kFunctions = 300;
+constexpr uint32_t kStride = 0x80;
+constexpr uint32_t kCallerOffset = 0x40;
+
+// r3 = 1 + 2 + ... + r3, as a loop: three blocks and a backward branch.
+const uint32_t kSum[] = {
+    0x38800000,  // li r4, 0
+    0x7C841A14,  // add r4, r4, r3
+    0x3463FFFF,  // addic. r3, r3, -1
+    0x4082FFF8,  // bne -8
+    0x7C832378,  // mr r3, r4
+    0x4E800020,  // blr
+};
+
+// r3 = sum(r3) + 1: a frame on the guest stack and a call between two
+// compiled functions.
+const uint32_t kCaller[] = {
+    0x7C0802A6,  // mflr r0
+    0x9001FFF8,  // stw r0, -8(r1)
+    0x9421FFA0,  // stwu r1, -96(r1)
+    0x48000001,  // bl sum (displacement filled in)
+    0x38630001,  // addi r3, r3, 1
+    0x38210060,  // addi r1, r1, 96
+    0x8001FFF8,  // lwz r0, -8(r1)
+    0x7C0803A6,  // mtlr r0
+    0x4E800020,  // blr
+};
+
+bool Commit(xe::Memory* memory, uint32_t address, uint32_t size) {
+  return memory->LookupHeap(address)->AllocFixed(
+      address, size, 0,
+      xe::kMemoryAllocationReserve | xe::kMemoryAllocationCommit,
+      xe::kMemoryProtectRead | xe::kMemoryProtectWrite);
+}
+
+}  // namespace
+
+int main() {
+  auto memory = std::make_unique<xe::Memory>();
+  if (!memory->Initialize()) {
+    puts("FAIL: guest memory");
+    return 1;
+  }
+  auto processor =
+      std::make_unique<xe::cpu::Processor>(memory.get(), nullptr);
+#if XE_ARCH_AMD64
+  auto backend = std::make_unique<xe::cpu::backend::x64::X64Backend>();
+#elif XE_ARCH_ARM64
+  auto backend = std::make_unique<xe::cpu::backend::a64::A64Backend>();
+#endif
+  if (!processor->Setup(std::move(backend))) {
+    puts("FAIL: processor setup");
+    return 1;
+  }
+
+  const uint32_t stack = 0x70000000, pcr = 0x7F000000;
+  if (!Commit(memory.get(), kCodeBase, kCodeSize) ||
+      !Commit(memory.get(), stack, 0x10000) ||
+      !Commit(memory.get(), pcr, 0x10000)) {
+    puts("FAIL: guest pages");
+    return 1;
+  }
+  for (uint32_t f = 0; f < kFunctions; ++f) {
+    const uint32_t sum = kCodeBase + f * kStride;
+    const uint32_t caller = sum + kCallerOffset;
+    for (uint32_t i = 0; i < sizeof(kSum) / 4; ++i) {
+      xe::store_and_swap<uint32_t>(memory->TranslateVirtual(sum + i * 4),
+                                   kSum[i]);
+    }
+    for (uint32_t i = 0; i < sizeof(kCaller) / 4; ++i) {
+      uint32_t code = kCaller[i];
+      if (i == 3) {
+        code |= (sum - (caller + i * 4)) & 0x03FFFFFC;
+      }
+      xe::store_and_swap<uint32_t>(memory->TranslateVirtual(caller + i * 4),
+                                   code);
+    }
+  }
+  auto module = std::make_unique<xe::cpu::RawModule>(processor.get());
+  module->set_name("jit-smoke");
+  module->set_executable(true);
+  module->SetAddressRange(kCodeBase, kCodeSize);
+  processor->AddModule(std::move(module));
+
+  auto thread_state = std::make_unique<xe::cpu::ThreadState>(
+      processor.get(), 100, stack + 0x8000, pcr);
+  auto context = thread_state->context();
+  const uint64_t stack_pointer = context->r[1];
+  unsigned wrong = 0;
+  // Compiled on the first pass, run from the code cache on the second.
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    for (uint32_t f = 0; f < kFunctions; ++f) {
+      const uint64_t n = 10 + f;
+      const uint64_t want = n * (n + 1) / 2;
+      const uint32_t sum = kCodeBase + f * kStride;
+      context->r[3] = n;
+      if (!processor->Execute(thread_state.get(), sum) ||
+          context->r[3] != want || context->r[1] != stack_pointer) {
+        if (wrong++ < 5) {
+          printf("FAIL: sum %u pass %u: %llu, want %llu\n", f, pass,
+                 static_cast<unsigned long long>(context->r[3]),
+                 static_cast<unsigned long long>(want));
+        }
+      }
+      context->r[3] = n;
+      if (!processor->Execute(thread_state.get(), sum + kCallerOffset) ||
+          context->r[3] != want + 1 || context->r[1] != stack_pointer) {
+        if (wrong++ < 5) {
+          printf("FAIL: caller %u pass %u: %llu, want %llu\n", f, pass,
+                 static_cast<unsigned long long>(context->r[3]),
+                 static_cast<unsigned long long>(want + 1));
+        }
+      }
+    }
+  }
+  if (wrong) {
+    return 1;
+  }
+  printf("PASS: %u guest functions compiled and run by the JIT, loops, "
+         "frames and calls between them\n",
+         kFunctions * 2);
+  fflush(stdout);
+  thread_state.reset();
+  processor.reset();
+  memory.reset();
+  return 0;
+}

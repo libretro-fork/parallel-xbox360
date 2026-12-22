@@ -5257,9 +5257,6 @@ bool SelectSequence(A64Emitter* e, const hir::Instr* i,
   XELOGE("A64: No sequence match for opcode: {} ({})",
          hir::GetOpcodeName(i->GetOpcodeInfo()),
          static_cast<int>(i->GetOpcodeInfo()->num));
-  fprintf(stderr, "A64: No sequence match for opcode: %s (%d)\n",
-          hir::GetOpcodeName(i->GetOpcodeInfo()),
-          static_cast<int>(i->GetOpcodeInfo()->num));
   return false;
 }
 

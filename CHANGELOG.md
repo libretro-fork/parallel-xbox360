@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The x64 JIT keeps the labels it hands out for tail code from one function to the next instead of allocating and freeing each of them for every function compiled. Debug text that went to the console (`DbgPrint`'s flush, an unknown register name, the A64 backend's missing-sequence message, the opcode counts) goes to the frontend's log only. A new test, `tools/tests/jit_smoke.mk`, compiles and runs guest functions through the JIT with the core's own objects.
+
 - Direct3D 12, frames through host memory: a frame the GPU still has is no longer waited for, for up to five seconds, before the next picture is written into it. That picture is left for the next `retro_run` and the frontend keeps the last one up. `ExCreateThread` puts its log line together only where it is logged.
 
 - Frames through host memory no longer wait for the GPU in `retro_run`, on Direct3D 12 (version 1 frontends, or Xenia and the frontend on different adapters) and on Vulkan (a frontend that does not share its device). The picture is copied to one of three readback buffers and the newest copy that has finished is the one handed over, so a frame arrives one `retro_run` later than before; where none has finished since the last, the frontend keeps that one up. A change of size waits its turn the same way instead of stalling. Not yet run with a frontend.

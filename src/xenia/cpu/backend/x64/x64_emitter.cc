@@ -103,7 +103,11 @@ X64Emitter::X64Emitter(X64Backend* backend, XbyakAllocator* allocator)
           processor()->memory()->virtual_membase())) == 0;
 }
 
-X64Emitter::~X64Emitter() = default;
+X64Emitter::~X64Emitter() {
+  for (Xbyak::Label* cached_label : label_cache_) {
+    delete cached_label;
+  }
+}
 
 bool X64Emitter::Emit(GuestFunction* function, HIRBuilder* builder,
                       uint32_t debug_info_flags, FunctionDebugInfo* debug_info,
@@ -173,10 +177,9 @@ void* X64Emitter::Emplace(const EmitFunctionInfo& func_info,
   top_ = old_address;
   reset();
   tail_code_.clear();
-  for (auto&& cached_label : label_cache_) {
-    delete cached_label;
-  }
-  label_cache_.clear();
+  // reset() left every label handed out as a new one is, so the next
+  // function takes them again instead of allocating its own.
+  label_cache_used_ = 0;
   return new_execute_address;
 }
 
@@ -2263,9 +2266,10 @@ Xbyak::Label& X64Emitter::AddToTail(TailEmitCallback callback,
   return tail_code_.back().label;
 }
 Xbyak::Label& X64Emitter::NewCachedLabel() {
-  Xbyak::Label* tmp = new Xbyak::Label;
-  label_cache_.push_back(tmp);
-  return *tmp;
+  if (label_cache_used_ == label_cache_.size()) {
+    label_cache_.push_back(new Xbyak::Label);
+  }
+  return *label_cache_[label_cache_used_++];
 }
 
 void X64Emitter::EmitPreemptCheck(uint32_t guest_address) {

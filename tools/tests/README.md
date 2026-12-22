@@ -60,6 +60,17 @@ place, unaligned, and whether they are one run - with a page out of place in
 the middle and at the end, a repeated page, a wrap at the top of the address
 space and an empty list.
 
+## JIT smoke test
+
+`make -f Makefile -f tools/tests/jit_smoke.mk check-jit`, with the variables
+the core was built with, links `jit_smoke_test.cc` against the core's objects
+and runs the JIT itself: 600 guest functions, each at its own address, are
+compiled and run and then run again from the code cache - a loop with a
+backward branch, and a caller that makes a frame on the guest stack and
+calls it. It checks results and the stack pointer, not speed. CI runs it on
+Linux x86_64 after the build; the A64 backend is built into it but has not
+been run.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

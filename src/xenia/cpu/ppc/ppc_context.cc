@@ -12,6 +12,7 @@
 #include <cstdlib>
 
 #include "xenia/base/assert.h"
+#include "xenia/base/logging.h"
 #include "xenia/base/string_util.h"
 
 namespace xe {
@@ -166,7 +167,7 @@ void PPCContext::SetRegFromString(const char* name, const char* value) {
   } else if (std::strcmp(name, "xer") == 0) {
     this->set_xer(string_util::from_string<uint32_t>(value));
   } else {
-    printf("Unrecognized register name: %s\n", name);
+    XELOGE("Unrecognized register name: {}", name);
   }
 }
 

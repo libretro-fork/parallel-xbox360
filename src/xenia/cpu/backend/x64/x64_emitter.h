@@ -461,7 +461,8 @@ class X64Emitter : public Xbyak::CodeGenerator {
   std::vector<TailEmitter> tail_code_;
   std::vector<Xbyak::Label*>
       label_cache_;  // for creating labels that need to be referenced much
-                     // later by tail emitters
+                     // later by tail emitters; kept from function to function
+  size_t label_cache_used_ = 0;
   MXCSRMode mxcsr_mode_ = MXCSRMode::Unknown;
 };
 
