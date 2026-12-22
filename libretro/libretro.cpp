@@ -697,6 +697,13 @@ static void upscaler_bind(void) {
         upscaler_unbind();
     else
         upscaler_detach();
+    // The depth the upscaler is given is a host render target's: with the
+    // Accuracy path there is none, and the game is left as its options say
+    if (cvars::render_target_path == "accuracy") {
+        if (s_launch_on_context_reset)
+            xenia_log(RETRO_LOG_INFO, "upscaler: not served with the Accuracy render target path\n");
+        return;
+    }
     if (!upscaler_context() ||
         !core_state.environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, (void *)&iface) ||
         !iface || iface->interface_version != RETRO_HW_RENDER_UPSCALER_INTERFACE_VERSION ||
@@ -756,7 +763,10 @@ static bool upscaler_poll(uint32_t width, uint32_t height) {
     float mip_bias = request.mip_bias;
     if (width && request.output_width)
         mip_bias = std::log2(float(width) / float(request.output_width)) - 1.0f;
-    xe_upscaler_lod_bias_store(out_of_range ? 0 : xe_upscaler_lod_bias_quarters(mip_bias));
+    // (nor for pictures that went without depth and motion: a menu, a
+    // video, a device the capture pass does not run on)
+    xe_upscaler_lod_bias_store(out_of_range || !s_upscaler_serial_known
+                                   ? 0 : xe_upscaler_lod_bias_quarters(mip_bias));
     if (out_of_range && s_upscaler_said_width != request.render_width) {
         // Shown without upscaling by the frontend; the scale is the game's
         // for as long as it runs

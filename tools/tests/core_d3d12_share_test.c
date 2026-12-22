@@ -1,7 +1,7 @@
 /* Frames through core_d3d12_share.c on a real device: the picture, its
  * motion vectors and its depth copied on one queue and read on another,
- * six frames over two slots, with a picture alone, a change of size and
- * the release. One device and two queues, as the core and the frontend
+ * six frames over two slots, with a picture alone, a change of size, a
+ * frontend queue that is behind and the release. One device and two queues, as the core and the frontend
  * are in one process; then two devices where the adapter gives two.
  * MSVC C89. On WARP, or with XE_D3D12_TEST_DEFAULT_ADAPTER defined on the
  * default adapter. */
@@ -130,6 +130,7 @@ static int frames(ID3D12Device *producer_device, ID3D12Device *consumer_device)
    D3D12_TEXTURE_COPY_LOCATION from, to;
    D3D12_RANGE none;
    ID3D12Resource *textures[XE_D3D12_SHARE_IMAGES], *upload, *readback;
+   ID3D12Fence *gate = NULL;
    UINT64 size;
    unsigned char *mapped;
    unsigned frame, image, images, slot, width = 0, height = 0, x, y, word, wrong;
@@ -233,6 +234,24 @@ static int frames(ID3D12Device *producer_device, ID3D12Device *consumer_device)
       if (frame == 3) xe_d3d12_share_consumed(&share, slot, consumer.queue);
    }
    CHECK(share.slots[0].width == 32 && share.slots[1].width == 32 && share.slots[0].images == 3);
+   /* A frontend queue that is behind: the slot's next frame is refused at
+    * once, nothing in flight is freed, and the slot serves again once the
+    * queue has caught up. */
+   HR(ID3D12Device_CreateFence(consumer_device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&gate));
+   HR(ID3D12CommandQueue_Wait(consumer.queue, gate, 1));
+   CHECK(xe_d3d12_share_frame(&share, 0, producer_device, producer.queue,
+       consumer_device, consumer.queue, sources, 3, width, height, handed, &shared));
+   CHECK(!xe_d3d12_share_frame(&share, 0, producer_device, producer.queue,
+       consumer_device, consumer.queue, sources, 3, width, height, handed, &shared));
+   CHECK(!share.unsupported);
+   CHECK(!xe_d3d12_share_release(&share, 0) && share.slots[0].produced[0] && !share.slots[1].produced[0]);
+   HR(ID3D12Fence_Signal(gate, 1));
+   side_run(&consumer);
+   CHECK(xe_d3d12_share_frame(&share, 0, producer_device, producer.queue,
+       consumer_device, consumer.queue, sources, 3, width, height, handed, &shared));
+   side_run(&consumer);
+   CHECK(ID3D12Fence_GetCompletedValue(shared.fence) >= shared.value);
+   ID3D12Fence_Release(gate);
    CHECK(!xe_d3d12_share_frame(&share, XE_D3D12_SHARE_SLOTS, producer_device, producer.queue,
        consumer_device, consumer.queue, sources, 3, width, height, handed, &shared));
    CHECK(!xe_d3d12_share_frame(&share, 0, producer_device, producer.queue,

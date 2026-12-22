@@ -192,7 +192,7 @@ int xe_d3d12_share_frame(xe_d3d12_share *share, unsigned index,
     same = slot->formats[i] == sources[i].format && sources[i].resource != NULL;
   if (!same) {
     for (i = 0; i < images; ++i) if (!sources[i].resource) return 0;
-    if (!release_slot(slot, XE_D3D12_SHARE_TIMEOUT_MS)) return 0;
+    if (!release_slot(slot, 0)) return 0;
     hr = create_slot(slot, producer_device, consumer_device, sources, images, width, height);
     if (FAILED(hr)) {
       /* Two adapters, or a driver that shares nothing between devices. */
@@ -203,8 +203,10 @@ int xe_d3d12_share_frame(xe_d3d12_share *share, unsigned index,
     }
   }
   /* The frontend said it is done with the last frame of this slot; what
-   * both queues did for it is complete then, bar a stalled GPU. */
-  if (!idle(slot, XE_D3D12_SHARE_TIMEOUT_MS)) return 0;
+   * both queues did for it is complete then. Where it is not (a frontend
+   * that does not say, a GPU behind) this frame is not handed over:
+   * nothing waits here. */
+  if (!idle(slot, 0)) return 0;
   hr = ID3D12CommandAllocator_Reset(slot->consumer_allocator);
   if (SUCCEEDED(hr)) hr = ID3D12CommandAllocator_Reset(slot->producer_allocator);
   if (FAILED(hr)) { share->last_error = hr; return 0; }

@@ -54,8 +54,10 @@ struct xe_d3d12_shared_frame {
 };
 /* Copies @images sources into the slot's textures and leaves those, on the
  * frontend's device, in @states once frame->fence reaches frame->value.
- * The frontend must be done with what the slot handed over last. On
- * failure nothing is handed over and the caller presents some other way. */
+ * The frontend must be done with what the slot handed over last; while the
+ * GPU is not, the call fails without waiting. On failure nothing is handed
+ * over and the caller shows its last frame again, or, once @share says
+ * unsupported, presents some other way. */
 int xe_d3d12_share_frame(xe_d3d12_share *share, unsigned slot,
     ID3D12Device *producer_device, ID3D12CommandQueue *producer_queue,
     ID3D12Device *consumer_device, ID3D12CommandQueue *consumer_queue,
