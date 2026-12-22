@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: stop waiting for the GPU in `retro_run`. On the device shared with the frontend, the copy of the guest output into the frontend's frame image was awaited every frame, which held `retro_run` until the GPU had caught up with everything Xenia had queued. The copy is now only submitted: the frontend's frame goes to the same queue after it and reads it. Each sync index has a command buffer of its own, reused once the fence of its last copy has signalled, and the image that copy read is kept until then. Not yet run with a frontend.
+
 - Direct3D 12: hand every frame to a frontend with the version 2 render interface on the GPU, not only those its temporal upscaler takes. Xenia's queue copies the picture into a texture the frontend's queue reads behind a fence, so a frame is no longer read back, converted on the CPU and uploaded again, and `retro_run` no longer waits for the GPU to do it. The picture arrives as R10G10B10A2 rather than 8-bit. Xenia's device is now always made on the frontend's adapter (`d3d12_adapter` still overrides). A frontend with the version 1 interface and no upscaler, or one on another adapter than Xenia, gets its frames through host memory as before. Not yet run on Windows.
 
 - Sample textures with the frontend temporal upscaler's LOD bias while it takes the frames, on Vulkan and Direct3D 12, so textures keep the detail of the size the picture is shown at rather than of the size it is drawn at. The bias follows the frames as they are (`log2(render / output) - 1`, in quarter levels, within the device's limit) and is none for frames the frontend shows without upscaling.

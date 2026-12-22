@@ -1414,7 +1414,7 @@ static void update_video_vulkan(void)
                         if (!vk_create_frame(f, fw, fh)) return VK_NULL_HANDLE;
                     }
                     return f.image;
-                }, &f,
+                }, &f, sync_idx,
                 w, h, upscaler_wanted ? vk_upscaler_images_for : nullptr,
                 &upscaler_frame);
         if (!blitted) {

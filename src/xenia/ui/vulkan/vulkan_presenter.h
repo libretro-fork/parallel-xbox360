@@ -143,9 +143,16 @@ class VulkanPresenter final : public Presenter {
     void* data = nullptr;
     xe_upscaler_frame frame = {};
   };
+  // The latest guest output copied into the image target_for gives for
+  // its size, on the device's queue, without waiting for it: what is
+  // submitted to the queue afterwards reads the copy. @slot: which of the
+  // frontend's frames the image belongs to (its sync index). The frontend
+  // is done with what the slot was given last; false, with nothing copied,
+  // also while that copy itself is not done.
+  static constexpr uint32_t kGuestOutputBlitSlots = 32;
   bool BlitGuestOutputToImage(
       VkImage (*target_for)(void*, uint32_t, uint32_t), void* target_data,
-      uint32_t& width_out, uint32_t& height_out,
+      uint32_t slot, uint32_t& width_out, uint32_t& height_out,
       GuestOutputUpscalerBlit* upscaler = nullptr);
 #endif
 
@@ -239,7 +246,11 @@ class VulkanPresenter final : public Presenter {
 
   explicit VulkanPresenter(VulkanDevice* device)
       : Presenter(), vulkan_device_(device),
-        guest_output_image_refresher_completion_timeline_(device, "guest-refresher") {
+        guest_output_image_refresher_completion_timeline_(device, "guest-refresher")
+#ifdef XENIA_LIBRETRO
+        , guest_output_blit_completion_timeline_(device, "guest-blit")
+#endif
+  {
     assert_not_null(device);
   }
   VulkanDevice* vulkan_device_;
@@ -255,11 +266,22 @@ class VulkanPresenter final : public Presenter {
     VkFence fence = VK_NULL_HANDLE;
     uint32_t width = 0;
     uint32_t height = 0;
-    // BlitGuestOutputToImage's, made on first use
-    VkCommandPool direct_cmd_pool = VK_NULL_HANDLE;
-    VkCommandBuffer direct_cmd = VK_NULL_HANDLE;
+    // BlitGuestOutputToImage's, one a slot, made on first use. A slot's
+    // copy is recorded anew only once its last one is done, and the image
+    // that one read is kept until then.
+    struct DirectSlot {
+      VkCommandPool cmd_pool = VK_NULL_HANDLE;
+      VkCommandBuffer cmd = VK_NULL_HANDLE;
+      std::shared_ptr<GuestOutputImage> source;
+      uint64_t submission = 0;
+      bool submitted = false;
+    };
+    std::array<DirectSlot, kGuestOutputBlitSlots> direct_slots;
   };
   GPUBlitResources gpu_blit_;
+  // BlitGuestOutputToImage's submissions; awaited only when the presenter
+  // goes.
+  VulkanGPUCompletionTimeline guest_output_blit_completion_timeline_;
   void DestroyGPUBlitResources();
   bool CreateGPUBlitResources(uint32_t w, uint32_t h);
 #endif

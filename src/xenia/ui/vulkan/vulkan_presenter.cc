@@ -44,7 +44,11 @@ void VulkanPresenter::DestroyGPUBlitResources() {
   if (gpu_blit_.blit_memory) dfn.vkFreeMemory(device, gpu_blit_.blit_memory, nullptr);
   if (gpu_blit_.fence) dfn.vkDestroyFence(device, gpu_blit_.fence, nullptr);
   if (gpu_blit_.cmd_pool) dfn.vkDestroyCommandPool(device, gpu_blit_.cmd_pool, nullptr);
-  if (gpu_blit_.direct_cmd_pool) dfn.vkDestroyCommandPool(device, gpu_blit_.direct_cmd_pool, nullptr);
+  // The slots' copies still in flight use what goes here.
+  guest_output_blit_completion_timeline_.AwaitAllSubmissions();
+  for (GPUBlitResources::DirectSlot& slot : gpu_blit_.direct_slots) {
+    if (slot.cmd_pool) dfn.vkDestroyCommandPool(device, slot.cmd_pool, nullptr);
+  }
   gpu_blit_ = {};
 }
 
@@ -271,7 +275,7 @@ bool VulkanPresenter::CaptureGuestOutputGPUBlit(const void*& data_out,
 #ifdef XENIA_LIBRETRO
 bool VulkanPresenter::BlitGuestOutputToImage(
     VkImage (*target_for)(void*, uint32_t, uint32_t), void* target_data,
-    uint32_t& width_out, uint32_t& height_out,
+    uint32_t slot, uint32_t& width_out, uint32_t& height_out,
     GuestOutputUpscalerBlit* upscaler) {
   std::shared_ptr<GuestOutputImage> guest_output_image;
   xe_upscaler_frame upscaler_frame = {};
@@ -298,6 +302,21 @@ bool VulkanPresenter::BlitGuestOutputToImage(
   if (!w || !h) {
     return false;
   }
+  // The slot's command buffer, its target and the image its last copy read
+  // are free once that copy is done. The frontend drew the slot's frame
+  // after it on the same queue and has said that frame is done, so it is;
+  // nothing is touched without the fence saying so too.
+  if (slot >= kGuestOutputBlitSlots) {
+    return false;
+  }
+  GPUBlitResources::DirectSlot& direct_slot = gpu_blit_.direct_slots[slot];
+  if (direct_slot.submitted &&
+      guest_output_blit_completion_timeline_
+              .UpdateAndGetCompletedSubmission() < direct_slot.submission) {
+    return false;
+  }
+  direct_slot.submitted = false;
+  direct_slot.source.reset();
   const VkImage target = target_for(target_data, w, h);
   if (target == VK_NULL_HANDLE) {
     return false;
@@ -318,29 +337,32 @@ bool VulkanPresenter::BlitGuestOutputToImage(
 
   const VulkanDevice::Functions& dfn = vulkan_device_->functions();
   const VkDevice device = vulkan_device_->device();
-  if (gpu_blit_.direct_cmd_pool == VK_NULL_HANDLE) {
-    VkCommandPoolCreateInfo pool_info = {
-        VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-    pool_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-    pool_info.queueFamilyIndex =
-        vulkan_device_->queue_family_graphics_compute();
-    if (dfn.vkCreateCommandPool(device, &pool_info, nullptr,
-                                &gpu_blit_.direct_cmd_pool) != VK_SUCCESS) {
-      gpu_blit_.direct_cmd_pool = VK_NULL_HANDLE;
-      return false;
+  if (direct_slot.cmd == VK_NULL_HANDLE) {
+    if (direct_slot.cmd_pool == VK_NULL_HANDLE) {
+      VkCommandPoolCreateInfo pool_info = {
+          VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+      pool_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+      pool_info.queueFamilyIndex =
+          vulkan_device_->queue_family_graphics_compute();
+      if (dfn.vkCreateCommandPool(device, &pool_info, nullptr,
+                                  &direct_slot.cmd_pool) != VK_SUCCESS) {
+        direct_slot.cmd_pool = VK_NULL_HANDLE;
+        return false;
+      }
     }
     VkCommandBufferAllocateInfo alloc_info = {
         VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    alloc_info.commandPool = gpu_blit_.direct_cmd_pool;
+    alloc_info.commandPool = direct_slot.cmd_pool;
     alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     alloc_info.commandBufferCount = 1;
-    if (dfn.vkAllocateCommandBuffers(device, &alloc_info,
-                                     &gpu_blit_.direct_cmd) != VK_SUCCESS) {
+    if (dfn.vkAllocateCommandBuffers(device, &alloc_info, &direct_slot.cmd) !=
+        VK_SUCCESS) {
+      direct_slot.cmd = VK_NULL_HANDLE;
       return false;
     }
   }
-  const VkCommandBuffer cmd = gpu_blit_.direct_cmd;
-  dfn.vkResetCommandPool(device, gpu_blit_.direct_cmd_pool, 0);
+  const VkCommandBuffer cmd = direct_slot.cmd;
+  dfn.vkResetCommandPool(device, direct_slot.cmd_pool, 0);
   VkCommandBufferBeginInfo begin_info = {
       VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -451,19 +473,25 @@ bool VulkanPresenter::BlitGuestOutputToImage(
     return false;
   }
   {
-    // Awaited when the timeline goes: the frontend draws the image in this
-    // same retro_run, on its own queue
-    VulkanGPUCompletionTimeline completion_timeline(vulkan_device_);
+    // Not awaited: the frontend draws the image in this same retro_run, on
+    // the same queue, and what is submitted later runs later
     VkSubmitInfo submit_info = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit_info.commandBufferCount = 1;
     submit_info.pCommandBuffers = &cmd;
-    const VkResult submit_result = completion_timeline.AcquireFenceAndSubmit(
-        vulkan_device_->queue_family_graphics_compute(), 0, 1, &submit_info);
+    const uint64_t submission =
+        guest_output_blit_completion_timeline_.GetUpcomingSubmission();
+    const VkResult submit_result =
+        guest_output_blit_completion_timeline_.AcquireFenceAndSubmit(
+            vulkan_device_->queue_family_graphics_compute(), 0, 1,
+            &submit_info);
     if (submit_result != VK_SUCCESS) {
       XELOGE("VulkanPresenter: Failed to submit the guest output blit: {}",
              vk::to_string(vk::Result(submit_result)));
       return false;
     }
+    direct_slot.submission = submission;
+    direct_slot.submitted = true;
+    direct_slot.source = std::move(guest_output_image);
   }
   if (copy_upscaler_images) {
     upscaler->frame.flags |= XE_UPSCALER_FRAME_VALID;

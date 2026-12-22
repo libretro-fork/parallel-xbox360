@@ -148,7 +148,7 @@ void libretro_vk_set_shared_queue_lock(void (*lock)(void* user),
 bool libretro_vk_blit_guest_output(
     xe::ui::Presenter* presenter,
     VkImage (*target_for)(void*, uint32_t, uint32_t), void* target_data,
-    uint32_t& width_out, uint32_t& height_out,
+    uint32_t slot, uint32_t& width_out, uint32_t& height_out,
     bool (*upscaler_targets_for)(void*, uint32_t, uint32_t, VkImage*,
                                  VkImage*),
     xe_upscaler_frame* upscaler_frame_out) {
@@ -159,8 +159,8 @@ bool libretro_vk_blit_guest_output(
     upscaler.data = target_data;
     const bool blitted =
         vk_presenter &&
-        vk_presenter->BlitGuestOutputToImage(target_for, target_data, width_out,
-                                             height_out, &upscaler);
+        vk_presenter->BlitGuestOutputToImage(target_for, target_data, slot,
+                                             width_out, height_out, &upscaler);
     if (upscaler_frame_out) *upscaler_frame_out = upscaler.frame;
     return blitted;
 }
