@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A thread that asks a module for a symbol another thread is still declaring or defining is parked until its status is set, instead of polling in a 100-microsecond sleep loop. The status is now atomic: it was written without the lock its readers held.
+
 - A guest thread that needs a function another thread is already compiling is parked until that compile ends, instead of polling for it in a 10-microsecond sleep loop.
 
 - The emulator's fatal errors no longer end the frontend's process. `xe::FatalError` used to log and then `quick_exit` (`abort` on Android), taking RetroArch with it. It now reports to the frontend (an on-screen message with the reason) and has the title stopped by the next `retro_run`, through the path a title's own exit takes. What each caller does afterwards:

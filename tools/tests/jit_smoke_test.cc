@@ -19,6 +19,8 @@
 #elif XE_ARCH_ARM64
 #include "xenia/cpu/backend/a64/a64_backend.h"
 #endif
+#include "xenia/cpu/function.h"
+#include "xenia/cpu/module.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/cpu/raw_module.h"
@@ -97,6 +99,56 @@ bool FatalErrorsStayInProcess() {
   return fatal_parks.load() == 1 && fatal_reports.load() == 1;
 }
 
+// A symbol one thread is in the middle of declaring, then of defining, is
+// waited for by another that asks the module for it, and what the second
+// gets is the status the first leaves.
+bool SymbolWaitsEndWithItsStatus(xe::cpu::Module* module, uint32_t address) {
+  using Status = xe::cpu::Symbol::Status;
+  xe::cpu::Function* function = nullptr;
+  if (module->DeclareFunction(address, &function) != Status::kNew ||
+      !function || function->status() != Status::kDeclaring) {
+    return false;
+  }
+  for (int phase = 0; phase < 2; ++phase) {
+    if (phase && module->DefineFunction(function) != Status::kNew) {
+      return false;
+    }
+    const Status busy = phase ? Status::kDefining : Status::kDeclaring;
+    const Status done = phase ? Status::kDefined : Status::kDeclared;
+    if (function->status() != busy) {
+      return false;
+    }
+    std::atomic<int> asking{0};
+    Status seen = Status::kNew;
+    std::thread other([&] {
+      asking.store(1);
+      if (phase) {
+        seen = module->DefineFunction(function);
+      } else {
+        xe::cpu::Function* same = nullptr;
+        seen = module->DeclareFunction(address, &same);
+        if (same != function) {
+          seen = Status::kFailed;
+        }
+      }
+    });
+    // Let it get as far as waiting; right either way, this only makes the
+    // wait the likely case.
+    while (!asking.load()) {
+      std::this_thread::yield();
+    }
+    for (int i = 0; i < 2000; ++i) {
+      std::this_thread::yield();
+    }
+    function->set_status(done);
+    other.join();
+    if (seen != done) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool Commit(xe::Memory* memory, uint32_t address, uint32_t size) {
   return memory->LookupHeap(address)->AllocFixed(
       address, size, 0,
@@ -155,6 +207,7 @@ int main() {
   module->set_name("jit-smoke");
   module->set_executable(true);
   module->SetAddressRange(kCodeBase, kCodeSize);
+  xe::cpu::Module* const code_module = module.get();
   processor->AddModule(std::move(module));
 
   auto thread_state = std::make_unique<xe::cpu::ThreadState>(
@@ -244,12 +297,20 @@ int main() {
   racers[0].state.reset();
   racers[1].state.reset();
 
+  // An address past every function used above.
+  if (!SymbolWaitsEndWithItsStatus(
+          code_module, kCodeBase + (kFunctions + kRacedFunctions) * kStride)) {
+    puts("FAIL: a symbol another thread is declaring or defining");
+    return 1;
+  }
+
   if (fatal_returned.load()) {
     puts("FAIL: a thread went on after FatalErrorNoReturn");
     return 1;
   }
   printf("PASS: %u guest functions compiled and run by the JIT, loops, "
-         "frames and calls between them, %u more by two threads at once; "
+         "frames and calls between them, %u more by two threads at once, "
+         "symbols waited for across threads; "
          "fatal errors reported without ending the process\n",
          kFunctions * 2, kRacedFunctions * 2);
   fflush(stdout);

@@ -9,6 +9,8 @@
 
 #include "xenia/cpu/module.h"
 
+#include <rthreads/retro_eventcount.h>
+
 #include "xenia/base/profiling.h"
 #include "xenia/base/threading.h"
 #include "xenia/cpu/processor.h"
@@ -22,6 +24,50 @@ Module::Module(Processor* processor)
 Module::~Module() = default;
 
 bool Module::ContainsAddress(uint32_t address) { return true; }
+
+namespace {
+
+// One for every symbol: waits are rare, and a waiter woken for another
+// symbol's status looks at its own and parks again.
+struct SymbolStatusEvents {
+  SymbolStatusEvents() { ready = retro_eventcount_init(&settled); }
+  ~SymbolStatusEvents() {
+    if (ready) {
+      retro_eventcount_free(&settled);
+    }
+  }
+  retro_eventcount_t settled;
+  bool ready = false;
+};
+
+SymbolStatusEvents& symbol_status_events() {
+  static SymbolStatusEvents events;
+  return events;
+}
+
+}  // namespace
+
+void Symbol::StatusSettled() {
+  SymbolStatusEvents& events = symbol_status_events();
+  if (events.ready) {
+    retro_eventcount_notify(&events.settled);
+  }
+}
+
+void Symbol::WaitWhile(Status busy) const {
+  SymbolStatusEvents& events = symbol_status_events();
+  if (!events.ready) {
+    // No eventcount to be had: polled, as before it.
+    xe::threading::Sleep(std::chrono::microseconds(100));
+    return;
+  }
+  const int key = retro_eventcount_prepare_wait(&events.settled);
+  if (status() == busy) {
+    retro_eventcount_commit_wait(&events.settled, key);
+  } else {
+    retro_eventcount_cancel_wait(&events.settled);
+  }
+}
 
 Symbol* Module::LookupSymbolQuiescent(uint32_t address) const {
   const auto it = map_.find(address);
@@ -40,8 +86,7 @@ Symbol* Module::LookupSymbol(uint32_t address, bool wait) {
       if (wait) {
         do {
           global_lock.unlock();
-          // TODO(benvanik): sleep for less time?
-          xe::threading::Sleep(std::chrono::microseconds(100));
+          symbol->WaitWhile(Symbol::Status::kDeclaring);
           global_lock.lock();
         } while (symbol->status() == Symbol::Status::kDeclaring);
       } else {
@@ -67,13 +112,12 @@ Symbol::Status Module::DeclareSymbol(Symbol::Type type, uint32_t address,
       global_lock.unlock();
       return Symbol::Status::kFailed;
     }
-    // If we aren't ready yet spin and wait.
+    // If we aren't ready yet, wait.
     if (symbol->status() == Symbol::Status::kDeclaring) {
-      // Still declaring, so spin.
+      // Still declaring on another thread.
       do {
         global_lock.unlock();
-        // TODO(benvanik): sleep for less time?
-        xe::threading::Sleep(std::chrono::microseconds(100));
+        symbol->WaitWhile(Symbol::Status::kDeclaring);
         global_lock.lock();
       } while (symbol->status() == Symbol::Status::kDeclaring);
     }
@@ -89,7 +133,7 @@ Symbol::Status Module::DeclareSymbol(Symbol::Type type, uint32_t address,
         break;
     }
     // Mark in-progress under the lock so concurrent lookups of the same
-    // address spin until the caller finishes declaring it.
+    // address wait until the caller finishes declaring it.
     symbol->set_status(Symbol::Status::kDeclaring);
     map_[address] = symbol;
     list_.emplace_back(symbol);
@@ -129,11 +173,10 @@ Symbol::Status Module::DefineSymbol(Symbol* symbol) {
     symbol->set_status(Symbol::Status::kDefining);
     status = Symbol::Status::kNew;
   } else if (symbol->status() == Symbol::Status::kDefining) {
-    // Still defining, so spin.
+    // Still defining on another thread.
     do {
       global_lock.unlock();
-      // TODO(benvanik): sleep for less time?
-      xe::threading::Sleep(std::chrono::microseconds(100));
+      symbol->WaitWhile(Symbol::Status::kDefining);
       global_lock.lock();
     } while (symbol->status() == Symbol::Status::kDefining);
     status = symbol->status();

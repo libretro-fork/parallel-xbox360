@@ -10,6 +10,7 @@
 #ifndef XENIA_CPU_SYMBOL_H_
 #define XENIA_CPU_SYMBOL_H_
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -40,8 +41,18 @@ class Symbol {
 
   Type type() const { return type_; }
   Module* module() const { return module_; }
-  Status status() const { return status_; }
-  void set_status(Status value) { status_ = value; }
+  Status status() const { return status_.load(); }
+  // Leaving kDeclaring or kDefining wakes whoever waits for this symbol in
+  // Module's lookups; they are set without the lock those hold.
+  void set_status(Status value) {
+    status_.store(value);
+    if (value != Status::kDeclaring && value != Status::kDefining) {
+      StatusSettled();
+    }
+  }
+  // Parks while this symbol's status is |busy|, kDeclaring or kDefining, to
+  // be called again until it is not. No lock may be held.
+  void WaitWhile(Status busy) const;
   uint32_t address() const { return address_; }
 
   const std::string& name() const { return name_; }
@@ -50,7 +61,9 @@ class Symbol {
  protected:
   Type type_ = Type::kVariable;
   Module* module_ = nullptr;
-  Status status_ = Status::kDefining;
+  static void StatusSettled();
+
+  std::atomic<Status> status_{Status::kDefining};
   uint32_t address_ = 0;
 
   std::string name_;

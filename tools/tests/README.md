@@ -69,7 +69,9 @@ compiled and run and then run again from the code cache - a loop with a
 backward branch, and a caller that makes a frame on the guest stack and
 calls it. Two threads then go through 200 more of each that neither has
 run, in the same order, so that one compiles a function while the other
-waits for that compile (some 40 to 50 such waits a run here). It checks
+waits for that compile (some 30 to 50 such waits a run here). A symbol one
+thread holds in the middle of declaring, and then of defining, is asked for
+by another, which has to come back with the status the first leaves. It checks
 results and the stack pointer, not speed. Before that
 it installs a fatal-error handler as the core does and checks that
 `xe::FatalError` reaches it and returns, and that a thread calling
