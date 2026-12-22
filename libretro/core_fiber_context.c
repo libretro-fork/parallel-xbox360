@@ -33,6 +33,55 @@
 #else
 #error Unsupported libretro fiber architecture
 #endif
+/* A context apart from its stack (a guest thread's own memory), which
+ * libco's co_create and co_derive, keeping both in one block, do not lay
+ * out: done here as the libco source included above does it for a block. */
+#if XE_FIBER_AMD64
+static void co_reset_context(cothread_t handle, void *top, void *bottom,
+      void *allocation, void (*entrypoint)(void))
+{
+   long long *p=(long long*)top;
+   uintptr_t stack_pointer;
+#ifdef _WIN32
+   p-=4;
+#else
+   (void)bottom;
+   (void)allocation;
+#endif
+   *--p=(long long)crash;
+   *--p=(long long)entrypoint;
+   stack_pointer=(uintptr_t)p;
+   memcpy(handle,&stack_pointer,sizeof(stack_pointer));
+   co_init_fp(handle);
+#ifdef _WIN32
+   {
+      uintptr_t *state=(uintptr_t*)((char*)handle+240);
+      state[0]=0;
+      state[1]=(uintptr_t)allocation;
+      state[2]=(uintptr_t)top;
+      state[3]=(uintptr_t)bottom;
+   }
+#endif
+}
+#else
+static void co_reset_context(cothread_t handle, void *top,
+      void (*entrypoint)(void))
+{
+   uint64_t *ptr=(uint64_t*)handle;
+   uint64_t fpcr, fpsr;
+   uint32_t control;
+   memset(ptr,0,23*sizeof(*ptr));
+   __asm__ __volatile__("mrs %0, fpcr\n\tmrs %1, fpsr"
+         : "=r"(fpcr), "=r"(fpsr));
+   control=(uint32_t)fpcr;
+   memcpy((char*)handle+64,&control,sizeof(control));
+   control=(uint32_t)fpsr;
+   memcpy((char*)handle+68,&control,sizeof(control));
+   ptr[20]=(uintptr_t)top-16;
+   ptr[21]=(uintptr_t)co_entry;
+   ptr[22]=(uintptr_t)entrypoint;
+}
+#endif
 #if defined(_MSC_VER)
 #define XE_CONTEXT_NOINLINE __declspec(noinline)
 #else

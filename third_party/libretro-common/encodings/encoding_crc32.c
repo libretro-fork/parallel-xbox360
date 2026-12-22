@@ -39,7 +39,8 @@
  *
  *   1. Carry-less multiply folding (x86 PCLMULQDQ, chosen at runtime),
  *      512 bits wide where AVX-512 has VPCLMULQDQ.
- *   2. ARMv8 CRC32 instructions (chosen at compile time).
+ *   2. ARMv8 CRC32 instructions, in AArch64 or AArch32 (at compile
+ *      time where the baseline has them, else at runtime).
  *   3. Slicing-by-8 over a const table (every other target, both endians).
  *
  * The byte-at-a-time loop survives only as the tail handler for the
@@ -75,6 +76,18 @@
 #define CRC32_HAVE_ARM_PATH     1
 #define CRC32_ARM_NEEDS_TARGET  1
 #define CRC32_ARM_DISPATCH      1
+#elif defined(__arm__) && defined(__ARMEL__) && !defined(_MSC_VER) \
+   && defined(__ARM_ARCH) && __ARM_ARCH >= 7 \
+   && ((defined(__clang__) && __clang_major__ >= 16) \
+      || (!defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 9))
+/* 32-bit code on an ARMv8 CPU (Android's armeabi-v7a among others):
+ * the same instructions in AArch32, chosen at runtime. Both compilers
+ * declare the ACLE functions there only for a CRC baseline, so this
+ * path calls the builtins under them. */
+#define CRC32_HAVE_ARM_PATH     1
+#define CRC32_ARM_NEEDS_TARGET  1
+#define CRC32_ARM_DISPATCH      1
+#define CRC32_ARM_A32_BUILTINS  1
 #elif defined(__x86_64__) || defined(__i386__) \
    || defined(_M_X64)     || defined(_M_IX86)
 /* Being on x86 is necessary but not sufficient: the toolchain also has
@@ -201,6 +214,16 @@ static uint32_t crc32_slice_by_8(uint32_t crc, const uint8_t *data, size_t len)
 #define CRC32_TARGET_PCLMUL __attribute__((target("pclmul")))
 #endif
 
+/* The 128-bit tails stay out of the AVX-512 functions: inlined there,
+ * GCC may give their PCLMULQDQ an XMM16-31 register, an EVEX form an
+ * assembler older than binutils 2.30 cannot encode */
+#if defined(CRC32_HAVE_VPCLMUL_PATH) && defined(__GNUC__) \
+ && !defined(__clang__)
+#define CRC32_TAIL_NOINLINE __attribute__((noinline))
+#else
+#define CRC32_TAIL_NOINLINE
+#endif
+
 /* Folding constants, all of the form
  *    K(n) = bit_reflect_32(x^n mod P(x)) << 1
  * with P(x) = 0x104C11DB7:
@@ -237,7 +260,7 @@ static INLINE __m128i crc32_fold16(__m128i x, __m128i k)
                         _mm_clmulepi64_si128(x, k, 0x11));
 }
 
-CRC32_TARGET_PCLMUL
+CRC32_TARGET_PCLMUL CRC32_TAIL_NOINLINE
 static uint32_t crc32_pclmul_tail(__m128i x0, const uint8_t *data, size_t len);
 
 CRC32_TARGET_PCLMUL
@@ -285,7 +308,7 @@ static uint32_t crc32_pclmul(uint32_t crc, const uint8_t *data, size_t len)
 
 /* One 128-bit accumulator and what is left, under 64 octets more than
  * its 16: folded on 16 at a time, then reduced to the remainder */
-CRC32_TARGET_PCLMUL
+CRC32_TARGET_PCLMUL CRC32_TAIL_NOINLINE
 static uint32_t crc32_pclmul_tail(__m128i x0, const uint8_t *data, size_t len)
 {
    const __m128i k3k4   = _mm_set_epi32((int)CRC32_K4_HI, (int)CRC32_K4_LO,
@@ -332,7 +355,12 @@ static uint32_t crc32_pclmul_tail(__m128i x0, const uint8_t *data, size_t len)
 #if defined(_MSC_VER)
 #include <intrin.h>
 #else
+/* Unity builds bring <cpuid.h> in more than once, and the one in
+ * clang 12 and older has no include guard */
+#ifndef RETRO_CPUID_H_INCLUDED
+#define RETRO_CPUID_H_INCLUDED
 #include <cpuid.h>
+#endif
 #endif
 
 /* AVX-512 with VPCLMULQDQ: four 128-bit lanes to a register, four
@@ -348,9 +376,56 @@ static uint32_t crc32_pclmul_tail(__m128i x0, const uint8_t *data, size_t len)
 #define CRC32_K128  0x00000000, 0xCCAA009E, 0x00000001, 0x751997D0
 
 #define CRC32_LANE(k) _mm512_broadcast_i32x4(_mm_set_epi32(k))
+
+#if defined(__GNUC__) && !defined(__clang__)
+/* GCC hands VPCLMULQDQ to the system assembler, and binutils before
+ * 2.30 cannot encode it on ZMM. So the instruction is spelled out in
+ * EVEX bytes by a gas macro that reads the register numbers off the
+ * names the compiler chose: same instruction, same registers, any gas
+ * that has AVX-512F. Defined once per assembly file, on first use. */
+#define CRC32_VPCLMUL_GAS \
+   ".ifndef .Lcrc32_vpclmul_gas\n\t" \
+   ".Lcrc32_vpclmul_gas = 1\n\t" \
+   ".macro crc32_zmm_num sym, reg\n\t" \
+   ".irp i,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15," \
+   "16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31\n\t" \
+   ".ifc \\reg,%%zmm\\i\n\t\\sym = \\i\n\t.endif\n\t" \
+   ".ifc \\reg,zmm\\i\n\t\\sym = \\i\n\t.endif\n\t" \
+   ".endr\n\t" \
+   ".endm\n\t" \
+   /* vpclmulqdq $imm, src2, src1, dst: EVEX.512.66.0F3A.W0 44 /r ib */ \
+   ".macro crc32_vpclmulqdq imm, src2, src1, dst\n\t" \
+   "crc32_zmm_num .Lcrc32_vd, \\dst\n\t" \
+   "crc32_zmm_num .Lcrc32_v1, \\src1\n\t" \
+   "crc32_zmm_num .Lcrc32_v2, \\src2\n\t" \
+   ".byte 0x62\n\t" \
+   ".byte ((~.Lcrc32_vd & 8) << 4) | ((~.Lcrc32_v2 & 16) << 2)" \
+   " | ((~.Lcrc32_v2 & 8) << 2) | (~.Lcrc32_vd & 16) | 3\n\t" \
+   ".byte ((~.Lcrc32_v1 & 15) << 3) | 5\n\t" \
+   ".byte 0x40 | ((~.Lcrc32_v1 & 16) >> 1)\n\t" \
+   ".byte 0x44\n\t" \
+   ".byte 0xC0 | ((.Lcrc32_vd & 7) << 3) | (.Lcrc32_v2 & 7)\n\t" \
+   ".byte \\imm\n\t" \
+   ".endm\n\t" \
+   ".endif\n\t"
+
+CRC32_TARGET_VPCLMUL __attribute__((always_inline))
+static INLINE __m512i crc32_fold64(__m512i x, __m512i k, __m512i d)
+{
+   __m512i lo, hi;
+   __asm__(CRC32_VPCLMUL_GAS
+         "crc32_vpclmulqdq 0x11, %[k], %[x], %[hi]\n\t"
+         "crc32_vpclmulqdq 0x00, %[k], %[x], %[lo]"
+         : [hi] "=&v" (hi), [lo] "=v" (lo)
+         : [x] "v" (x), [k] "v" (k));
+   return _mm512_ternarylogic_epi64(lo, hi, d, 0x96);
+}
+#define CRC32_FOLD64(x, k, d) crc32_fold64((x), (k), (d))
+#else
 #define CRC32_FOLD64(x, k, d) _mm512_ternarylogic_epi64( \
       _mm512_clmulepi64_epi128((x), (k), 0x00), \
       _mm512_clmulepi64_epi128((x), (k), 0x11), (d), 0x96)
+#endif
 
 CRC32_TARGET_VPCLMUL
 static uint32_t crc32_vpclmul(uint32_t crc, const uint8_t *data, size_t len)
@@ -365,8 +440,11 @@ static uint32_t crc32_vpclmul(uint32_t crc, const uint8_t *data, size_t len)
    __m512i z0, z1, z2, z3;
    __m256i y;
 
+   /* A widening cast leaves the high three lanes unspecified. Only
+    * lane zero should change when mixing the seed into the input. */
    z0 = _mm512_xor_si512(_mm512_loadu_si512((const void*)data),
-         _mm512_castsi128_si512(_mm_cvtsi32_si128((int)crc)));
+         _mm512_inserti32x4(_mm512_setzero_si512(),
+            _mm_cvtsi32_si128((int)crc), 0));
    z1 = _mm512_loadu_si512((const void*)(data +  64));
    z2 = _mm512_loadu_si512((const void*)(data + 128));
    z3 = _mm512_loadu_si512((const void*)(data + 192));
@@ -400,7 +478,6 @@ static uint32_t crc32_vpclmul(uint32_t crc, const uint8_t *data, size_t len)
    return crc32_pclmul_tail(_mm_xor_si128(_mm256_castsi256_si128(y),
          _mm256_extracti128_si256(y, 1)), data, len);
 }
-#undef CRC32_FOLD64
 #undef CRC32_LANE
 
 /* AVX-512, which says the OS keeps ZMM state, and leaf 7's VPCLMULQDQ
@@ -524,7 +601,7 @@ static INLINE __m128i crc_msb_fold(__m128i x, __m128i k, __m128i d)
 
 /* One accumulator, the octets after it 16 at a time, then it and the
  * rest through the table */
-CRC32_TARGET_MSB
+CRC32_TARGET_MSB CRC32_TAIL_NOINLINE
 static uint32_t crc_msb_tail(const crc_msb_t *m, __m128i x0,
       const uint8_t *data, size_t len)
 {
@@ -575,9 +652,6 @@ static uint32_t crc_msb_pclmul(const crc_msb_t *m, uint32_t crc,
 
 #if defined(CRC32_HAVE_VPCLMUL_PATH)
 #define CRC_MSB_K4(hi, lo) _mm512_broadcast_i32x4(CRC_MSB_K(hi, lo))
-#define CRC_MSB_FOLD64(x, k, d) _mm512_ternarylogic_epi64( \
-      _mm512_clmulepi64_epi128((x), (k), 0x00), \
-      _mm512_clmulepi64_epi128((x), (k), 0x11), (d), 0x96)
 #define CRC_MSB_LOAD64(p) _mm512_shuffle_epi8( \
       _mm512_loadu_si512((const void*)(p)), rev4)
 
@@ -597,8 +671,9 @@ static uint32_t crc_msb_vpclmul(const crc_msb_t *m, uint32_t crc,
    __m512i z0, z1, z2, z3;
    __m256i y;
 
-   z0 = _mm512_xor_si512(CRC_MSB_LOAD64(data), _mm512_castsi128_si512(
-         _mm_set_epi32((int)(crc << (32 - m->width)), 0, 0, 0)));
+   z0 = _mm512_xor_si512(CRC_MSB_LOAD64(data),
+         _mm512_inserti32x4(_mm512_setzero_si512(),
+            _mm_set_epi32((int)(crc << (32 - m->width)), 0, 0, 0), 0));
    z1 = CRC_MSB_LOAD64(data +  64);
    z2 = CRC_MSB_LOAD64(data + 128);
    z3 = CRC_MSB_LOAD64(data + 192);
@@ -606,23 +681,23 @@ static uint32_t crc_msb_vpclmul(const crc_msb_t *m, uint32_t crc,
    len  -= 256;
    while (len >= 256)
    {
-      z0    = CRC_MSB_FOLD64(z0, k2048, CRC_MSB_LOAD64(data));
-      z1    = CRC_MSB_FOLD64(z1, k2048, CRC_MSB_LOAD64(data +  64));
-      z2    = CRC_MSB_FOLD64(z2, k2048, CRC_MSB_LOAD64(data + 128));
-      z3    = CRC_MSB_FOLD64(z3, k2048, CRC_MSB_LOAD64(data + 192));
+      z0    = CRC32_FOLD64(z0, k2048, CRC_MSB_LOAD64(data));
+      z1    = CRC32_FOLD64(z1, k2048, CRC_MSB_LOAD64(data +  64));
+      z2    = CRC32_FOLD64(z2, k2048, CRC_MSB_LOAD64(data + 128));
+      z3    = CRC32_FOLD64(z3, k2048, CRC_MSB_LOAD64(data + 192));
       data += 256;
       len  -= 256;
    }
-   z1 = CRC_MSB_FOLD64(z0, k512, z1);
-   z2 = CRC_MSB_FOLD64(z1, k512, z2);
-   z0 = CRC_MSB_FOLD64(z2, k512, z3);
+   z1 = CRC32_FOLD64(z0, k512, z1);
+   z2 = CRC32_FOLD64(z1, k512, z2);
+   z0 = CRC32_FOLD64(z2, k512, z3);
    while (len >= 64)
    {
-      z0    = CRC_MSB_FOLD64(z0, k512, CRC_MSB_LOAD64(data));
+      z0    = CRC32_FOLD64(z0, k512, CRC_MSB_LOAD64(data));
       data += 64;
       len  -= 64;
    }
-   z0 = _mm512_mask_mov_epi64(CRC_MSB_FOLD64(z0, kl, _mm512_setzero_si512()),
+   z0 = _mm512_mask_mov_epi64(CRC32_FOLD64(z0, kl, _mm512_setzero_si512()),
          0xC0, z0);
    y  = _mm256_xor_si256(_mm512_castsi512_si256(z0),
          _mm512_extracti64x4_epi64(z0, 1));
@@ -630,7 +705,7 @@ static uint32_t crc_msb_vpclmul(const crc_msb_t *m, uint32_t crc,
          _mm256_extracti128_si256(y, 1)), data, len);
 }
 #undef CRC_MSB_LOAD64
-#undef CRC_MSB_FOLD64
+#undef CRC32_FOLD64
 #undef CRC_MSB_K4
 #endif
 
@@ -677,11 +752,24 @@ static uint32_t crc_msb(const crc_msb_t *m, uint32_t crc,
 #include <features/features_cpu.h>
 #if defined(__clang__)
 #define CRC32_TARGET_ARM __attribute__((target("crc")))
+#elif defined(CRC32_ARM_A32_BUILTINS)
+/* +simd keeps an FPU for a hard-float build */
+#define CRC32_TARGET_ARM __attribute__((target("arch=armv8-a+crc+simd")))
 #else
 #define CRC32_TARGET_ARM __attribute__((target("arch=armv8-a+crc")))
 #endif
 #else
 #define CRC32_TARGET_ARM
+#endif
+
+#if defined(CRC32_ARM_A32_BUILTINS)
+/* AArch32 has no 64-bit CRC32 operation: two words, low first */
+#define CRC32_ARM_B(crc, v) __builtin_arm_crc32b((crc), (v))
+#define CRC32_ARM_D(crc, v) __builtin_arm_crc32w(__builtin_arm_crc32w( \
+      (crc), (uint32_t)(v)), (uint32_t)((v) >> 32))
+#else
+#define CRC32_ARM_B(crc, v) __crc32b((crc), (v))
+#define CRC32_ARM_D(crc, v) __crc32d((crc), (v))
 #endif
 
 /* Three chains of CRC32X, each a lane of 1 KiB, keep the instruction's
@@ -756,7 +844,7 @@ static uint32_t crc32_arm(uint32_t crc, const uint8_t *data, size_t len)
 {
    while (((uintptr_t)data & 7) && len > 0)
    {
-      crc = __crc32b(crc, *data);
+      crc = CRC32_ARM_B(crc, *data);
       data++;
       len--;
    }
@@ -770,9 +858,9 @@ static uint32_t crc32_arm(uint32_t crc, const uint8_t *data, size_t len)
          memcpy(&v0, data + i, sizeof(v0));
          memcpy(&v1, data + CRC32_ARM_LANE + i, sizeof(v1));
          memcpy(&v2, data + 2 * CRC32_ARM_LANE + i, sizeof(v2));
-         crc = __crc32d(crc, v0);
-         c1  = __crc32d(c1, v1);
-         c2  = __crc32d(c2, v2);
+         crc = CRC32_ARM_D(crc, v0);
+         c1  = CRC32_ARM_D(c1, v1);
+         c2  = CRC32_ARM_D(c2, v2);
       }
       crc   = crc32_arm_lane_on(crc32_arm_lane_on(crc) ^ c1) ^ c2;
       data += 3 * CRC32_ARM_LANE;
@@ -782,13 +870,13 @@ static uint32_t crc32_arm(uint32_t crc, const uint8_t *data, size_t len)
    {
       uint64_t v;
       memcpy(&v, data, sizeof(v));
-      crc = __crc32d(crc, v);
+      crc = CRC32_ARM_D(crc, v);
       data += 8;
       len  -= 8;
    }
    while (len > 0)
    {
-      crc = __crc32b(crc, *data++);
+      crc = CRC32_ARM_B(crc, *data++);
       len--;
    }
    return crc;
@@ -945,4 +1033,34 @@ uint32_t encoding_crc32(uint32_t crc, const uint8_t *data, size_t len)
 #endif
 
    return ~crc;
+}
+
+/* Polynomial multiplication in reflected CRC32 order. Bit 31 is the
+ * constant term and one right shift with reduction multiplies by x. */
+static uint32_t crc32_product(uint32_t a, uint32_t b)
+{
+   uint32_t result = 0;
+   unsigned i;
+   for (i = 0; i < 32; i++)
+   {
+      if (a & 0x80000000u)
+         result ^= b;
+      a <<= 1;
+      b = (b >> 1) ^ ((b & 1) ? 0xedb88320u : 0);
+   }
+   return result;
+}
+
+uint32_t encoding_crc32_combine(uint32_t first, uint32_t second, size_t len)
+{
+   uint32_t factor = 0x00800000u; /* x^8, one byte */
+   while (len)
+   {
+      if (len & 1)
+         first = crc32_product(first, factor);
+      len >>= 1;
+      if (len)
+         factor = crc32_product(factor, factor);
+   }
+   return first ^ second;
 }

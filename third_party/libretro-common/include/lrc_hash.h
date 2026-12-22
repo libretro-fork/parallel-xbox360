@@ -39,6 +39,20 @@
 
 RETRO_BEGIN_DECLS
 
+/* Lowercase hexadecimal, NUL terminated. out needs 2 * size + 1 bytes;
+ * the digest and output must not overlap. */
+static INLINE void hash_digest_to_hex(char *out, const uint8_t *digest, size_t size)
+{
+   static const char hex[] = "0123456789abcdef";
+   size_t i;
+   for (i = 0; i < size; i++)
+   {
+      out[2 * i]     = hex[digest[i] >> 4];
+      out[2 * i + 1] = hex[digest[i] & 15];
+   }
+   out[2 * size] = '\0';
+}
+
 /**
  * sha256_hash:
  * @s                 : Output.
@@ -187,10 +201,10 @@ uint32_t djb2_calculate(const char *str);
  * (libsmb2's hmac-md5) promptly failed the Apple builds on it. The
  * implementation in utils/md5.c has no platform dependencies at all. */
 typedef struct {
-   uint32_t lo, hi;
-   uint32_t a, b, c, d;
-   unsigned char buffer[64];
-   uint32_t block[16];
+	uint32_t lo, hi;
+	uint32_t a, b, c, d;
+	unsigned char buffer[64];
+	uint32_t block[16];
 } MD5_CTX;
 
 /*

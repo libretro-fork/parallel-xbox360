@@ -1,6 +1,13 @@
 /* MIT: Copyright (c) 2026 Cole Springer and The RetroArch team.
  * C89 adaptation of WaxFlow codec/wma, commit 2f448c9435fd.
  * See COPYING.MIT.WaxFlow and PROVENANCE.md. */
+/*
+ * What it implements: WMA1/WMA2 frame decoding with exponent coding,
+ * noise coding, variable blocks and reservoir input.
+ *
+ * What it does not implement: WMA encoding or ASF container parsing.
+ */
+
 #include "rwma_internal.h"
 #include "rwma_mdct.h"
 #include "rwma_standard_data.h"
@@ -628,14 +635,27 @@ int rwma_std_decode(void *opaque, const uint8_t *data, size_t bytes, size_t *use
    unsigned step;
    if (s->failed)
       return RWMA_BAD_DATA;
-   std_roll(s);
    if (!bytes)
    {
+      /* The end of the stream: the last frame's second half, which the
+       * next frame's overlap would have completed, comes out once */
+      unsigned c, had = s->pending;
       if (s->in_packet)
          return RWMA_BAD_DATA;
+      std_roll(s);
+      if (had && !s->drained)
+      {
+         out->samples = s->length;
+         out->channels = s->config.channels;
+         out->sample_rate = s->config.sample_rate;
+         for (c = 0; c < s->config.channels; c++)
+            out->planes[c] = s->acc[c];
+         s->pending = 1;
+      }
       s->drained = 1;
       return RWMA_OK;
    }
+   std_roll(s);
    if (s->drained || !data || bytes < s->config.block_align ||
        (s->in_packet && data != s->packet))
       return RWMA_BAD_DATA;

@@ -43,7 +43,10 @@
 
 RETRO_BEGIN_DECLS
 
-#include <queues/mpsc_node.h>
+typedef struct mpsc_stack_node
+{
+   struct mpsc_stack_node *next;
+} mpsc_stack_node_t;
 
 #if defined(RETRO_ATOMIC_HAS_PTR)
 

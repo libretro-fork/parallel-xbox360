@@ -1,6 +1,6 @@
 #ifndef XE_CORE_IO_MAILBOX_H
 #define XE_CORE_IO_MAILBOX_H
-#include <queues/mpsc_node.h>
+#include <queues/mpsc_stack.h>
 #ifdef __cplusplus
 extern "C" {
 #endif

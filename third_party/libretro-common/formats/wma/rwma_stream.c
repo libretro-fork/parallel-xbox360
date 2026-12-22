@@ -2,8 +2,20 @@
  * ASF field walk adapted from WaxFlow container/asf, commit 2f448c9435fd.
  * Borrowed payload cursor and bounded assembly are original RetroArch code.
  * See COPYING.MIT.WaxFlow and PROVENANCE.md. */
+/*
+ * What it implements: ASF and RIFF/XWMA WMA playback and XMA2 WAVE
+ * stream assembly with bounded compressed carry.
+ *
+ * What it does not implement: arbitrary seeks, encrypted ASF, non-
+ * identity ASF spreading, XMA1/legacy XMA2 headers or embedded loop
+ * regions.
+ */
+
 #include "rwma_internal.h"
 #include <formats/rwma_stream.h>
+#ifdef HAVE_RMP4
+#include <formats/rmp4.h>
+#endif
 
 static const uint8_t asf_header[16] = {0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11,
                                        0xa6, 0xd9, 0,    0xaa, 0,    0x62, 0xce, 0x6c};
@@ -27,6 +39,11 @@ typedef struct stream_xma_cursor
 struct rwma_stream
 {
    const uint8_t *data, *object;
+#ifdef HAVE_RMP4
+   rmp4_t *mov;
+   int track;
+   uint32_t sample;
+#endif
    rwma_t *decoder;
    uint8_t *assembly;
    size_t size, avail, start, end, cursor, packet_start, payload_end, payload_cursor;
@@ -41,6 +58,13 @@ struct rwma_stream
    uint64_t xma_begin, xma_length, xma_skip, xma_left;
    uint32_t channel_mask;
    unsigned xma_streams, xma_ready;
+   /* the length ASF states: its play duration less its preroll, in
+    * 100 ns units */
+   uint64_t play_100ns;
+   /* WMA1 and WMA2 played gapless: the encoder's priming frame dropped,
+    * the last frame's tail drained, the end at the stated length */
+   unsigned gapless, primed, tail_done;
+   uint64_t skip_left, emitted;
 };
 
 static uint32_t stream_u32(const uint8_t *p)
@@ -63,6 +87,9 @@ void rwma_stream_close(rwma_stream *s)
    unsigned i;
    if (!s)
       return;
+#ifdef HAVE_RMP4
+   rmp4_close(s->mov);
+#endif
    rwma_free(s->decoder);
    for (i = 0; i < 4; i++)
       rwma_free(s->xma[i]);
@@ -173,6 +200,14 @@ static int stream_asf(rwma_stream *s, rwma_config *cfg)
          if (minimum != maximum || !minimum || minimum > 1024 * 1024)
             return RWMA_UNSUPPORTED;
          s->packet_size = minimum;
+         /* play duration (100 ns) less the preroll (ms), unless the
+          * file is a broadcast's, whose durations are not filled in */
+         if (!(stream_u32(body + 64) & 1))
+         {
+            uint64_t play = stream_u64(body + 40), preroll = stream_u64(body + 56);
+            if (preroll < play / 10000)
+               s->play_100ns = play - preroll * 10000;
+         }
       }
       else if (!found && !memcmp(p, asf_stream, 16) && bytes >= 54 &&
                !memcmp(body, asf_audio, 16))
@@ -224,6 +259,62 @@ static int stream_asf(rwma_stream *s, rwma_config *cfg)
    return RWMA_BAD_DATA;
 }
 
+#ifdef HAVE_RMP4
+int rwma_stream_open_mov(rwma_stream **out, const uint8_t *data,
+      size_t size, size_t avail, int track)
+{
+   const rmp4_track *t;
+   rwma_config cfg;
+   rwma_stream *s;
+   size_t end;
+   if (!out || !data || track < 0) return RWMA_BAD_DATA;
+   *out = NULL;
+   s = (rwma_stream*)calloc(1, sizeof(*s));
+   if (!s) return RWMA_NO_MEMORY;
+   s->mov = rmp4_open_memory_avail(data, size, avail ? avail : size, NULL, NULL, NULL);
+   if (!s->mov || !(t = rmp4_get_track(s->mov, track))
+         || t->codec != RMP4_CODEC_WMA2
+         || rwma_parse_wave(&cfg, t->codec_private, t->codec_private_size)
+         || cfg.codec != RWMA_V2 || rwma_create(&s->decoder, &cfg)
+         || !rmp4_track_sample_span(s->mov, track, 0, &s->start, &end)
+         || !(s->assembly = (uint8_t*)malloc(cfg.block_align)))
+   {
+      rwma_stream_close(s);
+      return RWMA_BAD_DATA;
+   }
+   s->cursor = s->start;
+   s->track = track;
+   s->data = data;
+   s->size = size;
+   s->avail = avail;
+   s->channels = cfg.channels;
+   s->rate = cfg.sample_rate;
+   s->align = cfg.block_align;
+   s->play_100ns = rmp4_duration_ns(s->mov) / 100;
+   s->asf = s->gapless = 1;
+   *out = s;
+   return RWMA_OK;
+}
+
+static int stream_mov_object(rwma_stream *s)
+{
+   size_t begin, end;
+   if (!rmp4_track_sample_span(s->mov, s->track, s->sample, &begin, &end))
+      return RWMA_STREAM_END;
+   s->demand = end;
+   if (end > stream_available(s)) return RWMA_STREAM_WAIT;
+   if (rmp4_asf_object(rmp4_get_track(s->mov, s->track), s->data + begin,
+            end - begin, s->assembly, s->align) != s->align)
+      return RWMA_BAD_DATA;
+   s->object = s->assembly;
+   s->object_size = s->align;
+   s->packet_start = begin;
+   if (!rmp4_track_sample_span(s->mov, s->track, ++s->sample, &s->cursor, &end))
+      s->cursor = s->size;
+   return RWMA_OK;
+}
+#endif
+
 int rwma_stream_open(rwma_stream **out, const uint8_t *data, size_t size, size_t avail)
 {
    rwma_stream *s;
@@ -273,6 +364,7 @@ int rwma_stream_open(rwma_stream **out, const uint8_t *data, size_t size, size_t
       rwma_stream_close(s);
       return status;
    }
+   s->gapless = !s->xma_streams && (cfg.codec == RWMA_V1 || cfg.codec == RWMA_V2);
    s->channels = cfg.channels;
    s->rate = cfg.sample_rate;
    s->align = cfg.block_align;
@@ -280,7 +372,7 @@ int rwma_stream_open(rwma_stream **out, const uint8_t *data, size_t size, size_t
    if (s->asf || s->xma_streams)
    {
       if (s->xma_streams)
-         s->capacity = s->xma_streams * 4096;
+         s->capacity = 4096; /* One split frame across all serial lanes. */
       s->assembly = (uint8_t *)malloc(s->capacity);
       if (!s->assembly)
       {
@@ -452,7 +544,7 @@ static int stream_object(rwma_stream *s)
    return RWMA_STREAM_WAIT;
 }
 
-int rwma_stream_next(rwma_stream *s, rwma_frame *frame)
+static int stream_next_raw(rwma_stream *s, rwma_frame *frame)
 {
    unsigned steps;
    if (!frame)
@@ -481,7 +573,12 @@ int rwma_stream_next(rwma_stream *s, rwma_frame *frame)
          {
             s->object = NULL;
             s->object_pos = s->object_size = 0;
-            status = stream_object(s);
+#ifdef HAVE_RMP4
+            if (s->mov)
+               status = stream_mov_object(s);
+            else
+#endif
+               status = stream_object(s);
             if (status < 0)
                goto invalid;
             if (status)
@@ -520,11 +617,69 @@ invalid:
    return RWMA_BAD_DATA;
 }
 
+/* WMA1 and WMA2 carry no gapless signalling, but their encoders put one
+ * frame of priming before the audio (FFmpeg's sets initial_padding to a
+ * frame), and the decoder's output lags by the overlap, the last frame's
+ * second half coming out only when the stream is drained. So the first
+ * frame is dropped, the tail drained, and the end cut at the length the
+ * ASF header states, which is the audio the encoder was given. */
+int rwma_stream_next(rwma_stream *s, rwma_frame *frame)
+{
+   for (;;)
+   {
+      int      status = stream_next_raw(s, frame);
+      uint64_t total;
+      unsigned c, n;
+      if (!s || !s->gapless)
+         return status;
+      if (status == RWMA_STREAM_END && !s->tail_done)
+      {
+         size_t used = 0;
+         s->tail_done = 1;
+         if (rwma_decode_packet(s->decoder, NULL, 0, &used, frame) || !frame->samples)
+            return RWMA_STREAM_END;
+         status = RWMA_OK;
+      }
+      if (status)
+         return status;
+      if (!s->primed)
+      {
+         s->primed    = 1;
+         s->skip_left = frame->samples;
+      }
+      if (s->skip_left)
+      {
+         n = s->skip_left < frame->samples ? (unsigned)s->skip_left : frame->samples;
+         for (c = 0; c < frame->channels; c++)
+            frame->planes[c] += n;
+         frame->samples -= n;
+         s->skip_left   -= n;
+         if (!frame->samples)
+            continue;
+      }
+      if ((total = rwma_stream_frames(s)) != 0)
+      {
+         if (s->emitted >= total)
+         {
+            memset(frame, 0, sizeof(*frame));
+            return RWMA_STREAM_END;
+         }
+         if (frame->samples > total - s->emitted)
+            frame->samples = (unsigned)(total - s->emitted);
+      }
+      s->emitted += frame->samples;
+      return RWMA_OK;
+   }
+}
+
 void rwma_stream_rewind(rwma_stream *s)
 {
    unsigned i;
    if (!s)
       return;
+#ifdef HAVE_RMP4
+   s->sample = 0;
+#endif
    rwma_reset(s->decoder);
    s->xma_ready = 0;
    s->xma_skip = s->xma_begin;
@@ -541,6 +696,8 @@ void rwma_stream_rewind(rwma_stream *s)
    s->assembled = s->object_pos = s->object_size = 0;
    s->compressed_at = s->compressed_end = s->demand = 0;
    s->object = NULL;
+   s->primed = s->tail_done = 0;
+   s->skip_left = s->emitted = 0;
 }
 void rwma_stream_set_avail(rwma_stream *s, size_t avail)
 {
@@ -583,4 +740,12 @@ size_t rwma_stream_read_end(const rwma_stream *s)
 uint32_t rwma_stream_channel_mask(const rwma_stream *s)
 {
    return s ? s->channel_mask : 0;
+}
+uint64_t rwma_stream_frames(const rwma_stream *s)
+{
+   if (!s || !s->rate || !s->channels)
+      return 0;
+   if (s->play_100ns && s->play_100ns < (~(uint64_t)0) / s->rate)
+      return (s->play_100ns * s->rate + 5000000) / 10000000;
+   return 0;
 }
