@@ -144,6 +144,15 @@ class XSocket : public XObject {
                N_XSOCKADDR_IN* from, uint32_t* from_len);
   int SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_IN* to,
              uint32_t to_len);
+  // One datagram or stream write from several pieces, sent from where they
+  // are: nothing is put together first. At most kMaxGatherSpans.
+  struct ConstSpan {
+    const uint8_t* data;
+    uint32_t size;
+  };
+  static constexpr uint32_t kMaxGatherSpans = 16;
+  int SendTo(const ConstSpan* spans, uint32_t span_count, uint32_t flags,
+             N_XSOCKADDR_IN* to, uint32_t to_len);
 
   // Associates the socket with an XEvent signaled on readiness for any of the
   // requested Winsock FD_* flags. flags == 0 detaches.

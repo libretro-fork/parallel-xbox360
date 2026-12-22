@@ -387,25 +387,36 @@ dword_result_t NetDll_WSASendTo_entry(
     return -1;
   }
 
-  // Our sockets implementation doesn't support multiple buffers, so we need
-  // to combine the buffers the game has given us!
-  std::vector<uint8_t> combined_buffer_mem;
-  uint32_t combined_buffer_size = 0;
-  uint32_t combined_buffer_offset = 0;
-  for (uint32_t i = 0; i < num_buffers; i++) {
-    combined_buffer_size += buffers[i].len;
-    combined_buffer_mem.resize(combined_buffer_size);
-    uint8_t* combined_buffer = combined_buffer_mem.data();
-
-    std::memcpy(combined_buffer + combined_buffer_offset,
-                kernel_memory()->TranslateVirtual(buffers[i].buf_ptr),
-                buffers[i].len);
-    combined_buffer_offset += buffers[i].len;
-  }
-
+  // The game's buffers go out as one send from where they are in guest
+  // memory; only more of them than a gathered send takes are put together.
   N_XSOCKADDR_IN native_to(to_ptr);
-  socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags,
-                 &native_to, to_len);
+  int sent;
+  if (num_buffers <= XSocket::kMaxGatherSpans) {
+    XSocket::ConstSpan spans[XSocket::kMaxGatherSpans];
+    for (uint32_t i = 0; i < num_buffers; i++) {
+      spans[i].data = kernel_memory()->TranslateVirtual(buffers[i].buf_ptr);
+      spans[i].size = buffers[i].len;
+    }
+    sent = socket->SendTo(spans, num_buffers, flags, &native_to, to_len);
+  } else {
+    size_t combined_size = 0;
+    for (uint32_t i = 0; i < num_buffers; i++) {
+      combined_size += buffers[i].len;
+    }
+    std::vector<uint8_t> combined(combined_size);
+    size_t offset = 0;
+    for (uint32_t i = 0; i < num_buffers; i++) {
+      std::memcpy(combined.data() + offset,
+                  kernel_memory()->TranslateVirtual(buffers[i].buf_ptr),
+                  buffers[i].len);
+      offset += buffers[i].len;
+    }
+    sent = socket->SendTo(combined.data(), uint32_t(combined_size), flags,
+                          &native_to, to_len);
+  }
+  if (sent >= 0 && num_bytes_sent) {
+    *num_bytes_sent = uint32_t(sent);
+  }
 
   // TODO: Instantly complete overlapped
 

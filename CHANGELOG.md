@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- `WSASendTo` sends the game's buffers as one gathered send from where they are in guest memory instead of copying them into a buffer that grew once per piece, and reports the bytes sent. `MmLockAndMapSegmentArray` reads the page list in place and allocates nothing for pages that are already one run, the usual case.
+
 - Keep the temporal upscaler out of the way where it cannot run. With the Accuracy render target path it is not served at all, so the draw resolution scale stays the option's instead of following a request nothing uses. The texture LOD bias is applied only while pictures actually go to the frontend with depth and motion, not in menus, videos or on a device the capture pass does not run on.
 
 - Direct3D 12: the GPU hand-over no longer waits on the CPU for a slot's previous frame. Where the GPU has not finished it, that frame is not handed over and the frontend shows its last one.

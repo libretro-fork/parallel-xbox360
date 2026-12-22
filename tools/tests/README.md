@@ -52,6 +52,14 @@ runs them as a step that reports without blocking until it has passed there.
 None of this runs a game or a frontend upscaler; see `upscaler_results.txt`
 for what was measured and what was not.
 
+## Segment page lists
+
+`run_segment_pages_tests.sh` / `.cmd` build `libretro/core_segment_pages.h`
+as strict C89 with its test: the pages of a guest's big-endian list read in
+place, unaligned, and whether they are one run - with a page out of place in
+the middle and at the end, a repeated page, a wrap at the top of the address
+space and an empty list.
+
 ## Raw SPIR-V operand storage
 
 `run_spv_operands_tests.sh` exercises the production C89 storage with allocation

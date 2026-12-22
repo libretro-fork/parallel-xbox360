@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xsocket.h"
 
+#include <array>
 #include <cstring>
 
 #include "xenia/base/clock.h"
@@ -760,8 +761,20 @@ int XSocket::Send(const uint8_t* buf, uint32_t buf_len, uint32_t flags) {
 
 int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                     N_XSOCKADDR_IN* to, uint32_t to_len) {
-  if (!udp_socket_ && !tcp_socket_) {
+  const ConstSpan span = {buf, buf_len};
+  return SendTo(&span, 1, flags, to, to_len);
+}
+
+int XSocket::SendTo(const ConstSpan* spans, uint32_t span_count,
+                    uint32_t flags, N_XSOCKADDR_IN* to, uint32_t to_len) {
+  if ((!udp_socket_ && !tcp_socket_) || !spans ||
+      span_count > kMaxGatherSpans) {
     return -1;
+  }
+  // (unused entries are empty buffers)
+  std::array<asio::const_buffer, kMaxGatherSpans> buffers;
+  for (uint32_t i = 0; i < span_count; ++i) {
+    buffers[i] = asio::const_buffer(spans[i].data, spans[i].size);
   }
 
   asio::error_code ec;
@@ -774,18 +787,17 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
       asio::ip::udp::endpoint endpoint(addr, port);
 
       RunCooperatively(ec, RetryMode::kSend, [&]() {
-        bytes_sent = udp_socket_->send_to(asio::buffer(buf, buf_len), endpoint,
-                                          flags, ec);
+        bytes_sent = udp_socket_->send_to(buffers, endpoint, flags, ec);
       });
     } else {
       // Send to connected endpoint
       RunCooperatively(ec, RetryMode::kSend, [&]() {
-        bytes_sent = udp_socket_->send(asio::buffer(buf, buf_len), flags, ec);
+        bytes_sent = udp_socket_->send(buffers, flags, ec);
       });
     }
   } else if (tcp_socket_) {
     RunCooperatively(ec, RetryMode::kSend, [&]() {
-      bytes_sent = tcp_socket_->send(asio::buffer(buf, buf_len), flags, ec);
+      bytes_sent = tcp_socket_->send(buffers, flags, ec);
     });
   }
 

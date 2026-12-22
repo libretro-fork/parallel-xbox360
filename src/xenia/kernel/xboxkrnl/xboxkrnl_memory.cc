@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "libretro/core_segment_pages.h"
 #include "xenia/base/logging.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/cpu/xex_module.h"
@@ -746,15 +747,15 @@ dword_result_t MmLockAndMapSegmentArray_entry(dword_t unk0,
   if (!page_count) {
     return 0;
   }
-  std::vector<uint32_t> pages(page_count);
-  bool contiguous = true;
-  for (uint32_t i = 0; i < page_count; ++i) {
-    pages[i] = segment_array[i] & ~0xFFFu;
-    contiguous &= pages[i] == pages[0] + (i << 12);
+  // Pages that already form one range map as themselves: read where the
+  // guest listed them, nothing allocated.
+  const xe::be<uint32_t>* const listed = segment_array;
+  if (xe_segment_pages_contiguous(listed, page_count)) {
+    return xe_segment_page(listed, 0);
   }
-  // Pages that already form one range map as themselves.
-  if (contiguous) {
-    return pages[0];
+  std::vector<uint32_t> pages(page_count);
+  for (uint32_t i = 0; i < page_count; ++i) {
+    pages[i] = xe_segment_page(listed, i);
   }
   // Scattered pages have no contiguous alias in the guest address space, so the
   // caller works on a copy, which goes back on unmap unless it was read-only.
