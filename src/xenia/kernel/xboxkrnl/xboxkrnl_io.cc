@@ -28,6 +28,8 @@
 #include "xenia/vfs/device.h"
 #include "xenia/xbox.h"
 
+#include "libretro/core_guest_path.h"
+
 namespace xe {
 namespace kernel {
 namespace xboxkrnl {
@@ -86,15 +88,17 @@ struct CreateOptions {
 // mode, names the title.
 static void NoteXeFuTitle(std::string_view path) {
   constexpr std::string_view kTitleData = "\\xbox1\\tdata\\";
-  const std::string lower = xe::utf8::lower_ascii(path);
-  const size_t found = lower.rfind(kTitleData);
-  if (found == std::string::npos) {
+  // The path ends in the directory and the eight digits of the id. Read
+  // where it is: this runs for every file XeFu opens.
+  constexpr size_t kIdLength = 8;
+  if (path.size() < kTitleData.size() + kIdLength) {
     return;
   }
-  const std::string_view id =
-      std::string_view(lower).substr(found + kTitleData.size());
+  const std::string_view id = path.substr(path.size() - kIdLength);
   uint32_t title_id = 0;
-  if (id.size() != 8 ||
+  if (!xe_guest_path_equal_case(
+          path.data() + path.size() - kIdLength - kTitleData.size(),
+          kTitleData.data(), kTitleData.size()) ||
       std::from_chars(id.data(), id.data() + id.size(), title_id, 16).ptr !=
           id.data() + id.size()) {
     return;

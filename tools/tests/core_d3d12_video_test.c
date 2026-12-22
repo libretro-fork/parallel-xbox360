@@ -187,7 +187,20 @@ int main(void) {
       front.index = slots[frame]; front.tag = mode * 31 + frame * 7;
       front.width = widths[frame]; front.height = 3;
       pixels(data, front.tag, front.width, front.height);
-      if (!xe_d3d12_video_present(&video, data, front.width, front.height, refresh)) return 7;
+      if (frame & 1) {
+        /* Written in place: no frame without a lend, none for no picture. */
+        size_t pitch = 0, bytes = (size_t)front.width * 4;
+        uint8_t *lent;
+        unsigned row;
+        if (xe_d3d12_video_commit(&video, refresh) ||
+            xe_d3d12_video_lend(&video, 0, front.height, &pitch)) return 18;
+        lent = (uint8_t *)xe_d3d12_video_lend(&video, front.width, front.height, &pitch);
+        if (!lent || pitch < bytes) return 19;
+        for (row = 0; row < front.height; ++row)
+          memcpy(lent + row * pitch, (const uint8_t *)data + row * bytes, bytes);
+        if (!xe_d3d12_video_commit(&video, refresh)) return 7;
+        if (xe_d3d12_video_commit(&video, refresh)) return 18;
+      } else if (!xe_d3d12_video_present(&video, data, front.width, front.height, refresh)) return 7;
     }
     if (!xe_d3d12_video_detach(&video, 5000)) return 8;
     for (i = 0; i < 32; ++i) consume(&front.held[i]);
@@ -213,6 +226,6 @@ int main(void) {
   CloseHandle(front.event);
   RELEASE(ID3D12CommandQueue, front.api.queue);
   RELEASE(ID3D12Device, front.api.device);
-  puts("PASS: 25 GPU byte-checked v1/v2 frames, deferred frontend ownership, resize/state changes, stale events and bounded blocked-queue teardown");
+  puts("PASS: 25 GPU byte-checked v1/v2 frames, copied and written in place, deferred frontend ownership, resize/state changes, stale events and bounded blocked-queue teardown");
   return 0;
 }

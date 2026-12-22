@@ -121,25 +121,20 @@ static HRESULT create_frame(struct xe_d3d12_video_frame *frame,
   return S_OK;
 }
 
-int xe_d3d12_video_present(xe_d3d12_video *video, const void *pixels,
-    unsigned width, unsigned height, retro_video_refresh_t refresh) {
+void *xe_d3d12_video_lend(xe_d3d12_video *video, unsigned width, unsigned height,
+    size_t *pitch) {
   const struct retro_hw_render_interface_d3d12 *frontend = video->frontend;
   struct xe_d3d12_video_frame *frame;
-  unsigned slot, mask, row, generation = video->generation;
-  size_t pitch;
-  uint8_t *dst;
-  const uint8_t *src = (const uint8_t *)pixels;
-  D3D12_RESOURCE_BARRIER barrier;
-  D3D12_TEXTURE_COPY_LOCATION destination, source;
-  ID3D12CommandList *commands;
+  unsigned slot, mask;
   HRESULT hr;
-  if (!frontend || !pixels || !width || !height || !refresh ||
+  video->lent = NULL;
+  if (!frontend || !pitch || !width || !height ||
       (size_t)height > SIZE_MAX / 4 / width)
-    return 0;
+    return NULL;
   if (video->fenced) {
     slot = frontend->get_sync_index(frontend->handle);
     mask = frontend->get_sync_index_mask(frontend->handle);
-    if (slot >= XE_D3D12_VIDEO_SLOTS || !(mask & (1u << slot))) return 0;
+    if (slot >= XE_D3D12_VIDEO_SLOTS || !(mask & (1u << slot))) return NULL;
     frontend->wait_sync_index(frontend->handle);
   } else {
     slot = video->legacy_slot;
@@ -147,21 +142,29 @@ int xe_d3d12_video_present(xe_d3d12_video *video, const void *pixels,
   }
   frame = &video->frames[slot];
   if (frame->device != frontend->device || frame->width != width || frame->height != height) {
-    if (!release_frame(frame, XE_D3D12_VIDEO_TIMEOUT_MS)) return 0;
+    if (!release_frame(frame, XE_D3D12_VIDEO_TIMEOUT_MS)) return NULL;
     hr = create_frame(frame, frontend->device, width, height);
     if (FAILED(hr)) {
-      video->last_error = hr; release_frame(frame, 0); return 0;
+      video->last_error = hr; release_frame(frame, 0); return NULL;
     }
   }
   if (xe_d3d12_wait_fence(frame->fence, frame->value, frame->event,
-        XE_D3D12_VIDEO_TIMEOUT_MS) <= 0) return 0;
-  pitch = (size_t)width * 4;
-  dst = (uint8_t *)frame->mapped + frame->layout.Offset;
-  if (pitch == frame->layout.Footprint.RowPitch)
-    memcpy(dst, src, pitch * height);
-  else for (row = 0; row < height; ++row)
-    memcpy(dst + (size_t)row * frame->layout.Footprint.RowPitch,
-        src + (size_t)row * pitch, pitch);
+        XE_D3D12_VIDEO_TIMEOUT_MS) <= 0) return NULL;
+  video->lent = frame;
+  *pitch = frame->layout.Footprint.RowPitch;
+  return (uint8_t *)frame->mapped + frame->layout.Offset;
+}
+
+int xe_d3d12_video_commit(xe_d3d12_video *video, retro_video_refresh_t refresh) {
+  const struct retro_hw_render_interface_d3d12 *frontend = video->frontend;
+  struct xe_d3d12_video_frame *frame = video->lent;
+  unsigned generation = video->generation;
+  D3D12_RESOURCE_BARRIER barrier;
+  D3D12_TEXTURE_COPY_LOCATION destination, source;
+  ID3D12CommandList *commands;
+  HRESULT hr;
+  video->lent = NULL;
+  if (!frontend || !frame || !refresh) return 0;
   hr = ID3D12CommandAllocator_Reset(frame->allocator);
   if (FAILED(hr)) { video->last_error = hr; return 0; }
   hr = ID3D12GraphicsCommandList_Reset(frame->commands, frame->allocator, NULL);
@@ -202,7 +205,7 @@ int xe_d3d12_video_present(xe_d3d12_video *video, const void *pixels,
         DXGI_FORMAT_R8G8B8A8_UNORM, frame->fence, frame->value);
   else
     frontend->set_texture(frontend->handle, frame->texture, DXGI_FORMAT_R8G8B8A8_UNORM);
-  refresh(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
+  refresh(RETRO_HW_FRAME_BUFFER_VALID, frame->width, frame->height, 0);
   if (!video->fenced && video->generation == generation) {
     /* Include the frontend's v1 copy-before-return in slot retirement. A
      * context rebuild during refresh has already retired the old binding. */
@@ -210,6 +213,23 @@ int xe_d3d12_video_present(xe_d3d12_video *video, const void *pixels,
     video->last_error = ID3D12CommandQueue_Signal(frontend->queue, frame->fence, frame->value);
   }
   return 1;
+}
+
+int xe_d3d12_video_present(xe_d3d12_video *video, const void *pixels,
+    unsigned width, unsigned height, retro_video_refresh_t refresh) {
+  const uint8_t *src = (const uint8_t *)pixels;
+  size_t pitch, row_pitch;
+  uint8_t *dst;
+  unsigned row;
+  if (!pixels || !refresh) return 0;
+  dst = (uint8_t *)xe_d3d12_video_lend(video, width, height, &row_pitch);
+  if (!dst) return 0;
+  pitch = (size_t)width * 4;
+  if (pitch == row_pitch)
+    memcpy(dst, src, pitch * height);
+  else for (row = 0; row < height; ++row)
+    memcpy(dst + (size_t)row * row_pitch, src + (size_t)row * pitch, pitch);
+  return xe_d3d12_video_commit(video, refresh);
 }
 
 int xe_d3d12_video_slot(xe_d3d12_video *video) {

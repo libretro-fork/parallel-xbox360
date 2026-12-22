@@ -60,6 +60,22 @@ place, unaligned, and whether they are one run - with a page out of place in
 the middle and at the end, a repeated page, a wrap at the top of the address
 space and an empty list.
 
+## Formatting, paths and pixel rows
+
+`run_sweep_tests.sh` / `.cmd` build three C89 headers with their tests:
+
+- `libretro/core_format_double.h`, the float conversions of the guest's
+  `sprintf` family: `f`, `e` and `g` in their default and `#` forms, and that
+  `DBL_MAX` or any precision stays inside the buffer given.
+- `libretro/core_guest_path.h`, what the file system's lookups read paths
+  with: every pair of bytes compared without case, the walk over components
+  and which paths canonicalizing would leave alone.
+- `libretro/core_unorm10.h`, 10-bit rows to RGBA8: all 1024 values against
+  the float conversion it replaces, padded pitches, alpha and row padding.
+
+The exports and lookups that use them are C++ and are not built by these
+runners.
+
 ## Raw SPIR-V operand storage
 
 `run_spv_operands_tests.sh` exercises the production C89 storage with allocation
@@ -257,8 +273,9 @@ cl /TC /W4 /WX /external:anglebrackets /external:W0 /O2 /Ilibretro tools\tests\c
 `core_d3d12_video_test.c` links the production C89 frame driver and checks 25
 frames byte-for-byte on the GPU. Coverage includes legacy structs against a
 guard page, sparse v2 sync indices, delayed frontend consumers, required resource
-states, padded and contiguous rows, resize, stale fence events and bounded
-teardown with a blocked queue. It does not measure gameplay performance.
+states, padded and contiguous rows, frames copied in and frames written in
+place (lend and commit), resize, stale fence events and bounded teardown with
+a blocked queue. It does not measure gameplay performance.
 
 ```bat
 cl /TC /W4 /WX /external:anglebrackets /external:W0 /O2 /Ilibretro libretro\core_d3d12_fence.c libretro\core_d3d12_video.c tools\tests\core_d3d12_video_test.c /link d3d12.lib dxguid.lib

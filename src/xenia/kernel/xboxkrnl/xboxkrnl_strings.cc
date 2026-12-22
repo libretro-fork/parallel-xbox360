@@ -13,6 +13,8 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 
+#include "libretro/core_format_double.h"
+
 DEFINE_bool(log_string_format_kernel_calls, false,
             "Log usage of print formatters like sprintf.", "Logging");
 
@@ -29,35 +31,10 @@ namespace xboxkrnl {
 
 std::string format_double(double value, int32_t precision, uint16_t c,
                           uint32_t flags) {
-  if (precision < 0) {
-    precision = 6;
-  } else if (precision == 0 && c == 'g') {
-    precision = 1;
-  }
-
-  std::ostringstream temp;
-  temp << std::setprecision(precision);
-
-  if (c == 'f') {
-    temp << std::fixed;
-  } else if (c == 'e' || c == 'E') {
-    temp << std::scientific;
-  } else if (c == 'a' || c == 'A') {
-    temp << std::hexfloat;
-  } else if (c == 'g' || c == 'G') {
-    temp << std::defaultfloat;
-  }
-
-  if (c == 'E' || c == 'G' || c == 'A') {
-    temp << std::uppercase;
-  }
-
-  if (flags & FF_AddPrefix) {
-    temp << std::showpoint;
-  }
-
-  temp << value;
-  return temp.str();
+  char text[512];
+  const int length = xe_format_double(text, sizeof(text), value, precision, c,
+                                      (flags & FF_AddPrefix) != 0);
+  return std::string(text, size_t(length));
 }
 
 int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
@@ -354,7 +331,9 @@ int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
             char* start = end;
             start[0] = '\0';
 
-            while (precision-- > 0 || value != 0) {
+            // Digits past the buffer, which a precision can ask for, are
+            // dropped (two bytes are kept for a forced leading zero).
+            while ((precision-- > 0 || value != 0) && start > &work8[2]) {
               const auto digit = static_cast<uint64_t>(value) % radix;
               value /= radix;
               assert_true(digit < strlen(digits));
@@ -423,18 +402,11 @@ int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
               flags |= FF_AddNegative;
             }
 
-            auto s = format_double(value, precision, c, flags);
-            auto length = (int32_t)s.size();
-            assert_true(length < xe::countof(work8));
-
-            auto start = &work8[0];
-            auto end = &start[length];
-
-            std::memcpy(start, s.c_str(), length);
-            end[0] = '\0';
-
-            text.buffer = start;
-            text.length = (int32_t)(end - start);
+            // Formatted where the text is taken from, bounded by it.
+            text.buffer = &work8[0];
+            text.length = xe_format_double(work8, sizeof(work8), value,
+                                           precision, c,
+                                           (flags & FF_AddPrefix) != 0);
             text.is_wide = false;
             break;
           }
@@ -666,10 +638,11 @@ dword_result_t _snprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
   }
 
   StackArgList args(ctx, 3);
-  StringFormatData data(
-      reinterpret_cast<const uint8_t*>(format.host_address()));
-
   auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
+  // Written where the guest wants it, as it is formatted.
+  GuestStringFormatData data(
+      reinterpret_cast<const uint8_t*>(format.host_address()), buffer,
+      uint32_t(buffer_count));
 
   int32_t count = format_core(ctx, data, args, false);
   if (count < 0) {
@@ -677,12 +650,10 @@ dword_result_t _snprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
       buffer[0] = '\0';  // write a null, just to be safe
     }
   } else if (count <= buffer_count) {
-    std::memcpy(buffer, data.str().c_str(), count);
     if (count < buffer_count) {
       buffer[count] = '\0';
     }
   } else {
-    std::memcpy(buffer, data.str().c_str(), buffer_count);
     count = -1;  // for return value
   }
   return count;
@@ -702,16 +673,16 @@ dword_result_t sprintf_entry(dword_t buffer_ptr, lpstring_t format,
   }
 
   StackArgList args(ctx, 2);
-  StringFormatData data(
-      reinterpret_cast<const uint8_t*>(format.host_address()));
-
   auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
+  // Written where the guest wants it, as it is formatted.
+  GuestStringFormatData data(
+      reinterpret_cast<const uint8_t*>(format.host_address()), buffer,
+      UINT32_MAX);
 
   int32_t count = format_core(ctx, data, args, false);
   if (count <= 0) {
     buffer[0] = '\0';
   } else {
-    std::memcpy(buffer, data.str().c_str(), count);
     buffer[count] = '\0';
   }
   return count;
@@ -733,10 +704,11 @@ dword_result_t _snwprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
   }
 
   StackArgList args(ctx, 3);
-  WideStringFormatData data(
-      reinterpret_cast<const uint16_t*>(format.host_address()));
-
   char16_t* buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_ptr);
+  // Written where the guest wants it, as it is formatted.
+  GuestWideStringFormatData data(
+      reinterpret_cast<const uint16_t*>(format.host_address()), buffer,
+      uint32_t(buffer_count));
 
   int32_t count = format_core(ctx, data, args, true);
   if (count < 0) {
@@ -744,12 +716,10 @@ dword_result_t _snwprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
       buffer[0] = '\0';  // write a null, just to be safe
     }
   } else if (count <= buffer_count) {
-    xe::copy_and_swap(buffer, data.wstr().c_str(), count);
     if (count < buffer_count) {
       buffer[count] = '\0';
     }
   } else {
-    xe::copy_and_swap(buffer, data.wstr().c_str(), buffer_count);
     count = -1;  // for return value
   }
   return count;
@@ -769,16 +739,16 @@ dword_result_t swprintf_entry(dword_t buffer_ptr, lpu16string_t format,
   }
 
   StackArgList args(ctx, 2);
-  WideStringFormatData data(
-      reinterpret_cast<const uint16_t*>(format.host_address()));
-
   char16_t* buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_ptr);
+  // Written where the guest wants it, as it is formatted.
+  GuestWideStringFormatData data(
+      reinterpret_cast<const uint16_t*>(format.host_address()), buffer,
+      UINT32_MAX);
 
   int32_t count = format_core(ctx, data, args, true);
   if (count <= 0) {
     buffer[0] = '\0';
   } else {
-    xe::copy_and_swap(buffer, data.wstr().c_str(), count);
     buffer[count] = '\0';
   }
   return count;
@@ -799,11 +769,12 @@ dword_result_t _vsnprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
            arg_ptr.value());
   }
 
-  auto buffer = kernel_memory()->TranslateVirtual<uint8_t*>(buffer_ptr);
-
   ArrayArgList args(ctx, arg_ptr.guest_address());
-  StringFormatData data(
-      reinterpret_cast<const uint8_t*>(format.host_address()));
+  auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
+  // Written where the guest wants it, as it is formatted.
+  GuestStringFormatData data(
+      reinterpret_cast<const uint8_t*>(format.host_address()), buffer,
+      uint32_t(buffer_count));
 
   int32_t count = format_core(ctx, data, args, false);
   if (count < 0) {
@@ -813,13 +784,11 @@ dword_result_t _vsnprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
     }
   } else if (count <= buffer_count) {
     // Fit within the buffer.
-    std::memcpy(buffer, data.str().c_str(), count);
     if (count < buffer_count) {
       buffer[count] = '\0';
     }
   } else {
     // Overflowed buffer.
-    std::memcpy(buffer, data.str().c_str(), buffer_count);
     count = -1;
   }
   return count;
@@ -841,10 +810,11 @@ dword_result_t _vsnwprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
   }
 
   ArrayArgList args(ctx, arg_ptr.guest_address());
-  WideStringFormatData data(
-      reinterpret_cast<const uint16_t*>(format.host_address()));
-
   char16_t* buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_ptr);
+  // Written where the guest wants it, as it is formatted.
+  GuestWideStringFormatData data(
+      reinterpret_cast<const uint16_t*>(format.host_address()), buffer,
+      uint32_t(buffer_count));
 
   int32_t count = format_core(ctx, data, args, true);
   if (count < 0) {
@@ -854,13 +824,11 @@ dword_result_t _vsnwprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
     }
   } else if (count <= buffer_count) {
     // Fit within the buffer.
-    xe::copy_and_swap(buffer, data.wstr().c_str(), count);
     if (count < buffer_count) {
       buffer[count] = '\0';
     }
   } else {
     // Overflowed buffer. We still return the count we would have written.
-    xe::copy_and_swap(buffer, data.wstr().c_str(), buffer_count);
   }
   return count;
 }
@@ -879,16 +847,16 @@ dword_result_t vsprintf_entry(dword_t buffer_ptr, lpstring_t format,
   }
 
   ArrayArgList args(ctx, arg_ptr.guest_address());
-  StringFormatData data(
-      reinterpret_cast<const uint8_t*>(format.host_address()));
-
-  auto buffer = kernel_memory()->TranslateVirtual<uint8_t*>(buffer_ptr);
+  auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
+  // Written where the guest wants it, as it is formatted.
+  GuestStringFormatData data(
+      reinterpret_cast<const uint8_t*>(format.host_address()), buffer,
+      UINT32_MAX);
 
   int32_t count = format_core(ctx, data, args, false);
   if (count <= 0) {
     buffer[0] = '\0';
   } else {
-    std::memcpy(buffer, data.str().c_str(), count);
     buffer[count] = '\0';
   }
   return count;
@@ -931,16 +899,16 @@ dword_result_t vswprintf_entry(dword_t buffer_ptr, lpu16string_t format,
   }
 
   ArrayArgList args(ctx, arg_ptr.guest_address());
-  WideStringFormatData data(
-      reinterpret_cast<const uint16_t*>(format.host_address()));
-
   char16_t* buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_ptr);
+  // Written where the guest wants it, as it is formatted.
+  GuestWideStringFormatData data(
+      reinterpret_cast<const uint16_t*>(format.host_address()), buffer,
+      UINT32_MAX);
 
   int32_t count = format_core(ctx, data, args, true);
   if (count <= 0) {
     buffer[0] = '\0';
   } else {
-    xe::copy_and_swap(buffer, data.wstr().c_str(), count);
     buffer[count] = '\0';
   }
   return count;

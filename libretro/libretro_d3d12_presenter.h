@@ -5,6 +5,7 @@
 #ifndef LIBRETRO_D3D12_PRESENTER_H
 #define LIBRETRO_D3D12_PRESENTER_H
 
+#include <cstddef>
 #include <cstdint>
 
 #include "core_d3d12_share.h"
@@ -15,9 +16,15 @@ namespace xe {
 namespace ui { class Presenter; }
 }
 
-// GPU blit capture: R10G10B10A2 readback + 10bpc???8bpc via D3D12Presenter.
+// GPU blit capture: R10G10B10A2 readback, converted to RGBA8 straight into
+// the memory @lend gives for it (rows *@pitch bytes apart; write-only).
+// False with a width and height when there was a picture and nowhere to
+// put it.
+typedef void* (*libretro_d3d12_lend)(void* data, uint32_t width,
+                                     uint32_t height, size_t* pitch);
 bool libretro_d3d12_capture_gpu_blit(xe::ui::Presenter* presenter,
-                                      const void*& data_out,
+                                      libretro_d3d12_lend lend,
+                                      void* lend_data,
                                       uint32_t& width_out,
                                       uint32_t& height_out);
 

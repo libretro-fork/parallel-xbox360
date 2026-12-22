@@ -25,6 +25,7 @@ struct xe_d3d12_video_frame {
 typedef struct xe_d3d12_video {
   const struct retro_hw_render_interface_d3d12 *frontend;
   struct xe_d3d12_video_frame frames[XE_D3D12_VIDEO_SLOTS];
+  struct xe_d3d12_video_frame *lent; /* between lend and commit */
   unsigned legacy_slot, generation;
   int fenced;
   HRESULT last_error;
@@ -40,6 +41,14 @@ int xe_d3d12_video_detach(xe_d3d12_video *video, unsigned timeout_ms);
  * supplies its ordinary duplicate frame so retro_run still presents once. */
 int xe_d3d12_video_present(xe_d3d12_video *video, const void *pixels,
     unsigned width, unsigned height, retro_video_refresh_t refresh);
+/* The same in two steps, for a picture written straight into the frame's
+ * upload memory rather than copied into it. Lend gives @height rows of
+ * @width RGBA8 pixels, *@pitch bytes apart, write-only (read it back and it
+ * is slow); NULL when there is no frame to be had. Commit hands that frame
+ * over as present does, and is the only thing to call after a lend. */
+void *xe_d3d12_video_lend(xe_d3d12_video *video, unsigned width, unsigned height,
+    size_t *pitch);
+int xe_d3d12_video_commit(xe_d3d12_video *video, retro_video_refresh_t refresh);
 /* For a frame the core has in a texture of the frontend's device already
  * (core_d3d12_share.h). The slot it belongs to, once the frontend is done
  * with what it had there last; -1 when there is none. */

@@ -182,6 +182,88 @@ class WideStringFormatData : public FormatData {
   std::u16string output_;
 };
 
+// The output straight into the caller's buffer of @capacity characters:
+// no string built up and copied afterwards. What does not fit is counted by
+// format_core and dropped here.
+class GuestStringFormatData : public FormatData {
+ public:
+  GuestStringFormatData(const uint8_t* input, char* output, uint32_t capacity)
+      : input_(input), output_(output), capacity_(capacity), written_(0) {}
+
+  uint16_t get() {
+    uint16_t result = *input_;
+    if (result) {
+      input_++;
+    }
+    return result;
+  }
+
+  uint16_t peek(int32_t offset) { return input_[offset]; }
+
+  void skip(int32_t count) {
+    while (count-- > 0) {
+      if (!get()) {
+        break;
+      }
+    }
+  }
+
+  bool put(uint16_t c) {
+    if (c >= 0x100) {
+      return false;
+    }
+    if (written_ < capacity_) {
+      output_[written_++] = char(c);
+    }
+    return true;
+  }
+
+ private:
+  const uint8_t* input_;
+  char* output_;
+  uint32_t capacity_;
+  uint32_t written_;
+};
+
+// The same for big-endian UTF-16 guest text.
+class GuestWideStringFormatData : public FormatData {
+ public:
+  GuestWideStringFormatData(const uint16_t* input, char16_t* output,
+                            uint32_t capacity)
+      : input_(input), output_(output), capacity_(capacity), written_(0) {}
+
+  uint16_t get() {
+    uint16_t result = *input_;
+    if (result) {
+      input_++;
+    }
+    return xe::byte_swap(result);
+  }
+
+  uint16_t peek(int32_t offset) { return xe::byte_swap(input_[offset]); }
+
+  void skip(int32_t count) {
+    while (count-- > 0) {
+      if (!get()) {
+        break;
+      }
+    }
+  }
+
+  bool put(uint16_t c) {
+    if (written_ < capacity_) {
+      output_[written_++] = char16_t(xe::byte_swap(c));
+    }
+    return true;
+  }
+
+ private:
+  const uint16_t* input_;
+  char16_t* output_;
+  uint32_t capacity_;
+  uint32_t written_;
+};
+
 class WideCountFormatData : public FormatData {
  public:
   WideCountFormatData(const uint16_t* input) : input_(input), count_(0) {}

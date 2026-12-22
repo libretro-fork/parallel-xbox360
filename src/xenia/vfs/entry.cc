@@ -15,6 +15,8 @@
 #include "xenia/base/string.h"
 #include "xenia/vfs/device.h"
 
+#include "libretro/core_guest_path.h"
+
 namespace xe {
 namespace vfs {
 
@@ -64,8 +66,10 @@ Entry* Entry::GetChild(const std::string_view name) {
 Entry* Entry::ResolvePath(const std::string_view path) {
   // Walk the path, one separator at a time.
   Entry* entry = this;
-  for (auto& part : xe::utf8::split_path(path)) {
-    entry = entry->GetChild(part);
+  size_t cursor = 0, length;
+  while (const char* part =
+             xe_guest_path_next(path.data(), path.size(), &cursor, &length)) {
+    entry = entry->GetChild(std::string_view(part, length));
     if (!entry) {
       // Not found.
       return nullptr;

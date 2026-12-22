@@ -20,6 +20,10 @@
 #include "xenia/base/math.h"
 #include "xenia/ui/d3d12/d3d12_provider.h"
 #include "xenia/ui/d3d12/d3d12_util.h"
+
+#ifdef XENIA_LIBRETRO
+#include "libretro/core_unorm10.h"
+#endif
 namespace xe {
 namespace ui {
 namespace d3d12 {
@@ -56,7 +60,6 @@ void D3D12Presenter::DestroyGPUBlitResources() {
   gpu_blit_.fence_value = 0;
   gpu_blit_.readback_size = 0;
   gpu_blit_.readback_layout = {};
-  gpu_blit_.converted_pixels.clear();
   gpu_blit_.width = 0;
   gpu_blit_.height = 0;
 }
@@ -107,14 +110,14 @@ bool D3D12Presenter::CreateGPUBlitResources(
   }
 
   // Pre-allocate the converted pixel buffer
-  gpu_blit_.converted_pixels.resize(size_t(w) * h * 4);
   gpu_blit_.width = w;
   gpu_blit_.height = h;
   gpu_blit_.fence_value = 0;
   return true;
 }
 
-bool D3D12Presenter::CaptureGuestOutputGPUBlit(const void*& data_out,
+bool D3D12Presenter::CaptureGuestOutputGPUBlit(GuestOutputLend lend,
+                                                void* lend_data,
                                                 uint32_t& width_out,
                                                 uint32_t& height_out) {
   // Acquire guest output resource
@@ -218,26 +221,23 @@ bool D3D12Presenter::CaptureGuestOutputGPUBlit(const void*& data_out,
     return false;
   }
 
-  uint32_t* out_pixels =
-      reinterpret_cast<uint32_t*>(gpu_blit_.converted_pixels.data());
-  for (uint32_t y = 0; y < h; ++y) {
-    uint32_t* dest_row = &out_pixels[size_t(w) * y];
-    const uint32_t* source_row = reinterpret_cast<const uint32_t*>(
+  // Straight into the memory the caller lends, which may be write-combined.
+  size_t pitch = 0;
+  void* const lent = lend(lend_data, w, h, &pitch);
+  if (lent) {
+    xe_unorm10_rows_to_rgba8(
+        lent, pitch,
         reinterpret_cast<const uint8_t*>(mapping) +
-        gpu_blit_.readback_layout.Offset +
-        size_t(gpu_blit_.readback_layout.Footprint.RowPitch) * y);
-    for (uint32_t x = 0; x < w; ++x) {
-      dest_row[x] = Packed10bpcRGBTo8bpcBytes(source_row[x]);
-    }
+            gpu_blit_.readback_layout.Offset,
+        gpu_blit_.readback_layout.Footprint.RowPitch, w, h);
   }
 
   D3D12_RANGE written_range = {0, 0};
   gpu_blit_.readback_buffer->Unmap(0, &written_range);
 
-  data_out = gpu_blit_.converted_pixels.data();
   width_out = w;
   height_out = h;
-  return true;
+  return lent != nullptr;
 }
 #endif  // XENIA_LIBRETRO
 

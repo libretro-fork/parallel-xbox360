@@ -19,6 +19,8 @@
 #endif
 #include "third_party/utfcpp/source/utf8.h"
 
+#include "libretro/core_guest_path.h"
+
 namespace utfcpp = utf8;
 
 using citer = std::string_view::const_iterator;
@@ -203,15 +205,10 @@ bool equal_z(const std::string_view left, const std::string_view right) {
 }
 
 bool equal_case(const std::string_view left, const std::string_view right) {
-  if (!left.size()) {
-    return !right.size();
-  } else if (!right.size()) {
-    return false;
-  }
-  auto [left_begin, left_end] = make_citer(left);
-  auto [right_begin, right_end] = make_citer(right);
-  return std::equal(left_begin, left_end, right_begin, right_end,
-                    equal_ascii_case);
+  // Only ASCII letters fold, so equal text is equal in length, and byte by
+  // byte is character by character (core_guest_path.h).
+  return left.size() == right.size() &&
+         xe_guest_path_equal_case(left.data(), right.data(), left.size());
 }
 
 bool equal_case_z(const std::string_view left, const std::string_view right) {
@@ -388,29 +385,10 @@ bool starts_with(const std::string_view haystack,
 
 bool starts_with_case(const std::string_view haystack,
                       const std::string_view needle) {
-  if (needle.empty()) {
-    return true;
-  } else if (haystack.empty()) {
-    return false;
-  }
-
-  auto [haystack_begin, haystack_end] = make_citer(haystack);
-  auto [needle_begin, needle_end] = make_citer(needle);
-  auto needle_count = count(needle);
-
-  auto it = haystack_begin;
-  auto end = it;
-  for (size_t i = 0; i < needle_count; ++i) {
-    if (end == haystack_end) {
-      // not enough room in target for search
-      return false;
-    }
-    ++end;
-  }
-
-  auto [sub_start, sub_end] = make_citer(it, end);
-  return std::equal(needle_begin, needle_end, sub_start, sub_end,
-                    equal_ascii_case);
+  // As many characters equal but for ASCII case are as many bytes.
+  return haystack.size() >= needle.size() &&
+         xe_guest_path_equal_case(haystack.data(), needle.data(),
+                                  needle.size());
 }
 
 bool ends_with(const std::string_view haystack, const std::string_view needle) {

@@ -78,10 +78,15 @@ class D3D12Presenter final : public Presenter {
   bool CaptureGuestOutput(RawImage& image_out) override;
 
 #ifdef XENIA_LIBRETRO
-  // GPU blit capture: R10G10B10A2 readback with persistent resources.
-  // Returns pointer to converted 8bpc buffer (valid until next call).
-  bool CaptureGuestOutputGPUBlit(const void*& data_out, uint32_t& width_out,
-                                 uint32_t& height_out);
+  // GPU blit capture: R10G10B10A2 readback with persistent resources,
+  // converted to 8bpc into memory lent for it.
+  // @width by @height RGBA8 to be written: where, and the bytes between
+  // rows; nullptr for nowhere.
+  typedef void* (*GuestOutputLend)(void* data, uint32_t width,
+                                   uint32_t height, size_t* pitch);
+  // Width and height are set whenever there was a picture, lent to or not.
+  bool CaptureGuestOutputGPUBlit(GuestOutputLend lend, void* lend_data,
+                                 uint32_t& width_out, uint32_t& height_out);
 
   // The frontend's temporal upscaler (libretro/core_upscaler.h): a guest
   // output picture's motion vectors and depth, both of the picture's size,
@@ -149,7 +154,6 @@ class D3D12Presenter final : public Presenter {
     Microsoft::WRL::ComPtr<ID3D12Resource> readback_buffer;
     UINT64 readback_size = 0;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT readback_layout = {};
-    std::vector<uint8_t> converted_pixels;
     uint32_t width = 0;
     uint32_t height = 0;
   };

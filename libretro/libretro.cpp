@@ -1604,7 +1604,6 @@ static bool update_video_d3d12_shared(void)
 
 static void update_video_d3d12(void)
 {
-    const void *pixels = NULL;
     uint32_t width = 0, height = 0;
     if (!d3d12_hw_render_active) {
         update_video();
@@ -1612,14 +1611,18 @@ static void update_video_d3d12(void)
     }
     if (update_video_d3d12_shared())
         return;
-    if (!lr_graphics || !lr_graphics->presenter() ||
-        !libretro_d3d12_capture_gpu_blit(lr_graphics->presenter(), pixels, width, height) ||
-        !pixels || !width || !height) {
-        core_state.video_cb(RETRO_HW_FRAME_BUFFER_VALID, 0, 0, 0);
+    /* Converted from the readback straight into the frame's upload memory. */
+    if (lr_graphics && lr_graphics->presenter() &&
+        libretro_d3d12_capture_gpu_blit(lr_graphics->presenter(),
+            [](void *data, uint32_t w, uint32_t h, size_t *pitch) -> void * {
+                return xe_d3d12_video_lend((xe_d3d12_video *)data, w, h, pitch);
+            }, &d3d12_video, width, height) &&
+        xe_d3d12_video_commit(&d3d12_video, core_state.video_cb))
         return;
-    }
-    if (!xe_d3d12_video_present(&d3d12_video, pixels, width, height, core_state.video_cb))
+    if (width && height)
         core_state.video_cb(NULL, width, height, 0);
+    else
+        core_state.video_cb(RETRO_HW_FRAME_BUFFER_VALID, 0, 0, 0);
 }
 #endif /* _WIN32 */
 

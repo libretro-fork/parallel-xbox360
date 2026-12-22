@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Format the guest's `sprintf` family straight into the game's buffer instead of into a string that grew a character at a time and was copied over afterwards; floating-point conversions no longer build a string stream each. As on the console, a format or argument that overlaps the destination is now read as it is being overwritten. A precision too long for the conversion buffer is cut to it rather than written past it (`%.1000d`, `%.600f`).
+
+- Look paths up in the file system where they are: components are walked in place, an already canonical path and one with no symbolic link are not copied, and names are compared as bytes rather than decoded character by character (about nine times quicker for a directory of 2000 entries here). A name that is not valid UTF-8 is compared as it is.
+
+- Direct3D 12, frames through host memory (version 1 frontends, or Xenia and the frontend on different adapters): convert the readback straight into the frame's upload memory, without the buffer and the full-frame copy in between.
+
 - `WSASendTo` sends the game's buffers as one gathered send from where they are in guest memory instead of copying them into a buffer that grew once per piece, and reports the bytes sent. `MmLockAndMapSegmentArray` reads the page list in place and allocates nothing for pages that are already one run, the usual case.
 
 - Keep the temporal upscaler out of the way where it cannot run. With the Accuracy render target path it is not served at all, so the draw resolution scale stays the option's instead of following a request nothing uses. The texture LOD bias is applied only while pictures actually go to the frontend with depth and motion, not in menus, videos or on a device the capture pass does not run on.

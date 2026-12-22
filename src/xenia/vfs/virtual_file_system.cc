@@ -16,6 +16,8 @@
 #include "xenia/base/string.h"
 #include "xenia/kernel/xfile.h"
 
+#include "libretro/core_guest_path.h"
+
 namespace xe {
 namespace vfs {
 
@@ -116,20 +118,22 @@ bool VirtualFileSystem::FindSymbolicLink(const std::string_view path,
 
 bool VirtualFileSystem::ResolveSymbolicLink(const std::string_view path,
                                             std::string& result) {
-  result = path;
+  // @result is written only once a link is found: most paths have none.
+  std::string_view current = path;
   bool was_resolved = false;
   while (true) {
     auto it =
         std::ranges::find_if(std::as_const(symlinks_), [&](const auto& s) {
-          return xe::utf8::starts_with_case(result, s.first);
+          return xe::utf8::starts_with_case(current, s.first);
         });
     if (it == symlinks_.cend()) {
       break;
     }
     // Found symlink!
-    auto target_path = (*it).second;
-    auto relative_path = result.substr((*it).first.size());
-    result = xe::utf8::fix_guest_path_separators(target_path + relative_path);
+    std::string joined = (*it).second;
+    joined += current.substr((*it).first.size());
+    result = xe::utf8::fix_guest_path_separators(joined);
+    current = result;
     was_resolved = true;
   }
   return was_resolved;
@@ -164,8 +168,14 @@ bool MountPathMatches(const std::string_view path,
 Entry* VirtualFileSystem::ResolvePath(const std::string_view path) {
   auto global_lock = global_critical_region_.Acquire();
 
-  // Resolve relative paths
-  auto normalized_path(xe::utf8::canonicalize_guest_path(path));
+  // Resolve relative paths. One that has nothing to resolve, as most have,
+  // is read where it is.
+  std::string canonical_path;
+  std::string_view normalized_path = path;
+  if (!xe_guest_path_is_canonical(path.data(), path.size())) {
+    canonical_path = xe::utf8::canonicalize_guest_path(path);
+    normalized_path = canonical_path;
+  }
 
   // Resolve symlinks.
   std::string resolved_path;
