@@ -21,6 +21,7 @@
 #include "xenia/base/assert.h"
 #include "xenia/ui/presenter.h"
 #include "xenia/ui/vulkan/vulkan_device.h"
+#include "libretro/core_upscaler.h"
 #include "xenia/ui/vulkan/vulkan_gpu_completion_timeline.h"
 #include "xenia/ui/vulkan/vulkan_instance.h"
 
@@ -111,9 +112,41 @@ class VulkanPresenter final : public Presenter {
   // SHADER_READ_ONLY_OPTIMAL. target_for gets the output's size and gives
   // the image, VK_NULL_HANDLE to skip. The callback/context are borrowed only
   // until return. Waits for the blit.
+  // The frontend's temporal upscaler (libretro/core_upscaler.h): a guest
+  // output image carries the frame's motion vectors and depth beside it.
+  static constexpr VkFormat kUpscalerMotionFormat = VK_FORMAT_R16G16_SFLOAT;
+  static constexpr VkFormat kUpscalerDepthFormat = VK_FORMAT_R32_SFLOAT;
+  struct GuestOutputUpscalerImages {
+    VkImage motion = VK_NULL_HANDLE;
+    VkImage depth = VK_NULL_HANDLE;
+    VkImageView motion_view = VK_NULL_HANDLE;
+    VkImageView depth_view = VK_NULL_HANDLE;
+    uint64_t version = UINT64_MAX;
+  };
+  // Refresher thread. The two images of the guest output image the next
+  // refresh of this size writes, which is made now if it is not there; they
+  // are written by compute shaders and stay in VK_IMAGE_LAYOUT_GENERAL.
+  bool AcquireWritableGuestOutputUpscalerImages(
+      uint32_t width, uint32_t height, GuestOutputUpscalerImages& images_out);
+  // Refresher thread, in a refresh: what its picture is handed over with.
+  void SetWritableGuestOutputUpscalerFrame(const xe_upscaler_frame& frame) {
+    guest_output_upscaler_frames_[guest_output_mailbox_writable()] = frame;
+  }
+  // With BlitGuestOutputToImage: targets_for gets the output's size and
+  // gives the images its motion vectors and depth are copied into (the
+  // formats above), left in SHADER_READ_ONLY_OPTIMAL; false to skip. frame
+  // is the picture's, without XE_UPSCALER_FRAME_VALID when nothing was
+  // copied.
+  struct GuestOutputUpscalerBlit {
+    bool (*targets_for)(void*, uint32_t, uint32_t, VkImage*, VkImage*) =
+        nullptr;
+    void* data = nullptr;
+    xe_upscaler_frame frame = {};
+  };
   bool BlitGuestOutputToImage(
       VkImage (*target_for)(void*, uint32_t, uint32_t), void* target_data,
-      uint32_t& width_out, uint32_t& height_out);
+      uint32_t& width_out, uint32_t& height_out,
+      GuestOutputUpscalerBlit* upscaler = nullptr);
 #endif
 
   bool RefreshGuestOutputImpl(
@@ -129,12 +162,13 @@ class VulkanPresenter final : public Presenter {
    public:
     static std::unique_ptr<GuestOutputImage> Create(
         const VulkanDevice* const vulkan_device, const uint32_t width,
-        const uint32_t height) {
+        const uint32_t height, const bool with_upscaler_images = false) {
       assert_not_zero(width);
       assert_not_zero(height);
       auto image = std::unique_ptr<GuestOutputImage>(
           new GuestOutputImage(vulkan_device, width, height));
-      if (!image->Initialize()) {
+      if (!image->Initialize() ||
+          (with_upscaler_images && !image->InitializeUpscalerImages())) {
         return nullptr;
       }
       return std::move(image);
@@ -150,6 +184,14 @@ class VulkanPresenter final : public Presenter {
     VkDeviceMemory memory() const { return memory_; }
     VkImageView view() const { return view_; }
 
+    bool has_upscaler_images() const {
+      return upscaler_depth_view_ != VK_NULL_HANDLE;
+    }
+    VkImage upscaler_motion() const { return upscaler_motion_; }
+    VkImage upscaler_depth() const { return upscaler_depth_; }
+    VkImageView upscaler_motion_view() const { return upscaler_motion_view_; }
+    VkImageView upscaler_depth_view() const { return upscaler_depth_view_; }
+
    private:
     GuestOutputImage(const VulkanDevice* const vulkan_device,
                      const uint32_t width, const uint32_t height)
@@ -159,6 +201,7 @@ class VulkanPresenter final : public Presenter {
     }
 
     bool Initialize();
+    bool InitializeUpscalerImages();
 
     const VulkanDevice* vulkan_device_;
 
@@ -166,6 +209,12 @@ class VulkanPresenter final : public Presenter {
     VkImage image_ = VK_NULL_HANDLE;
     VkDeviceMemory memory_ = VK_NULL_HANDLE;
     VkImageView view_ = VK_NULL_HANDLE;
+    VkImage upscaler_motion_ = VK_NULL_HANDLE;
+    VkDeviceMemory upscaler_motion_memory_ = VK_NULL_HANDLE;
+    VkImageView upscaler_motion_view_ = VK_NULL_HANDLE;
+    VkImage upscaler_depth_ = VK_NULL_HANDLE;
+    VkDeviceMemory upscaler_depth_memory_ = VK_NULL_HANDLE;
+    VkImageView upscaler_depth_view_ = VK_NULL_HANDLE;
   };
 
   struct GuestOutputImageInstance {
@@ -226,6 +275,14 @@ class VulkanPresenter final : public Presenter {
       guest_output_images_;
   VulkanGPUCompletionTimeline guest_output_image_refresher_completion_timeline_;
 
+  // The slot's image of this size, with the upscaler's two images once they
+  // were asked for: kept when it is that already, else made anew.
+  bool EnsureGuestOutputImage(uint32_t mailbox_index, uint32_t width,
+                              uint32_t height);
+  bool guest_output_upscaler_images_wanted_ = false;
+  // Written by the refresher for the writable slot, read under the lease.
+  std::array<xe_upscaler_frame, kGuestOutputMailboxSize>
+      guest_output_upscaler_frames_ = {};
 };
 
 }  // namespace vulkan

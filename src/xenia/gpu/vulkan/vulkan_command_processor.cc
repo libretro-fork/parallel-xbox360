@@ -476,6 +476,14 @@ bool VulkanCommandProcessor::SetupContext() {
     return false;
   }
 
+  // The frontend's temporal upscaler: off, and nothing else affected, where
+  // the device or the render target path cannot serve it.
+  upscaler_ =
+      std::make_unique<VulkanUpscaler>(*this, *register_file_, *memory_);
+  if (!upscaler_->Initialize(*render_target_cache_)) {
+    upscaler_.reset();
+  }
+
   // Shared memory, EDRAM, and ZPD counter descriptor set layout.
   bool edram_fragment_shader_interlock =
       render_target_cache_->GetPath() ==
@@ -1565,6 +1573,8 @@ void VulkanCommandProcessor::ShutdownContext() {
 
   pipeline_cache_.reset();
 
+  upscaler_.reset();
+
   render_target_cache_.reset();
 
   primitive_processor_.reset();
@@ -2070,8 +2080,18 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                 xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
 
         SwapPostEffect swap_post_effect = GetActualSwapPostEffect();
-        bool use_fxaa = swap_post_effect == SwapPostEffect::kFxaa ||
-                        swap_post_effect == SwapPostEffect::kFxaaExtreme;
+        // The frontend's temporal upscaler is the picture's anti-aliasing
+        // while it has the frames: a pass of the core's own would fight it.
+        bool use_fxaa = (swap_post_effect == SwapPostEffect::kFxaa ||
+                         swap_post_effect == SwapPostEffect::kFxaaExtreme) &&
+                        !(upscaler_ && upscaler_->active());
+        if (upscaler_) {
+          upscaler_->OnSwap(
+              *static_cast<ui::vulkan::VulkanPresenter*>(
+                  graphics_system_->presenter()),
+              guest_output_image_version, frontbuffer_width_scaled,
+              frontbuffer_height_scaled);
+        }
 
         if (use_fxaa) {
           // Make sure the texture of the correct size is available for FXAA.
@@ -3782,6 +3802,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   UpdateDynamicState(viewport_info, primitive_polygonal,
                      normalized_depth_control, draw_resolution_scale_x,
                      draw_resolution_scale_y, apply_host_depth_polygon_offset);
+
+  // The frontend's temporal upscaler: a scene draw lands a part of a pixel
+  // aside this frame (in the copy of the viewport info only: the cached one
+  // stays as the registers give it).
+  if (upscaler_ && host_render_targets_used) {
+    upscaler_->OnDraw(*vertex_shader, pixel_shader, normalized_depth_control,
+                      primitive_polygonal, primitive_processing_result,
+                      draw_resolution_scale_x, draw_resolution_scale_y,
+                      viewport_info);
+  }
 
   auto vgt_draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
 

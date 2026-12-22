@@ -137,6 +137,9 @@ class VulkanDevice {
     bool shaderInt16 = false;
     bool sparseBinding = false;
     bool sparseResidencyBuffer = false;
+    // Two-channel float storage images: the frontend upscaler's motion
+    // vectors (gpu/vulkan/vulkan_upscaler.h).
+    bool shaderStorageImageExtendedFormats = false;
 
     // VK_KHR_sampler_mirror_clamp_to_edge (#15, promoted to 1.2)
 

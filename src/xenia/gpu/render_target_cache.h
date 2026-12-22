@@ -648,6 +648,11 @@ class RenderTargetCache {
     assert_true(GetPath() == Path::kHostRenderTargets);
     return last_update_accumulated_render_targets_;
   }
+  // The render target of this key if there is one; none is made.
+  RenderTarget* FindRenderTarget(RenderTargetKey key) const {
+    auto it = render_targets_.find(key);
+    return it != render_targets_.end() ? it->second : nullptr;
+  }
 
   const xe_gpu_worklist* last_update_transfers() const {
     assert_true(GetPath() == Path::kHostRenderTargets);

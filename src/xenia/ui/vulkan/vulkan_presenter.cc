@@ -271,8 +271,10 @@ bool VulkanPresenter::CaptureGuestOutputGPUBlit(const void*& data_out,
 #ifdef XENIA_LIBRETRO
 bool VulkanPresenter::BlitGuestOutputToImage(
     VkImage (*target_for)(void*, uint32_t, uint32_t), void* target_data,
-    uint32_t& width_out, uint32_t& height_out) {
+    uint32_t& width_out, uint32_t& height_out,
+    GuestOutputUpscalerBlit* upscaler) {
   std::shared_ptr<GuestOutputImage> guest_output_image;
+  xe_upscaler_frame upscaler_frame = {};
   {
     uint32_t guest_output_mailbox_index;
     auto guest_output_consumer_lease(
@@ -280,7 +282,13 @@ bool VulkanPresenter::BlitGuestOutputToImage(
     if (guest_output_mailbox_index != UINT32_MAX) {
       guest_output_image =
           guest_output_images_[guest_output_mailbox_index].image;
+      upscaler_frame =
+          guest_output_upscaler_frames_[guest_output_mailbox_index];
     }
+  }
+  if (upscaler) {
+    upscaler->frame = upscaler_frame;
+    upscaler->frame.flags &= ~uint32_t(XE_UPSCALER_FRAME_VALID);
   }
   if (!guest_output_image) {
     return false;
@@ -294,6 +302,19 @@ bool VulkanPresenter::BlitGuestOutputToImage(
   if (target == VK_NULL_HANDLE) {
     return false;
   }
+  // The frame's motion vectors and depth, when it has them and the frontend
+  // has somewhere to put them
+  VkImage upscaler_sources[2] = {guest_output_image->upscaler_motion(),
+                                 guest_output_image->upscaler_depth()};
+  VkImage upscaler_targets[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+  const bool copy_upscaler_images =
+      upscaler && upscaler->targets_for &&
+      (upscaler_frame.flags & XE_UPSCALER_FRAME_VALID) &&
+      guest_output_image->has_upscaler_images() &&
+      upscaler->targets_for(upscaler->data, w, h, &upscaler_targets[0],
+                            &upscaler_targets[1]) &&
+      upscaler_targets[0] != VK_NULL_HANDLE &&
+      upscaler_targets[1] != VK_NULL_HANDLE;
 
   const VulkanDevice::Functions& dfn = vulkan_device_->functions();
   const VkDevice device = vulkan_device_->device();
@@ -376,6 +397,56 @@ bool VulkanPresenter::BlitGuestOutputToImage(
       kGuestOutputInternalStageMask | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
       0, 0, nullptr, 0, nullptr, 2, barriers);
 
+  if (copy_upscaler_images) {
+    // Written by the capture pass's compute shaders, kept in GENERAL
+    VkImageMemoryBarrier upscaler_barriers[4] = {};
+    for (uint32_t i = 0; i < 2; ++i) {
+      VkImageMemoryBarrier& source_barrier = upscaler_barriers[i];
+      source_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+      source_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+      source_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+      source_barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+      source_barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+      source_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      source_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      source_barrier.image = upscaler_sources[i];
+      source_barrier.subresourceRange = util::InitializeSubresourceRange();
+      VkImageMemoryBarrier& target_barrier = upscaler_barriers[2 + i];
+      target_barrier = source_barrier;
+      target_barrier.srcAccessMask = 0;
+      target_barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      target_barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+      target_barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      target_barrier.image = upscaler_targets[i];
+    }
+    dfn.vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 4,
+        upscaler_barriers);
+    VkImageCopy copy_region = {};
+    copy_region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    copy_region.srcSubresource.layerCount = 1;
+    copy_region.dstSubresource = copy_region.srcSubresource;
+    copy_region.extent = {w, h, 1};
+    for (uint32_t i = 0; i < 2; ++i) {
+      dfn.vkCmdCopyImage(cmd, upscaler_sources[i], VK_IMAGE_LAYOUT_GENERAL,
+                         upscaler_targets[i],
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy_region);
+      VkImageMemoryBarrier& target_barrier = upscaler_barriers[i];
+      target_barrier = upscaler_barriers[2 + i];
+      target_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      target_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+      target_barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      target_barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    dfn.vkCmdPipelineBarrier(
+        cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0, 0, nullptr, 0, nullptr, 2, upscaler_barriers);
+  }
+
   if (dfn.vkEndCommandBuffer(cmd) != VK_SUCCESS) {
     return false;
   }
@@ -393,6 +464,9 @@ bool VulkanPresenter::BlitGuestOutputToImage(
              vk::to_string(vk::Result(submit_result)));
       return false;
     }
+  }
+  if (copy_upscaler_images) {
+    upscaler->frame.flags |= XE_UPSCALER_FRAME_VALID;
   }
   width_out = w;
   height_out = h;
@@ -611,25 +685,14 @@ bool VulkanPresenter::RefreshGuestOutputImpl(
     return false;
   }
 
+  if (!EnsureGuestOutputImage(mailbox_index, frontbuffer_width,
+                              frontbuffer_height)) {
+    return false;
+  }
   GuestOutputImageInstance& image_instance =
       guest_output_images_[mailbox_index];
-  if (image_instance.image &&
-      (image_instance.image->extent().width != frontbuffer_width ||
-       image_instance.image->extent().height != frontbuffer_height)) {
-    guest_output_image_refresher_completion_timeline_
-        .AwaitSubmissionAndUpdateCompleted(
-            image_instance.last_refresher_submission);
-    image_instance.image.reset();
-  }
-  if (!image_instance.image) {
-    std::unique_ptr<GuestOutputImage> new_image = GuestOutputImage::Create(
-        vulkan_device_, frontbuffer_width, frontbuffer_height);
-    if (!new_image) {
-      return false;
-    }
-    image_instance.SetToNewImage(std::move(new_image),
-                                 guest_output_image_next_version_++);
-  }
+  // Until the refresher says otherwise, the picture has no motion or depth.
+  guest_output_upscaler_frames_[mailbox_index] = {};
 
   VulkanGuestOutputRefreshContext context(
       is_8bpc_out_ref, image_instance.image->image(),
@@ -662,9 +725,80 @@ bool VulkanPresenter::RefreshGuestOutputImpl(
   return refresher_succeeded;
 }
 
+bool VulkanPresenter::EnsureGuestOutputImage(uint32_t mailbox_index,
+                                             uint32_t width, uint32_t height) {
+  GuestOutputImageInstance& image_instance =
+      guest_output_images_[mailbox_index];
+  if (image_instance.image &&
+      (image_instance.image->extent().width != width ||
+       image_instance.image->extent().height != height ||
+       (guest_output_upscaler_images_wanted_ &&
+        !image_instance.image->has_upscaler_images()))) {
+    guest_output_image_refresher_completion_timeline_
+        .AwaitSubmissionAndUpdateCompleted(
+            image_instance.last_refresher_submission);
+    image_instance.image.reset();
+  }
+  if (!image_instance.image) {
+    std::unique_ptr<GuestOutputImage> new_image = GuestOutputImage::Create(
+        vulkan_device_, width, height, guest_output_upscaler_images_wanted_);
+    if (!new_image) {
+      return false;
+    }
+    image_instance.SetToNewImage(std::move(new_image),
+                                 guest_output_image_next_version_++);
+  }
+  return true;
+}
+
+#ifdef XENIA_LIBRETRO
+bool VulkanPresenter::AcquireWritableGuestOutputUpscalerImages(
+    uint32_t width, uint32_t height, GuestOutputUpscalerImages& images_out) {
+  if (!width || !height) {
+    return false;
+  }
+  const VkExtent2D max_extent =
+      util::GetMax2DFramebufferExtent(vulkan_device_->properties());
+  if (width > max_extent.width || height > max_extent.height) {
+    return false;
+  }
+  guest_output_upscaler_images_wanted_ = true;
+  const uint32_t mailbox_index = guest_output_mailbox_writable();
+  if (!EnsureGuestOutputImage(mailbox_index, width, height)) {
+    return false;
+  }
+  const GuestOutputImageInstance& image_instance =
+      guest_output_images_[mailbox_index];
+  images_out.motion = image_instance.image->upscaler_motion();
+  images_out.depth = image_instance.image->upscaler_depth();
+  images_out.motion_view = image_instance.image->upscaler_motion_view();
+  images_out.depth_view = image_instance.image->upscaler_depth_view();
+  images_out.version = image_instance.version;
+  return true;
+}
+#endif
+
 VulkanPresenter::GuestOutputImage::~GuestOutputImage() {
   const VulkanDevice::Functions& dfn = vulkan_device_->functions();
   const VkDevice device = vulkan_device_->device();
+  if (upscaler_motion_view_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyImageView(device, upscaler_motion_view_, nullptr);
+  }
+  if (upscaler_motion_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyImage(device, upscaler_motion_, nullptr);
+  }
+  if (upscaler_motion_memory_ != VK_NULL_HANDLE) {
+    dfn.vkFreeMemory(device, upscaler_motion_memory_, nullptr);
+  }
+  if (upscaler_depth_view_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyImageView(device, upscaler_depth_view_, nullptr);
+  }
+  if (upscaler_depth_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyImage(device, upscaler_depth_, nullptr);
+  }
+  if (upscaler_depth_memory_ != VK_NULL_HANDLE) {
+    dfn.vkFreeMemory(device, upscaler_depth_memory_, nullptr);
+  }
   if (view_ != VK_NULL_HANDLE) {
     dfn.vkDestroyImageView(device, view_, nullptr);
   }
@@ -730,6 +864,59 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
     return false;
   }
 
+  return true;
+}
+
+bool VulkanPresenter::GuestOutputImage::InitializeUpscalerImages() {
+  const VulkanDevice::Functions& dfn = vulkan_device_->functions();
+  const VkDevice device = vulkan_device_->device();
+  struct {
+    VkFormat format;
+    VkImage* image;
+    VkDeviceMemory* memory;
+    VkImageView* view;
+  } const images[] = {
+      {kUpscalerMotionFormat, &upscaler_motion_, &upscaler_motion_memory_,
+       &upscaler_motion_view_},
+      {kUpscalerDepthFormat, &upscaler_depth_, &upscaler_depth_memory_,
+       &upscaler_depth_view_},
+  };
+  for (const auto& entry : images) {
+    VkImageCreateInfo image_create_info = {
+        VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    image_create_info.imageType = VK_IMAGE_TYPE_2D;
+    image_create_info.format = entry.format;
+    image_create_info.extent.width = extent_.width;
+    image_create_info.extent.height = extent_.height;
+    image_create_info.extent.depth = 1;
+    image_create_info.mipLevels = 1;
+    image_create_info.arrayLayers = 1;
+    image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image_create_info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                              VK_IMAGE_USAGE_SAMPLED_BIT |
+                              VK_IMAGE_USAGE_STORAGE_BIT;
+    image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!ui::vulkan::util::CreateDedicatedAllocationImage(
+            vulkan_device_, image_create_info,
+            ui::vulkan::util::MemoryPurpose::kDeviceLocal, *entry.image,
+            *entry.memory)) {
+      XELOGE("VulkanPresenter: Failed to create an upscaler input image");
+      return false;
+    }
+    VkImageViewCreateInfo view_create_info = {
+        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    view_create_info.image = *entry.image;
+    view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_create_info.format = entry.format;
+    view_create_info.subresourceRange = util::InitializeSubresourceRange();
+    if (dfn.vkCreateImageView(device, &view_create_info, nullptr,
+                              entry.view) != VK_SUCCESS) {
+      XELOGE("VulkanPresenter: Failed to create an upscaler input image view");
+      return false;
+    }
+  }
   return true;
 }
 

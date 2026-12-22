@@ -1192,6 +1192,10 @@ bool VulkanRenderTargetCache::Resolve(
     return true;
   }
 
+  // The frontend's temporal upscaler takes the scene's depth before it is
+  // cleared.
+  command_processor_.OnUpscalerResolve();
+
   const ui::vulkan::VulkanDevice* const vulkan_device =
       command_processor_.GetVulkanDevice();
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
@@ -2033,6 +2037,42 @@ uint32_t VulkanRenderTargetCache::GetMaxRenderTargetHeight() const {
       command_processor_.GetVulkanDevice()->properties();
   return std::min(device_properties.maxFramebufferHeight,
                   device_properties.maxImageDimension2D);
+}
+
+bool VulkanRenderTargetCache::UseDepthAsUpscalerSource(
+    uint32_t depth_key, VkDescriptorSet& descriptor_set_out,
+    uint32_t& width_out, uint32_t& height_out, uint32_t& scale_x_out,
+    uint32_t& scale_y_out, bool& multisampled_out) {
+  RenderTargetKey key;
+  key.key = depth_key;
+  if (GetPath() != Path::kHostRenderTargets || key.IsEmpty() ||
+      !key.is_depth) {
+    return false;
+  }
+  RenderTarget* render_target = FindRenderTarget(key);
+  if (!render_target) {
+    return false;
+  }
+  auto& vulkan_rt = *static_cast<VulkanRenderTarget*>(render_target);
+  command_processor_.PushImageMemoryBarrier(
+      vulkan_rt.image(),
+      ui::vulkan::util::InitializeSubresourceRange(VK_IMAGE_ASPECT_DEPTH_BIT |
+                                                   VK_IMAGE_ASPECT_STENCIL_BIT),
+      vulkan_rt.current_stage_mask(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      vulkan_rt.current_access_mask(), VK_ACCESS_SHADER_READ_BIT,
+      vulkan_rt.current_layout(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  vulkan_rt.SetUsage(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                     VK_ACCESS_SHADER_READ_BIT,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  descriptor_set_out = vulkan_rt.GetDescriptorSetTransferSource();
+  scale_x_out = GetKeyScaleX(key);
+  scale_y_out = GetKeyScaleY(key);
+  width_out = key.GetWidth() * scale_x_out;
+  height_out =
+      GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples) *
+      scale_y_out;
+  multisampled_out = key.msaa_samples != xenos::MsaaSamples::k1X;
+  return true;
 }
 
 RenderTargetCache::RenderTarget* VulkanRenderTargetCache::CreateRenderTarget(

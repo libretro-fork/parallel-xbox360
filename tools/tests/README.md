@@ -23,6 +23,20 @@ first-correct-draw tests. Current renderer violations remain open. See
 `draw_contract_results.txt` for evidence and limitations.
 
 
+## Frontend temporal upscaler
+
+`run_upscaler_tests.sh` / `.cmd` build `libretro/core_upscaler.c` as strict C89
+with its test: the draw resolution factor chosen for a request, the jitter
+sequence, probes through a viewport, the camera map found from matched probes
+(a moving camera, four draws in ten moving by themselves, a cut, a reset, two
+passes a frame, flat geometry) and the capture pass's constants for whole,
+tiled and stretched resolves. Where `glslangValidator` and `spirv-dis` are
+installed the runner also checks that the two checked-in capture modules are
+what `upscaler_capture.cs.glsl` compiles to. With `GPU_TESTS=1` it runs both
+modules on the installed Vulkan driver against the same arithmetic in C
+(lavapipe in CI). None of this runs a game or a frontend upscaler; see
+`upscaler_results.txt` for what was measured and what was not.
+
 ## Raw SPIR-V operand storage
 
 `run_spv_operands_tests.sh` exercises the production C89 storage with allocation

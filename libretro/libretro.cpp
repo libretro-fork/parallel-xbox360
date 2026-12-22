@@ -43,6 +43,7 @@
 #include "libretro/core_vfs.h"
 #include "core_audio_callbacks.h"
 #include "libretro_vulkan.h"
+#include "core_upscaler.h"
 #ifdef _WIN32
 #include "libretro_d3d12.h"
 #include "core_d3d12_video.h"
@@ -276,10 +277,35 @@ struct VulkanFrameResources {
     VkCommandBuffer cmd;
     uint32_t width;
     uint32_t height;
+    // The frame's motion vectors and depth for the frontend's temporal
+    // upscaler, made when a frame first has them
+    VkImage upscaler_images[2];
+    VkDeviceMemory upscaler_memory[2];
+    VkImageView upscaler_views[2];
+    uint32_t upscaler_width;
+    uint32_t upscaler_height;
 };
+static const VkFormat kUpscalerFormats[2] = {VK_FORMAT_R16G16_SFLOAT,
+                                             VK_FORMAT_R32_SFLOAT};
 
 static const struct retro_hw_render_interface_vulkan *vk_hw = nullptr;
 static struct retro_hw_render_callback hw_render_cb;
+
+// The frontend's temporal upscaler (core_upscaler.h), on the device shared
+// with it: bound at context_reset, gone at context_destroy
+#define XE_UPSCALER_MAX_FACTOR 4
+static const struct retro_hw_render_upscaler_interface *s_upscaler = nullptr;
+// Valid until retro_video_refresh_t returns
+static struct retro_hw_upscaler_inputs s_upscaler_inputs;
+// The draw resolution scale chosen for it when the game was started, 0 when
+// the Resolution Scale option decides
+static unsigned s_upscaler_factor = 0;
+// The last picture handed over with inputs, and the retro_runs since
+static uint32_t s_upscaler_serial = 0;
+static bool s_upscaler_serial_known = false;
+static unsigned s_upscaler_runs = 0;
+// What the log was last told of a request the frames do not fit
+static unsigned s_upscaler_said_width = 0;
 static VulkanFrameResources vk_frames[VK_MAX_SYNC] = {};
 static struct retro_vulkan_image vk_current_image = {};
 static bool vulkan_hw_render_active = false;
@@ -438,9 +464,21 @@ static uint32_t vk_find_memory_type(VkPhysicalDevice gpu,
 /* ------------------------------------------------------------------ */
 /*  Frontend-side Vulkan frame resources                               */
 /* ------------------------------------------------------------------ */
+static void vk_destroy_upscaler_images(VulkanFrameResources &f) {
+    if (!vk_hw) return;
+    VkDevice dev = vk_hw->device;
+    for (int i = 0; i < 2; i++) {
+        if (f.upscaler_views[i])  { vkDestroyImageView(dev, f.upscaler_views[i], nullptr); f.upscaler_views[i] = VK_NULL_HANDLE; }
+        if (f.upscaler_images[i]) { vkDestroyImage(dev, f.upscaler_images[i], nullptr);    f.upscaler_images[i] = VK_NULL_HANDLE; }
+        if (f.upscaler_memory[i]) { vkFreeMemory(dev, f.upscaler_memory[i], nullptr);      f.upscaler_memory[i] = VK_NULL_HANDLE; }
+    }
+    f.upscaler_width = f.upscaler_height = 0;
+}
+
 static void vk_destroy_frame(VulkanFrameResources &f) {
     if (!vk_hw) return;
     VkDevice dev = vk_hw->device;
+    vk_destroy_upscaler_images(f);
     if (f.image_view)      { vkDestroyImageView(dev, f.image_view, nullptr);   f.image_view = VK_NULL_HANDLE; }
     if (f.image)           { vkDestroyImage(dev, f.image, nullptr);            f.image = VK_NULL_HANDLE; }
     if (f.image_memory)    { vkFreeMemory(dev, f.image_memory, nullptr);       f.image_memory = VK_NULL_HANDLE; }
@@ -544,9 +582,190 @@ static bool vk_create_frame(VulkanFrameResources &f,
     return true;
 }
 
+// The images a frame's motion vectors and depth are copied into
+// (libretro_vk_blit_guest_output), the size of its picture
+static bool vk_upscaler_images_for(void *data, uint32_t w, uint32_t h,
+                                   VkImage *motion, VkImage *depth) {
+    VulkanFrameResources &f = *static_cast<VulkanFrameResources *>(data);
+    VkDevice dev = vk_hw->device;
+    if (f.upscaler_width != w || f.upscaler_height != h) {
+        vk_destroy_upscaler_images(f);
+        for (int i = 0; i < 2; i++) {
+            VkImageCreateInfo img_info = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            img_info.imageType = VK_IMAGE_TYPE_2D;
+            img_info.format = kUpscalerFormats[i];
+            img_info.extent = {w, h, 1};
+            img_info.mipLevels = 1;
+            img_info.arrayLayers = 1;
+            img_info.samples = VK_SAMPLE_COUNT_1_BIT;
+            img_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+            img_info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            if (vkCreateImage(dev, &img_info, nullptr, &f.upscaler_images[i]) != VK_SUCCESS) {
+                f.upscaler_images[i] = VK_NULL_HANDLE;
+                vk_destroy_upscaler_images(f);
+                return false;
+            }
+            VkMemoryRequirements reqs;
+            vkGetImageMemoryRequirements(dev, f.upscaler_images[i], &reqs);
+            VkMemoryAllocateInfo alloc = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+            alloc.allocationSize = reqs.size;
+            alloc.memoryTypeIndex = vk_find_memory_type(
+                vk_hw->gpu, reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (alloc.memoryTypeIndex == UINT32_MAX ||
+                vkAllocateMemory(dev, &alloc, nullptr, &f.upscaler_memory[i]) != VK_SUCCESS) {
+                f.upscaler_memory[i] = VK_NULL_HANDLE;
+                vk_destroy_upscaler_images(f);
+                return false;
+            }
+            vkBindImageMemory(dev, f.upscaler_images[i], f.upscaler_memory[i], 0);
+            VkImageViewCreateInfo view_info = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            view_info.image = f.upscaler_images[i];
+            view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            view_info.format = kUpscalerFormats[i];
+            view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            view_info.subresourceRange.levelCount = 1;
+            view_info.subresourceRange.layerCount = 1;
+            if (vkCreateImageView(dev, &view_info, nullptr, &f.upscaler_views[i]) != VK_SUCCESS) {
+                f.upscaler_views[i] = VK_NULL_HANDLE;
+                vk_destroy_upscaler_images(f);
+                return false;
+            }
+        }
+        f.upscaler_width = w;
+        f.upscaler_height = h;
+    }
+    *motion = f.upscaler_images[0];
+    *depth = f.upscaler_images[1];
+    return true;
+}
+
 static void vk_destroy_all_frames(void) {
     for (int i = 0; i < VK_MAX_SYNC; i++)
         vk_destroy_frame(vk_frames[i]);
+}
+
+// Whether the Resolution Scale option is shown: not while the upscaler's
+// request chose the scale
+static void upscaler_show_options(void) {
+    struct retro_core_option_display display = {
+        XENIA_OPT_DRAW_RESOLUTION_SCALE, s_upscaler_factor == 0};
+    core_state.environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &display);
+}
+
+static void upscaler_unbind(void) {
+    s_upscaler = nullptr;
+    s_upscaler_serial_known = false;
+    xe_upscaler_control_store(0, 0);
+    if (s_upscaler_factor) {
+        s_upscaler_factor = 0;
+        upscaler_show_options();
+    }
+}
+
+// At context_reset, before the game starts on the context: the frontend's
+// upscaler, where it has one for the device shared with it, and the draw
+// resolution scale whose frames suit what it asks for now. The scale stands
+// until the game is started again (a new context starts it again).
+static void upscaler_bind(void) {
+    const struct retro_hw_render_upscaler_interface *iface = nullptr;
+    struct retro_hw_upscaler_request request;
+    upscaler_unbind();
+    if (!libretro_vk_shared_device_active() ||
+        !core_state.environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, (void *)&iface) ||
+        !iface || iface->interface_version != RETRO_HW_RENDER_UPSCALER_INTERFACE_VERSION ||
+        !iface->get_request || !iface->set_inputs)
+        return;
+    s_upscaler = iface;
+    s_upscaler_said_width = 0;
+    memset(&request, 0, sizeof(request));
+    if (s_launch_on_context_reset && iface->get_request(iface->handle, &request)) {
+        const auto native = xe::gpu::GraphicsSystem::GetInternalDisplayResolution();
+        xe_upscaler_range range;
+        range.want_width = request.render_width;
+        range.min_width = request.min_render_width;
+        range.min_height = request.min_render_height;
+        range.max_width = request.max_render_width;
+        range.max_height = request.max_render_height;
+        s_upscaler_factor = xe_upscaler_factor(&range, native.first, native.second,
+                                               XE_UPSCALER_MAX_FACTOR);
+        if (s_upscaler_factor) {
+            cvars::draw_resolution_scale_x = int32_t(s_upscaler_factor);
+            cvars::draw_resolution_scale_y = int32_t(s_upscaler_factor);
+            upscaler_show_options();
+        }
+        xenia_log(RETRO_LOG_INFO,
+                  "upscaler: asks for %ux%u (takes %ux%u to %ux%u) for %ux%u; %ux%u drawn at %ux\n",
+                  request.render_width, request.render_height,
+                  request.min_render_width, request.min_render_height,
+                  request.max_render_width, request.max_render_height,
+                  request.output_width, request.output_height,
+                  unsigned(native.first), unsigned(native.second),
+                  s_upscaler_factor ? s_upscaler_factor
+                                    : unsigned(cvars::draw_resolution_scale_x));
+    }
+}
+
+// Once a retro_run, before the picture is handed over: whether the upscaler
+// takes the next frames, told to the GPU thread (which jitters them and
+// captures their depth and motion), and whether this picture may come with
+// inputs. @width: the pictures' width so far, 0 when none was shown.
+static bool upscaler_poll(uint32_t width, uint32_t height) {
+    struct retro_hw_upscaler_request request;
+    if (!s_upscaler || !s_upscaler->get_request(s_upscaler->handle, &request)) {
+        if (s_upscaler) xe_upscaler_control_store(0, 0);
+        return false;
+    }
+    xe_upscaler_control_store(1, xe_upscaler_jitter_phase(
+        request.output_width, width ? width : request.render_width));
+    if (width && (width < request.min_render_width || height < request.min_render_height ||
+                  width > request.max_render_width || height > request.max_render_height) &&
+        s_upscaler_said_width != request.render_width) {
+        // Shown without upscaling by the frontend; the scale is the game's
+        // for as long as it runs
+        s_upscaler_said_width = request.render_width;
+        xenia_log(RETRO_LOG_WARN,
+                  "upscaler: frames are %ux%u, it takes %ux%u to %ux%u - start the content again for a scale that fits\n",
+                  width, height, request.min_render_width, request.min_render_height,
+                  request.max_render_width, request.max_render_height);
+    }
+    return true;
+}
+
+// The picture's depth, motion vectors and jitter to the frontend, before
+// the picture itself (vk_hand_over)
+static void upscaler_submit(const VulkanFrameResources &f, const xe_upscaler_frame &frame) {
+    // The same picture again (a game drawing 30 a second): nothing moved
+    // since it was shown, and its history stands
+    const bool repeated = s_upscaler_serial_known && frame.serial == s_upscaler_serial;
+    struct retro_hw_upscaler_image *images[2] = {
+        &s_upscaler_inputs.motion_vectors, &s_upscaler_inputs.depth};
+    memset(&s_upscaler_inputs, 0, sizeof(s_upscaler_inputs));
+    if (frame.flags & XE_UPSCALER_FRAME_INVERTED)
+        s_upscaler_inputs.flags |= RETRO_HW_UPSCALER_DEPTH_INVERTED;
+    if ((frame.flags & XE_UPSCALER_FRAME_RESET) && !repeated)
+        s_upscaler_inputs.flags |= RETRO_HW_UPSCALER_RESET;
+    for (int i = 0; i < 2; i++) {
+        images[i]->image = (uint64_t)f.upscaler_images[i];
+        images[i]->view = (uint64_t)f.upscaler_views[i];
+        images[i]->format = (unsigned)kUpscalerFormats[i];
+        images[i]->state = (unsigned)VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        images[i]->width = f.upscaler_width;
+        images[i]->height = f.upscaler_height;
+    }
+    s_upscaler_inputs.jitter_x = frame.jitter_x;
+    s_upscaler_inputs.jitter_y = frame.jitter_y;
+    s_upscaler_inputs.mv_scale_x = s_upscaler_inputs.mv_scale_y = repeated ? 1.0e-6f : 1.0f;
+    s_upscaler_inputs.pre_exposure = 1.0f;
+    s_upscaler_inputs.exposure_scale = 1.0f;
+    s_upscaler_inputs.frame_time_ms = float(
+        (s_upscaler_runs ? s_upscaler_runs : 1) * 1000.0 /
+        (core_state.output_fps > 0 ? core_state.output_fps : 60.0));
+    if (!repeated) s_upscaler_runs = 0;
+    s_upscaler_serial = frame.serial;
+    s_upscaler_serial_known = true;
+    s_upscaler->set_inputs(s_upscaler->handle, &s_upscaler_inputs);
 }
 
 static void vulkan_context_reset(void) {
@@ -599,6 +818,7 @@ static void vulkan_context_reset(void) {
               vk_hw->interface_version, (void *)vk_hw->device,
               libretro_vk_shared_device_active() ? "shared with Xenia"
                                                  : "RetroArch's own");
+    upscaler_bind();
     if (s_launch_on_context_reset) {
         s_launch_on_context_reset = false;
         launch_game();
@@ -606,6 +826,7 @@ static void vulkan_context_reset(void) {
 }
 
 static void vulkan_context_destroy(void) {
+    upscaler_unbind();
     // The device goes with the context (a video reinit while a game runs):
     // the emulator on it stops first and starts again with the new one
     if (libretro_vk_shared_device_active() && game_loaded) {
@@ -711,6 +932,8 @@ static void publish_core_options(void) {
             XENIA_OPT_GRAPHICS_API, false};
         core_state.environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &display);
     }
+    if (s_upscaler_factor)
+        upscaler_show_options();
 }
 
 // Each patch file of the game, as bundled, with is_enabled from its option,
@@ -742,6 +965,11 @@ static void apply_core_options(void) {
             cvars::draw_resolution_scale_x = scale;
             cvars::draw_resolution_scale_y = scale;
         }
+    }
+    // ...unless the frontend's temporal upscaler chose it (upscaler_bind)
+    if (s_upscaler_factor) {
+        cvars::draw_resolution_scale_x = int32_t(s_upscaler_factor);
+        cvars::draw_resolution_scale_y = int32_t(s_upscaler_factor);
     }
 
     // Anisotropic filtering override
@@ -1119,6 +1347,10 @@ static void update_video_vulkan(void)
         vk_hw->wait_sync_index(vk_hw->handle);
         VulkanFrameResources &f = vk_frames[sync_idx];
         uint32_t w = 0, h = 0;
+        static uint32_t shown_w = 0, shown_h = 0;
+        xe_upscaler_frame upscaler_frame = {};
+        const bool upscaler_wanted = upscaler_poll(shown_w, shown_h);
+        s_upscaler_runs++;
         const bool blitted =
             lr_graphics && lr_graphics->presenter() &&
             libretro_vk_blit_guest_output(
@@ -1131,11 +1363,20 @@ static void update_video_vulkan(void)
                     }
                     return f.image;
                 }, &f,
-                w, h);
+                w, h, upscaler_wanted ? vk_upscaler_images_for : nullptr,
+                &upscaler_frame);
         if (!blitted) {
             core_state.video_cb(RETRO_HW_FRAME_BUFFER_VALID, 0, 0, 0);
             return;
         }
+        shown_w = w;
+        shown_h = h;
+        // A picture without depth and motion (a menu, a video, the first
+        // frames) is shown as it is
+        if (upscaler_wanted && (upscaler_frame.flags & XE_UPSCALER_FRAME_VALID))
+            upscaler_submit(f, upscaler_frame);
+        else
+            s_upscaler_serial_known = false;
         vk_hand_over(f, w, h);
         return;
     }
@@ -1580,6 +1821,7 @@ static void xenia_shutdown(void) {
     memset(&vk_current_image, 0, sizeof(vk_current_image));
     libretro_vk_destroy_shared_device();
     s_launch_on_context_reset = false;
+    upscaler_unbind();
 
     // Clean up D3D12 HW render resources
 #ifdef _WIN32
@@ -1740,7 +1982,11 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info) {
     info->geometry.base_height  = 720;
     // The frame handed over is the guest output at the draw resolution
     // scale, up to 8x; the old fixed 3840x2160 (3x) was below it from 4x on
-    const unsigned scale = std::max(1, std::min(8, int(cvars::draw_resolution_scale_x)));
+    unsigned scale = std::max(1, std::min(8, int(cvars::draw_resolution_scale_x)));
+    // On Vulkan the frontend's temporal upscaler may choose the scale once
+    // the context is there, after this was asked
+    if (hw_render_cb.context_type == RETRO_HW_CONTEXT_VULKAN)
+        scale = std::max(scale, unsigned(XE_UPSCALER_MAX_FACTOR));
     info->geometry.max_width    = 1280 * scale;
     info->geometry.max_height   = 720 * scale;
     info->geometry.aspect_ratio = cvars::widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
@@ -1868,6 +2114,12 @@ RETRO_API bool retro_load_game(const struct retro_game_info *info) {
             // retain a callback into this DLL in a cached video context.
             xenia_vk_negotiate_context();
             s_launch_on_context_reset = true;
+            // The frontend makes a context for its temporal upscaler only
+            // for a core that asked before the context is made: asked here,
+            // and again at context_reset for the interface (upscaler_bind)
+            const struct retro_hw_render_upscaler_interface *upscaler = nullptr;
+            core_state.environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE,
+                                  (void *)&upscaler);
         }
     }
 #ifdef _WIN32

@@ -16,6 +16,7 @@ target_sources(xenia-base PRIVATE "${PROJECT_SOURCE_DIR}/libretro/core_mpsc_reco
   "${PROJECT_SOURCE_DIR}/libretro/core_bitmap.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_socket_worker.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_gpu_retire.c"
+  "${PROJECT_SOURCE_DIR}/libretro/core_upscaler.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_pipeline_retire.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_binding_storage.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_gpu_worklist.c"

@@ -17,6 +17,7 @@ jobs:
           export VK_ICD_FILENAMES=$(find /usr/share/vulkan/icd.d -name 'lvp*.json' -print -quit)
           test -n "$VK_ICD_FILENAMES"
           GPU_TESTS=1 sh tools/tests/run_transfer_geometry_tests.sh
+          GPU_TESTS=1 sh tools/tests/run_upscaler_tests.sh
           GPU_TESTS=1 sh tools/tests/run_transfer_sample_tests.sh
           TRANSFER_UINT_COLOR_TEST=1 GPU_TESTS=1 sh tools/tests/run_transfer_sample_tests.sh
           TRANSFER_ADDRESS_TEST=1 GPU_TESTS=1 sh tools/tests/run_transfer_sample_tests.sh
@@ -45,6 +46,7 @@ jobs:
           name: transfer-vulkan-attempt-${{ github.run_attempt }}
           path: |
             build/tests/transfer-geometry/
+            build/tests/upscaler/
             build/tests/transfer-sample/
             build/tests/transfer-uint-color/
             build/tests/transfer-address/

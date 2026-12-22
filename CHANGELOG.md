@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Add support for the frontend's temporal upscaler (DLSS, FSR, XeSS through `RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE`) on Vulkan with the device shared with the frontend. While the upscaler takes the frames, scene draws are jittered and each picture comes with depth and motion vectors. The motion is the camera's, found from the draws themselves; things that move by themselves get the camera's motion and may ghost. The draw resolution scale is chosen from the upscaler's request when the game starts (Resolution Scale is hidden then), and the core's FXAA is off while it is active. Host render target path only; Direct3D 12 is not covered. Not yet run with a title or a frontend upscaler: see `tools/tests/upscaler_results.txt`.
+
 - Add a resumable raw shader-control prototype with reusable generation-owned GPU state, borrowed unwritten registers and no host readback between continuations. Add real GPU long-program, ownership/fault and module-identity tests plus separate compiler-cost CI samples. Rendering integration remains unfinished; this does not yet fix gameplay shader stalls.
 
 - Share the raw control interpreter's dot-product reduction across DP4, DP3 and DP2ADD instead of emitting three copies. Preserve ordered arithmetic and lazy guest operands. This addresses prototype compiler work; the kernel remains outside rendering and does not remove gameplay compilation stalls.

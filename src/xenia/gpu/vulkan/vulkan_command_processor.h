@@ -62,6 +62,7 @@
 #include "xenia/ui/vulkan/vulkan_provider.h"
 #include "xenia/ui/vulkan/vulkan_upload_buffer_pool.h"
 #include "xenia/ui/vulkan/vulkan_util.h"
+#include "xenia/gpu/vulkan/vulkan_upscaler.h"
 #include "libretro/core_vk_sparse_bind.h"
 
 namespace xe {
@@ -315,6 +316,14 @@ class VulkanCommandProcessor final : public CommandProcessor {
   void PopDebugMarker();
   void InsertDebugMarker(const char* format, ...);
   bool debug_markers_enabled() const { return debug_markers_enabled_; }
+
+  // From the render target cache, in a resolve before anything is copied
+  // or cleared: the frontend upscaler's capture pass (vulkan_upscaler.h).
+  void OnUpscalerResolve() {
+    if (upscaler_) {
+      upscaler_->OnResolve(graphics_system_->presenter());
+    }
+  }
 
  protected:
   bool SetupContext() override;
@@ -733,6 +742,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
   std::unique_ptr<VulkanPrimitiveProcessor> primitive_processor_;
 
   std::unique_ptr<VulkanRenderTargetCache> render_target_cache_;
+  // After the render target cache, whose depth it reads.
+  std::unique_ptr<VulkanUpscaler> upscaler_;
 
   std::unique_ptr<VulkanQueryPool> host_query_pool_;
 

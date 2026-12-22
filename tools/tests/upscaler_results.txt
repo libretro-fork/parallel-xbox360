@@ -1,0 +1,71 @@
+Frontend temporal upscaler support (Vulkan)
+===========================================
+The core answers RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE on the
+Vulkan device it shares with the frontend. While the frontend's upscaler asks
+for frames, depth-tested scene draws are moved by a sub-pixel jitter (Halton
+2,3) through the vertex shader's existing NDC offset, and each picture is
+handed over with a depth image (R32F) and motion vectors (RG16F) of its size,
+its jitter and a reset flag.
+
+A title gives the GPU shaders and constants, not a camera. Four vertices of
+about 256 of a frame's scene draws are run through the existing CPU shader
+interpreter; the same vertices of the same draw (vertex and pixel shader, index
+count, primitive type, ordinal) a frame later give pairs of homogeneous render
+target positions. Everything that stood still in the world went through one
+4x4 map between the two frames. The map most pairs agree on is chosen among
+candidates from single draws, four-draw mixes and the identity, then refined by
+least squares over the agreeing pairs. When the scene is resolved, one compute
+pass reads the host depth render target (its first sample when multisampled)
+and writes the depth and, through that map, each pixel's motion. Predicated
+tiling is one capture per tile, placed by the window offset.
+
+Known limits, by design of this first version
+- What moves by itself (characters, vehicles, particles) gets the camera's
+  motion, not its own. The upscaler can ghost behind fast movers.
+- The picture handed over is the title's final one: its own post-processing,
+  HUD and any anti-aliasing it does are in the colour the upscaler is given.
+  The HUD is not jittered; it has no depth or motion.
+- The scene is told from other passes by rules, not knowledge: depth-tested
+  triangles in clip space through a non-square viewport of at least a quarter
+  of the picture, resolved as a non-square picture no larger than the one
+  shown. A title outside these rules is shown without upscaling or with wrong
+  motion.
+- The draw resolution scale is chosen from the upscaler's request when the game
+  starts and stands until it is started again; frames outside the range the
+  upscaler takes are shown as they are.
+- Host render target path only, and the device must have two-channel float
+  storage images. Direct3D 12 is not covered: there the core renders on a
+  device of its own and frames reach the frontend through host memory.
+
+Checks run (Linux x86-64, GCC 13; both tests also compile with MinGW-w64)
+- core_upscaler_test, strict C89, ASan+UBSan: factor selection and its ties
+  and misses; jitter range, period and mean; probe placement; camera map with
+  3000 draws of which 187 to 200 sampled: moving camera, worst error 0.0016
+  render target pixels at a vertex that is not a probe; four draws in ten
+  moving by themselves, 352 of 764 probes agreeing, error 0.0020; unchanged
+  frame returns the exact identity; a cut, a reset and an unmatched frame
+  return no map; two passes a frame solve separately; flat geometry (nothing
+  spans space) holds on its plane within the 0.25 pixel tolerance (0.11);
+  20000 signatures do not overflow the fixed tables. Capture constants for a
+  whole 720p resolve at 2x, the lower of two tiles and 1152x640 stretched to
+  1280x720. End to end in C: a jittered pixel's motion through the map and the
+  capture arithmetic is within 0.05 output pixels of the vertex's own.
+- core_upscaler_vulkan_test on lavapipe (llvmpipe, LLVM 20.1.2), also under
+  VK_LAYER_KHRONOS_validation without messages: both checked-in modules
+  against the same arithmetic in C. Depth is copied exactly; motion through a
+  projective map with jitter is within 0.016 pixels (plain) and 0.028
+  (multisampled, window offset, 2x), the precision of a half float at those
+  magnitudes; the fill outside the rectangle and a second rectangle without
+  fill behave as specified.
+- The checked-in SPIR-V equals a fresh glslangValidator build of the source
+  (disassembly compared), and passes spirv-val for Vulkan 1.0.
+
+Not tested
+- No title was run and no frontend upscaler (DLSS, FSR, XeSS) evaluated a
+  frame: the workspace had no GPU and no game content. The integration in the
+  command processor, the presenter and libretro.cpp is built and linked for
+  Linux (the core loads), and its translation units compile for Windows with
+  MinGW-w64 and pass a Clang syntax check; MSVC, Android and macOS were not
+  built. Picture quality, the scene rules against real titles, the
+  interpreter's cost on real shaders and behaviour on hardware drivers are all
+  unverified.

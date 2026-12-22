@@ -141,6 +141,10 @@ class Presenter {
   };
   [[nodiscard]] GuestOutputLease ConsumeGuestOutput(
       uint32_t& mailbox_index_or_max_if_inactive_out);
+  // Refresher thread: the slot the next refresh writes.
+  uint32_t guest_output_mailbox_writable() const {
+    return guest_output_mailbox_.writable;
+  }
  private:
   // One producer; consumer leases protect slot snapshots without blocking.
   xe_video_mailbox guest_output_mailbox_;

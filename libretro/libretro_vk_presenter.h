@@ -59,9 +59,18 @@ void libretro_vk_set_shared_queue_lock(void (*lock)(void* user),
 // The guest output blitted into an image of RetroArch's frame (shared device
 // only); target_for gets the size and gives the image. Function and target_data
 // are borrowed synchronously until this call returns.
+// With upscaler_targets_for (same target_data), the frame's motion vectors
+// (R16G16_SFLOAT) and depth (R32_SFLOAT) are copied into the images it gives
+// for the output's size, when the frame has them; upscaler_frame_out gets
+// what the picture is handed over with (core_upscaler.h), with
+// XE_UPSCALER_FRAME_VALID only when they were copied.
+struct xe_upscaler_frame;
 bool libretro_vk_blit_guest_output(
     xe::ui::Presenter* presenter,
     VkImage (*target_for)(void*, uint32_t, uint32_t), void* target_data,
-    uint32_t& width_out, uint32_t& height_out);
+    uint32_t& width_out, uint32_t& height_out,
+    bool (*upscaler_targets_for)(void*, uint32_t, uint32_t, VkImage*,
+                                 VkImage*) = nullptr,
+    xe_upscaler_frame* upscaler_frame_out = nullptr);
 
 #endif // LIBRETRO_VK_PRESENTER_H

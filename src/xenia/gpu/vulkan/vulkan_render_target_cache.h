@@ -159,6 +159,30 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     return last_update_framebuffer_;
   }
 
+  // For the frontend upscaler's capture pass (vulkan_upscaler.h), on the
+  // host render target path.
+  // The layout of the set UseDepthAsUpscalerSource gives: the depth as a
+  // sampled image at binding 0.
+  VkDescriptorSetLayout upscaler_depth_source_layout() const {
+    return descriptor_set_layout_sampled_image_x2_;
+  }
+  // The key of the depth render target the last successful update bound,
+  // 0 when none.
+  uint32_t last_update_depth_render_target_key() const {
+    const RenderTarget* depth_render_target =
+        last_update_accumulated_render_targets()[0];
+    return depth_render_target ? depth_render_target->key().key : 0;
+  }
+  // Makes that render target readable by a compute shader (until the next
+  // draw into it takes it back) and gives its descriptor set, its size in
+  // host pixels and the scale it is drawn at. False when it is not there
+  // anymore. Submission must be open; the caller submits the barriers.
+  bool UseDepthAsUpscalerSource(uint32_t depth_key,
+                                VkDescriptorSet& descriptor_set_out,
+                                uint32_t& width_out, uint32_t& height_out,
+                                uint32_t& scale_x_out, uint32_t& scale_y_out,
+                                bool& multisampled_out);
+
   // For VK_KHR_dynamic_rendering: fills in attachment info structures.
   // Returns the number of color attachments (may be less than max if trailing
   // slots are unused). depth_attachment and stencil_attachment are filled if
