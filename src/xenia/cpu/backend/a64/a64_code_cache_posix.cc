@@ -141,16 +141,12 @@ bool PosixA64CodeCache::Initialize() {
 
 A64CodeCache::UnwindReservation PosixA64CodeCache::RequestUnwindReservation(
     uint8_t* entry_address) {
-#if defined(NDEBUG)
-  if (unwind_table_count_ >= kMaximumFunctionCount) {
-    xe::FatalError(
-        "Unwind table count exceeded maximum! Please report this to "
-        "Xenia developers");
-  }
-#else
-  assert_false(unwind_table_count_ >= kMaximumFunctionCount);
-#endif
   UnwindReservation unwind_reservation;
+  if (unwind_table_count_ >= kMaximumFunctionCount) {
+    // The cache reports it and places nothing.
+    unwind_reservation.full = true;
+    return unwind_reservation;
+  }
   unwind_reservation.data_size = xe::round_up(kMaxUnwindInfoSize, 16);
   unwind_reservation.table_slot = unwind_table_count_++;
   unwind_reservation.entry_address = entry_address;

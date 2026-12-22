@@ -157,8 +157,18 @@ struct LoggerBatch {
 
 }  // namespace logging
 
-// Logs a fatal error and aborts the program.
-[[noreturn]] void FatalError(const std::string_view str);
+// An error the title cannot carry on from. With a handler installed, as the
+// libretro core has, the process is never ended: the message goes to the log
+// and to the handler, which tells the user and has the title stopped, and
+// FatalError returns for the caller to fail as it would for any error.
+// FatalErrorNoReturn is for code that has nowhere to go back to, compiled
+// guest code above it: the handler parks the calling thread for the host to
+// tear down. With no handler, as in the tools, both end the process.
+// @park is nonzero for the second.
+typedef void (*FatalErrorHandler)(const char* text, size_t size, int park);
+void SetFatalErrorHandler(FatalErrorHandler handler);
+void FatalError(const std::string_view str);
+[[noreturn]] void FatalErrorNoReturn(const std::string_view str);
 
 }  // namespace xe
 

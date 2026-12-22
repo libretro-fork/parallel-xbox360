@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The emulator's fatal errors no longer end the frontend's process. `xe::FatalError` used to log and then `quick_exit` (`abort` on Android), taking RetroArch with it. It now reports to the frontend (an on-screen message with the reason) and has the title stopped by the next `retro_run`, through the path a title's own exit takes. What each caller does afterwards:
+  - A full JIT code cache or unwind table places nothing and fails that function's compile instead of writing past the cache.
+  - A thread whose context or fiber stack cannot be allocated fails to be created (`STATUS_NO_MEMORY` to the guest).
+  - The unimplemented mutant and timer delete procedures, an invalid internal resolution, a raw clock the CPU cannot provide (the platform clock takes over) and the fiber stack handler's install and removal are logged and carried on from.
+  - Compiled code that cannot be returned into (overflowed stackpoints, no host code for a call target, a user-mode fiber that cannot be made) leaves its guest thread parked for the stop.
+
 - The x64 JIT keeps the labels it hands out for tail code from one function to the next instead of allocating and freeing each of them for every function compiled. Debug text that went to the console (`DbgPrint`'s flush, an unknown register name, the A64 backend's missing-sequence message, the opcode counts) goes to the frontend's log only. A new test, `tools/tests/jit_smoke.mk`, compiles and runs guest functions through the JIT with the core's own objects.
 
 - Direct3D 12, frames through host memory: a frame the GPU still has is no longer waited for, for up to five seconds, before the next picture is written into it. That picture is left for the next `retro_run` and the frontend keeps the last one up. `ExCreateThread` puts its log line together only where it is logged.

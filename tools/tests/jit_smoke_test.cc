@@ -1,11 +1,17 @@
 // The JIT itself, with the core's own objects (tools/tests/jit_smoke.mk): guest
 // functions are compiled and run, each from its own address so that the
 // emitter's per-function state (labels, tail code) is taken up again a few
-// hundred times, and each called again once compiled.
+// hundred times, and each called again once compiled. Before that, the
+// emulator's fatal errors: with a handler they must not end the process.
 #include <cstdint>
 #include <cstdio>
 #include <memory>
 
+#include <atomic>
+#include <cstring>
+#include <thread>
+
+#include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
 #if XE_ARCH_AMD64
@@ -51,6 +57,44 @@ const uint32_t kCaller[] = {
     0x4E800020,  // blr
 };
 
+// What the libretro core does with the emulator's fatal errors, in small: the
+// message is taken and the process goes on.
+std::atomic<int> fatal_reports{0}, fatal_parks{0}, fatal_returned{0};
+char fatal_text[64];
+
+void OnFatalError(const char* text, size_t size, int park) {
+  if (park) {
+    fatal_parks.fetch_add(1);
+    return;
+  }
+  const size_t length = size < sizeof(fatal_text) - 1 ? size
+                                                      : sizeof(fatal_text) - 1;
+  std::memcpy(fatal_text, text, length);
+  fatal_text[length] = '\0';
+  fatal_reports.fetch_add(1);
+}
+
+// False if a fatal error ends the process (it does not come back to say so),
+// fails to reach the handler, or lets a thread that must not go on go on.
+bool FatalErrorsStayInProcess() {
+  xe::SetFatalErrorHandler(OnFatalError);
+  xe::FatalError("reported and returned from");
+  if (fatal_reports.load() != 1 ||
+      std::strcmp(fatal_text, "reported and returned from")) {
+    return false;
+  }
+  std::thread([] {
+    xe::FatalErrorNoReturn("parked");
+    fatal_returned.store(1);
+  }).detach();
+  while (!fatal_parks.load()) {
+    std::this_thread::yield();
+  }
+  // The thread is past its handler and stays in FatalErrorNoReturn; the
+  // rest of the test, a few hundred compiles, runs with it there.
+  return fatal_parks.load() == 1 && fatal_reports.load() == 1;
+}
+
 bool Commit(xe::Memory* memory, uint32_t address, uint32_t size) {
   return memory->LookupHeap(address)->AllocFixed(
       address, size, 0,
@@ -61,6 +105,10 @@ bool Commit(xe::Memory* memory, uint32_t address, uint32_t size) {
 }  // namespace
 
 int main() {
+  if (!FatalErrorsStayInProcess()) {
+    puts("FAIL: fatal error handling");
+    return 1;
+  }
   auto memory = std::make_unique<xe::Memory>();
   if (!memory->Initialize()) {
     puts("FAIL: guest memory");
@@ -141,8 +189,13 @@ int main() {
   if (wrong) {
     return 1;
   }
+  if (fatal_returned.load()) {
+    puts("FAIL: a thread went on after FatalErrorNoReturn");
+    return 1;
+  }
   printf("PASS: %u guest functions compiled and run by the JIT, loops, "
-         "frames and calls between them\n",
+         "frames and calls between them; fatal errors reported without "
+         "ending the process\n",
          kFunctions * 2);
   fflush(stdout);
   thread_state.reset();

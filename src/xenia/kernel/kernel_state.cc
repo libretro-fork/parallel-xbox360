@@ -1709,11 +1709,11 @@ void SimpleForwardFreePool(PPCContext* context) {
 void DeleteMutant(PPCContext* context) {
   // todo: this should call kereleasemutant with some specific args
 
-  xe::FatalError("DeleteMutant - need KeReleaseMutant(mutant, 1, 1, 0) ");
+  XELOGE("DeleteMutant - need KeReleaseMutant(mutant, 1, 1, 0) ");
 }
 void DeleteTimer(PPCContext* context) {
   // todo: this should call KeCancelTimer
-  xe::FatalError("DeleteTimer - need KeCancelTimer(mutant, 1, 1, 0) ");
+  XELOGE("DeleteTimer - need KeCancelTimer(mutant, 1, 1, 0) ");
 }
 
 void DeleteIoCompletion(PPCContext* context) {}

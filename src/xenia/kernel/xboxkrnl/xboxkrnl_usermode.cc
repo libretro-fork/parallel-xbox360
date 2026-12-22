@@ -365,6 +365,11 @@ std::unique_ptr<XThread::UserMode::UserFiber> CreateUserFiber(
                user_fiber->entry_address);
         LeaveUserMode(thread, 0);
       });
+  if (!user_fiber->fiber) {
+    // A guest thread in the middle of entering user mode: nothing to hand
+    // the failure back to.
+    xe::FatalErrorNoReturn("User mode: no memory for a fiber");
+  }
   user_fiber->stackpoint_state =
       context->processor->backend()->CreateStackpointState();
   return user_fiber;
@@ -384,6 +389,9 @@ XThread::UserMode* CreateUserMode(XThread* thread, PPCContext* context) {
         thread->set_active_fiber(trapped->fiber.get());
         trapped->fiber->SwitchTo();
       });
+  if (!user_mode->handler_fiber) {
+    xe::FatalErrorNoReturn("User mode: no memory for the handler fiber");
+  }
   user_mode->handler_stackpoint_state =
       context->processor->backend()->CreateStackpointState();
   user_mode->kframes = kernel_state()->memory()->SystemHeapAlloc(kKframesSize);

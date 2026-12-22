@@ -341,7 +341,9 @@ class Emulator {
   void ResetTitleState();
   // Sets the emulator up again after Shutdown(). Nothing runs without it, so a
   // failure is fatal.
-  void SetupAgain();
+  // False, with the failure reported as fatal, when there is no emulator to
+  // launch anything on.
+  bool SetupAgain();
   // Takes the original Xbox game XeFu runs out of the drive.
   void EjectXboxGame() {
     xbox_disc_path_.clear();

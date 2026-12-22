@@ -67,7 +67,12 @@ the core was built with, links `jit_smoke_test.cc` against the core's objects
 and runs the JIT itself: 600 guest functions, each at its own address, are
 compiled and run and then run again from the code cache - a loop with a
 backward branch, and a caller that makes a frame on the guest stack and
-calls it. It checks results and the stack pointer, not speed. CI runs it on
+calls it. It checks results and the stack pointer, not speed. Before that
+it installs a fatal-error handler as the core does and checks that
+`xe::FatalError` reaches it and returns, and that a thread calling
+`xe::FatalErrorNoReturn` reaches it and goes no further, with the process
+alive through the rest of the test. The core's own handler in `libretro.cpp`
+and the call sites that now fail instead of exiting are not run by it. CI runs it on
 Linux x86_64 after the build; the A64 backend is built into it but has not
 been run.
 

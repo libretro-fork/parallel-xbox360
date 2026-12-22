@@ -481,6 +481,7 @@ class CodeCacheBase : public CodeCache {
     {
       auto global_lock = global_critical_region_.Acquire();
 
+      const size_t start_offset = generated_code_offset_;
       code_execute_address =
           generated_code_execute_base_ + generated_code_offset_;
       code_execute_address_out = code_execute_address;
@@ -500,7 +501,26 @@ class CodeCacheBase : public CodeCache {
           generated_code_write_base_ + generated_code_offset_;
 
       size_t high_mark = generated_code_offset_;
-      CheckCapacity(high_mark);
+      if (unwind_reservation.full || high_mark > kGeneratedCodeSize) {
+        // Nothing is placed and nothing written past the cache: the caller
+        // gets no address and its function fails to compile. Reported with
+        // the lock let go, as the title is stopped for it.
+        generated_code_offset_ = start_offset;
+        code_execute_address_out = nullptr;
+        code_write_address_out = nullptr;
+        global_lock.unlock();
+        if (unwind_reservation.full) {
+          xe::FatalError(
+              "Unwind table count exceeded maximum! Please report this to "
+              "Xenia developers");
+        } else {
+          xe::FatalError(fmt::format(
+              "JIT code cache is full ({} MiB). Please report this game to "
+              "Xenia developers.",
+              (kGeneratedCodeSize + 1) >> 20));
+        }
+        return;
+      }
 
       generated_code_map_.emplace_back(
           (uint64_t(code_execute_address - generated_code_execute_base_)
@@ -617,6 +637,8 @@ class CodeCacheBase : public CodeCache {
     size_t data_size = 0;
     size_t table_slot = 0;
     uint8_t* entry_address = 0;
+    // No slot left in the unwind table: the code is not placed.
+    bool full = false;
   };
 
   CodeCacheBase() = default;
@@ -649,15 +671,6 @@ class CodeCacheBase : public CodeCache {
 
  private:
   Derived& self() { return static_cast<Derived&>(*this); }
-
-  static void CheckCapacity(size_t high_mark) {
-    if (high_mark > kGeneratedCodeSize) {
-      xe::FatalError(fmt::format(
-          "JIT code cache is full ({} MiB). Please report this game to Xenia "
-          "developers.",
-          (kGeneratedCodeSize + 1) >> 20));
-    }
-  }
 
   // Commits the chunks covering a range of the table, filling each newly
   // committed one with the default target. Chunks already committed keep their

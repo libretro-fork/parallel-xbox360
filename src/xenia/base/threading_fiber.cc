@@ -143,7 +143,9 @@ FiberStack AllocFiberStack(size_t size) {
 #if XE_PLATFORM_WIN32
   s.base = VirtualAlloc(nullptr, s.total, MEM_RESERVE, PAGE_READWRITE);
   if (!s.base) {
-    xe::FatalError("Failed to reserve fiber stack");
+    // No stack, no fiber: Fiber::Create hands that to whoever asked.
+    XELOGE("Failed to reserve fiber stack");
+    return FiberStack{};
   }
   char* top = static_cast<char*>(s.base) + s.total;
   size_t initial = kInitialCommitBytes;
@@ -162,7 +164,9 @@ FiberStack AllocFiberStack(size_t size) {
   s.base = mmap(nullptr, s.total, PROT_READ | PROT_WRITE,
                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (s.base == MAP_FAILED) {
-    xe::FatalError("Failed to map fiber stack");
+    // No stack, no fiber: Fiber::Create hands that to whoever asked.
+    XELOGE("Failed to map fiber stack");
+    return FiberStack{};
   }
   mprotect(s.base, page, PROT_NONE);
   record.guard = reinterpret_cast<uintptr_t>(s.base);
@@ -182,7 +186,8 @@ FiberStack AllocFiberStack(size_t size) {
       stack_veh_handle_ =
           AddVectoredExceptionHandler(1, FiberStackExceptionHandler);
       if (!stack_veh_handle_) {
-        xe::FatalError("Failed to install fiber stack exception handler");
+        // Stacks then stay at what is committed now and a deep one faults.
+        XELOGE("Failed to install fiber stack exception handler");
       }
     }
 #endif
@@ -205,7 +210,7 @@ void FreeFiberStack(FiberStack& s) {
 #if XE_PLATFORM_WIN32
     if (stack_registry_.empty() && stack_veh_handle_) {
       if (!RemoveVectoredExceptionHandler(stack_veh_handle_)) {
-        xe::FatalError("Failed to remove fiber stack exception handler");
+        XELOGE("Failed to remove fiber stack exception handler");
       }
       stack_veh_handle_ = nullptr;
     }
@@ -221,10 +226,10 @@ void FreeFiberStack(FiberStack& s) {
 
 class LibcoFiber : public Fiber {
  public:
-  LibcoFiber(size_t stack_size, std::function<void()> start_routine)
+  LibcoFiber(FiberStack stack, std::function<void()> start_routine)
       : entry_(std::move(start_routine)) {
     context_.owner = this;
-    stack_ = AllocFiberStack(stack_size);
+    stack_ = stack;
     ResetContext();
     owns_stack_ = true;
   }
@@ -280,8 +285,11 @@ class LibcoFiber : public Fiber {
 
 std::unique_ptr<Fiber> Fiber::Create(CreationParameters params,
                                      std::function<void()> start_routine) {
-  return std::make_unique<LibcoFiber>(params.stack_size,
-                                         std::move(start_routine));
+  const FiberStack stack = AllocFiberStack(params.stack_size);
+  if (!stack.base) {
+    return nullptr;
+  }
+  return std::make_unique<LibcoFiber>(stack, std::move(start_routine));
 }
 
 std::unique_ptr<Fiber> Fiber::CreateFromThread() {
@@ -298,7 +306,7 @@ void Fiber::ShutdownStackHandling() {
   std::lock_guard<std::mutex> lock(stack_registry_lock_);
   if (stack_veh_handle_) {
     if (!RemoveVectoredExceptionHandler(stack_veh_handle_)) {
-      xe::FatalError("Failed to detach fiber stack exception handler");
+      XELOGE("Failed to detach fiber stack exception handler");
     }
     stack_veh_handle_ = nullptr;
   }

@@ -123,6 +123,7 @@ DECLARE_bool(disable_context_promotion);
 #endif
 #include "xenia/vfs/virtual_file_system.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xthread.h"
 #include "xenia/kernel/xam/xam_ui.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/xam/profile_manager.h"
@@ -326,6 +327,23 @@ static void xenia_log_impl(enum retro_log_level level, const char *fmt, ...);
     if ((level) <= RETRO_LOG_WARN && core_state.log_cb) \
         xenia_log_impl((level), __VA_ARGS__); \
 } while (0)
+
+/* xe::FatalError in the core: the user is told, the title is stopped by the
+ * next retro_run and the frontend goes on running. A thread that cannot go
+ * back to its caller is left where it is, as at title termination, for
+ * xenia_stop_emulator to stop and join. */
+static void xenia_fatal_error(const char *text, size_t size, int park) {
+    char line[512];
+    const size_t length = size < sizeof(line) - 1 ? size : sizeof(line) - 1;
+    memcpy(line, text, length);
+    line[length] = '\0';
+    xe_libretro_notice_post("Xenia stopped", line);
+    xe_libretro_request_title_stop();
+    if (park && xe::kernel::XThread::IsInThread()) {
+        if (xe::kernel::XThread *thread = xe::kernel::XThread::GetCurrentThread())
+            thread->Suspend(nullptr);
+    }
+}
 
 static const VkApplicationInfo *xenia_vk_application_info(void) {
     static const VkApplicationInfo info = {
@@ -1734,6 +1752,8 @@ static bool xenia_setup_and_launch(const char *path) {
         // The frontend owns diagnostics; no separate file or logging worker.
         if (!s_logging_initialized)
             xe::SetLogCallback(core_state.log_cb ? xenia_log_message : nullptr, nullptr);
+        // Nothing in the emulator ends the frontend's process
+        xe::SetFatalErrorHandler(xenia_fatal_error);
         if (!s_logging_initialized) {
 #ifdef _WIN32
             xe::InitializeWin32App("xenia_libretro");

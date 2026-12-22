@@ -131,6 +131,10 @@ bool A64Emitter::Emit(GuestFunction* function, hir::HIRBuilder* builder,
   // Emplace the code into the code cache.
   *out_code_address = Emplace(func_info, function);
   *out_code_size = func_info.code_size.total;
+  if (!*out_code_address) {
+    // No room in the code cache: nothing was placed.
+    return false;
+  }
 
   // Copy source map.
   source_map_arena_.CloneContents(out_source_map);
@@ -1333,7 +1337,8 @@ void A64Emitter::HandleStackpointOverflowError(ppc::PPCContext* context) {
   if (debugging::IsDebuggerAttached()) {
     debugging::Break();
   }
-  xe::FatalError(
+  // Called from compiled code, which cannot be gone back into.
+  xe::FatalErrorNoReturn(
       "Overflowed stackpoints! Please report this error for this title to "
       "Xenia developers.");
 }

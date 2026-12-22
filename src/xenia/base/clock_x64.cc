@@ -36,10 +36,12 @@
 #error "No cpu instruction wrappers for current compiler implemented."
 #endif
 
-#define CLOCK_FATAL(msg)                                                    \
-  xe::FatalError("The raw clock source is not supported on your CPU.\n" msg \
-                 "\n"                                                       \
-                 "Set the cvar 'clock_source_raw' to 'false'.");
+// Not fatal: the platform clock takes over, here and for the tick counts.
+#define CLOCK_FATAL(msg) do {                                             \
+  XELOGE("The raw clock source is not supported on your CPU: " msg        \
+         " Using the platform clock instead.");                           \
+  cvars::clock_source_raw = false;                                        \
+  return host_tick_frequency_platform(); } while (0)
 
 namespace xe {
 // Getting the TSC frequency can be a bit tricky. This method here only works on
@@ -65,11 +67,9 @@ uint64_t Clock::host_tick_frequency_raw() {
     // states and across cores.
     if (!tsc_invariant) {
       CLOCK_FATAL("The CPU has no invariant TSC.");
-      return 0;
     }
   } else {
-    CLOCK_FATAL("Unclear if the CPU has an invariant TSC.")
-    return 0;
+    CLOCK_FATAL("Unclear if the CPU has an invariant TSC.");
   }
 
   if (max_cpuid >= 0x15) {
@@ -94,7 +94,6 @@ uint64_t Clock::host_tick_frequency_raw() {
   }
 
   CLOCK_FATAL("The clock frequency could not be determined.");
-  return 0;
 }
 XE_NOINLINE
 uint64_t Clock::host_tick_count_raw() { return xe_cpu_rdtsc(); }

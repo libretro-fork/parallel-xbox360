@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <retro_atomic.h>
 #include "xenia/base/cvar.h"
+#include "xenia/base/platform.h"
+#include "xenia/base/threading.h"
 
 DEFINE_uint32(log_mask, 0, "Disabled diagnostic categories", "Logging");
 DEFINE_int32(log_level, 1, "Maximum frontend severity (0=error, 1=warning)", "Logging");
@@ -64,12 +66,11 @@ void logging::internal::AppendLogLine(LogLevel level, char prefix, size_t size) 
   logging::AppendLogLine(level, prefix,
       std::string_view(message, std::min(size, sizeof(message))));
 }
-void FatalError(const std::string_view str) {
-  logging::AppendLogLine(LogLevel::Error, 'x', str);
+static FatalErrorHandler fatal_handler = nullptr;
+void SetFatalErrorHandler(FatalErrorHandler handler) { fatal_handler = handler; }
 
-
+[[noreturn]] static void EndProcess() {
   ShutdownLogging();
-
 #if XE_PLATFORM_ANDROID
   // Throw an error that can be reported to the developers via the store.
   std::abort();
@@ -83,6 +84,29 @@ void FatalError(const std::string_view str) {
   std::quick_exit(EXIT_FAILURE);
 #endif
 #endif  // XE_PLATFORM_ANDROID
+}
+
+void FatalError(const std::string_view str) {
+  logging::AppendLogLine(LogLevel::Error, 'x', str);
+  const FatalErrorHandler handler = fatal_handler;
+  if (!handler) {
+    EndProcess();
+  }
+  handler(str.data(), str.size(), 0);
+}
+
+void FatalErrorNoReturn(const std::string_view str) {
+  logging::AppendLogLine(LogLevel::Error, 'x', str);
+  const FatalErrorHandler handler = fatal_handler;
+  if (!handler) {
+    EndProcess();
+  }
+  handler(str.data(), str.size(), 1);
+  // A handler that came back had no way to park this thread. It still must
+  // not run on: it waits here for the host to tear the title down.
+  for (;;) {
+    threading::NanoSleep(int64_t(1'000'000'000));
+  }
 }
 
 }  // namespace xe

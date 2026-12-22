@@ -123,10 +123,13 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
     OVERRIDE_PERSIST_uint32(internal_display_resolution_y,
                             internal_display_resolution_entries[8].second);
     config::SaveConfig();
-    xe::FatalError(fmt::format(
-        "Invalid custom resolution specified: {}x{}\n"
-        "Width must be between 1-1920.\nHeight must be between 1-1080.",
-        custom_res_x, custom_res_y));
+    // Carried on with the resolution just set in its place.
+    XELOGE(
+        "Invalid custom resolution specified: {}x{}. Width must be between "
+        "1-1920, height between 1-1080.",
+        custom_res_x, custom_res_y);
+    custom_res_x = cvars::internal_display_resolution_x;
+    custom_res_y = cvars::internal_display_resolution_y;
   }
 
   if (with_presentation && provider_) {

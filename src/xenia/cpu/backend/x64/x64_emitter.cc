@@ -139,6 +139,9 @@ bool X64Emitter::Emit(GuestFunction* function, HIRBuilder* builder,
   // Copy the final code to the cache and relocate it.
   *out_code_size = getSize();
   *out_code_address = Emplace(func_info, function);
+  if (!*out_code_address) {
+    return false;
+  }
 
   // Stash source map.
   source_map_arena_.CloneContents(out_source_map);
@@ -172,9 +175,13 @@ void* X64Emitter::Emplace(const EmitFunctionInfo& func_info,
     code_cache_->PlaceHostCode(0, top_, func_info, new_execute_address,
                                new_write_address);
   }
-  top_ = reinterpret_cast<uint8_t*>(new_write_address);
-  ready();
-  top_ = old_address;
+  if (new_write_address) {
+    top_ = reinterpret_cast<uint8_t*>(new_write_address);
+    ready();
+    top_ = old_address;
+  }
+  // With no room in the code cache nothing was placed, and the function
+  // fails to compile.
   reset();
   tail_code_.clear();
   // reset() left every label handed out as a new one is, so the next
@@ -693,7 +700,13 @@ uint64_t ResolveFunction(void* raw_context, uint64_t target_address) {
 
   auto fn = thread_state->processor()->ResolveFunction(
       static_cast<uint32_t>(target_address));
-  assert_not_null(fn);
+  if (!fn) {
+    // No code could be made for it, and compiled code is waiting for an
+    // address to jump to.
+    xe::FatalErrorNoReturn(fmt::format(
+        "No host code for the guest function at {:08X}",
+        static_cast<uint32_t>(target_address)));
+  }
   auto x64_fn = static_cast<X64Function*>(fn);
   uint64_t addr = reinterpret_cast<uint64_t>(x64_fn->machine_code());
 
@@ -2464,7 +2477,8 @@ void X64Emitter::HandleStackpointOverflowError(ppc::PPCContext* context) {
   }
   // context->lr
   // todo: show lr in message?
-  xe::FatalError(
+  // Called from compiled code, which cannot be gone back into.
+  xe::FatalErrorNoReturn(
       "Overflowed stackpoints! Please report this error for this title to "
       "Xenia developers.");
 }

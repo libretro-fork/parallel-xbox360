@@ -51,7 +51,8 @@ static void* AllocateContext() {
     }
   }
 
-  xe::FatalError("Unable to allocate PPC thread context memory.");
+  XELOGE("Unable to allocate PPC thread context memory.");
+  return nullptr;
 }
 
 static void FreeContext(void* ctx) {
@@ -78,6 +79,10 @@ ThreadState::ThreadState(Processor* processor, uint32_t thread_id,
   // Allocate with 64b alignment.
 
   context_ = reinterpret_cast<ppc::PPCContext*>(AllocateContext());
+  if (!context_) {
+    // Left without one: whoever creates the thread checks context().
+    return;
+  }
   processor->backend()->InitializeBackendContext(context_);
   assert_true(((uint64_t)context_ & 0x3F) == 0);
   std::memset(context_, 0, sizeof(ppc::PPCContext));

@@ -940,7 +940,9 @@ void Emulator::RelaunchTitle(const std::string& host_path,
   if (!keep_xbox_game) {
     EjectXboxGame();
   }
-  SetupAgain();
+  if (!SetupAgain()) {
+    return;
+  }
   if (const X_STATUS result = SetupSubsystems(); XFAILED(result)) {
     XELOGE("RelaunchTitle: setting up subsystems failed: {:08X}", result);
     fail();
@@ -1492,13 +1494,16 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
   return X_STATUS_SUCCESS;
 }
 
-void Emulator::SetupAgain() {
+bool Emulator::SetupAgain() {
   const X_STATUS result =
       Setup(require_cpu_backend_, nullptr, nullptr, nullptr);
   if (XFAILED(result)) {
+    // Reported, and the host stops what there is left of the title.
     xe::FatalError(
         fmt::format("Failed to set the emulator up again: {:08X}", result));
+    return false;
   }
+  return true;
   MountStandardDrives();
 }
 
