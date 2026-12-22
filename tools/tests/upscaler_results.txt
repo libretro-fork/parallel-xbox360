@@ -53,16 +53,16 @@ Direct3D 12
   frontend's queue reads (libretro/core_d3d12_share.c): each queue waits on
   the other's fence, the textures change hands in COMMON, and nothing is read
   back or awaited on the CPU. The picture is handed over as R10G10B10A2.
-- Xenia's device is made on the frontend's adapter when the frontend has an
-  upscaler (d3d12_adapter still overrides). On two adapters nothing can be
-  shared: frames go through host memory as before, without upscaling, and the
-  log says so.
+- Xenia's device is made on the frontend's adapter (d3d12_adapter still
+  overrides). On two adapters nothing can be shared: frames go through host
+  memory as before, without upscaling, and the log says so.
 - The game starts at the first context_reset, as with Vulkan, so the draw
   resolution scale can follow the upscaler's request. A later context finds
   the game running; it is not restarted.
-- A frontend without an upscaler interface gets its frames exactly as before
-  (readback and upload). The GPU hand-over could serve those too once it has
-  been seen working on Windows.
+- Every frame of a frontend with the version 2 render interface goes this
+  way, with or without an upscaler. A version 1 frontend without an upscaler
+  keeps the readback and upload: its own copy of the texture was only ever
+  given the 8-bit picture.
 
 Checks run (Linux x86-64, GCC 13; both tests also compile with MinGW-w64)
 - core_upscaler_test, strict C89, ASan+UBSan: factor selection and its ties

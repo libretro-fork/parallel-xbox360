@@ -904,12 +904,12 @@ static void d3d12_context_reset(void) {
     d3d12_hw_render_active = true;
     xenia_log(RETRO_LOG_INFO, "D3D12 HW interface v%u, %s handoff\n",
         iface->interface_version, d3d12_video.fenced ? "fenced" : "legacy");
-    // The frontend's temporal upscaler reads the frames on its own device:
-    // Xenia's is made on the same adapter then, and the two share textures
+    // The frontend reads the frames on its own queue: Xenia's device is
+    // made on the same adapter, where the two share textures
     upscaler_bind();
     d3d12_share_said = false;
     if (s_launch_on_context_reset)
-        libretro_d3d12_prefer_adapter(s_upscaler ? d3d12_video.frontend->device : nullptr);
+        libretro_d3d12_prefer_adapter(d3d12_video.frontend->device);
     d3d12_launch_pending();
 }
 
@@ -1527,7 +1527,8 @@ static void update_video_vulkan(void)
 #ifdef _WIN32
 // The picture, and its depth and motion when the frontend's temporal
 // upscaler takes it, copied on the GPU into textures the frontend's device
-// has open. False: nothing was handed over, and the frame goes the other way
+// has open: no readback, and nothing awaited here. False: nothing was
+// handed over, and the frame goes through host memory
 static bool update_video_d3d12_shared(void)
 {
     static uint32_t shown_w = 0, shown_h = 0;
@@ -1538,7 +1539,10 @@ static bool update_video_d3d12_shared(void)
     xe_upscaler_frame upscaler_frame = {};
     unsigned images = 0;
     uint32_t width = 0, height = 0;
-    if (!s_upscaler || !frontend || d3d12_share.unsupported ||
+    // Every frame of a frontend that says when it is done with one
+    // (interface version 2) goes this way, and those of one with an
+    // upscaler; an older frontend's own copy expects the 8-bit picture
+    if ((!s_upscaler && !d3d12_video.fenced) || !frontend || d3d12_share.unsupported ||
         !lr_graphics || !lr_graphics->presenter())
         return false;
     const bool upscaler_wanted = upscaler_poll(shown_w, shown_h);
@@ -1554,7 +1558,7 @@ static bool update_video_d3d12_shared(void)
             xe_upscaler_control_store(0, 0);
             xe_upscaler_lod_bias_store(0);
             xenia_log(RETRO_LOG_WARN,
-                "D3D12: the frontend's device cannot open Xenia's textures (0x%08lx) - no temporal upscaling\n",
+                "D3D12: the frontend's device cannot open Xenia's textures (0x%08lx) - frames go through host memory, without temporal upscaling\n",
                 (unsigned long)d3d12_share.last_error);
             return false;
         }
