@@ -72,7 +72,12 @@ run, in the same order, so that one compiles a function while the other
 waits for that compile (some 30 to 50 such waits a run here). A symbol one
 thread holds in the middle of declaring, and then of defining, is asked for
 by another, which has to come back with the status the first leaves. It checks
-results and the stack pointer, not speed. Before that
+results and the stack pointer, not speed. First of all four threads post
+20,000 host calls to the guest scheduler's serial and pooled I/O workers
+from records in their own frames, taking each frame back and overwriting the
+record the moment its call says it is done, and as many closures the
+scheduler owns: every call has to run once and none from an overwritten
+record. Before that
 it installs a fatal-error handler as the core does and checks that
 `xe::FatalError` reaches it and returns, and that a thread calling
 `xe::FatalErrorNoReturn` reaches it and goes no further, with the process

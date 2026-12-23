@@ -109,6 +109,19 @@ class GuestScheduler {
   // has begun.
   void PostHostCall(std::function<void()> fn, BlockingCallClass call_class);
 
+  // A posted call's record: its place in the worker's queue and what to run.
+  // PostHostCall makes one on the heap for its closure. A caller that waits
+  // for its call can keep one in its own frame and post that, which
+  // allocates nothing: the record is the caller's again as soon as |invoke|
+  // is entered, and |invoke| must not return before the caller may let go of
+  // it. Nothing reads the record after calling |invoke|.
+  struct HostCall {
+    xe_io_message message;
+    void (*invoke)(void* context);
+    void* context;
+  };
+  void PostHostCallRecord(HostCall* call, BlockingCallClass call_class);
+
   // True when the calling thread is a scheduler-managed fiber, so a blocking
   // host call would stall other fibers and should be offloaded instead.
   static bool CurrentThreadOffloadsBlockingCalls();
@@ -273,19 +286,18 @@ class GuestScheduler {
   // Raises preempt_requested on any CPU whose running fiber outlived its
   // slice, since a dispatch thread cannot tick while it runs a fiber.
   void WatchdogLoop();
-  struct BlockingCall;
   // False once shutdown has begun.
-  bool EnqueueBlockingCall(BlockingCall* call, BlockingCallClass call_class);
+  bool EnqueueBlockingCall(HostCall* call, BlockingCallClass call_class);
   // Lazily starts the serial I/O worker on the first kSerial offload.
   void EnsureIoWorker();
   void IoWorkerLoop();
   // Queues a kConcurrent call, growing the pool when every worker is busy.
-  bool EnqueuePoolCall(BlockingCall* call);
+  bool EnqueuePoolCall(HostCall* call);
   // Caller holds io_pool_lock_.
   void StartPoolWorkerLocked();
   void IoPoolWorkerLoop();
-  // Runs one queued call, accumulates its counters and frees it.
-  void RunBlockingCall(BlockingCall* call);
+  // Runs one queued call. The record is not touched once the call is entered.
+  void RunBlockingCall(HostCall* call);
   // Unlinks |thread| from a singly-linked list (ready_next), fixing up tail.
   static void UnlinkLocked(XThread*& head, XThread*& tail, XThread* thread);
   // Appends to a singly-linked list (ready_next), fixing up tail.
@@ -353,10 +365,11 @@ class GuestScheduler {
   std::atomic<bool> dispatched_any_{false};
   std::atomic<bool> never_dispatched_warned_{false};
 
-  // Heap-owned, deleted by the worker after running.
-  struct BlockingCall {
-    xe_io_message message;
+  // A record on the heap that owns its closure and frees itself when run.
+  struct OwnedHostCall {
+    HostCall call;
     std::function<void()> fn;
+    static void Invoke(void* context);
   };
   // Dispatch counters reported when guest_scheduler_stats is set.
   struct Stats {
@@ -394,7 +407,7 @@ class GuestScheduler {
   static constexpr size_t kMaxIoPoolThreads = 4;
   std::mutex io_pool_lock_;
   std::condition_variable io_pool_cv_;
-  std::queue<BlockingCall*> io_pool_queue_;
+  std::queue<HostCall*> io_pool_queue_;
   std::vector<std::unique_ptr<xe::threading::Thread>> io_pool_threads_;
   // Pool workers currently inside a call, under io_pool_lock_.
   size_t io_pool_busy_ = 0;

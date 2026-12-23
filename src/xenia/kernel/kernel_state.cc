@@ -154,14 +154,24 @@ void KernelState::RunBlockingIoCall(
     return;
   }
   // What the worker needs is in this frame, which stays until |done| is set,
-  // even on a terminate: the posted closure is one pointer to it, small enough
-  // that wrapping it allocates nothing. The worker takes the event out before
-  // it sets |done| and touches the frame no more after.
+  // even on a terminate. The worker takes the event out before it sets |done|
+  // and touches the frame no more after.
   struct Request {
+    GuestScheduler::HostCall record;
     KernelState* kernel_state;
     BlockingIoCall call;
     object_ref<XEvent> signal;
     retro_atomic_int_t done;
+
+    static void Run(void* context) {
+      Request* request = static_cast<Request*>(context);
+      KernelState* kernel_state = request->kernel_state;
+      object_ref<XEvent> signal = std::move(request->signal);
+      request->call();
+      retro_atomic_store_release_int(&request->done, 1);
+      signal->Set(kIoDiskIncrement, false);
+      kernel_state->ReleaseIoEvent(std::move(signal));
+    }
   } request;
   auto event = AcquireIoEvent();
   request.kernel_state = this;
@@ -169,16 +179,11 @@ void KernelState::RunBlockingIoCall(
   request.signal = retain_object(event.get());
   retro_atomic_int_init(&request.done, 0);
   retro_atomic_int_t& done = request.done;
-  guest_scheduler_->PostHostCall(
-      [posted = &request]() {
-        KernelState* kernel_state = posted->kernel_state;
-        object_ref<XEvent> signal = std::move(posted->signal);
-        posted->call();
-        retro_atomic_store_release_int(&posted->done, 1);
-        signal->Set(kIoDiskIncrement, false);
-        kernel_state->ReleaseIoEvent(std::move(signal));
-      },
-      call_class);
+  // The scheduler's record of the call is in this frame too, so handing the
+  // request to a worker allocates nothing.
+  request.record.invoke = &Request::Run;
+  request.record.context = &request;
+  guest_scheduler_->PostHostCallRecord(&request.record, call_class);
   uint32_t wait_alertable = alertable ? 1 : 0;
   while (!retro_atomic_load_acquire_int(&done)) {
     X_STATUS status = event->Wait(kWaitReasonExecutive, kUserMode,

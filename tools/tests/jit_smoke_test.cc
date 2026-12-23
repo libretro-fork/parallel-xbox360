@@ -25,6 +25,7 @@
 #include "xenia/cpu/processor.h"
 #include "xenia/cpu/raw_module.h"
 #include "xenia/cpu/thread_state.h"
+#include "xenia/kernel/guest_scheduler.h"
 #include "xenia/memory.h"
 
 namespace {
@@ -156,9 +157,85 @@ bool Commit(xe::Memory* memory, uint32_t address, uint32_t size) {
       xe::kMemoryProtectRead | xe::kMemoryProtectWrite);
 }
 
+// Host calls posted from records in their callers' frames, on both kinds of
+// worker and from several threads at once: each runs once, and nothing reads a
+// record after its call has been entered, when the frame may be gone.
+std::atomic<int> late_record_use{0};
+void LateRecordUse(void*) { late_record_use.store(1); }
+
+bool HostCallRecordsStayTheCallers() {
+  using xe::kernel::GuestScheduler;
+  constexpr int kThreads = 4;
+  constexpr int kCalls = 5000;
+  GuestScheduler scheduler(nullptr);
+  std::atomic<uint64_t> sum{0};
+  std::atomic<uint64_t> owned_sum{0};
+  std::atomic<int> owned_left{kThreads * kCalls};
+  struct Frame {
+    GuestScheduler::HostCall record;
+    std::atomic<uint64_t>* sum;
+    uint64_t value;
+    std::atomic<int> done;
+  };
+  auto poster = [&](int thread) {
+    for (int i = 0; i < kCalls; ++i) {
+      Frame frame;
+      frame.sum = &sum;
+      frame.value = uint64_t(i) + 1;
+      frame.done.store(0);
+      frame.record.invoke = [](void* context) {
+        Frame* posted = static_cast<Frame*>(context);
+        posted->sum->fetch_add(posted->value);
+        // The last touch: the poster may take the frame back from here.
+        posted->done.store(1, std::memory_order_release);
+      };
+      frame.record.context = &frame;
+      const auto call_class = ((i + thread) & 1)
+                                  ? GuestScheduler::BlockingCallClass::kSerial
+                                  : GuestScheduler::BlockingCallClass::kConcurrent;
+      scheduler.PostHostCallRecord(&frame.record, call_class);
+      while (!frame.done.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      // The frame is the poster's again. A worker still reading the record
+      // would find this in it.
+      frame.record.invoke = &LateRecordUse;
+      frame.record.context = nullptr;
+      std::memset(&frame.record.message, 0xDD, sizeof(frame.record.message));
+      std::this_thread::yield();
+
+      // And a closure the scheduler owns, with more in it than fits in place.
+      uint64_t a = frame.value, b = 2, c = 3, d = 4;
+      scheduler.PostHostCall(
+          [&owned_sum, &owned_left, a, b, c, d]() {
+            owned_sum.fetch_add(a + b + c + d - 9);
+            owned_left.fetch_sub(1);
+          },
+          call_class);
+    }
+  };
+  std::thread threads[kThreads];
+  for (int i = 0; i < kThreads; ++i) {
+    threads[i] = std::thread(poster, i);
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  while (owned_left.load() > 0) {
+    std::this_thread::yield();
+  }
+  const uint64_t want = uint64_t(kThreads) * kCalls * (kCalls + 1) / 2;
+  return sum.load() == want && owned_sum.load() == want &&
+         !late_record_use.load();
+}
+
 }  // namespace
 
 int main() {
+  if (!HostCallRecordsStayTheCallers()) {
+    puts("FAIL: host calls posted from their callers' frames");
+    return 1;
+  }
   if (!FatalErrorsStayInProcess()) {
     puts("FAIL: fatal error handling");
     return 1;
@@ -311,7 +388,8 @@ int main() {
   printf("PASS: %u guest functions compiled and run by the JIT, loops, "
          "frames and calls between them, %u more by two threads at once, "
          "symbols waited for across threads; "
-         "fatal errors reported without ending the process\n",
+         "fatal errors reported without ending the process; "
+         "20000 host calls run from records in their callers' frames\n",
          kFunctions * 2, kRacedFunctions * 2);
   fflush(stdout);
   thread_state.reset();

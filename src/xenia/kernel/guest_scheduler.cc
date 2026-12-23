@@ -395,18 +395,22 @@ void GuestScheduler::Shutdown() {
     xe::threading::Wait(thread.get(), false);
   }
   io_pool_threads_.clear();
-  // Free calls no worker is left to run.
-  auto drop_queued = [](std::mutex& queue_lock,
-                        std::queue<BlockingCall*>& queue) {
-    std::lock_guard<std::mutex> lock(queue_lock);
-    for (; !queue.empty(); queue.pop()) {
-      delete queue.front();
+  // Free calls no worker is left to run. One that lives in its caller's frame
+  // is the caller's to keep, and its caller is not coming back either.
+  auto drop = [](HostCall* call) {
+    if (call->invoke == &OwnedHostCall::Invoke) {
+      delete static_cast<OwnedHostCall*>(call->context);
     }
   };
   while (xe_io_message* message = xe_io_mailbox_take(io_mailbox_)) {
-    delete static_cast<BlockingCall*>(message->context);
+    drop(static_cast<HostCall*>(message->context));
   }
-  drop_queued(io_pool_lock_, io_pool_queue_);
+  {
+    std::lock_guard<std::mutex> lock(io_pool_lock_);
+    for (; !io_pool_queue_.empty(); io_pool_queue_.pop()) {
+      drop(io_pool_queue_.front());
+    }
+  }
   // Everything still linked is unreachable now that the dispatch threads are
   // gone. Reclaim each thread so a relaunch does not leak it and its stack.
   std::vector<XThread*> leftovers;
@@ -1140,18 +1144,31 @@ void GuestScheduler::WaitOnFence(xe::threading::Fence& fence) {
   self->clear_cooperative_wait_shape();
 }
 
+void GuestScheduler::OwnedHostCall::Invoke(void* context) {
+  // Frees itself however the closure ends.
+  std::unique_ptr<OwnedHostCall> owned(static_cast<OwnedHostCall*>(context));
+  owned->fn();
+}
+
 void GuestScheduler::PostHostCall(std::function<void()> fn,
                                   BlockingCallClass call_class) {
-  auto* call = new BlockingCall;
+  auto* owned = new OwnedHostCall;
+  owned->fn = std::move(fn);
+  owned->call.invoke = &OwnedHostCall::Invoke;
+  owned->call.context = owned;
+  PostHostCallRecord(&owned->call, call_class);
+}
+
+void GuestScheduler::PostHostCallRecord(HostCall* call,
+                                        BlockingCallClass call_class) {
   call->message.context = call;
-  call->fn = std::move(fn);
   xe_pause_gate_work_begin(pause_gate_);
   if (!EnqueueBlockingCall(call, call_class)) {
     RunBlockingCall(call);
   }
 }
 
-bool GuestScheduler::EnqueueBlockingCall(BlockingCall* call,
+bool GuestScheduler::EnqueueBlockingCall(HostCall* call,
                                          BlockingCallClass call_class) {
   if (call_class == BlockingCallClass::kConcurrent) {
     return EnqueuePoolCall(call);
@@ -1167,19 +1184,20 @@ bool GuestScheduler::CurrentThreadIsBlockingCallWorker() {
   return t_in_blocking_call;
 }
 
-void GuestScheduler::RunBlockingCall(BlockingCall* call) {
+void GuestScheduler::RunBlockingCall(HostCall* call) {
   const bool previous_worker = t_in_blocking_call;
   t_in_blocking_call = true;
+  // Read out first: the record may be gone the moment the call is entered.
+  void (*const invoke)(void*) = call->invoke;
+  void* const context = call->context;
   try {
-    call->fn();
+    invoke(context);
   } catch (...) {
     t_in_blocking_call = previous_worker;
-    delete call;
     xe_pause_gate_work_end(pause_gate_);
     throw;
   }
   t_in_blocking_call = previous_worker;
-  delete call;
   xe_pause_gate_work_end(pause_gate_);
 }
 
@@ -1191,7 +1209,7 @@ void GuestScheduler::IoWorkerLoop() {
       xe::threading::Wait(io_event_.get(), false);
       continue;
     }
-    RunBlockingCall(static_cast<BlockingCall*>(message->context));
+    RunBlockingCall(static_cast<HostCall*>(message->context));
   }
 }
 
@@ -1205,7 +1223,7 @@ void GuestScheduler::StartPoolWorkerLocked() {
   io_started_.store(true);
 }
 
-bool GuestScheduler::EnqueuePoolCall(BlockingCall* call) {
+bool GuestScheduler::EnqueuePoolCall(HostCall* call) {
   {
     std::lock_guard<std::mutex> lock(io_pool_lock_);
     if (shutting_down_.load()) {
@@ -1232,7 +1250,7 @@ void GuestScheduler::IoPoolWorkerLoop() {
       io_pool_cv_.wait(lock);
       continue;
     }
-    BlockingCall* call = io_pool_queue_.front();
+    HostCall* call = io_pool_queue_.front();
     io_pool_queue_.pop();
     ++io_pool_busy_;
     lock.unlock();
