@@ -229,6 +229,11 @@ guest buffers: their sum against limits at, above and below it, two lengths
 whose sum wraps 32 bits, a count of four billion that must stop at the
 third buffer, and a total of exactly 65507 bytes and of one more.
 
+`core_xma_index_test.c` covers `xe_xma_context_index`: the first and last
+of the 320 contexts by their first and last bytes, and the addresses that
+are no context's (one past the last, before the first, null, far away,
+anything before the contexts exist), which must give -1.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

@@ -374,12 +374,8 @@ void XmaDecoder::Shutdown() {
 
 int XmaDecoder::GetContextId(uint32_t guest_ptr) {
   static_assert_size(XMA_CONTEXT_DATA, 64);
-  if (guest_ptr < context_data_first_ptr_ ||
-      guest_ptr > context_data_last_ptr_) {
-    return -1;
-  }
-  assert_zero(guest_ptr & 0x3F);
-  return (guest_ptr - context_data_first_ptr_) >> 6;
+  static_assert(sizeof(XMA_CONTEXT_DATA) == XE_XMA_CONTEXT_BYTES);
+  return xe_xma_context_index(context_data_first_ptr_, guest_ptr);
 }
 
 uint32_t XmaDecoder::AllocateContext() {
@@ -396,18 +392,25 @@ uint32_t XmaDecoder::AllocateContext() {
 }
 
 void XmaDecoder::ReleaseContext(uint32_t guest_ptr) {
+  // A pointer that is no context's, or a context not handed out, releases
+  // nothing: the index of the first was -1, and was used.
   auto context_id = GetContextId(guest_ptr);
-  assert_true(context_id >= 0);
+  if (context_id < 0 || !contexts_[context_id] ||
+      !contexts_[context_id]->is_allocated()) {
+    return;
+  }
 
   XmaContext& context = *contexts_[context_id];
-  assert_true(context.is_allocated());
   context.Release();
   context_bitmap_.Release(context_id);
 }
 
 bool XmaDecoder::BlockOnContext(uint32_t guest_ptr, bool poll) {
+  // No context, nothing in use to wait for.
   auto context_id = GetContextId(guest_ptr);
-  assert_true(context_id >= 0);
+  if (context_id < 0 || !contexts_[context_id]) {
+    return true;
+  }
 
   XmaContext& context = *contexts_[context_id];
   return context.Block(poll);

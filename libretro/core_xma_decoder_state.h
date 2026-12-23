@@ -61,4 +61,15 @@ static INLINE int xe_xma_decoder_view_valid(const xe_xma_decoder_view *view,
  }
  return 1;
 }
+/* The context a guest address lies in, given the address of the first: 64
+ * bytes each, XE_XMA_CONTEXTS of them. -1 for an address before the first,
+ * past the last, or when there are no contexts yet. */
+#define XE_XMA_CONTEXT_BYTES 64
+static INLINE int xe_xma_context_index(uint32_t first, uint32_t address) {
+ uint32_t offset;
+ if (!first || address < first) return -1;
+ offset = address - first;
+ if (offset / XE_XMA_CONTEXT_BYTES >= XE_XMA_CONTEXTS) return -1;
+ return (int)(offset / XE_XMA_CONTEXT_BYTES);
+}
 #endif
