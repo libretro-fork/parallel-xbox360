@@ -224,6 +224,11 @@ a name with no zero before the names end, a record larger than what is
 left or smaller than its own header, more import slots than a record
 holds, and offsets at and past the end.
 
+`core_net_buffers_test.c` covers `core_net_buffers.h` on an array of twenty
+guest buffers: their sum against limits at, above and below it, two lengths
+whose sum wraps 32 bits, a count of four billion that must stop at the
+third buffer, and a total of exactly 65507 bytes and of one more.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

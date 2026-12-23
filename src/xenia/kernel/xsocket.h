@@ -154,6 +154,9 @@ class XSocket : public XObject {
     uint32_t size;
   };
   static constexpr uint32_t kMaxGatherSpans = 16;
+  // Whether what is sent is a stream of bytes, which may go out in parts,
+  // and not datagrams, each of which is one send.
+  bool is_stream() const { return bool(tcp_socket_); }
   int SendTo(const ConstSpan* spans, uint32_t span_count, uint32_t flags,
              N_XSOCKADDR_IN* to, uint32_t to_len);
 

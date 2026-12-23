@@ -798,7 +798,8 @@ X_STATUS Emulator::LaunchXboxOriginal(const std::filesystem::path& path,
   // 1 from xbox.xex starting XeFu.
   const uint32_t launched_by =
       xe::utf8::equal_case(cvars::xefu_launcher, "xbox.xex") ? 0 : 1;
-  constexpr size_t kLaunchDataSize = 0x3FC;
+  constexpr size_t kLaunchDataSize =
+      kernel::xam::XamModule::LoaderData::kMaxLaunchDataSize;
   constexpr size_t kLaunchDataPathOffset = 0x1FC;
   const std::string xbe_path = "\\Device\\Cdrom0\\" + std::string(xbe_name);
   if (xbe_path.size() >= kLaunchDataSize - kLaunchDataPathOffset) {

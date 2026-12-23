@@ -736,8 +736,12 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
 
 int XSocket::SendTo(const ConstSpan* spans, uint32_t span_count,
                     uint32_t flags, N_XSOCKADDR_IN* to, uint32_t to_len) {
-  if ((!udp_socket_ && !tcp_socket_) || !spans ||
-      span_count > kMaxGatherSpans) {
+  if (!udp_socket_ && !tcp_socket_) {
+    last_error_ = 10038;  // WSAENOTSOCK
+    return -1;
+  }
+  if (!spans || span_count > kMaxGatherSpans) {
+    last_error_ = 10014;  // WSAEFAULT
     return -1;
   }
   // (unused entries are empty buffers)

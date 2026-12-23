@@ -425,9 +425,17 @@ static constexpr size_t kLaunchDataLogBytes = 64;
 dword_result_t XamLoaderSetLaunchData_entry(lpvoid_t data, dword_t size) {
   auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
   auto& loader_data = xam->loader_data();
-  loader_data.launch_data_present = size ? true : false;
-  loader_data.launch_data.resize(size);
-  std::memcpy(loader_data.launch_data.data(), data, size);
+  // Held to the console's limit, as xenia-canary holds it: the buffer was
+  // sized by whatever the title passed. More than the limit is cut short
+  // and still succeeds; what the console does with more is not known here.
+  const uint32_t kept =
+      data ? std::min<uint32_t>(size, XamModule::LoaderData::kMaxLaunchDataSize)
+           : 0;
+  loader_data.launch_data_present = kept ? true : false;
+  loader_data.launch_data.resize(kept);
+  if (kept) {
+    std::memcpy(loader_data.launch_data.data(), data, kept);
+  }
   XELOGI("XamLoaderSetLaunchData: size={} data={}", uint32_t(size),
          HexBytes(loader_data.launch_data, kLaunchDataLogBytes));
   return 0;

@@ -41,6 +41,7 @@
 
 #include <algorithm>
 
+#include "libretro/core_net_buffers.h"
 #include "libretro/core_net_select.h"
 
 namespace xe {
@@ -391,34 +392,89 @@ dword_result_t NetDll_WSASendTo_entry(
     return -1;
   }
 
+  const auto fail = [&](uint32_t error) {
+    XThread::SetLastError(error);
+    return -1;
+  };
+  if (!buffers || !num_buffers) {
+    return fail(uint32_t(X_WSAError::X_WSAEFAULT));
+  }
+  static_assert_size(XWSABUF, XE_NET_BUFFER_BYTES);
+  const auto* guest_buffers =
+      reinterpret_cast<const uint8_t*>(static_cast<XWSABUF*>(buffers));
+
+  // A send to the connected peer has no address.
+  N_XSOCKADDR_IN native_to;
+  if (to_ptr) {
+    native_to = *to_ptr;
+  }
+  N_XSOCKADDR_IN* to = to_ptr ? &native_to : nullptr;
+
   // The game's buffers go out as one send from where they are in guest
-  // memory; only more of them than a gathered send takes are put together.
-  N_XSOCKADDR_IN native_to(to_ptr);
-  int sent;
+  // memory; only more of them than a gathered send takes need more. A
+  // stream takes them a gathered send at a time, in order. A datagram has
+  // to be one send, so its buffers are put together, and only if they add
+  // up to no more than a datagram carries: the sum, and with it the size of
+  // the buffer made here, used to be whatever the lengths and their count
+  // came to.
+  int sent = 0;
   if (num_buffers <= XSocket::kMaxGatherSpans) {
     XSocket::ConstSpan spans[XSocket::kMaxGatherSpans];
     for (uint32_t i = 0; i < num_buffers; i++) {
-      spans[i].data = kernel_memory()->TranslateVirtual(buffers[i].buf_ptr);
-      spans[i].size = buffers[i].len;
+      spans[i].data = kernel_memory()->TranslateVirtual(
+          xe_net_buffer_address(guest_buffers, i));
+      spans[i].size = xe_net_buffer_length(guest_buffers, i);
     }
-    sent = socket->SendTo(spans, num_buffers, flags, &native_to, to_len);
+    sent = socket->SendTo(spans, num_buffers, flags, to, to_len);
+  } else if (socket->is_stream()) {
+    for (uint32_t first = 0; first < num_buffers;) {
+      XSocket::ConstSpan spans[XSocket::kMaxGatherSpans];
+      const uint32_t count =
+          std::min<uint32_t>(num_buffers - first, XSocket::kMaxGatherSpans);
+      size_t wanted = 0;
+      for (uint32_t i = 0; i < count; i++) {
+        spans[i].data = kernel_memory()->TranslateVirtual(
+            xe_net_buffer_address(guest_buffers, first + i));
+        spans[i].size = xe_net_buffer_length(guest_buffers, first + i);
+        wanted += spans[i].size;
+      }
+      const int part = socket->SendTo(spans, count, flags, to, to_len);
+      if (part < 0) {
+        // What went out before the failure is still reported as sent.
+        if (!sent) {
+          sent = -1;
+        }
+        break;
+      }
+      sent = int(std::min<uint64_t>(uint64_t(sent) + uint64_t(part), INT32_MAX));
+      if (size_t(part) < wanted) {
+        break;
+      }
+      first += count;
+    }
   } else {
-    size_t combined_size = 0;
-    for (uint32_t i = 0; i < num_buffers; i++) {
-      combined_size += buffers[i].len;
+    uint32_t combined_size = 0;
+    if (!xe_net_buffers_total(guest_buffers, num_buffers, XE_NET_DATAGRAM_MAX,
+                              &combined_size)) {
+      return fail(uint32_t(X_WSAError::X_WSAEMSGSIZE));
     }
     std::vector<uint8_t> combined(combined_size);
     size_t offset = 0;
     for (uint32_t i = 0; i < num_buffers; i++) {
+      const uint32_t length = xe_net_buffer_length(guest_buffers, i);
       std::memcpy(combined.data() + offset,
-                  kernel_memory()->TranslateVirtual(buffers[i].buf_ptr),
-                  buffers[i].len);
-      offset += buffers[i].len;
+                  kernel_memory()->TranslateVirtual(
+                      xe_net_buffer_address(guest_buffers, i)),
+                  length);
+      offset += length;
     }
-    sent = socket->SendTo(combined.data(), uint32_t(combined_size), flags,
-                          &native_to, to_len);
+    sent = socket->SendTo(combined.data(), combined_size, flags, to, to_len);
   }
-  if (sent >= 0 && num_bytes_sent) {
+  if (sent < 0) {
+    // Reported: the call returned 0 whatever became of the send.
+    return fail(socket->GetLastWSAError());
+  }
+  if (num_bytes_sent) {
     *num_bytes_sent = uint32_t(sent);
   }
 
@@ -1218,7 +1274,11 @@ dword_result_t NetDll_send_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
-  return socket->Send(buf_ptr, buf_len, flags);
+  int ret = socket->Send(buf_ptr, buf_len, flags);
+  if (ret < 0) {
+    XThread::SetLastError(socket->GetLastWSAError());
+  }
+  return ret;
 }
 DECLARE_XAM_EXPORT1(NetDll_send, kNetworking, kImplemented);
 
@@ -1237,8 +1297,16 @@ dword_result_t NetDll_sendto_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
-  N_XSOCKADDR_IN native_to(to_ptr);
-  int ret = socket->SendTo(buf_ptr, buf_len, flags, &native_to, to_len);
+  // A send to the connected peer has no address.
+  N_XSOCKADDR_IN native_to;
+  if (to_ptr) {
+    native_to = *to_ptr;
+  }
+  int ret = socket->SendTo(buf_ptr, buf_len, flags,
+                           to_ptr ? &native_to : nullptr, to_len);
+  if (ret < 0) {
+    XThread::SetLastError(socket->GetLastWSAError());
+  }
   return ret;
 }
 DECLARE_XAM_EXPORT1(NetDll_sendto, kNetworking, kImplemented);
