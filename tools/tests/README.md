@@ -188,6 +188,15 @@ readable range cut at each structure's last byte, and with header offsets
 that are negative, 256 MiB, or just past the end. Copies into counted
 strings are checked byte for byte around their capacity, down to none.
 
+`core_rsa_test.c` covers `core_rsa.h`: five powers of 512 to 4096 bits
+whose answers come from Python's `pow()`, one with an even modulus and one
+with a base above its modulus, each also computed into the buffer its base
+is in; sizes below, above and far above the range, which must be refused
+with nothing written; and 700 powers of every shape (a modulus of zero, of
+one, of one digit, with leading zeros, digits of all ones) against a power
+taken a bit at a time by doubling, adding and subtracting, which shares no
+code with the division under test.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

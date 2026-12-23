@@ -22,7 +22,7 @@
 #include "third_party/crypto/des/descbc.h"
 #include "libretro/core_guest_hash.h"
 #include "libretro/core_crypto.h"
-#include "xenia/kernel/xboxkrnl/xecrypt_rsa.h"
+#include "libretro/core_rsa.h"
 
 extern "C" {
 #include "third_party/aes_128/aes.h"
@@ -561,8 +561,11 @@ dword_result_t XeCryptBnQwNeRsaPubCrypt_entry(pointer_t<uint64_t> qw_a,
   const uint8_t* mod_bytes =
       reinterpret_cast<const uint8_t*>(&rsa[1]);  // modulus follows header
 
-  return XeCryptBnQwNeRsaPubCrypt(input_bytes, output_bytes, mod_bytes,
-                                  num_qwords, exponent);
+  // On the stack, for keys of 512 to 4096 bits (libretro/core_rsa.h). The
+  // key's size is the guest's word: three heap buffers were sized by it
+  // times eight in 32 bits and then filled by the size itself.
+  return xe_rsa_public(output_bytes, input_bytes, mod_bytes, num_qwords,
+                       exponent);
 }
 DECLARE_XBOXKRNL_EXPORT1(XeCryptBnQwNeRsaPubCrypt, kNone, kImplemented);
 
@@ -804,9 +807,20 @@ DECLARE_XBOXKRNL_EXPORT1(XeKeysGetKeyProperties, kNone, kImplemented);
 
 dword_result_t XeKeysGetKey_entry(word_t key, lpvoid_t key_buffer,
                                   lpdword_t key_length) {
-  if (key_vault.contains(key)) {
-    std::span<const uint8_t> key_needed = key_vault.at(key);
-    std::memcpy(key_buffer, key_needed.data(), *key_length);
+  const auto found = key_vault.find(key);
+  if (found != key_vault.end()) {
+    // No more than the key has: the length the caller gave was copied out
+    // of the key's 12, 16 or 272 bytes whatever it was. The key's own
+    // length goes back, as the console's does.
+    std::span<const uint8_t> key_needed = found->second;
+    uint32_t length = uint32_t(key_needed.size());
+    if (key_length) {
+      length = std::min<uint32_t>(length, *key_length);
+      *key_length = uint32_t(key_needed.size());
+    }
+    if (key_buffer) {
+      std::memcpy(key_buffer, key_needed.data(), length);
+    }
   } else {
     XELOGW("Key 0x{:04X} not implemented", static_cast<uint16_t>(key));
   }
@@ -916,8 +930,7 @@ dword_result_t XeKeysGetConsoleID_entry(pointer_t<XE_CONSOLE_ID> raw_bytes,
     raw_bytes->Crc = 0b0000;
   }
   if (hex_string) {
-    std::string key = "245149100000";
-    std::memcpy(hex_string, key.c_str(), 0xC);
+    std::memcpy(hex_string, "245149100000", 0xC);
   }
   return X_STATUS_SUCCESS;
 }

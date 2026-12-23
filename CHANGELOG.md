@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- `XeCryptBnQwNeRsaPubCrypt` takes keys of 512 to 4096 bits and refuses any other size. The size comes from the guest's key header: three heap buffers were sized by it times eight in 32 bits and then filled by the size itself, so a size of `0x20000001` words wrote past buffers of eight bytes. The operation is now `libretro/core_rsa.h` (C89), on numbers held on the stack: no allocations where there were 19 for an exponent of 3 and 79 for 65537, the same bytes out, and 119 microseconds where it took 228 for a 2048-bit key and 65537. `xecrypt_rsa.h` is removed.
+- `XeKeysGetKey` copies no more than the key holds. It copied the length the caller's variable held out of a key of 12, 16 or 272 bytes, and it now stores the key's length there.
 - `RtlTimeToTimeFields`, `RtlTimeFieldsToTime`, `XamFormatDateString` and `XamFormatTimeString` give the right date for every time, on every host. They went through the host's system clock, which outside Windows counts nanoseconds in 64 bits and so reaches from 1678 to 2262 only: a zero time, 1601-01-01, came out as 2185-07-21, and so did the largest one. The conversion is integer arithmetic in `libretro/core_rtl.h` (C89), the same as before between those years.
 - `RtlCopyUnicodeString` copies the bytes the strings' lengths give. It copied twice as many, past the end of a destination no longer than the source, and now also terminates the copy where there is room.
 - `RtlUnicodeStringToAnsiString` into a caller's buffer of no capacity writes nothing. It copied capacity minus one bytes, which was then the whole address space. It also sets the destination's length, which it left alone, and reports a failed allocation.
