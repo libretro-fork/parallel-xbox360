@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <thread>
 
+#include "libretro/core_app_messages.h"
 #include "libretro/core_content_name.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
@@ -37,6 +38,7 @@
 #include "xenia/cpu/thread_state.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/util/object_table.h"
+#include "xenia/kernel/xam/apps/xmp_app.h"
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xenumerator.h"
 #include "xenia/kernel/xam/user_settings.h"
@@ -698,6 +700,38 @@ bool EnumeratorsStopAtTheirLastItem() {
          written == 1 && details[0].id == 7 && details[0].gamerscore == 10;
 }
 
+// The table of argument blocks says for each music player message what its
+// handler's structure says.
+bool MessageBlocksMatchTheirStructures() {
+  using namespace xe::kernel::xam::apps;
+  const auto block = [](uint32_t message) {
+    return size_t(xe_app_message_block(XE_APP_XMP, message));
+  };
+  return block(0x00070002) == sizeof(XMP_PLAY_TITLE_PLAYLIST) &&
+         block(0x00070004) == sizeof(XMP_STOP) &&
+         block(0x00070008) == sizeof(XMP_SET_PLAYBACK_BEHAVIOR) &&
+         block(0x00070009) == sizeof(XMP_GET_STATUS) &&
+         block(0x0007000B) == sizeof(XMP_GET_VOLUME) &&
+         block(0x0007000C) == sizeof(XMP_SET_VOLUME) &&
+         block(0x0007000D) == sizeof(XMP_CREATE_TITLE_PLAYLIST) &&
+         block(0x0007000E) == sizeof(XMP_GET_CURRENT_SONG) &&
+         block(0x00070013) == sizeof(XMP_DELETE_TITLE_PLAYLIST) &&
+         block(0x0007001A) == sizeof(XMP_SET_PLAYBACK_CONTROLLER) &&
+         block(0x0007001B) == sizeof(XMP_GET_PLAYBACK_CONTROLLER) &&
+         block(0x00070025) == sizeof(XMP_CREATE_USER_PLAYLIST_ENUMERATOR) &&
+         block(0x00070029) == sizeof(XMP_GET_PLAYBACK_BEHAVIOR) &&
+         block(0x0007002B) == sizeof(XMP_GET_MEDIA_SOURCES) &&
+         block(0x0007002E) == sizeof(XMP_GET_TITLE_PLAYLIST_BUFFER_SIZE) &&
+         block(0x0007002F) == sizeof(XMP_DASH_INIT) &&
+         block(0x00070031) == sizeof(XMP_GET_NUM_SONGS_IN_TITLE_PLAYLIST) &&
+         block(0x0007003D) == sizeof(XMP_CAPTURE_OUTPUT) &&
+         block(0x00070044) == sizeof(XMP_SET_MEDIA_SOURCE_WORKSPACE) &&
+         block(0x00070046) == sizeof(XMP_GET_MEDIA_SOURCE) &&
+         block(0x00070053) == sizeof(XMP_GET_DASH_INIT_STATE) &&
+         sizeof(XMP_SONGINFO::title) ==
+             kMaxXmpMetadataStringLength * sizeof(char16_t);
+}
+
 bool PassTablesGiveTheSameAnswers() {
   xe::cpu::compiler::Compiler compiler(nullptr);
   struct {
@@ -757,6 +791,10 @@ int main() {
   }
   if (!ProfileStringsComeBackWhole()) {
     puts("FAIL: profile strings");
+    return 1;
+  }
+  if (!MessageBlocksMatchTheirStructures()) {
+    puts("FAIL: app message blocks");
     return 1;
   }
   if (!EnumeratorsStopAtTheirLastItem()) {

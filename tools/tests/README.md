@@ -109,7 +109,8 @@ may delete, make and write nothing for them beside the save that is there;
 a thumbnail is then written, sized, read back into a buffer of exactly its
 size and refused at one byte over 16 KiB. Enumerators of played titles and of achievements are
 started at, one past and far past their last item, which must give no
-items, and from the middle, which must give the rest.
+items, and from the middle, which must give the rest. The music player's argument structures are held
+against the sizes the table of message blocks has for them.
 
 ## Base containers
 
@@ -278,6 +279,11 @@ terminator.
 enumerator from every start around a short list, at the end, one past it
 and at the largest number there is, and bytes at an offset against a
 buffer's room, with sums that wrap.
+
+`core_app_messages_test.c` covers `xe_app_message_block`: each message of
+the five apps by the bytes its handler reads, the ones that read none,
+an app there is none of, and the dispatcher's question for a null block,
+one that is there and one too near the end of the address space.
 
 ## Formatting, paths and pixel rows
 

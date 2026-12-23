@@ -123,9 +123,14 @@ X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }* data = reinterpret_cast<XContentQueryVolumeDeviceType*>(buffer);
       assert_true(buffer_length == sizeof(XContentQueryVolumeDeviceType));
 
+      // The name has 64 bytes and need not end inside them.
       std::string target;
-      if (!kernel_state_->file_system()->FindSymbolicLink(
-              std::string(data->root_name) + ':', target)) {
+      if (!static_cast<uint32_t>(data->device_type_ptr.get()) ||
+          !kernel_state_->file_system()->FindSymbolicLink(
+              std::string(data->root_name,
+                          strnlen(data->root_name, sizeof(data->root_name))) +
+                  ':',
+              target)) {
         return X_E_INVALIDARG;
       }
 
@@ -159,7 +164,9 @@ X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }
 
       XELOGD("XContentQueryVolumeDeviceType('{}', {:08X}, {:08X}, {:08X})",
-             data->root_name,
+             std::string_view(
+                 data->root_name,
+                 strnlen(data->root_name, sizeof(data->root_name))),
              static_cast<uint32_t>(data->is_title_process.get()),
              static_cast<uint32_t>(data->device_type_ptr.get()),
              static_cast<uint32_t>(data->overlapped_ptr.get()));
@@ -178,6 +185,9 @@ X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }* data = reinterpret_cast<XTITLE_GET_DEPLOYMENT_TYPE*>(buffer);
       assert_true(!buffer_length ||
                   buffer_length == sizeof(XTITLE_GET_DEPLOYMENT_TYPE));
+      if (!data->deployment_type_ptr) {
+        return X_E_INVALIDARG;
+      }
       auto deployment_type =
           memory_->TranslateVirtual<uint32_t*>(data->deployment_type_ptr);
       *deployment_type = static_cast<uint32_t>(kernel_state_->deployment_type_);

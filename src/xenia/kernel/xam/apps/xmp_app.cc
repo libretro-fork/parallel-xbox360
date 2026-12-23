@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xam/apps/xmp_app.h"
 
+#include "libretro/core_app_messages.h"
 #include "libretro/core_user_data.h"
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
@@ -44,6 +45,11 @@ X_HRESULT XmpApp::XMPCreateTitlePlaylist(
       "{:08X})",
       songs_ptr, song_count, playlist_name_ptr, xe::to_utf8(playlist_name),
       flags, out_song_handles, out_playlist_handle);
+
+  // More songs than a playlist's storage can be for.
+  if (song_count > XE_XMP_PLAYLIST_SONGS_MAX) {
+    return X_E_INVALIDARG;
+  }
 
   auto playlist = std::make_unique<Playlist>();
   playlist->handle = ++next_playlist_handle_;
@@ -160,7 +166,8 @@ X_HRESULT XmpApp::XMPGetTitlePlaylistBufferSize(apu::XmpClient xmp_client,
       "0x{:08X}, Size ptr: 0x{:08X})",
       uint32_t(xmp_client), song_count, size_ptr);
 
-  if (xmp_client == apu::XmpClient::kHud || !size_ptr || !song_count) {
+  if (xmp_client == apu::XmpClient::kHud || !size_ptr || !song_count ||
+      song_count > XE_XMP_PLAYLIST_SONGS_MAX) {
     return X_E_INVALIDARG;
   }
   uint32_t size = 0;
@@ -183,6 +190,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                   buffer_length == sizeof(XMP_PLAY_TITLE_PLAYLIST));
       XMP_PLAY_TITLE_PLAYLIST* args =
           reinterpret_cast<XMP_PLAY_TITLE_PLAYLIST*>(buffer);
+      if (!args->storage_ptr) {
+        return X_E_INVALIDARG;
+      }
       uint32_t playlist_handle = xe::load_and_swap<uint32_t>(
           memory_->TranslateVirtual(args->storage_ptr));
       assert_true(args->xmp_client == apu::XmpClient::kGame);
@@ -190,9 +200,7 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
     }
     case 0x00070003: {
       assert_true(!buffer_length || buffer_length == 4);
-      apu::XmpClient xmp_client =
-          static_cast<apu::XmpClient>(xe::load_and_swap<uint32_t>(buffer));
-      assert_true(xmp_client == apu::XmpClient::kGame);
+      // The block holds the client, which nothing here depends on.
       return XMPContinue();
     }
     case 0x00070004: {
@@ -203,23 +211,17 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
     }
     case 0x00070005: {
       assert_true(!buffer_length || buffer_length == 4);
-      apu::XmpClient xmp_client =
-          static_cast<apu::XmpClient>(xe::load_and_swap<uint32_t>(buffer));
-      assert_true(xmp_client == apu::XmpClient::kGame);
+      // The block holds the client, which nothing here depends on.
       return XMPPause();
     }
     case 0x00070006: {
       assert_true(!buffer_length || buffer_length == 4);
-      apu::XmpClient xmp_client =
-          static_cast<apu::XmpClient>(xe::load_and_swap<uint32_t>(buffer));
-      assert_true(xmp_client == apu::XmpClient::kGame);
+      // The block holds the client, which nothing here depends on.
       return XMPNext();
     }
     case 0x00070007: {
       assert_true(!buffer_length || buffer_length == 4);
-      apu::XmpClient xmp_client =
-          static_cast<apu::XmpClient>(xe::load_and_swap<uint32_t>(buffer));
-      assert_true(xmp_client == apu::XmpClient::kGame);
+      // The block holds the client, which nothing here depends on.
       return XMPPrevious();
     }
     case 0x00070008: {
@@ -262,6 +264,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
 
       assert_true(args->xmp_client == apu::XmpClient::kGame);
       XELOGD("XMPGetVolume({:08X})", uint32_t(args->volume_ptr));
+      if (!args->volume_ptr) {
+        return X_E_INVALIDARG;
+      }
 
       xe::store_and_swap<float>(
           memory_->TranslateVirtual(args->volume_ptr),
@@ -285,9 +290,11 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       XMP_CREATE_TITLE_PLAYLIST* args =
           reinterpret_cast<XMP_CREATE_TITLE_PLAYLIST*>(buffer);
 
-      xe::store_and_swap<uint32_t>(
-          memory_->TranslateVirtual(args->playlist_handle_ptr),
-          args->storage_ptr);
+      if (args->playlist_handle_ptr) {
+        xe::store_and_swap<uint32_t>(
+            memory_->TranslateVirtual(args->playlist_handle_ptr),
+            args->storage_ptr);
+      }
       assert_true(args->xmp_client == apu::XmpClient::kGame ||
                   args->xmp_client == apu::XmpClient::kDash);
       std::u16string playlist_name;
@@ -322,16 +329,25 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       if (!current_song) {
         return X_E_FAIL;
       }
+      if (!args->info_ptr) {
+        return X_E_INVALIDARG;
+      }
 
       memset(info, 0, sizeof(XMP_SONGINFO));
 
       info->handle = current_song->handle;
-      xe::store_and_swap<std::u16string>(info->title, current_song->name);
-      xe::store_and_swap<std::u16string>(info->artist, current_song->artist);
-      xe::store_and_swap<std::u16string>(info->album, current_song->album);
-      xe::store_and_swap<std::u16string>(info->album_artist,
-                                         current_song->album_artist);
-      xe::store_and_swap<std::u16string>(info->genre, current_song->genre);
+      // Each text has 40 characters in the record, its end among them; the
+      // song's are as long as the title made them.
+      const auto text = [](xe::be<char16_t>* out, const std::u16string& value) {
+        xe::string_util::copy_and_swap_truncating(
+            reinterpret_cast<char16_t*>(out), value,
+            kMaxXmpMetadataStringLength);
+      };
+      text(info->title, current_song->name);
+      text(info->artist, current_song->artist);
+      text(info->album, current_song->album);
+      text(info->album_artist, current_song->album_artist);
+      text(info->genre, current_song->genre);
       info->track_number = current_song->track_number;
       info->duration = current_song->duration_ms;
       info->song_format = static_cast<uint32_t>(current_song->format);
@@ -343,6 +359,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       XMP_DELETE_TITLE_PLAYLIST* args =
           reinterpret_cast<XMP_DELETE_TITLE_PLAYLIST*>(buffer);
 
+      if (!args->storage_ptr) {
+        return X_E_INVALIDARG;
+      }
       uint32_t playlist_handle = xe::load_and_swap<uint32_t>(
           memory_->TranslateVirtual(args->storage_ptr));
       assert_true(args->xmp_client == apu::XmpClient::kGame ||
@@ -411,17 +430,22 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
 
       const auto media_player = kernel_state_->emulator()->audio_media_player();
 
-      xe::be<apu::PlaybackController>* controller =
-          memory_->TranslateVirtual<xe::be<apu::PlaybackController>*>(
-              args->playback_controller_ptr);
+      // Each is stored where the title wants it.
+      if (args->playback_controller_ptr) {
+        xe::be<apu::PlaybackController>* controller =
+            memory_->TranslateVirtual<xe::be<apu::PlaybackController>*>(
+                args->playback_controller_ptr);
 
-      *controller = media_player->GetPlaybackController();
+        *controller = media_player->GetPlaybackController();
+      }
 
-      xe::be<uint32_t>* playback_controller_locked =
-          memory_->TranslateVirtual<xe::be<uint32_t>*>(
-              args->playback_controller_locked_ptr);
+      if (args->playback_controller_locked_ptr) {
+        xe::be<uint32_t>* playback_controller_locked =
+            memory_->TranslateVirtual<xe::be<uint32_t>*>(
+                args->playback_controller_locked_ptr);
 
-      *playback_controller_locked = media_player->IsXMPOverrideEnabled();
+        *playback_controller_locked = media_player->IsXMPOverrideEnabled();
+      }
 
       return X_E_SUCCESS;
     }
@@ -650,6 +674,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       XELOGD("XMPGetDashInitState({:08X}, {:08X})",
              uint32_t(args->xmp_client.get()), args->dash_init_state_ptr.get());
 
+      if (!args->dash_init_state_ptr) {
+        return X_E_INVALIDARG;
+      }
       xe::store_and_swap<uint32_t>(
           memory_->TranslateVirtual(args->dash_init_state_ptr),
           kernel_state_->emulator()->audio_media_player()->GetDashInitState());
