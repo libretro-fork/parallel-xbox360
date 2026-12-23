@@ -34,21 +34,14 @@ bool equal_z(const std::string_view left, const std::string_view right);
 
 bool equal_case(const std::string_view left, const std::string_view right);
 
-bool equal_case_z(const std::string_view left, const std::string_view right);
 
 std::string_view::size_type find_any_of(const std::string_view haystack,
                                         const std::string_view needles);
-
-std::string_view::size_type find_any_of_case(const std::string_view haystack,
-                                             const std::string_view needles);
 
 std::string_view::size_type find_first_of(const std::string_view haystack,
                                           const std::string_view needle);
 
 // find_first_of string, case insensitive.
-std::string_view::size_type find_first_of_case(const std::string_view haystack,
-                                               const std::string_view needle);
-
 bool starts_with(const std::string_view haystack,
                  const std::string_view needle);
 
@@ -57,8 +50,6 @@ bool starts_with_case(const std::string_view haystack,
 
 bool ends_with(const std::string_view haystack, const std::string_view needle);
 
-bool ends_with_case(const std::string_view haystack,
-                    const std::string_view needle);
 
 // Splits the given path on any valid path separator and returns all parts.
 std::vector<std::string_view> split_path(const std::string_view path);

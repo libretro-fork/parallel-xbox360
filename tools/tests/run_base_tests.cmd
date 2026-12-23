@@ -7,7 +7,15 @@ set OUT=%BASE_TEST_OUT%
 if not exist %OUT% mkdir %OUT%
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_base_test.c libretro/core_arena.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\base-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_text_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\text-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\text-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\base-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_text_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\text-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\text-check.exe
 if not "%errorlevel%"=="0" goto fail
 popd
 exit /b 0

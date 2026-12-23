@@ -8,20 +8,19 @@
  */
 
 #include "xenia/base/cvar.h"
-// https://github.com/nemtrif/utfcpp/issues/85
-#if defined(_MSVC_LANG) && _MSVC_LANG > __cplusplus
-#define UTF_CPP_CPLUSPLUS _MSVC_LANG
-#endif
-#include "third_party/utfcpp/source/utf8.h"
+#include "libretro/core_utf8.h"
 
 #include "xenia/base/console.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/system.h"
 #include "xenia/base/utf8.h"
 
-namespace utfcpp = utf8;
-
-using u8_citer = utfcpp::iterator<std::string_view::const_iterator>;
+namespace {
+void AppendCharacter(std::string& result, uint32_t c) {
+  char bytes[4];
+  result.append(bytes, xe_utf8_put(bytes, c));
+}
+}  // namespace
 
 namespace cvar {
 
@@ -34,10 +33,8 @@ namespace toml_internal {
 
 std::string EscapeBasicString(const std::string_view view) {
   std::string result;
-  auto begin = u8_citer(view.cbegin(), view.cbegin(), view.cend());
-  auto end = u8_citer(view.cend(), view.cbegin(), view.cend());
-  for (auto it = begin; it != end; ++it) {
-    auto c = *it;
+  for (size_t pos = 0; pos < view.size();) {
+    const uint32_t c = xe_utf8_next(view.data(), view.size(), &pos);
     if (c == '\b') {
       result += "\\b";
     } else if (c == '\t') {
@@ -59,7 +56,7 @@ std::string EscapeBasicString(const std::string_view view) {
         result += fmt::format("\\u{:08X}", static_cast<uint32_t>(c));
       }
     } else {
-      utfcpp::append(static_cast<char32_t>(c), result);
+      AppendCharacter(result, c);
     }
   }
   return result;
@@ -68,10 +65,8 @@ std::string EscapeBasicString(const std::string_view view) {
 std::string EscapeMultilineBasicString(const std::string_view view) {
   std::string result;
   int quote_run = 0;
-  auto begin = u8_citer(view.cbegin(), view.cbegin(), view.cend());
-  auto end = u8_citer(view.cend(), view.cbegin(), view.cend());
-  for (auto it = begin; it != end; ++it) {
-    auto c = *it;
+  for (size_t pos = 0; pos < view.size();) {
+    const uint32_t c = xe_utf8_next(view.data(), view.size(), &pos);
     if (quote_run > 0) {
       if (c == '"') {
         ++quote_run;
@@ -105,7 +100,7 @@ std::string EscapeMultilineBasicString(const std::string_view view) {
         result += fmt::format("\\u{:08X}", static_cast<uint32_t>(c));
       }
     } else {
-      utfcpp::append(static_cast<char32_t>(c), result);
+      AppendCharacter(result, c);
     }
   }
   for (int i = 0; i < quote_run; ++i) {

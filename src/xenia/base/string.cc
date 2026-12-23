@@ -20,13 +20,7 @@
 #include <strings.h>
 #endif  // !XE_PLATFORM_WIN32
 
-// https://github.com/nemtrif/utfcpp/issues/85
-#if defined(_MSVC_LANG) && _MSVC_LANG > __cplusplus
-#define UTF_CPP_CPLUSPLUS _MSVC_LANG
-#endif
-#include "third_party/utfcpp/source/utf8.h"
-
-namespace utfcpp = utf8;
+#include "libretro/core_utf8.h"
 
 namespace xe {
 
@@ -55,11 +49,20 @@ char* xe_strdup(const char* source) {
 }
 
 std::string to_utf8(const std::u16string_view source) {
-  return utfcpp::utf16to8(source);
+  // Sized, then written in place. Text that is not UTF-16 gets U+FFFD where
+  // it goes wrong, not an exception.
+  std::string result(
+      xe_utf8_from_utf16(nullptr, 0, source.data(), source.size()), '\0');
+  xe_utf8_from_utf16(result.data(), result.size(), source.data(),
+                     source.size());
+  return result;
 }
 
 std::u16string to_utf16(const std::string_view source) {
-  return utfcpp::utf8to16(source);
+  std::u16string result(
+      xe_utf8_to_utf16(nullptr, 0, source.data(), source.size()), u'\0');
+  xe_utf8_to_utf16(result.data(), result.size(), source.data(), source.size());
+  return result;
 }
 
 std::string utf8_to_win1252(const std::string_view source) {

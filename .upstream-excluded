@@ -155,6 +155,7 @@ third_party/crypto/sha256.h
 third_party/crypto/TinySHA1.hpp
 
 third_party/rapidjson
+third_party/utfcpp
 
 third_party/pugixml
 
