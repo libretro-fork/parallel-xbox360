@@ -16,7 +16,6 @@
 #include "xenia/cpu/compiler/passes/context_promotion_pass.h"
 #include "xenia/cpu/compiler/passes/control_flow_analysis_pass.h"
 #include "xenia/cpu/compiler/passes/control_flow_simplification_pass.h"
-#include "xenia/cpu/compiler/passes/data_flow_analysis_pass.h"
 #include "xenia/cpu/compiler/passes/dead_code_elimination_pass.h"
 #include "xenia/cpu/compiler/passes/dead_cr_store_elimination_pass.h"
 #include "xenia/cpu/compiler/passes/finalization_pass.h"
@@ -25,6 +24,5 @@
 #include "xenia/cpu/compiler/passes/register_allocation_pass.h"
 #include "xenia/cpu/compiler/passes/simplification_pass.h"
 #include "xenia/cpu/compiler/passes/validation_pass.h"
-#include "xenia/cpu/compiler/passes/value_reduction_pass.h"
 
 #endif  // XENIA_CPU_COMPILER_COMPILER_PASSES_H_

@@ -56,7 +56,7 @@ if(XENIA_BUILD_MISC)
   # command_processor and graphics_system, so the kernel side comes with it.
   target_link_libraries(xenia-gpu-shader-compiler PRIVATE
     xenia-apu xenia-apu-nop xenia-base xenia-core xenia-cpu
-    xenia-gpu xenia-hid xenia-hid-nop xenia-hid-portal
+    xenia-gpu xenia-hid xenia-hid-portal
     xenia-kernel xenia-patcher xenia-ui xenia-ui-vulkan xenia-vfs
     aes_128 capstone fmt xenia-spirv-writer libavcodec libavutil mspack
     retro-common

@@ -276,3 +276,17 @@ src/xenia/base/fuzzy.cc
 src/xenia/base/fuzzy.h
 src/xenia/kernel/util/presence_string_builder.cc
 src/xenia/kernel/util/presence_string_builder.h
+src/xenia/kernel/util/guest_object_table.cc
+src/xenia/kernel/util/guest_object_table.h
+src/xenia/base/png_utils.cc
+src/xenia/base/png_utils.h
+src/xenia/cpu/test_module.cc
+src/xenia/cpu/test_module.h
+src/xenia/cpu/compiler/passes/data_flow_analysis_pass.cc
+src/xenia/cpu/compiler/passes/data_flow_analysis_pass.h
+src/xenia/cpu/compiler/passes/value_reduction_pass.cc
+src/xenia/cpu/compiler/passes/value_reduction_pass.h
+src/xenia/gpu/texture_dump.cc
+src/xenia/gpu/sampler_info.cc
+src/xenia/gpu/sampler_info.h
+src/xenia/hid/nop

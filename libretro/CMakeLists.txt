@@ -98,7 +98,6 @@ set(_xe_libretro_libs
   xenia-gpu-null
   xenia-gpu-vulkan
   xenia-hid
-  xenia-hid-nop
   xenia-kernel
   xenia-patcher
   xenia-ui

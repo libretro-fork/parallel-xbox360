@@ -82,7 +82,7 @@ class LibretroInputDriver final : public InputDriver {
   bool port_connected_[kMaxPorts] = {true, false, false, false};
 };
 
-// Factory function (matches xe::hid::nop::Create pattern).
+// Factory function.
 std::unique_ptr<InputDriver> Create();
 
 }  // namespace libretro_hid

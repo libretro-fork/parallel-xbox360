@@ -165,8 +165,6 @@ add_library(retro-common STATIC
   libretro-common/queues/retro_spsc.c
   libretro-common/rthreads/rthreads.c
   libretro-common/rthreads/retro_eventcount.c
-  libretro-common/rthreads/retro_asym_eventcount.c
-  libretro-common/rthreads/retro_procbarrier.c
 )
 target_include_directories(retro-common PUBLIC libretro-common/include)
 target_compile_definitions(retro-common PUBLIC HAVE_THREADS HAVE_THREAD_STORAGE)

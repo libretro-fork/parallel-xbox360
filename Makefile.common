@@ -5,7 +5,7 @@ CORE_DIRS := src/xenia src/xenia/base src/xenia/apu src/xenia/apu/nop \
  src/xenia/cpu src/xenia/cpu/backend src/xenia/cpu/compiler \
  src/xenia/cpu/compiler/passes src/xenia/cpu/hir src/xenia/cpu/ppc \
  src/xenia/gpu src/xenia/gpu/null src/xenia/gpu/vulkan \
- src/xenia/hid src/xenia/hid/nop \
+ src/xenia/hid \
  src/xenia/ui src/xenia/ui/vulkan src/xenia/ui/vulkan/functions
 CORE_DIRS += $(shell find src/xenia/kernel src/xenia/patcher src/xenia/vfs -type d)
 ifeq ($(ARCH),aarch64)
@@ -316,8 +316,7 @@ SOURCES_C += $(addprefix third_party/libretro-common/,formats/xml/rxml.c hash/lr
  streams/file_stream.c vfs/vfs_implementation.c file/file_path.c file/file_path_io.c file/retro_dirent.c \
  string/stdstring.c string/rstrtod.c encodings/encoding_utf.c \
  compat/compat_strcasestr.c compat/compat_posix_string.c compat/fopen_utf8.c \
- rthreads/rthreads.c rthreads/retro_eventcount.c rthreads/retro_asym_eventcount.c \
- rthreads/retro_procbarrier.c)
+ rthreads/rthreads.c rthreads/retro_eventcount.c)
 
 SOURCES_C += libretro/core_gpu_retire.c libretro/core_pipeline_retire.c libretro/core_binding_storage.c libretro/core_gpu_spans.c libretro/core_vk_heap.c
 SOURCES_C += libretro/core_gpu_worklist.c libretro/core_gpu_uav.c

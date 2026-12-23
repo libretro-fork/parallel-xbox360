@@ -137,7 +137,7 @@ PPCTranslator::PPCTranslator(PPCFrontend* frontend) : frontend_(frontend) {
   }
 
   //// Removes all unneeded variables. Try not to add new ones after this.
-  // compiler_->AddPass(new passes::ValueReductionPass());
+  // (A value reduction pass ran here upstream, disabled.)
   // if (validate) compiler_->AddPass(new passes::ValidationPass());
 
   // Register allocation for the target backend.
