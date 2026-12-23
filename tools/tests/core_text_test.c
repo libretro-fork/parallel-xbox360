@@ -129,6 +129,21 @@ static void test_text(void) {
   CHECK(!xe_utf8_equal_z(S("abc"), S("ab")));
   CHECK(xe_utf8_equal_z(S(""), S("\0q")));
 
+  /* White space off the ends that are asked for, and none from inside. */
+  CHECK(xe_utf8_trim(S(" \t\r\n\v\f a b \n"), 1, 1, &length) == 7 &&
+        length == 3);
+  CHECK(xe_utf8_trim(S("  a b  "), 1, 0, &length) == 2 && length == 5);
+  CHECK(xe_utf8_trim(S("  a b  "), 0, 1, &length) == 0 && length == 5);
+  CHECK(xe_utf8_trim(S("  a b  "), 0, 0, &length) == 0 && length == 7);
+  CHECK(xe_utf8_trim(S("   "), 1, 1, &length) == 3 && length == 0);
+  CHECK(xe_utf8_trim(S("   "), 0, 1, &length) == 0 && length == 0);
+  CHECK(xe_utf8_trim(S(""), 1, 1, &length) == 0 && length == 0);
+  /* Only those six: not a NUL, a backspace or a byte of a longer
+   * character. */
+  CHECK(xe_utf8_trim(S("\0a\b"), 1, 1, &length) == 0 && length == 3);
+  CHECK(xe_utf8_trim(S("\xC2\xA0x\xC2\x85"), 1, 1, &length) == 0 &&
+        length == 5);
+
   CHECK(xe_utf8_starts_with(S("game:\\x"), S("game:")));
   CHECK(!xe_utf8_starts_with(S("gam"), S("game:")));
   CHECK(xe_utf8_starts_with(S("x"), S("")));

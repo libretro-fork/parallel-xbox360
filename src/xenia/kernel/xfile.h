@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "xenia/kernel/blocking_io_call.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/xiocompletion.h"
 #include "xenia/vfs/device.h"
@@ -205,7 +206,12 @@ class XFile : public XObject {
 
   // Runs |fn| as a synchronous request on this file's device. See
   // KernelState::RunBlockingIo.
-  void RunSynchronousIo(const std::function<void()>& fn);
+  // |fn| is borrowed for the call, not copied.
+  template <typename Fn>
+  void RunSynchronousIo(Fn&& fn) {
+    RunSynchronousIoCall(BlockingIoCall::Borrow(fn));
+  }
+  void RunSynchronousIoCall(BlockingIoCall call);
 
   // Books this read on the medium and returns when it would be delivered, or
   // 0 for a read this does not model.

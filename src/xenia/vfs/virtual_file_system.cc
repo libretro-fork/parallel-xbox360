@@ -10,6 +10,7 @@
 #include "xenia/vfs/virtual_file_system.h"
 
 #include "devices/host_path_entry.h"
+#include "libretro/core_utf8.h"
 #include "libretro/core_content_extract.h"
 #include "xenia/vfs/content_input.h"
 #include "xenia/base/logging.h"
@@ -281,7 +282,9 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
   Entry* parent_entry = nullptr;
   Entry* entry = nullptr;
 
-  auto base_path = xe::utf8::find_base_guest_path(path);
+  // The directory and the name are parts of |path|, read where they lie.
+  const std::string_view base_path = path.substr(
+      0, xe_utf8_path_base(path.data(), path.size(), '\\'));
   if (!base_path.empty()) {
     parent_entry = !root_entry ? ResolvePath(base_path)
                                : root_entry->ResolvePath(base_path);
@@ -290,8 +293,10 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
       return X_STATUS_OBJECT_PATH_NOT_FOUND;
     }
 
-    auto file_name = xe::utf8::find_name_from_guest_path(path);
-    entry = parent_entry->GetChild(file_name);
+    size_t name_length;
+    const size_t name_offset =
+        xe_utf8_path_name(path.data(), path.size(), '\\', &name_length);
+    entry = parent_entry->GetChild(path.substr(name_offset, name_length));
   } else if (path.empty() && root_entry) {
     // An empty relative path is the root entry itself. Replacing it would
     // delete what the root handle still refers to.

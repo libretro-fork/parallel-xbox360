@@ -130,6 +130,11 @@ and name of an entry as one text, for the root, mount paths with and without
 a trailing separator, paths that end with separators, and a child's path
 from its parent's.
 
+Last, `blocking_io_call_test.cc` (C++20, on its own header): a closure with
+more captures than a `std::function` holds in place is run through
+`BlockingIoCall::Borrow` without being copied and without an allocation,
+mutable and const closures included. `core_text_test.c` covers `xe_utf8_trim`.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

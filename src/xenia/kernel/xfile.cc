@@ -50,8 +50,8 @@ GuestScheduler::BlockingCallClass XFile::io_call_class() const {
              : GuestScheduler::BlockingCallClass::kSerial;
 }
 
-void XFile::RunSynchronousIo(const std::function<void()>& fn) {
-  kernel_state()->RunBlockingIo(fn, io_call_class(), is_alertable_);
+void XFile::RunSynchronousIoCall(BlockingIoCall call) {
+  kernel_state()->RunBlockingIoCall(call, io_call_class(), is_alertable_);
 }
 
 uint64_t XFile::position() const { return position_.load(); }

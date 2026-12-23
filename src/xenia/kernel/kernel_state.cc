@@ -146,24 +146,37 @@ class IoEvent final : public XEvent {
 };
 }  // namespace
 
-void KernelState::RunBlockingIo(const std::function<void()>& fn,
-                                GuestScheduler::BlockingCallClass call_class,
-                                bool alertable) {
+void KernelState::RunBlockingIoCall(
+    BlockingIoCall call, GuestScheduler::BlockingCallClass call_class,
+    bool alertable) {
   if (!GuestScheduler::CurrentThreadOffloadsBlockingCalls()) {
-    fn();
+    call();
     return;
   }
+  // What the worker needs is in this frame, which stays until |done| is set,
+  // even on a terminate: the posted closure is one pointer to it, small enough
+  // that wrapping it allocates nothing. The worker takes the event out before
+  // it sets |done| and touches the frame no more after.
+  struct Request {
+    KernelState* kernel_state;
+    BlockingIoCall call;
+    object_ref<XEvent> signal;
+    retro_atomic_int_t done;
+  } request;
   auto event = AcquireIoEvent();
-  // The worker writes into this frame so only |done| ends the wait, even on a
-  // terminate.
-  retro_atomic_int_t done;
-  retro_atomic_int_init(&done, 0);
+  request.kernel_state = this;
+  request.call = call;
+  request.signal = retain_object(event.get());
+  retro_atomic_int_init(&request.done, 0);
+  retro_atomic_int_t& done = request.done;
   guest_scheduler_->PostHostCall(
-      [this, &fn, &done, signal = retain_object(event.get())]() mutable {
-        fn();
-        retro_atomic_store_release_int(&done, 1);
+      [posted = &request]() {
+        KernelState* kernel_state = posted->kernel_state;
+        object_ref<XEvent> signal = std::move(posted->signal);
+        posted->call();
+        retro_atomic_store_release_int(&posted->done, 1);
         signal->Set(kIoDiskIncrement, false);
-        ReleaseIoEvent(std::move(signal));
+        kernel_state->ReleaseIoEvent(std::move(signal));
       },
       call_class);
   uint32_t wait_alertable = alertable ? 1 : 0;

@@ -14,11 +14,11 @@
 #include <charconv>
 #include <cstddef>
 #include <cstring>
-#include <regex>
 #include <string>
 #include <variant>
 
 #include "third_party/fmt/include/fmt/format.h"
+#include "libretro/core_utf8.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
@@ -145,16 +145,26 @@ inline bool hex_string_to_array(std::vector<uint8_t>& output_array,
 
 inline std::string BoolToString(bool value) { return value ? "true" : "false"; }
 
-inline std::string ltrim(const std::string& value) {
-  return std::regex_replace(value, std::regex("^\\s+"), std::string(""));
+// White space taken off an end or both, where the text lies
+// (core_utf8.h): no regular expression is built for it.
+inline std::string_view trim_view(const std::string_view value,
+                                  bool left = true, bool right = true) {
+  size_t length;
+  const size_t offset =
+      xe_utf8_trim(value.data(), value.size(), left, right, &length);
+  return value.substr(offset, length);
 }
 
-inline std::string rtrim(const std::string& value) {
-  return std::regex_replace(value, std::regex("\\s+$"), std::string(""));
+inline std::string ltrim(const std::string_view value) {
+  return std::string(trim_view(value, true, false));
 }
 
-inline std::string trim(const std::string& value) {
-  return ltrim(rtrim(value));
+inline std::string rtrim(const std::string_view value) {
+  return std::string(trim_view(value, false, true));
+}
+
+inline std::string trim(const std::string_view value) {
+  return std::string(trim_view(value));
 }
 
 inline std::string remove_eol(const std::string& value) {

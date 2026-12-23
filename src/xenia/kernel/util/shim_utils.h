@@ -82,8 +82,8 @@ inline std::string_view TranslateAnsiString(const Memory* memory,
 
 inline std::string TranslateAnsiPath(const Memory* memory,
                                      const X_ANSI_STRING* ansi_string) {
-  return string_util::trim(
-      std::string(TranslateAnsiString(memory, ansi_string)));
+  // Trimmed where it lies in guest memory, then copied once.
+  return string_util::trim(TranslateAnsiString(memory, ansi_string));
 }
 
 // A null pointer is no string. Translating it would point at guest address 0.

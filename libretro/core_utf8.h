@@ -143,6 +143,24 @@ static INLINE int xe_utf8_ends_with(const char *text, size_t size,
          !memcmp(text + size - needle_size, needle, needle_size);
 }
 
+/* The text without the white space at its ends that @left and @right ask
+ * to have taken off: its offset, with its length in *@length. White space
+ * is a space, tab, newline, vertical tab, form feed or return. */
+static INLINE size_t xe_utf8_trim(const char *text, size_t size, int left,
+    int right, size_t *length) {
+  size_t start = 0, end = size;
+#define XE_UTF8_IS_SPACE(c) ((c) == ' ' || (unsigned)((c) - '\t') < 5u)
+  if (left)
+    while (start < end && XE_UTF8_IS_SPACE((unsigned char)text[start]))
+      ++start;
+  if (right)
+    while (end > start && XE_UTF8_IS_SPACE((unsigned char)text[end - 1]))
+      --end;
+#undef XE_UTF8_IS_SPACE
+  *length = end - start;
+  return start;
+}
+
 /* Paths. @separator is "\\" or "/"; splitting is at either. */
 
 /* Either separator becomes @separator and a run of them one; @out holds

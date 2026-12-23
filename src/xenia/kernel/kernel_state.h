@@ -24,6 +24,7 @@
 #include "xenia/base/bit_map.h"
 #include "xenia/cpu/backend/backend.h"
 #include "xenia/cpu/export_resolver.h"
+#include "xenia/kernel/blocking_io_call.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel.h"
 #include "xenia/kernel/smc.h"
@@ -204,9 +205,15 @@ class KernelState {
   // worker while the calling fiber waits on an event its completion signals.
   // Off a fiber or under the global lock it runs inline. With |alertable| a
   // user APC ends one poll of the wait, which still lasts until |fn| is done.
-  void RunBlockingIo(const std::function<void()>& fn,
-                     GuestScheduler::BlockingCallClass call_class,
-                     bool alertable = false);
+  // |fn| is borrowed, not copied: the caller is here until it has run.
+  template <typename Fn>
+  void RunBlockingIo(Fn&& fn, GuestScheduler::BlockingCallClass call_class,
+                     bool alertable = false) {
+    RunBlockingIoCall(BlockingIoCall::Borrow(fn), call_class, alertable);
+  }
+  void RunBlockingIoCall(BlockingIoCall call,
+                         GuestScheduler::BlockingCallClass call_class,
+                         bool alertable = false);
 
   SystemManagementController* smc() const { return smc_.get(); }
 
