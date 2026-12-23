@@ -482,6 +482,9 @@ void ObDereferenceObject_entry(dword_t native_ptr, const ppc_context_t& ctx) {
 DECLARE_XBOXKRNL_EXPORT1(ObDereferenceObject, kNone, kImplemented);
 
 void ObReferenceObject_entry(dword_t native_ptr) {
+  if (!native_ptr) {
+    return;
+  }
   if (auto guest_object = XGuestObject::FromBody(native_ptr)) {
     guest_object->RetainHandle();
     return;

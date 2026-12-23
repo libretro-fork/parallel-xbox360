@@ -9,6 +9,8 @@
 
 #include "xenia/kernel/xthread.h"
 
+#include "libretro/core_tls.h"
+
 #if XE_PLATFORM_LINUX || XE_PLATFORM_ANDROID || XE_PLATFORM_MAC
 #include <pthread.h>
 #endif
@@ -371,19 +373,23 @@ X_STATUS XThread::Create() {
     module->GetOptHeader(XEX_HEADER_TLS_INFO, &tls_header);
   }
 
-  constexpr uint32_t kDefaultTlsSlotCount = 1024;
-  uint32_t tls_slots = kDefaultTlsSlotCount;
-  uint32_t tls_extended_size = 0;
-  if (tls_header && tls_header->slot_count) {
-    tls_slots = tls_header->slot_count;
-    tls_extended_size = tls_header->data_size;
+  // The header's sizes are the file's: laid out so that they fit, the
+  // initial values no longer than the data they are for, and a slot for
+  // every index the kernel hands out.
+  xe_tls_layout tls_layout;
+  if (!xe_tls_layout_make(tls_header ? tls_header->slot_count.get() : 0,
+                          tls_header ? tls_header->data_size.get() : 0,
+                          tls_header ? tls_header->raw_data_size.get() : 0,
+                          &tls_layout)) {
+    XELOGW("Thread local storage of a size no block has");
+    return X_STATUS_NO_MEMORY;
   }
+  const uint32_t tls_extended_size = tls_layout.data_bytes;
 
   // Allocate both the slots and the extended data.
   // Some TLS is compiled with the binary (declspec(thread)) vars. The game
   // will directly access those through 0(r13).
-  uint32_t tls_slot_size = tls_slots * 4;
-  tls_total_size_ = tls_slot_size + tls_extended_size;
+  tls_total_size_ = tls_layout.total_bytes;
   tls_static_address_ = memory()->SystemHeapAlloc(tls_total_size_);
   tls_dynamic_address_ = tls_static_address_ + tls_extended_size;
   if (!tls_static_address_) {
@@ -393,11 +399,10 @@ X_STATUS XThread::Create() {
 
   // Zero all of TLS.
   memory()->Fill(tls_static_address_, tls_total_size_, 0);
-  if (tls_extended_size) {
+  if (tls_layout.copy_bytes && tls_header->raw_data_address) {
     // If game has extended data, copy in the default values.
-    assert_not_zero(tls_header->raw_data_address);
     memory()->Copy(tls_static_address_, tls_header->raw_data_address,
-                   tls_header->raw_data_size);
+                   tls_layout.copy_bytes);
   }
 
   // Allocate thread state block from heap.
@@ -1200,8 +1205,15 @@ void XThread::SetActiveCpu(uint8_t cpu_index) {
   }
 }
 
+// The slots are what the block has after the module's data: an index past
+// them is no slot, where it was checked against the whole block, data
+// included, and read or written behind the block.
+uint32_t XThread::tls_slot_bytes() const {
+  return tls_total_size_ - (tls_dynamic_address_ - tls_static_address_);
+}
+
 bool XThread::GetTLSValue(uint32_t slot, uint32_t* value_out) {
-  if (slot * 4 > tls_total_size_) {
+  if (!xe_tls_slot_ok(slot, tls_slot_bytes())) {
     return false;
   }
 
@@ -1211,7 +1223,7 @@ bool XThread::GetTLSValue(uint32_t slot, uint32_t* value_out) {
 }
 
 bool XThread::SetTLSValue(uint32_t slot, uint32_t value) {
-  if (slot * 4 >= tls_total_size_) {
+  if (!xe_tls_slot_ok(slot, tls_slot_bytes())) {
     return false;
   }
 

@@ -513,6 +513,8 @@ class XThread : public XObject, public cpu::Thread {
 
   bool GetTLSValue(uint32_t slot, uint32_t* value_out);
   bool SetTLSValue(uint32_t slot, uint32_t value);
+  // The bytes of the block that are slots, after the module's own data.
+  uint32_t tls_slot_bytes() const;
 
   uint32_t suspend_count();
   X_FILETIME creation_time();

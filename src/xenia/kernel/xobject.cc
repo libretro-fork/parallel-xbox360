@@ -1043,7 +1043,10 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
                                              void* native_ptr,
                                              X_OBJECT_TYPES as_type,
                                              bool already_locked) {
-  assert_not_null(native_ptr);
+  // A null pointer has no header to look at.
+  if (!native_ptr) {
+    return nullptr;
+  }
 
   // Unfortunately the XDK seems to inline some KeInitialize calls, meaning
   // we never see it and just randomly start getting passed events/timers/etc.

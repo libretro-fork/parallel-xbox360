@@ -114,7 +114,8 @@ against the sizes the table of message blocks has for them. The guest's printf i
 fields of two billion, twenty digits of width, the most negative `*` and a
 `%n` with nowhere to store, for the right text, the right count and all of
 it inside a second. A handle is given five references by count and has to
-be there after five releases, and takes no count that passes what it holds.
+be there after five releases, and takes no count that passes what it holds. A null
+object pointer has to come back as no object.
 
 ## Base containers
 
@@ -296,6 +297,11 @@ digits up to, at and past the largest int and from thirty-two nines, a
 width from an argument that is negative or the most negative there is,
 and the count of characters added to at its limit. The runner's UBSan
 makes an overflow in any of them a failure.
+
+`core_tls_test.c` covers `core_tls.h`: a thread's storage laid out with
+no header, a usual one, initial values longer than the data, and sizes
+that wrap 32 bits either way, then indices at, past and far past the
+slots, among them ones whose four-byte offset wraps back inside.
 
 ## Formatting, paths and pixel rows
 

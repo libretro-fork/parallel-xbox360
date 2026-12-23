@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_XOBJECT_H_
 #define XENIA_KERNEL_XOBJECT_H_
 
+#include <type_traits>
 #include <algorithm>
 #include <retro_atomic.h>
 #include <cstddef>
@@ -495,9 +496,17 @@ template <typename T>
 object_ref<T> XObject::GetNativeObject(KernelState* kernel_state,
                                        void* native_ptr, X_OBJECT_TYPES as_type,
                                        bool already_locked) {
-  return object_ref<T>(reinterpret_cast<T*>(
-      GetNativeObject(kernel_state, native_ptr, as_type, already_locked)
-          .release()));
+  auto object =
+      GetNativeObject(kernel_state, native_ptr, as_type, already_locked);
+  // The pointer is the title's, and so is the header it points at: what the
+  // header names can be an object of another kind than the caller asks for,
+  // and is then not taken for one.
+  if constexpr (!std::is_same_v<T, XObject>) {
+    if (object && object->type() != T::kObjectType) {
+      return object_ref<T>();
+    }
+  }
+  return object_ref<T>(reinterpret_cast<T*>(object.release()));
 }
 
 }  // namespace kernel

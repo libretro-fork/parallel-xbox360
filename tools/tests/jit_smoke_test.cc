@@ -45,6 +45,7 @@
 #include "xenia/kernel/xenumerator.h"
 #include "xenia/kernel/xam/user_settings.h"
 #include "xenia/kernel/xconfig.h"
+#include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xobject.h"
 #include "xenia/memory.h"
 
@@ -402,6 +403,12 @@ bool HandleTableKeepsItsBounds() {
   if (!table.LookupObject<XObject>(handles[0]) ||
       table.RetainHandle(0xF0000000u, 1) != X_STATUS_INVALID_HANDLE) {
     puts("FAIL: handle gone after its counted references");
+    return false;
+  }
+  // A null object pointer from the title is no object, of any kind.
+  if (XObject::GetNativeObject(nullptr, nullptr) ||
+      XObject::GetNativeObject<xe::kernel::XEvent>(nullptr, nullptr)) {
+    puts("FAIL: an object for a null pointer");
     return false;
   }
   for (X_HANDLE handle : {handles[0], handles[2], second, host_handle}) {

@@ -430,6 +430,9 @@ dword_result_t KeSetDisableBoostThread_entry(pointer_t<X_KTHREAD> thread_ptr,
   // supposed to acquire dispatcher lock + a prcb lock, all just to exchange
   // this char there is no other special behavior going on in this function,
   // just acquiring locks to do this exchange
+  if (!thread_ptr) {
+    return 0;
+  }
   auto old_boost_disabled =
       reinterpret_cast<std::atomic_uint8_t*>(&thread_ptr->boost_disabled)
           ->exchange(static_cast<uint8_t>(disabled));
@@ -611,6 +614,9 @@ void KeInitializeEvent_entry(pointer_t<X_KEVENT> event_ptr, dword_t event_type,
 DECLARE_XBOXKRNL_EXPORT1(KeInitializeEvent, kThreading, kImplemented);
 
 uint32_t xeKeSetEvent(X_KEVENT* event_ptr, uint32_t increment, uint32_t wait) {
+  if (!event_ptr) {
+    return 0;
+  }
   auto ev = XObject::GetNativeObject<XEvent>(kernel_state(), event_ptr,
                                              event_ptr->header.type);
   if (!ev) {
@@ -629,6 +635,9 @@ DECLARE_XBOXKRNL_EXPORT2(KeSetEvent, kThreading, kImplemented, kHighFrequency);
 
 dword_result_t KePulseEvent_entry(pointer_t<X_KEVENT> event_ptr,
                                   dword_t increment, dword_t wait) {
+  if (!event_ptr) {
+    return 0;
+  }
   auto ev = XObject::GetNativeObject<XEvent>(kernel_state(), event_ptr,
                                              event_ptr->header.type);
   if (!ev) {
@@ -642,6 +651,9 @@ DECLARE_XBOXKRNL_EXPORT2(KePulseEvent, kThreading, kImplemented,
                          kHighFrequency);
 
 dword_result_t KeResetEvent_entry(pointer_t<X_KEVENT> event_ptr) {
+  if (!event_ptr) {
+    return 0;
+  }
   auto ev = XObject::GetNativeObject<XEvent>(kernel_state(), event_ptr,
                                              event_ptr->header.type);
   if (!ev) {
@@ -738,8 +750,10 @@ dword_result_t NtQueryEvent_entry(dword_t handle, lpdword_t out_struc) {
 
     ev->Query(&type_tmp, &state_tmp);
 
-    out_struc[0] = type_tmp;
-    out_struc[1] = state_tmp;
+    if (out_struc) {
+      out_struc[0] = type_tmp;
+      out_struc[1] = state_tmp;
+    }
   } else {
     result = X_STATUS_INVALID_HANDLE;
   }
@@ -770,6 +784,9 @@ DECLARE_XBOXKRNL_EXPORT2(NtClearEvent, kThreading, kImplemented,
 // https://msdn.microsoft.com/en-us/library/windows/hardware/ff552150(v=vs.85).aspx
 void KeInitializeSemaphore_entry(pointer_t<X_KSEMAPHORE> semaphore_ptr,
                                  dword_t count, dword_t limit) {
+  if (!semaphore_ptr) {
+    return;
+  }
   semaphore_ptr->header.type = SemaphoreObject;
   semaphore_ptr->header.signal_state = (uint32_t)count;
   semaphore_ptr->limit = (uint32_t)limit;
@@ -1102,12 +1119,16 @@ dword_result_t KeWaitForMultipleObjects_entry(
   xeProcessKernelApcs(nullptr);
 
   object_ref<XObject> objects[64];
-  if (count > xe::countof(objects)) {
+  if (count > xe::countof(objects) || (count && !objects_ptr)) {
     return X_STATUS_INVALID_PARAMETER;
   }
   {
     auto crit = global_critical_region::AcquireDirect();
     for (uint32_t n = 0; n < count; n++) {
+      // Address 0 translates to a host pointer that is not null.
+      if (!objects_ptr[n]) {
+        return X_STATUS_INVALID_PARAMETER;
+      }
       auto object_ptr = kernel_memory()->TranslateVirtual(objects_ptr[n]);
       auto object_ref = XObject::GetNativeObject<XObject>(
           kernel_state(), object_ptr, UndefinedObject, true);
@@ -2188,6 +2209,10 @@ dword_result_t KeSetPriorityThread_entry(pointer_t<X_KTHREAD> thread_ptr,
            static_cast<uint8_t>(thread_ptr->header.type));
   }
 
+  // What is not a thread need not name a processor block to lock.
+  if (!thread_ptr->a_prcb_ptr) {
+    return 0;
+  }
   X_KPRCB* prcb = context->TranslateVirtual(thread_ptr->a_prcb_ptr);
   const uint32_t old_irql = xeKeKfAcquireSpinLock(context, &prcb->spin_lock);
   const uint8_t old_priority = thread_ptr->priority;
