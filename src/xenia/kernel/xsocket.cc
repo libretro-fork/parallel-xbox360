@@ -26,27 +26,6 @@
 namespace xe {
 namespace kernel {
 
-// Translate socket options to native
-// Note:
-// SO_DONTLINGER = ~SO_LINGER
-// SO_EXCLUSIVEADDRUSE = ~SO_REUSEADDR
-// TODO: Check SO_DONTLINGER and SO_EXCLUSIVEADDRUSE usage on linux
-const std::map<uint32_t, int> supported_socket_options = {
-    {0x0004, SO_REUSEADDR}, {0x0020, SO_BROADCAST}, {0x0080, SO_LINGER},
-    {0x1001, SO_SNDBUF},    {0x1002, SO_RCVBUF},    {0x1005, SO_SNDTIMEO},
-    {0x1006, SO_RCVTIMEO},  {~0x0080u, ~SO_LINGER}, {~0x0004u, ~SO_REUSEADDR}};
-
-// Translate socket TCP options to native
-const std::map<uint32_t, int> supported_tcp_options = {{0x0001, TCP_NODELAY}};
-
-// Translate ioctl commands to native
-const std::map<uint32_t, uint32_t> supported_controls = {
-    {0x8004667E, FIONBIO}, {0x4004667F, FIONREAD}};
-
-// Translate socket levels to native
-const std::map<uint32_t, int> supported_levels = {{0xFFFF, SOL_SOCKET},
-                                                  {0x6, IPPROTO_TCP}};
-
 // asio error_code -> Winsock WSAE* code. Guests look up by Winsock value;
 // returning raw POSIX errno makes recoverable errors look fatal (e.g. COD4
 // MP treats unrecognized recvfrom error as a hard init failure).
@@ -246,44 +225,47 @@ X_STATUS XSocket::Close() {
   return X_STATUS_SUCCESS;
 }
 
+// Options go through libretro/core_net_options.h, which gives the host each
+// one in the host's own shape. They went to the host as the guest's
+// numbers and big-endian bytes: a buffer size of 64 KiB became 256 bytes,
+// Winsock's option numbers named other options outside Windows, and a
+// linger or a timeout was the wrong size there and failed.
+X_STATUS XSocket::OptionStatus(int result, const xe_net_option_note& note) {
+  if (!result) {
+    return X_STATUS_SUCCESS;
+  }
+  last_error_ = result == XE_NET_HOST_ERROR
+                    ? AsioErrorToWSAError(asio::error_code(
+                          note.host_error, asio::error::get_system_category()))
+                    : uint32_t(result);
+  return X_STATUS_UNSUCCESSFUL;
+}
+
 X_STATUS XSocket::GetOption(uint32_t level, uint32_t optname, void* optval_ptr,
                             uint32_t* optlen) {
   if (!tcp_socket_ && !udp_socket_ && !acceptor_) {
     return X_STATUS_INVALID_HANDLE;
   }
-
-  // Map Xbox socket levels to native
-  int native_level = level;
-  if (supported_levels.contains(level)) {
-    native_level = supported_levels.at(level);
-  }
-
-  // Map Xbox socket options to native
-  int native_optname = optname;
-  if (level == 0xFFFF && supported_socket_options.contains(optname)) {
-    native_optname = supported_socket_options.at(optname);
-  } else if (level == IPPROTO_TCP && supported_tcp_options.contains(optname)) {
-    native_optname = supported_tcp_options.at(optname);
-  }
-
-  asio::error_code ec;
-  socklen_t native_optlen = static_cast<socklen_t>(*optlen);
-
-  int native_handle_val = static_cast<int>(native_handle());
-  if (native_handle_val == -1) {
+  const uint64_t handle = native_handle();
+  if (handle == static_cast<uint64_t>(-1)) {
     return X_STATUS_INVALID_HANDLE;
   }
 
-  int ret = getsockopt(native_handle_val, native_level, native_optname,
-                       static_cast<char*>(optval_ptr), &native_optlen);
-  if (ret < 0) {
-    last_error_ = AsioErrorToWSAError(
-        asio::error_code(errno, asio::error::get_system_category()));
-    return X_STATUS_UNSUCCESSFUL;
+  xe_net_option_note note;
+  auto value = static_cast<uint8_t*>(optval_ptr);
+  const int result =
+      xe_net_option_get(handle, level, optname, value, optlen,
+                        send_timeout_ms_, recv_timeout_ms_, &note);
+  if (!result && level == XE_NET_LEVEL_SOCKET && optname == XE_NET_SO_ERROR) {
+    // The host's error number, as the guest's.
+    const int host_error = int(xe_net_option_be32(value));
+    xe_net_option_put_be32(
+        value, host_error
+                   ? AsioErrorToWSAError(asio::error_code(
+                         host_error, asio::error::get_system_category()))
+                   : 0);
   }
-
-  *optlen = static_cast<uint32_t>(native_optlen);
-  return X_STATUS_SUCCESS;
+  return OptionStatus(result, note);
 }
 
 X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
@@ -297,50 +279,34 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
   if (!tcp_socket_ && !udp_socket_ && !acceptor_) {
     return X_STATUS_INVALID_HANDLE;
   }
-
-  // Map Xbox socket levels to native
-  int native_level = level;
-  if (supported_levels.contains(level)) {
-    native_level = supported_levels.at(level);
-  }
-
-  // Map Xbox socket options to native
-  int native_optname = optname;
-  if (level == 0xFFFF && supported_socket_options.contains(optname)) {
-    native_optname = supported_socket_options.at(optname);
-  } else if (level == IPPROTO_TCP && supported_tcp_options.contains(optname)) {
-    native_optname = supported_tcp_options.at(optname);
-  }
-
-  int native_handle_val = static_cast<int>(native_handle());
-  if (native_handle_val == -1) {
+  const uint64_t handle = native_handle();
+  if (handle == static_cast<uint64_t>(-1)) {
     return X_STATUS_INVALID_HANDLE;
   }
 
-  int ret = setsockopt(native_handle_val, native_level, native_optname,
-                       static_cast<char*>(optval_ptr), optlen);
-  if (ret < 0) {
-    last_error_ = AsioErrorToWSAError(
-        asio::error_code(errno, asio::error::get_system_category()));
+  xe_net_option_note note;
+  const int result =
+      xe_net_option_set(handle, level, optname,
+                        static_cast<const uint8_t*>(optval_ptr), optlen, &note);
+  if (result) {
+    const X_STATUS status = OptionStatus(result, note);
     XELOGE("XSocket::SetOption: failed with error {:08X}", last_error_);
-    return X_STATUS_UNSUCCESSFUL;
+    return status;
+  }
+  if (!note.known) {
+    XELOGW("XSocket::SetOption: level {:X} option {:X} is not passed on",
+           level, optname);
   }
 
-  // SO_BROADCAST
   if (level == 0xFFFF && optname == 0x0020) {
     broadcast_socket_ = true;
   }
-
-  // SO_SNDTIMEO / SO_RCVTIMEO, a big-endian DWORD of milliseconds. Kept for
-  // the cooperative retry loop, which never sees the host option take effect.
-  if (level == 0xFFFF && (optname == 0x1005 || optname == 0x1006) &&
-      optlen >= sizeof(uint32_t)) {
-    uint32_t timeout_ms = xe::load_and_swap<uint32_t>(optval_ptr);
-    if (optname == 0x1006) {
-      recv_timeout_ms_ = timeout_ms;
-    } else {
-      send_timeout_ms_ = timeout_ms;
-    }
+  // Kept here too: a guest thread that shares its host thread is timed by
+  // RunCooperatively, the host's own timeout applying to blocking calls.
+  if (note.sets_receive_timeout) {
+    recv_timeout_ms_ = note.timeout_ms;
+  } else if (note.sets_send_timeout) {
+    send_timeout_ms_ = note.timeout_ms;
   }
 
   return X_STATUS_SUCCESS;
@@ -355,7 +321,7 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
 
   // FIONBIO - set non-blocking mode
   if (cmd == 0x8004667E) {
-    uint32_t value = *reinterpret_cast<uint32_t*>(arg_ptr);
+    uint32_t value = xe::load_and_swap<uint32_t>(arg_ptr);
     bool non_blocking = (value != 0);
 
     if (acceptor_) {
@@ -388,7 +354,9 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
       return X_STATUS_UNSUCCESSFUL;
     }
 
-    *reinterpret_cast<uint32_t*>(arg_ptr) = static_cast<uint32_t>(available);
+    // In the guest's byte order: stored in the host's, 100 bytes waiting
+    // read as 0x64000000.
+    xe::store_and_swap<uint32_t>(arg_ptr, static_cast<uint32_t>(available));
     return X_STATUS_SUCCESS;
   }
 

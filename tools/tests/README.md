@@ -207,6 +207,15 @@ limit on open files allows it, descriptors 1200 and 1201, which the host's
 `select()` cannot take. On Windows only the sets are tested; the Winsock
 wait is compiled and not run.
 
+`core_net_options_test.c` covers `core_net_options.h` on a UDP and a TCP
+socket, outside Windows: each option is set from the guest's bytes and then
+read from the host with `getsockopt()` (a 64 KiB buffer that must not come
+out as 256 bytes, flags as four bytes and as one, keep-alive leaving the
+buffer size alone, linger in both spellings, a 1500 ms timeout as a
+`timeval`), and read back through the header; then an option the core does
+not know, buffers too short, and a closed socket, whose host error has to
+come back. On Windows the header is compiled and nothing is run.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

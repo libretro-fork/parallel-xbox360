@@ -853,6 +853,9 @@ dword_result_t NetDll_setsockopt_entry(dword_t caller, dword_t socket_handle,
 
   X_STATUS status = socket->SetOption(level, optname, optval_ptr, optlen);
   int result = XSUCCEEDED(status) ? 0 : -1;
+  if (XFAILED(status)) {
+    XThread::SetLastError(socket->GetLastWSAError());
+  }
   XELOGI("NetDll_setsockopt: {}, returning {}",
          XSUCCEEDED(status) ? "success" : "failed", result);
   return result;
@@ -875,7 +878,13 @@ dword_result_t NetDll_getsockopt_entry(dword_t caller, dword_t socket_handle,
   }
   uint32_t native_len = *optlen;
   X_STATUS status = socket->GetOption(level, optname, optval_ptr, &native_len);
-  return XSUCCEEDED(status) ? 0 : -1;
+  if (XFAILED(status)) {
+    XThread::SetLastError(socket->GetLastWSAError());
+    return -1;
+  }
+  // The length written, which was read and never given back.
+  *optlen = native_len;
+  return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_getsockopt, kNetworking, kImplemented);
 

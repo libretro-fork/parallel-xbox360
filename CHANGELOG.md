@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Guest socket options reach the host as what they mean. `NetDll_setsockopt` passed the guest's big-endian bytes and Winsock option numbers to the host's `setsockopt()`: a buffer size of 64 KiB was set as 256 bytes, a linger or a timeout was the wrong size outside Windows and failed, and options the core had no translation for went through by number, where Winsock's keep-alive is Linux's receive buffer size. `libretro/core_net_options.h` (C89) takes each known option apart and gives it to the host in the host's shape; one it does not know is accepted and not passed on.
+- `NetDll_getsockopt` returns values in the guest's byte order and stores the length written, and a pending error (`SO_ERROR`) as a Winsock code. `NetDll_setsockopt` sets the thread's last error when it fails.
+- `NetDll_ioctlsocket` with `FIONREAD` stores the count in the guest's byte order: 100 bytes waiting read as `0x64000000`.
 - `NetDll_select` holds a guest socket set to the 64 sockets a set has. The set's count was taken as the guest gave it into an array of 64 references on the stack, and a handle that was no socket was kept as a null reference and then asked for its descriptor. The sets are read by `libretro/core_net_select.h` (C89) and a handle that is no socket is left out.
 - Outside Windows `NetDll_select` waits with `poll()`. It called the host's `select()` with the guest's `nfds`, which Winsock ignores and a title need not set: with zero there the host looks at no socket at all. A descriptor numbered 1024 or more was also set past the end of the host's bitmap.
 - `NetDll_accept` writes as much of the address as the caller's length allows, and takes a call that wants no address. It copied the length less two bytes, whatever the length, and a failed accept cleared the length's worth of a 16-byte address on the stack.

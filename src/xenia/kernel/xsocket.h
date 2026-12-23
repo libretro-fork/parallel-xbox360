@@ -20,6 +20,7 @@
 #include <optional>
 #include <queue>
 
+#include "libretro/core_net_options.h"
 #include "xenia/base/byte_order.h"
 #include "xenia/kernel/xobject.h"
 
@@ -123,6 +124,8 @@ class XSocket : public XObject {
   X_STATUS Initialize(AddressFamily af, Type type, Protocol proto);
   X_STATUS Close();
 
+  // The status of a core_net_options.h call, with last_error_ set by it.
+  X_STATUS OptionStatus(int result, const xe_net_option_note& note);
   X_STATUS GetOption(uint32_t level, uint32_t optname, void* optval_ptr,
                      uint32_t* optlen);
   X_STATUS SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
