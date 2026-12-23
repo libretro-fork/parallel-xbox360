@@ -439,7 +439,7 @@ class DeferredCommandBuffer {
     const size_t header_bytes = kCommandHeaderSizeElements * sizeof(uintmax_t);
     xe_command_reservation lease = {};
     if (!write || !size || ((size | offset) & 3) || size > UINT32_MAX - offset ||
-        size > size_t(-1) - sizeof(ArgsVkPushConstants) ||
+        uint64_t(size) + sizeof(ArgsVkPushConstants) > SIZE_MAX ||
         !xe_command_packet_layout(sizeof(ArgsVkPushConstants) + size,
         header_bytes, &argument_elements, &packet_bytes)) return false;
     uint8_t* packet = static_cast<uint8_t*>(
