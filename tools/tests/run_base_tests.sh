@@ -75,6 +75,10 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
   tools/tests/core_user_data_test.c -o "$out/user-data"
 "$out/user-data"
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
+  tools/tests/core_graphics_api_test.c -o "$out/graphics-api"
+"$out/graphics-api"
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -O2 -g $san -I. -Isrc \
   tools/tests/blocking_io_call_test.cc -o "$out/blocking-io-call"
 "$out/blocking-io-call"

@@ -135,17 +135,18 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         "xenia_graphics_api",
         "Graphics API (Restart)",
         "Graphics API (Restart)",
-        "The GPU backend Xenia emulates the Xbox 360 GPU with, and the context the core asks RetroArch for: RetroArch changes its video driver to match when it is allowed to (Settings > Video > Output). Applies when the content is loaded again.",
+        "The GPU backend Xenia emulates the Xbox 360 GPU with. Auto uses the one RetroArch's video driver runs, Vulkan or Direct3D 12, and Vulkan for any other driver. Applies when the content is loaded again.",
         NULL,
         "Graphics",
         {
+            { "auto",   "Auto" },
             { "vulkan", "Vulkan" },
 #ifdef _WIN32
             { "d3d12",  "Direct3D 12" },
 #endif
             { NULL, NULL }
         },
-        "vulkan"
+        "auto"
     },
     {
         "xenia_render_target_path",

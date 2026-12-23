@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The Graphics API option has an Auto value, and it is the default: the core uses the backend of the video driver RetroArch runs, Direct3D 12 on `d3d12` and Vulkan on `vulkan`, and Vulkan on any other driver. It also does with driver switching turned off in RetroArch, where the default of Vulkan failed to load under `d3d12`: the driver RetroArch names is taken whether or not it says it can switch. Vulkan and Direct3D 12 still ask for that context whatever RetroArch runs. A value already saved for the option stays as it is. The choice is `xe_graphics_api_pick` in `libretro/core_graphics_api.h` (C89).
+- The Graphics API option is hidden where Vulkan is the only backend, which now includes every host that is not Windows.
 - `XamUserReadProfileSettings` by XUID with a count of no XUIDs asks for the buffer it fills. The size was multiplied by the count, so with none it came to the 8-byte header, and up to 32 settings and their strings were then written into a buffer checked for 8 bytes. A count that takes the size past 32 bits, and a null array of setting ids, are refused; the size wrapped, and the ids were read through the null pointer.
 - `XamUserWriteProfileSettings`, `XUserWriteAchievements` and `XUserAwardAvatarAssets` walk no further than the guest's address space. Each went through an array of records by the title's count, up to four billion of them, from a host pointer.
 - `XUserSetProperty` with no value pointer fails with `E_INVALIDARG`. Up to 1000 bytes were read from address 0, a page that is not readable by default.

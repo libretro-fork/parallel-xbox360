@@ -257,6 +257,11 @@ for several, and for the first count of users that takes it past 32 bits;
 no settings, 33, no keys), and an array of records at a guest address
 with ten records' room left before the end of the address space.
 
+`core_graphics_api_test.c` covers `xe_graphics_api_pick`: Auto against
+every context type a frontend can name, a frontend that names none, the
+two named backends whatever the frontend runs, values the option does not
+have, and all of it again on a host with no Direct3D 12.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

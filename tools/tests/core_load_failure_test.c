@@ -12,6 +12,10 @@ extern int xe_load_probe_providers(void);
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"load line %d\n",__LINE__); exit(1); } } while (0)
 static const char *directory;
 static unsigned mode,pixels,hardware,negotiations,modern,legacy,api;
+/* The Graphics API option when set (api's backend otherwise), the context the
+ * frontend prefers (0: it has no such call), and whether it may switch. */
+static const char *option;
+static unsigned prefer,switching;
 static struct retro_disk_control_ext_callback disc;
 static size_t RETRO_CALLCONV batch(const float *p,size_t n) { (void)p;return n; }
 static bool RETRO_CALLCONV environment(unsigned command,void *data)
@@ -28,8 +32,11 @@ static bool RETRO_CALLCONV environment(unsigned command,void *data)
          disc=*(struct retro_disk_control_ext_callback *)data;return true;
       case RETRO_ENVIRONMENT_GET_VARIABLE:
          variable=(struct retro_variable *)data;
-         if(!strcmp(variable->key,"xenia_graphics_api")) { variable->value=api?"d3d12":"vulkan";return true; }
+         if(!strcmp(variable->key,"xenia_graphics_api")) { variable->value=option?option:api?"d3d12":"vulkan";return true; }
          return false;
+      case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+         if(!prefer) return false;
+         *(unsigned *)data=prefer;return switching!=0;
       case RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_FLOAT:
          ((struct retro_audio_sample_float_callback *)data)->batch=batch;return true;
       case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
@@ -51,6 +58,17 @@ static bool RETRO_CALLCONV environment(unsigned command,void *data)
 }
 static void reset_counts(unsigned next)
 { mode=next;pixels=hardware=negotiations=modern=legacy=0; }
+/* One load the frontend refuses the context of, having been asked for the
+ * backend the option and the frontend's driver come to: Direct3D 12 only
+ * where this host has it. */
+static void asks_for(struct retro_game_info *game,const char *value,unsigned preferred,unsigned may_switch,unsigned d3d12)
+{
+   option=value;prefer=preferred;switching=may_switch;
+   api=d3d12 && xe_load_probe_d3d12();
+   reset_counts(1);CHECK(!retro_load_game(game));
+   CHECK(hardware==1 && xe_load_probe_clean());
+   option=NULL;prefer=0;switching=0;api=0;
+}
 int main(int argc,char **argv)
 {
    struct retro_game_info game;
@@ -81,6 +99,22 @@ int main(int argc,char **argv)
       reset_counts(1);CHECK(!retro_load_game(&game));CHECK(xe_load_probe_clean());
       CHECK(disc.get_num_images()==0);
    }
+   /* Auto follows the frontend's driver, also one it may not switch from;
+    * a driver the core has no backend for, or no answer, gets Vulkan. */
+   for(i=0;i<2;++i) {
+      asks_for(&game,"auto",RETRO_HW_CONTEXT_VULKAN,i,0);
+      asks_for(&game,"auto",RETRO_HW_CONTEXT_D3D12,i,1);
+      asks_for(&game,"auto",RETRO_HW_CONTEXT_D3D11,i,0);
+      asks_for(&game,"auto",RETRO_HW_CONTEXT_OPENGL_CORE,i,0);
+      /* A named backend is asked for whatever the frontend runs. */
+      asks_for(&game,"vulkan",RETRO_HW_CONTEXT_D3D12,i,0);
+      asks_for(&game,"d3d12",RETRO_HW_CONTEXT_VULKAN,i,1);
+      /* A value from somewhere else is Auto. */
+      asks_for(&game,"metal",RETRO_HW_CONTEXT_D3D12,i,1);
+   }
+   asks_for(&game,"auto",0,0,0);
+   asks_for(&game,"d3d12",0,0,1);
+   puts("PASS: Graphics API Auto follows the frontend's driver");
    if(xe_load_probe_d3d12()) {
       api=1;reset_counts(1);CHECK(!retro_load_game(&game));
       CHECK(hardware==1 && xe_load_probe_clean() && disc.get_num_images()==0);

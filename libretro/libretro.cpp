@@ -18,6 +18,7 @@
 #endif
 
 #include "libretro/core_draw_stats.h"
+#include "libretro/core_graphics_api.h"
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -973,9 +974,10 @@ static std::filesystem::path xenia_root_dir(void) {
     return std::filesystem::path(core_state.system_dir) / "Xenia-Edge";
 }
 
-// No D3D12 device on this Windows machine: the Graphics API option is hidden
-// (retro_set_environment), at every publish
-static bool s_hide_graphics_api = false;
+// The Graphics API option is hidden, at every publish, where Vulkan is the
+// only backend there is and so what every value means: off Windows, and on a
+// Windows machine with no D3D12 device (retro_set_environment)
+static bool s_hide_graphics_api = true;
 
 // The core options, and with a game whose patches the core has the Patch
 // Manager category after them: one option per patch, published again once
@@ -2214,22 +2216,33 @@ RETRO_API bool retro_load_game(const struct retro_game_info *info) {
         }
     }
 
-    // The backend is the Graphics API option's (NNshi), not whatever video
-    // driver the frontend happens to run: the core asks for that context, and
-    // RetroArch switches its driver to it. Following the frontend's driver
-    // took D3D12 for anything not Vulkan - d3d11 or gl included - without a
-    // context of that kind behind it.
-    unsigned preferred_hw = RETRO_HW_CONTEXT_VULKAN;
-    strncpy(core_state.graphics_backend, XENIA_GRAPHICS_VULKAN,
-            sizeof(core_state.graphics_backend) - 1);
+    // The backend is the Graphics API option's. Auto, the default, takes the
+    // one the frontend's video driver runs when the core has it, so a
+    // frontend that may not change its driver is asked for the context it can
+    // give; a named backend is asked for whatever the frontend runs, and
+    // RetroArch switches its driver to it when it is allowed to. Only
+    // Direct3D 12 itself counts as Direct3D 12: d3d11 or gl get Vulkan.
+    static_assert(XE_GRAPHICS_CONTEXT_VULKAN == RETRO_HW_CONTEXT_VULKAN &&
+                  XE_GRAPHICS_CONTEXT_D3D12 == RETRO_HW_CONTEXT_D3D12,
+                  "core_graphics_api.h has the context numbers wrong");
+    unsigned frontend_hw = RETRO_HW_CONTEXT_DUMMY;
+    // Stores the driver's context also when it returns false, which says the
+    // frontend will not switch away from it.
+    core_state.environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER,
+                          &frontend_hw);
+    bool d3d12_usable = false;
 #ifdef _WIN32
-    if (const char *api = opt_get(XENIA_OPT_GRAPHICS_API);
-        api && strcmp(api, XENIA_GRAPHICS_D3D12) == 0 && d3d12_available()) {
-        preferred_hw = RETRO_HW_CONTEXT_D3D12;
-        strncpy(core_state.graphics_backend, XENIA_GRAPHICS_D3D12,
-                sizeof(core_state.graphics_backend) - 1);
-    }
+    d3d12_usable = d3d12_available();
 #endif
+    const bool use_d3d12 =
+        xe_graphics_api_pick(opt_get(XENIA_OPT_GRAPHICS_API),
+                             frontend_hw != RETRO_HW_CONTEXT_DUMMY, frontend_hw,
+                             d3d12_usable) == XE_GRAPHICS_API_D3D12;
+    const unsigned preferred_hw =
+        use_d3d12 ? RETRO_HW_CONTEXT_D3D12 : RETRO_HW_CONTEXT_VULKAN;
+    strncpy(core_state.graphics_backend,
+            use_d3d12 ? XENIA_GRAPHICS_D3D12 : XENIA_GRAPHICS_VULKAN,
+            sizeof(core_state.graphics_backend) - 1);
     // Also update the gpu cvar so internal Xenia code stays consistent
     cvars::gpu = core_state.graphics_backend;
     xenia_log(RETRO_LOG_INFO, "Graphics API: %s\n", core_state.graphics_backend);
