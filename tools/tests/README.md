@@ -103,7 +103,11 @@ few bytes and of no buffer, none of which may reach for the title's config
 file. A string profile setting has to keep the guest's bytes and give them
 back in the host's order, and strings are measured through both overloads
 of `size_in_bytes`. A raw module is asked to load a file that is not there
-and has to refuse.
+and has to refuse. A content manager on a temporary directory is given twenty
+names that are not one entry of it - none, `..`, paths of both kinds - and
+may delete, make and write nothing for them beside the save that is there;
+a thumbnail is then written, sized, read back into a buffer of exactly its
+size and refused at one byte over 16 KiB.
 
 ## Base containers
 
@@ -262,6 +266,11 @@ with ten records' room left before the end of the address space.
 every context type a frontend can name, a frontend that names none, the
 two named backends whatever the frontend runs, values the option does not
 have, and all of it again on a host with no Direct3D 12.
+
+`core_content_name_test.c` covers `xe_content_name_ok`: names titles use,
+no name, names of only dots and spaces, names with a separator or a colon,
+every byte value between two letters, and a full 42-byte name with no
+terminator.
 
 ## Formatting, paths and pixel rows
 

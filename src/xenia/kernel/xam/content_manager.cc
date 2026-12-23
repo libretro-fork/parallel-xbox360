@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xam/content_manager.h"
 
+#include "libretro/core_content_name.h"
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -79,6 +80,9 @@ void ContentPackage::LoadPackageLicenseMask(
   }
 
   auto file = xe::filesystem::OpenFile(header_path, "rb");
+  if (!file) {
+    return;
+  }
   auto file_size = std::filesystem::file_size(header_path);
   if (file_size < sizeof(XCONTENT_AGGREGATE_DATA) + sizeof(license_)) {
     fclose(file);
@@ -88,6 +92,14 @@ void ContentPackage::LoadPackageLicenseMask(
   fseek(file, sizeof(XCONTENT_AGGREGATE_DATA), SEEK_SET);
   size_t result = fread(&license_, 1, sizeof(license_), file);
   fclose(file);
+}
+
+// Whether a package's file name, the title's, names one entry of the
+// directory packages are kept in. Every path made from one is checked with
+// this first: the path is created, opened and deleted with all it holds.
+static bool NameIsOneEntry(const std::string_view file_name) {
+  const auto name = xe::string_util::trim_view(file_name);
+  return xe_content_name_ok(name.data(), name.size()) != 0;
 }
 
 ContentManager::ContentManager(KernelState* kernel_state,
@@ -331,6 +343,9 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContentODD(
 std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
     const std::string_view root_name, const uint64_t xuid,
     const XCONTENT_AGGREGATE_DATA& data, const uint32_t disc_number) {
+  if (!NameIsOneEntry(data.file_name())) {
+    return nullptr;
+  }
   auto package_path = ResolvePackagePath(xuid, data);
   if (!std::filesystem::exists(package_path)) {
     return nullptr;
@@ -353,12 +368,18 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
 
 bool ContentManager::ContentExists(const uint64_t xuid,
                                    const XCONTENT_AGGREGATE_DATA& data) {
+  if (!NameIsOneEntry(data.file_name())) {
+    return false;
+  }
   auto path = ResolvePackagePath(xuid, data);
   return std::filesystem::exists(path);
 }
 
 X_RESULT ContentManager::WriteContentHeaderFile(const uint64_t xuid,
                                                 XCONTENT_AGGREGATE_DATA data) {
+  if (!NameIsOneEntry(data.file_name())) {
+    return X_ERROR_INVALID_NAME;
+  }
   if (data.title_id == -1) {
     data.title_id = kernel_state_->title_id();
   }
@@ -382,6 +403,9 @@ X_RESULT ContentManager::WriteContentHeaderFile(const uint64_t xuid,
 
   if (std::filesystem::exists(header_path)) {
     auto file = xe::filesystem::OpenFile(header_path, "wb");
+    if (!file) {
+      return X_STATUS_ACCESS_DENIED;
+    }
     fwrite(&data, 1, sizeof(XCONTENT_AGGREGATE_DATA), file);
     fclose(file);
     return X_STATUS_SUCCESS;
@@ -393,12 +417,18 @@ X_RESULT ContentManager::ReadContentHeaderFile(
     const std::string_view file_name, const uint64_t xuid,
     const uint32_t title_id, XContentType content_type,
     XCONTENT_AGGREGATE_DATA& data) const {
+  if (!NameIsOneEntry(file_name)) {
+    return X_ERROR_INVALID_NAME;
+  }
   auto header_file_path =
       ResolvePackageHeaderPath(file_name, xuid, title_id, content_type);
   constexpr uint32_t header_size = sizeof(XCONTENT_AGGREGATE_DATA);
 
   if (std::filesystem::exists(header_file_path)) {
     auto file = xe::filesystem::OpenFile(header_file_path, "rb");
+    if (!file) {
+      return X_STATUS_NO_SUCH_FILE;
+    }
 
     std::array<uint8_t, header_size> buffer;
 
@@ -431,13 +461,18 @@ X_RESULT ContentManager::CreateContent(const std::string_view root_name,
     return X_ERROR_ALREADY_EXISTS;
   }
 
+  if (!NameIsOneEntry(data.file_name())) {
+    return X_ERROR_INVALID_NAME;
+  }
+
   auto package_path = ResolvePackagePath(xuid, data);
   if (std::filesystem::exists(package_path)) {
     // Exists, must not!
     return X_ERROR_ALREADY_EXISTS;
   }
 
-  if (!std::filesystem::create_directories(package_path)) {
+  std::error_code ec;
+  if (!std::filesystem::create_directories(package_path, ec)) {
     return X_ERROR_ACCESS_DENIED;
   }
 
@@ -462,6 +497,10 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
   if (open_packages_.count(string_key_insensitive(root_name))) {
     // Already content open with this root name.
     return X_ERROR_ALREADY_EXISTS;
+  }
+
+  if (!NameIsOneEntry(data.file_name())) {
+    return X_ERROR_INVALID_NAME;
   }
 
   auto package_path = ResolvePackagePath(xuid, data);
@@ -518,40 +557,68 @@ X_RESULT ContentManager::CloseContent(const std::string_view root_name) {
 }
 
 X_RESULT ContentManager::GetContentThumbnail(
-    const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data,
-    std::vector<uint8_t>* buffer) {
+    const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data, uint8_t* out,
+    const uint32_t capacity, uint32_t* out_size) {
   auto global_lock = global_critical_region_.Acquire();
+
+  *out_size = 0;
+  if (!NameIsOneEntry(data.file_name())) {
+    return X_ERROR_INVALID_NAME;
+  }
 
   auto package_path = ResolvePackagePath(xuid, data);
   auto thumb_path = package_path / vfs::kPackageThumbnailFileName;
-  if (std::filesystem::exists(thumb_path)) {
-    auto file = xe::filesystem::OpenFile(thumb_path, "rb");
-    if (!file) {
-      return X_ERROR_FILE_NOT_FOUND;
-    }
-    size_t file_len = std::filesystem::file_size(thumb_path);
-    buffer->resize(file_len);
-    // What was read is what the thumbnail is: no bytes that never came.
-    buffer->resize(fread(buffer->data(), 1, buffer->size(), file));
-    fclose(file);
-    return X_ERROR_SUCCESS;
-  } else {
+  std::error_code ec;
+  const auto file_len = std::filesystem::file_size(thumb_path, ec);
+  if (ec) {
     return X_ERROR_FILE_NOT_FOUND;
   }
+  const uint32_t size =
+      file_len > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(file_len);
+  *out_size = size;
+  if (!out) {
+    // Only the size was asked for.
+    return X_ERROR_SUCCESS;
+  }
+  if (capacity < size) {
+    return X_ERROR_INSUFFICIENT_BUFFER;
+  }
+  auto file = xe::filesystem::OpenFile(thumb_path, "rb");
+  if (!file) {
+    *out_size = 0;
+    return X_ERROR_FILE_NOT_FOUND;
+  }
+  // Read into the caller's memory, and as long as what was read: no bytes
+  // that never came.
+  *out_size = static_cast<uint32_t>(fread(out, 1, size, file));
+  fclose(file);
+  return X_ERROR_SUCCESS;
 }
 
 X_RESULT ContentManager::SetContentThumbnail(
     const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data,
-    std::vector<uint8_t> buffer) {
+    const uint8_t* bytes, const uint32_t size) {
   auto global_lock = global_critical_region_.Acquire();
+  if (!NameIsOneEntry(data.file_name())) {
+    return X_ERROR_INVALID_NAME;
+  }
+  // No more than a package's header has room for, and written from where
+  // the caller has it.
+  if (size > XE_CONTENT_THUMBNAIL_MAX || (size && !bytes)) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   auto package_path = ResolvePackagePath(xuid, data);
-  std::filesystem::create_directories(package_path);
-  if (std::filesystem::exists(package_path)) {
+  std::error_code ec;
+  std::filesystem::create_directories(package_path, ec);
+  if (std::filesystem::exists(package_path, ec)) {
     auto thumb_path = package_path / vfs::kPackageThumbnailFileName;
     auto file = xe::filesystem::OpenFile(thumb_path, "wb");
-    fwrite(buffer.data(), 1, buffer.size(), file);
+    if (!file) {
+      return X_ERROR_ACCESS_DENIED;
+    }
+    const bool written = fwrite(bytes, 1, size, file) == size;
     fclose(file);
-    return X_ERROR_SUCCESS;
+    return written ? X_ERROR_SUCCESS : X_ERROR_ACCESS_DENIED;
   } else {
     return X_ERROR_FILE_NOT_FOUND;
   }
@@ -566,8 +633,16 @@ X_RESULT ContentManager::DeleteContent(const uint64_t xuid,
     return X_ERROR_ACCESS_DENIED;
   }
 
+  // Everything under the path goes, so the path is one package's and
+  // nothing else's.
+  if (!NameIsOneEntry(data.file_name())) {
+    return X_ERROR_INVALID_NAME;
+  }
+
   auto package_path = ResolvePackagePath(xuid, data);
-  if (std::filesystem::remove_all(package_path) > 0) {
+  std::error_code ec;
+  const auto removed = std::filesystem::remove_all(package_path, ec);
+  if (!ec && removed > 0) {
     return X_ERROR_SUCCESS;
   } else {
     return X_ERROR_FILE_NOT_FOUND;

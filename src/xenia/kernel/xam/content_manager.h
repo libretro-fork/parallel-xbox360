@@ -69,8 +69,9 @@ struct XCONTENT_DATA {
 
   std::string file_name() const {
     std::string value;
+    // The array need not be terminated: no further than its end is read.
     value.assign(file_name_raw,
-                 std::min(strlen(file_name_raw), countof(file_name_raw)));
+                 strnlen(file_name_raw, countof(file_name_raw)));
     return value;
   }
 
@@ -258,12 +259,16 @@ class ContentManager {
                        uint32_t& content_license,
                        const uint32_t disc_number = -1);
   X_RESULT CloseContent(const std::string_view root_name);
+  // The thumbnail's size in *out_size, and its bytes read straight into
+  // |out| when that is given and has |capacity| for them.
   X_RESULT GetContentThumbnail(const uint64_t xuid,
                                const XCONTENT_AGGREGATE_DATA& data,
-                               std::vector<uint8_t>* buffer);
+                               uint8_t* out, uint32_t capacity,
+                               uint32_t* out_size);
+  // Written from |bytes| as they are; no more than a package's header holds.
   X_RESULT SetContentThumbnail(const uint64_t xuid,
                                const XCONTENT_AGGREGATE_DATA& data,
-                               std::vector<uint8_t> buffer);
+                               const uint8_t* bytes, uint32_t size);
   X_RESULT DeleteContent(const uint64_t xuid,
                          const XCONTENT_AGGREGATE_DATA& data);
   std::filesystem::path ResolveGameUserContentPath(const uint64_t xuid);

@@ -11,8 +11,10 @@
 
 #include <atomic>
 #include <cstring>
+#include <filesystem>
 #include <thread>
 
+#include "libretro/core_content_name.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
@@ -35,6 +37,7 @@
 #include "xenia/cpu/thread_state.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/util/object_table.h"
+#include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/user_settings.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/kernel/xobject.h"
@@ -523,6 +526,115 @@ bool ProfileStringsComeBackWhole() {
          UserSetting::get_max_size(0x6FFF0001u) == 1000;
 }
 
+// A package's file name is the title's, and its directory is deleted with
+// all it holds: a name that is not one entry of the content directory - none,
+// the directory itself, its parent, a path - must delete, create and write
+// nothing. Thumbnails go between the file and the caller's memory, and are no
+// larger than a package's header has room for.
+bool ContentNamesStayInTheirDirectory() {
+  using namespace xe::kernel::xam;
+  using xe::X_RESULT;
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path root = fs::temp_directory_path(ec) / "xe-jit-smoke-content";
+  fs::remove_all(root, ec);
+  const fs::path type_dir = root / "0000000000000001" / "12345678" / "00000001";
+  const fs::path kept = type_dir / "keep";
+  fs::create_directories(kept, ec);
+  if (FILE* file = std::fopen((kept / "save.bin").string().c_str(), "wb")) {
+    std::fputs("save", file);
+    std::fclose(file);
+  }
+  const auto intact = [&] { return fs::exists(kept / "save.bin"); };
+  if (!intact()) {
+    return false;
+  }
+
+  ContentManager manager(nullptr, root);
+  XCONTENT_AGGREGATE_DATA data = {};
+  data.device_id = 1;
+  data.content_type = xe::XContentType::kSavedGame;
+  data.title_id = 0x12345678;
+  data.xuid = 0;
+  uint8_t picture[XE_CONTENT_THUMBNAIL_MAX + 1];
+  for (size_t i = 0; i < sizeof(picture); ++i) {
+    picture[i] = static_cast<uint8_t>(i * 7 + 1);
+  }
+  uint8_t read_back[256];
+  uint32_t size = 77;
+
+  bool ok = true;
+  // Nothing more is tried after the first failure, and the first name is the
+  // one whose path stays inside the directory made above.
+  static const char* const kBadNames[] = {
+      "",     " ",        "   ",    ".",     "..",       "...",   ". .",
+      "../x", "..\\x",    "a/b",    "a\\b",  "/abs",     "c:",    "c:\\x",
+      "keep/..", "..\\..", "x\ty",   "keep/.", " .. ",     "\x7f",
+  };
+  for (const char* name : kBadNames) {
+    data.set_file_name(name);
+    ok = ok && !manager.ContentExists(1, data);
+    ok = ok && manager.DeleteContent(1, data) == X_ERROR_INVALID_NAME;
+    ok = ok && manager.SetContentThumbnail(1, data, picture, 16) ==
+                   X_ERROR_INVALID_NAME;
+    ok = ok && manager.GetContentThumbnail(1, data, read_back,
+                                           sizeof(read_back), &size) ==
+                   X_ERROR_INVALID_NAME;
+    ok = ok && size == 0;
+    ok = ok && manager.WriteContentHeaderFile(1, data) == X_ERROR_INVALID_NAME;
+    ok = ok && manager.CreateContent("smoke", 1, data) == X_ERROR_INVALID_NAME;
+    ok = ok && intact();
+  }
+  // Nothing was made beside the package that was there.
+  size_t entries = 0;
+  for (const auto& entry : fs::recursive_directory_iterator(root, ec)) {
+    (void)entry;
+    ++entries;
+  }
+  ok = ok && entries == 5;
+
+  // A name that is one: a thumbnail written from the caller's bytes and read
+  // back into the caller's buffer, by size first.
+  data.set_file_name("save1");
+  ok = ok && manager.GetContentThumbnail(1, data, nullptr, 0, &size) ==
+                 X_ERROR_FILE_NOT_FOUND;
+  ok = ok && manager.SetContentThumbnail(1, data, picture, 100) ==
+                 X_ERROR_SUCCESS;
+  ok = ok && manager.ContentExists(1, data);
+  ok = ok && manager.GetContentThumbnail(1, data, nullptr, 0, &size) ==
+                 X_ERROR_SUCCESS &&
+       size == 100;
+  std::memset(read_back, 0xEE, sizeof(read_back));
+  ok = ok && manager.GetContentThumbnail(1, data, read_back, 99, &size) ==
+                 X_ERROR_INSUFFICIENT_BUFFER &&
+       size == 100 && read_back[0] == 0xEE;
+  ok = ok && manager.GetContentThumbnail(1, data, read_back, 100, &size) ==
+                 X_ERROR_SUCCESS &&
+       size == 100 && !std::memcmp(read_back, picture, 100) &&
+       read_back[100] == 0xEE;
+  // The largest there is, one byte more, and bytes that are not there.
+  ok = ok && manager.SetContentThumbnail(1, data, picture,
+                                         XE_CONTENT_THUMBNAIL_MAX) ==
+                 X_ERROR_SUCCESS;
+  ok = ok && manager.SetContentThumbnail(1, data, picture,
+                                         XE_CONTENT_THUMBNAIL_MAX + 1) ==
+                 X_ERROR_INVALID_PARAMETER;
+  ok = ok && manager.SetContentThumbnail(1, data, picture, 0xFFFFFFFFu) ==
+                 X_ERROR_INVALID_PARAMETER;
+  ok = ok && manager.SetContentThumbnail(1, data, nullptr, 8) ==
+                 X_ERROR_INVALID_PARAMETER;
+  ok = ok && manager.GetContentThumbnail(1, data, nullptr, 0, &size) ==
+                 X_ERROR_SUCCESS &&
+       size == XE_CONTENT_THUMBNAIL_MAX;
+  // Deleting it deletes it and nothing else.
+  ok = ok && manager.DeleteContent(1, data) == X_ERROR_SUCCESS;
+  ok = ok && !manager.ContentExists(1, data) && intact();
+  ok = ok && manager.DeleteContent(1, data) == X_ERROR_FILE_NOT_FOUND;
+
+  fs::remove_all(root, ec);
+  return ok;
+}
+
 bool PassTablesGiveTheSameAnswers() {
   xe::cpu::compiler::Compiler compiler(nullptr);
   struct {
@@ -582,6 +694,10 @@ int main() {
   }
   if (!ProfileStringsComeBackWhole()) {
     puts("FAIL: profile strings");
+    return 1;
+  }
+  if (!ContentNamesStayInTheirDirectory()) {
+    puts("FAIL: content names and thumbnails");
     return 1;
   }
   if (!ConsoleSettingsStoreOnlyChanges()) {

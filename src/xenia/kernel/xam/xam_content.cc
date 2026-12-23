@@ -580,30 +580,21 @@ dword_result_t XamContentGetThumbnail_entry(
     return X_ERROR_NO_SUCH_USER;
   }
 
-  assert_not_null(buffer_size_ptr);
+  if (!buffer_size_ptr || !content_data_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   uint32_t buffer_size = *buffer_size_ptr;
   XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.as<XCONTENT_DATA*>();
 
-  // Get thumbnail (if it exists).
-  std::vector<uint8_t> buffer;
+  // The thumbnail, if there is one, read into the title's buffer where that
+  // has room; without a buffer this is a query for the size.
+  uint32_t size = 0;
   auto result = kernel_state()->content_manager()->GetContentThumbnail(
-      user->xuid(), content_data, &buffer);
+      user->xuid(), content_data,
+      buffer_ptr ? static_cast<uint8_t*>(buffer_ptr) : nullptr, buffer_size,
+      &size);
 
-  *buffer_size_ptr = uint32_t(buffer.size());
-
-  if (XSUCCEEDED(result)) {
-    // Write data, if we were given a pointer.
-    // This may have just been a size query.
-    if (buffer_ptr) {
-      if (buffer_size < buffer.size()) {
-        // Dest buffer too small.
-        result = X_ERROR_INSUFFICIENT_BUFFER;
-      } else {
-        // Copy data.
-        std::memcpy((uint8_t*)buffer_ptr, buffer.data(), buffer.size());
-      }
-    }
-  }
+  *buffer_size_ptr = size;
 
   if (overlapped_ptr) {
     kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
@@ -623,13 +614,16 @@ dword_result_t XamContentSetThumbnail_entry(
     return X_ERROR_NO_SUCH_USER;
   }
 
+  if (!content_data_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.as<XCONTENT_DATA*>();
 
-  // Buffer is PNG data.
-  auto buffer = std::vector<uint8_t>((uint8_t*)buffer_ptr,
-                                     (uint8_t*)buffer_ptr + buffer_size);
+  // Buffer is PNG data, written from the title's memory.
   auto result = kernel_state()->content_manager()->SetContentThumbnail(
-      user->xuid(), content_data, std::move(buffer));
+      user->xuid(), content_data,
+      buffer_ptr ? static_cast<const uint8_t*>(buffer_ptr) : nullptr,
+      buffer_size);
 
   if (overlapped_ptr) {
     kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
