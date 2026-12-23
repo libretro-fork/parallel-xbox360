@@ -197,6 +197,16 @@ one, of one digit, with leading zeros, digits of all ones) against a power
 taken a bit at a time by doubling, adding and subtracting, which shares no
 code with the division under test.
 
+`core_net_select_test.c` covers `core_net_select.h`. Guest sets are read
+with counts of 65 and of all ones, which must give 64 handles and write
+nothing past them, with a handle of all ones ending a list, and are written
+back. Outside Windows the wait then runs on a real socket pair: nothing to
+read and room to write, a byte arriving, a wait that runs out, a socket
+that is gone beside one that is not, the other end closed, and, where the
+limit on open files allows it, descriptors 1200 and 1201, which the host's
+`select()` cannot take. On Windows only the sets are tested; the Winsock
+wait is compiled and not run.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

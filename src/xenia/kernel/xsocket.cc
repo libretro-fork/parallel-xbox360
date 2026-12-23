@@ -606,8 +606,9 @@ object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
 
   if (ec) {
     last_error_ = AsioErrorToWSAError(ec);
+    // The address is 16 bytes whatever length came with it.
     if (name) {
-      std::memset(name, 0, *name_len);
+      std::memset(name, 0, sizeof(*name));
     }
     *name_len = 0;
     return nullptr;

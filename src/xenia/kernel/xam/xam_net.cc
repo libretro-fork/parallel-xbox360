@@ -39,6 +39,10 @@
 #include <sys/socket.h>
 #endif
 
+#include <algorithm>
+
+#include "libretro/core_net_select.h"
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -865,6 +869,10 @@ dword_result_t NetDll_getsockopt_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
+  if (!optval_ptr || !optlen) {
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAEFAULT));
+    return -1;
+  }
   uint32_t native_len = *optlen;
   X_STATUS status = socket->GetOption(level, optname, optval_ptr, &native_len);
   return XSUCCEEDED(status) ? 0 : -1;
@@ -969,11 +977,6 @@ DECLARE_XAM_EXPORT1(NetDll_listen, kNetworking, kImplemented);
 dword_result_t NetDll_accept_entry(dword_t caller, dword_t socket_handle,
                                    pointer_t<XSOCKADDR> addr_ptr,
                                    lpdword_t addrlen_ptr) {
-  if (!addr_ptr) {
-    XThread::SetLastError(uint32_t(X_WSAError::X_WSAEFAULT));
-    return -1;
-  }
-
   auto socket =
       kernel_state()->object_table()->LookupObject<XSocket>(socket_handle);
   if (!socket) {
@@ -981,13 +984,25 @@ dword_result_t NetDll_accept_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
-  N_XSOCKADDR native_addr(addr_ptr);
-  int native_len = *addrlen_ptr;
+  // The caller may want no address, and what it gets is as much of the 16
+  // bytes as its length allows: the length less two was copied whatever it
+  // was, zero included.
+  const bool wants_address = addr_ptr && addrlen_ptr;
+  const unsigned address_bytes =
+      wants_address ? xe_net_address_bytes(*addrlen_ptr) : 0;
+  N_XSOCKADDR native_addr = {};
+  int native_len = sizeof(native_addr);
   auto new_socket = socket->Accept(&native_addr, &native_len);
   if (new_socket) {
-    addr_ptr->address_family = native_addr.address_family;
-    std::memcpy(addr_ptr->sa_data, native_addr.sa_data, *addrlen_ptr - 2);
-    *addrlen_ptr = native_len;
+    if (wants_address) {
+      XSOCKADDR guest_addr;
+      guest_addr.address_family = native_addr.address_family;
+      std::memcpy(guest_addr.sa_data, native_addr.sa_data,
+                  sizeof(guest_addr.sa_data));
+      std::memcpy(static_cast<XSOCKADDR*>(addr_ptr), &guest_addr,
+                  address_bytes);
+      *addrlen_ptr = native_len;
+    }
 
     return new_socket->handle();
   } else {
@@ -1000,52 +1015,55 @@ struct x_fd_set {
   xe::be<uint32_t> fd_count;
   xe::be<uint32_t> fd_array[64];
 };
+static_assert_size(x_fd_set, XE_NET_SET_BYTES);
 
+// One of select's three sets: the sockets the guest named and still has.
+// The count is read by core_net_select.h, which holds it to what a set
+// holds; it was taken as the guest gave it into the 64 references here. A
+// handle that is no socket is left out, where it was kept as a null
+// reference and then asked for its descriptor.
 struct host_set {
   uint32_t count;
-  object_ref<XSocket> sockets[64];
+  object_ref<XSocket> sockets[XE_NET_SET_MAX];
 
   void Load(const x_fd_set* guest_set) {
-    assert_true(guest_set->fd_count < 64);
-    this->count = guest_set->fd_count;
-    for (uint32_t i = 0; i < this->count; ++i) {
-      auto socket_handle = static_cast<X_HANDLE>(guest_set->fd_array[i]);
-      if (socket_handle == -1) {
-        this->count = i;
-        break;
-      }
-      // Convert from Xenia -> native
+    uint32_t handles[XE_NET_SET_MAX];
+    const unsigned named = xe_net_guest_set_read(
+        reinterpret_cast<const uint8_t*>(guest_set), handles);
+    this->count = 0;
+    for (unsigned i = 0; i < named; ++i) {
       auto socket =
-          kernel_state()->object_table()->LookupObject<XSocket>(socket_handle);
-      assert_not_null(socket);
-      this->sockets[i] = socket;
+          kernel_state()->object_table()->LookupObject<XSocket>(handles[i]);
+      if (socket) {
+        this->sockets[this->count++] = socket;
+      }
     }
   }
 
   void Store(x_fd_set* guest_set) {
-    guest_set->fd_count = 0;
+    uint32_t handles[XE_NET_SET_MAX];
     for (uint32_t i = 0; i < this->count; ++i) {
-      auto socket = this->sockets[i];
-      guest_set->fd_array[guest_set->fd_count++] = socket->handle();
+      handles[i] = this->sockets[i]->handle();
+    }
+    xe_net_guest_set_write(reinterpret_cast<uint8_t*>(guest_set), handles,
+                           this->count);
+  }
+
+  // The host sockets to wait on. Another guest thread can close a socket
+  // while select waits, which leaves XE_NET_NO_SOCKET here.
+  void Store(xe_net_sets* native, unsigned set) {
+    native->count[set] = this->count;
+    for (uint32_t i = 0; i < this->count; ++i) {
+      native->socket[set][i] = this->sockets[i]->native_handle();
     }
   }
 
-  void Store(fd_set* native_set) {
-    FD_ZERO(native_set);
-    for (uint32_t i = 0; i < this->count; ++i) {
-      // Another guest thread can close a socket while select waits.
-      const auto handle = this->sockets[i]->native_handle();
-      if (handle != static_cast<uint64_t>(-1)) {
-        FD_SET(handle, native_set);
-      }
-    }
-  }
-
-  void UpdateFrom(fd_set* native_set) {
+  void UpdateFrom(const xe_net_sets* native, unsigned set) {
     uint32_t new_count = 0;
     for (uint32_t i = 0; i < this->count; ++i) {
-      auto socket = this->sockets[i];
-      if (FD_ISSET(socket->native_handle(), native_set)) {
+      if (native->ready[set][i]) {
+        // Moved down over the ones that are not ready.
+        auto socket = this->sockets[i];
         this->sockets[new_count++] = socket;
       }
     }
@@ -1061,83 +1079,63 @@ int_result_t NetDll_select_entry(dword_t caller, dword_t nfds,
   XELOGD("NetDll_select: nfds={}, timeout={:08X}", nfds.value(),
          timeout_ptr.guest_address());
 
-  host_set host_readfds = {0};
-  fd_set native_readfds = {0};
-  if (readfds) {
-    host_readfds.Load(readfds);
-    host_readfds.Store(&native_readfds);
+  // The guest's nfds is Winsock's, which ignores it. The wait is
+  // xe_net_sets_wait, which needs none.
+  host_set host_sets[3] = {};
+  x_fd_set* const guest_sets[3] = {readfds, writefds, exceptfds};
+  const bool given[3] = {bool(readfds), bool(writefds), bool(exceptfds)};
+  xe_net_sets native = {};
+  for (unsigned set = 0; set < 3; ++set) {
+    if (given[set]) {
+      host_sets[set].Load(guest_sets[set]);
+      host_sets[set].Store(&native, set);
+    }
   }
-  host_set host_writefds = {0};
-  fd_set native_writefds = {0};
-  if (writefds) {
-    host_writefds.Load(writefds);
-    host_writefds.Store(&native_writefds);
-  }
-  host_set host_exceptfds = {0};
-  fd_set native_exceptfds = {0};
-  if (exceptfds) {
-    host_exceptfds.Load(exceptfds);
-    host_exceptfds.Store(&native_exceptfds);
-  }
-  timeval* timeout_in = nullptr;
-  timeval timeout;
+  bool has_timeout = false;
+  uint64_t timeout_ms = 0;
   if (timeout_ptr) {
-    timeout = {static_cast<int32_t>(timeout_ptr.as_array<int32_t>()[0]),
-               static_cast<int32_t>(timeout_ptr.as_array<int32_t>()[1])};
-    Clock::ScaleGuestDurationTimeval(
-        reinterpret_cast<int32_t*>(&timeout.tv_sec),
-        reinterpret_cast<int32_t*>(&timeout.tv_usec));
-    timeout_in = &timeout;
+    int32_t seconds = static_cast<int32_t>(timeout_ptr.as_array<int32_t>()[0]);
+    int32_t microseconds =
+        static_cast<int32_t>(timeout_ptr.as_array<int32_t>()[1]);
+    Clock::ScaleGuestDurationTimeval(&seconds, &microseconds);
+    has_timeout = true;
+    // Rounded up so it never waits less than asked.
+    timeout_ms = uint64_t(std::max<int32_t>(seconds, 0)) * 1000 +
+                 (uint64_t(std::max<int32_t>(microseconds, 0)) + 999) / 1000;
   }
   int ret;
   if (!GuestScheduler::CurrentThreadOffloadsBlockingCalls()) {
-    ret = select(nfds, readfds ? &native_readfds : nullptr,
-                 writefds ? &native_writefds : nullptr,
-                 exceptfds ? &native_exceptfds : nullptr, timeout_in);
+    ret = xe_net_sets_wait(
+        &native,
+        has_timeout ? int(std::min<uint64_t>(timeout_ms, INT32_MAX)) : -1);
   } else {
     // A blocking select would stall the other guest threads on this host
     // thread. Poll instead and park between polls until the timeout.
     auto* scheduler = kernel_state()->guest_scheduler();
     uint64_t deadline_ms = 0;
-    if (timeout_in) {
-      // Rounded up so it never waits less than asked.
-      deadline_ms = Clock::QueryHostUptimeMillis() +
-                    uint64_t(timeout.tv_sec) * 1000 +
-                    (timeout.tv_usec + 999) / 1000;
+    if (has_timeout) {
+      deadline_ms = Clock::QueryHostUptimeMillis() + timeout_ms;
     }
     while (true) {
-      timeval poll_timeout = {0, 0};
-      ret = select(nfds, readfds ? &native_readfds : nullptr,
-                   writefds ? &native_writefds : nullptr,
-                   exceptfds ? &native_exceptfds : nullptr, &poll_timeout);
+      ret = xe_net_sets_wait(&native, 0);
       if (ret != 0 ||
-          (timeout_in && Clock::QueryHostUptimeMillis() >= deadline_ms)) {
+          (has_timeout && Clock::QueryHostUptimeMillis() >= deadline_ms)) {
         break;
       }
-      // A select with nothing ready empties the sets. Refill them first.
-      if (readfds) {
-        host_readfds.Store(&native_readfds);
-      }
-      if (writefds) {
-        host_writefds.Store(&native_writefds);
-      }
-      if (exceptfds) {
-        host_exceptfds.Store(&native_exceptfds);
+      // A socket may have been closed since the last look.
+      for (unsigned set = 0; set < 3; ++set) {
+        if (given[set]) {
+          host_sets[set].Store(&native, set);
+        }
       }
       scheduler->BlockCurrentThread(deadline_ms);
     }
   }
-  if (readfds) {
-    host_readfds.UpdateFrom(&native_readfds);
-    host_readfds.Store(readfds);
-  }
-  if (writefds) {
-    host_writefds.UpdateFrom(&native_writefds);
-    host_writefds.Store(writefds);
-  }
-  if (exceptfds) {
-    host_exceptfds.UpdateFrom(&native_exceptfds);
-    host_exceptfds.Store(exceptfds);
+  for (unsigned set = 0; set < 3; ++set) {
+    if (given[set]) {
+      host_sets[set].UpdateFrom(&native, set);
+      host_sets[set].Store(guest_sets[set]);
+    }
   }
 
   // TODO(gibbed): modify ret to be what's actually copied to the guest fd_sets?
