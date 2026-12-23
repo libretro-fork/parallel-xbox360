@@ -216,6 +216,14 @@ buffer size alone, linger in both spellings, a 1500 ms timeout as a
 not know, buffers too short, and a closed socket, whose host error has to
 come back. On Windows the header is compiled and nothing is run.
 
+`core_xex_imports_test.c` covers `core_xex_imports.h` on a table of two
+names and two libraries, then on the same table with each field saying more
+than there is: the table or its names larger than the bytes available, 33
+names or four billion counted where two exist, one counted where two exist,
+a name with no zero before the names end, a record larger than what is
+left or smaller than its own header, more import slots than a record
+holds, and offsets at and past the end.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

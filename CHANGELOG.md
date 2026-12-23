@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A module's import table is read within the bytes its header has. The loader and the header dump each put the table's library names into an array of 32 pointers on the stack, however many names the file counted, and read a library's name out of that array by an index of up to 255; the libraries' sizes and import counts were followed as written. `libretro/core_xex_imports.h` (C89) checks each count, size and index, and a table that does not fit, or a library naming a string the table does not have, fails the load.
+- The header dump prints an encryption or compression type it has no name for as a number. It looked both up with `at()`, which throws, on every module load.
 - Guest socket options reach the host as what they mean. `NetDll_setsockopt` passed the guest's big-endian bytes and Winsock option numbers to the host's `setsockopt()`: a buffer size of 64 KiB was set as 256 bytes, a linger or a timeout was the wrong size outside Windows and failed, and options the core had no translation for went through by number, where Winsock's keep-alive is Linux's receive buffer size. `libretro/core_net_options.h` (C89) takes each known option apart and gives it to the host in the host's shape; one it does not know is accepted and not passed on.
 - `NetDll_getsockopt` returns values in the guest's byte order and stores the length written, and a pending error (`SO_ERROR`) as a Winsock code. `NetDll_setsockopt` sets the thread's last error when it fails.
 - `NetDll_ioctlsocket` with `FIONREAD` stores the count in the guest's byte order: 100 bytes waiting read as `0x64000000`.

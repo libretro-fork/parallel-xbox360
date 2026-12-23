@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/user_module.h"
 
+#include "libretro/core_xex_imports.h"
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -513,12 +514,26 @@ void UserModule::Dump() {
 
         sb.AppendFormat("           Info Size: {}\n",
                         static_cast<uint32_t>(opt_file_format_info->info_size));
-        const std::string encryption =
-            xex2_encryption_type_map.at(opt_file_format_info->encryption_type);
-        sb.AppendFormat("     Encryption Type: {}\n", encryption);
-        const std::string compression = xex2_compression_type_map.at(
+        // A type the file names and the tables do not have is printed as
+        // a number: looked up with at(), it threw with nothing to catch it.
+        const auto encryption = xex2_encryption_type_map.find(
+            opt_file_format_info->encryption_type);
+        if (encryption != xex2_encryption_type_map.end()) {
+          sb.AppendFormat("     Encryption Type: {}\n", encryption->second);
+        } else {
+          sb.AppendFormat(
+              "     Encryption Type: unknown ({})\n",
+              static_cast<uint32_t>(opt_file_format_info->encryption_type));
+        }
+        const auto compression = xex2_compression_type_map.find(
             opt_file_format_info->compression_type);
-        sb.AppendFormat("    Compression Type: {}\n", compression);
+        if (compression != xex2_compression_type_map.end()) {
+          sb.AppendFormat("    Compression Type: {}\n", compression->second);
+        } else {
+          sb.AppendFormat(
+              "    Compression Type: unknown ({})\n",
+              static_cast<uint32_t>(opt_file_format_info->compression_type));
+        }
         if (opt_file_format_info->compression_type == 1) {
           sb.AppendFormat(
               "          Data Size: {}\n",
@@ -650,40 +665,28 @@ void UserModule::Dump() {
         auto opt_import_libraries =
             reinterpret_cast<const xex2_opt_import_libraries*>(opt_header_ptr);
 
-        // FIXME: Don't know if 32 is the actual limit, but haven't seen more
-        // than 2.
-        const char* string_table[32];
-        std::memset(string_table, 0, sizeof(string_table));
-
-        // Parse the string table
-        for (size_t j = 0, o = 0; j < opt_import_libraries->string_table.size &&
-                                  o < opt_import_libraries->string_table.count;
-             o++) {
-          assert_true(o < xe::countof(string_table));
-          const char* str = &opt_import_libraries->string_table.data[j];
-
-          string_table[o] = str;
-          j += std::strlen(str) + 1;
-
-          // Padding
-          if ((j % 4) != 0) {
-            j += 4 - (j % 4);
-          }
+        // Read through libretro/core_xex_imports.h, as the loader reads it:
+        // the names went into 32 pointers on the stack however many the
+        // file counted.
+        xe_xex_imports imports;
+        if (opt_header.offset > header->header_size ||
+            !xe_xex_imports_open(&imports, opt_header_ptr,
+                                 header->header_size - opt_header.offset)) {
+          sb.Append("    (does not fit in the header)\n");
+          break;
         }
-
-        auto library_data =
-            reinterpret_cast<const uint8_t*>(opt_import_libraries);
-        uint32_t library_offset = opt_import_libraries->string_table.size + 12;
-        while (library_offset < opt_import_libraries->size) {
-          auto library = reinterpret_cast<const xex2_import_library*>(
-              library_data + library_offset);
-          if (!library->size) {
-            break;
-          }
-          auto name = string_table[library->name_index & 0xFF];
-          assert_not_null(name);
-          sb.AppendFormat("    {} - {} imports\n", name,
-                          (uint16_t)library->count);
+        uint32_t library_offset = xe_xex_imports_first(&imports);
+        xe_xex_import_library record;
+        while (xe_xex_imports_next(&imports, &library_offset, &record)) {
+          auto library =
+              reinterpret_cast<const xex2_import_library*>(record.data);
+          uint32_t name_length = 0;
+          const char* name = xe_xex_imports_name(
+              &imports, record.name_index & 0xFF, &name_length);
+          sb.AppendFormat("    {} - {} imports\n",
+                          name ? std::string_view(name, name_length)
+                               : std::string_view("(no name)"),
+                          record.count);
 
           xex2_version version, version_min;
           version = library->version();
@@ -693,8 +696,6 @@ void UserModule::Dump() {
           sb.AppendFormat("      Min Version: {}.{}.{}.{}\n", version_min.major,
                           version_min.minor, version_min.build,
                           version_min.qfe);
-
-          library_offset += library->size;
         }
       } break;
       case XEX_HEADER_CHECKSUM_TIMESTAMP: {
