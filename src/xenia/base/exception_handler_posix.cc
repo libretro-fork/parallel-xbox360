@@ -53,14 +53,8 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
   }
   if (signal_number == SIGSEGV &&
       xe::threading::Fiber::IsStackOverflowFault(signal_info->si_addr)) {
-    // Crash-safe diagnostic, the process is going down on the default action.
-    char buf[96];
-    int n =
-        std::snprintf(buf, sizeof(buf), "Fiber stack overflow: fault at %p\n",
-                      signal_info->si_addr);
-    if (n > 0) {
-      (void)::write(STDERR_FILENO, buf, static_cast<size_t>(n));
-    }
+    // Reported through the log, as everything is: the core writes nothing
+    // to stderr.
     XELOGE("Fiber stack overflow: fault at {:X}",
            reinterpret_cast<uintptr_t>(signal_info->si_addr));
   }

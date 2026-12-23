@@ -309,7 +309,8 @@ dword_result_t XexLoadImageHeaders_entry(pointer_t<X_ANSI_STRING> path,
     return result_status;
   }
 
-  if (header->magic != 'XEX2') {
+  // 'XEX2'
+  if (header->magic != 0x58455832u) {
     vfs_file->Destroy();
     return X_STATUS_INVALID_IMAGE_FORMAT;
   }

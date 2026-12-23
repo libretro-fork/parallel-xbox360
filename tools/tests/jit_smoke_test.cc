@@ -639,6 +639,15 @@ int main() {
                                    code);
     }
   }
+  {
+    // A raw module whose file is not there is not loaded: nothing is read
+    // through the handle that was not opened.
+    xe::cpu::RawModule missing(processor.get());
+    if (missing.LoadFile(kCodeBase, "jit-smoke-no-such-file.bin")) {
+      puts("FAIL: a raw module with no file loaded");
+      return 1;
+    }
+  }
   auto module = std::make_unique<xe::cpu::RawModule>(processor.get());
   module->set_name("jit-smoke");
   module->set_executable(true);

@@ -286,6 +286,7 @@ bool DeallocFixed(void* base_address, size_t length,
     default:
       assert_unhandled_case(deallocation_type);
   }
+  return false;
 }
 
 bool Protect(void* base_address, size_t length, PageAccess access,

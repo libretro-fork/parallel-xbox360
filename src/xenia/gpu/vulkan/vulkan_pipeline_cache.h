@@ -291,7 +291,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
   // Pipeline storage constants.
   static constexpr uint32_t kPipelineStorageVersionWithoutAPI = 0x20201219;
-  static constexpr uint32_t kPipelineStorageAPIMagicVulkan = 'VLKN';
+  // 'VLKN', as the four-character constant it was written as came out.
+  static constexpr uint32_t kPipelineStorageAPIMagicVulkan = 0x564C4B4Eu;
 
   // Pipeline storage description.
   XEPACKEDSTRUCT(PipelineStoredDescription, {

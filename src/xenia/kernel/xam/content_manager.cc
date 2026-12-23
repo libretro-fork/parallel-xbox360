@@ -526,9 +526,13 @@ X_RESULT ContentManager::GetContentThumbnail(
   auto thumb_path = package_path / vfs::kPackageThumbnailFileName;
   if (std::filesystem::exists(thumb_path)) {
     auto file = xe::filesystem::OpenFile(thumb_path, "rb");
+    if (!file) {
+      return X_ERROR_FILE_NOT_FOUND;
+    }
     size_t file_len = std::filesystem::file_size(thumb_path);
     buffer->resize(file_len);
-    fread(const_cast<uint8_t*>(buffer->data()), 1, buffer->size(), file);
+    // What was read is what the thumbnail is: no bytes that never came.
+    buffer->resize(fread(buffer->data(), 1, buffer->size(), file));
     fclose(file);
     return X_ERROR_SUCCESS;
   } else {

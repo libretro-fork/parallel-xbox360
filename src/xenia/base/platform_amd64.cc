@@ -13,7 +13,9 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 #if XE_ARCH_AMD64
+#ifndef XBYAK_NO_OP_NAMES
 #define XBYAK_NO_OP_NAMES
+#endif
 #include "xenia/base/xbyak.h"
 DEFINE_int64(x64_extension_mask, -1LL,
              "Bitmask of the instruction set features the x64 recompiler may "

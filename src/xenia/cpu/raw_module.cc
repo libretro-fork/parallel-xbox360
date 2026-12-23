@@ -26,6 +26,9 @@ RawModule::~RawModule() {}
 bool RawModule::LoadFile(uint32_t base_address,
                          const std::filesystem::path& path) {
   FILE* file = xe::filesystem::OpenFile(path, "rb");
+  if (!file) {
+    return false;
+  }
   const uint32_t file_length =
       static_cast<uint32_t>(std::filesystem::file_size(path));
 
@@ -37,14 +40,19 @@ bool RawModule::LoadFile(uint32_t base_address,
       !heap->AllocFixed(base_address_, file_length, 0,
                         kMemoryAllocationReserve | kMemoryAllocationCommit,
                         kMemoryProtectRead | kMemoryProtectWrite)) {
+    fclose(file);
     return false;
   }
 
   uint8_t* p = memory_->TranslateVirtual(base_address_);
 
-  // Read into memory.
-  fread(p, file_length, 1, file);
+  // Read into memory: all of it, or the module is not loaded.
+  const bool read = !file_length || fread(p, file_length, 1, file) == 1;
   fclose(file);
+  if (!read) {
+    heap->Release(base_address_);
+    return false;
+  }
 
   // Setup debug info.
   name_ = xe::path_to_utf8(path.filename());

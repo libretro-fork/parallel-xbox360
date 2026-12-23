@@ -102,7 +102,8 @@ already set, of a language and a volume the setting does not take, of too
 few bytes and of no buffer, none of which may reach for the title's config
 file. A string profile setting has to keep the guest's bytes and give them
 back in the host's order, and strings are measured through both overloads
-of `size_in_bytes`.
+of `size_in_bytes`. A raw module is asked to load a file that is not there
+and has to refuse.
 
 ## Base containers
 

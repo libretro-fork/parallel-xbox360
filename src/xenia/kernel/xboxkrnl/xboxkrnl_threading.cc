@@ -594,6 +594,10 @@ DECLARE_XBOXKRNL_EXPORT1(KeTlsSetValue, kThreading, kImplemented);
 
 void KeInitializeEvent_entry(pointer_t<X_KEVENT> event_ptr, dword_t event_type,
                              dword_t initial_state) {
+  // A null pointer has no event to set up.
+  if (!event_ptr) {
+    return;
+  }
   event_ptr.Zero();
   event_ptr->header.type = static_cast<X_OBJECT_TYPES>(event_type.value());
   event_ptr->header.signal_state = initial_state.value();

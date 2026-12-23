@@ -13,7 +13,9 @@
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/platform.h"
+#ifndef XBYAK_NO_OP_NAMES
 #define XBYAK_NO_OP_NAMES
+#endif
 #include "xenia/base/xbyak_aarch64.h"
 DEFINE_int64(a64_extension_mask, -1LL,
              "Allow the detection and utilization of specific instruction set "
