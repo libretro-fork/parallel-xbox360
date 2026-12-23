@@ -16,6 +16,8 @@
 #include "xenia/base/mapped_memory.h"
 #include "xenia/vfs/device.h"
 
+#include "libretro/core_gdfx.h"
+
 namespace xe {
 namespace vfs {
 
@@ -48,33 +50,16 @@ class DiscImageDevice : public Device {
   uint32_t bytes_per_sector() const override { return 0x200; }
 
  private:
-  enum class Error {
-    kSuccess = 0,
-    kErrorOutOfMemory = -1,
-    kErrorReadError = -10,
-    kErrorFileMismatch = -30,
-    kErrorDamagedFile = -31,
-  };
-
   std::string name_;
   std::filesystem::path host_path_;
   std::unique_ptr<Entry> root_entry_;
   std::unique_ptr<MappedMemory> mmap_;
 
-  typedef struct {
-    uint8_t* ptr;
-    size_t size;         // Size (bytes) of total image.
-    size_t game_offset;  // Offset (bytes) of game partition.
-    size_t root_sector;  // Offset (sector) of root.
-    size_t root_offset;  // Offset (bytes) of root.
-    size_t root_size;    // Size (bytes) of root.
-  } ParseState;
-
-  Error Verify(ParseState* state);
-  bool VerifyMagic(ParseState* state, size_t offset);
-  Error ReadAllEntries(ParseState* state, const uint8_t* root_buffer);
-  bool ReadEntry(ParseState* state, const uint8_t* buffer,
-                 uint32_t entry_ordinal, DiscImageEntry* parent);
+  // Reads one directory's table into |parent|, then the tables of the
+  // directories in it. |stack| is the walk's scratch, shared by all of them.
+  bool ReadDirectory(const xe_gdfx_partition& partition, uint32_t sector,
+                     uint32_t length, DiscImageEntry* parent, uint32_t* stack,
+                     uint32_t depth);
 };
 
 }  // namespace vfs

@@ -1,5 +1,5 @@
 #!/bin/sh
-# C89 modules under the base containers and text helpers.
+# C89 modules under the base containers, text helpers and the disc file system.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
@@ -15,3 +15,7 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
   tools/tests/core_text_test.c third_party/libretro-common/encodings/encoding_utf.c \
   third_party/libretro-common/compat/compat_strl.c -o "$out/text"
 "$out/text"
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
+  tools/tests/core_gdfx_test.c -o "$out/gdfx"
+"$out/gdfx"

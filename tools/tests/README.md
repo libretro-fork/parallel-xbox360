@@ -114,6 +114,17 @@ The same runners build `core_text_test.c` as C89, for `core_utf8.h` and
 - the string buffer against a plain array across several growths, exactly
   full, and with memory refused for the first block and for growth.
 
+And `core_gdfx_test.c`, for `core_gdfx.h`, on directory tables it builds:
+
+- finding the partition, with a root too small or too large and a
+  descriptor cut off, and sector ranges inside and outside the image;
+- walks in tree order, the fields of an entry, padding at a sector's end and
+  an empty directory, and 300 random trees laid out the way discs are
+  against the order their names sort in;
+- damage: links past the end, entries and names cut off, links that loop to
+  the left, to the right and through two entries, and a stack too small;
+- the root lookup by name without regard to case, which skips directories.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

@@ -10,6 +10,7 @@
 #include "xenia/vfs/devices/xcontent_devices/stfs_container_device.h"
 #include "xenia/base/logging.h"
 #include "libretro/core_file_span.h"
+#include "libretro/core_svod.h"
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/vfs/devices/xcontent_devices/stfs_container_entry.h"
 
@@ -119,15 +120,19 @@ StfsContainerDevice::Result StfsContainerDevice::Read() {
 std::unique_ptr<StfsContainerEntry> StfsContainerDevice::ReadEntry(
     Entry* parent, const StfsDirectoryEntry* dir_entry, Result* result) {
   *result = Result::kSuccess;
-  // Filename is stored as Windows-1252, convert it to UTF-8.
-  std::string ansi_name(reinterpret_cast<const char*>(dir_entry->name),
-                        dir_entry->flags.name_length & 0x3F);
-  std::string name = xe::win1252_to_utf8(ansi_name);
-  // Fallback to normal name if for whatever reason conversion from 1252 code
-  // page failed.
-  if (name.empty()) {
-    name = ansi_name;
+  // The name is stored as Windows-1252: to UTF-8, here on the stack. No
+  // character of it takes more than three bytes.
+  char name_utf8[0x3F * 3];
+  const size_t stored_length = dir_entry->flags.name_length & 0x3F;
+  const uint8_t* stored = reinterpret_cast<const uint8_t*>(dir_entry->name);
+  const size_t name_size = xe_svod_name_size(stored, stored_length);
+  if (name_size > sizeof(name_utf8) ||
+      !xe_svod_name_write(name_utf8, sizeof(name_utf8), stored,
+                          stored_length)) {
+    *result = Result::kDamagedFile;
+    return nullptr;
   }
+  const std::string_view name(name_utf8, name_size);
 
   auto entry = StfsContainerEntry::Create(this, parent, name, data_.get());
 

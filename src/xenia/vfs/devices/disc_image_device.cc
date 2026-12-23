@@ -9,16 +9,25 @@
 
 #include "xenia/vfs/devices/disc_image_device.h"
 
-#include "xenia/base/literals.h"
+#include <memory>
+#include <new>
+
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/vfs/devices/disc_image_entry.h"
-#include "xenia/vfs/gdfx_util.h"
+
+#include "libretro/core_svod.h"
 
 namespace xe {
 namespace vfs {
 
-using namespace xe::literals;
+namespace {
+// Deeper than any path a title can name: directories that contain each other
+// end here.
+constexpr uint32_t kMaxDirectoryDepth = 128;
+// January 1, 1970 (UTC) in 100-nanosecond intervals.
+constexpr uint64_t kEpochTimestamp = 10000 * 11644473600000ull;
+}  // namespace
 
 DiscImageDevice::DiscImageDevice(const std::string_view mount_path,
                                  const std::filesystem::path& host_path)
@@ -35,22 +44,28 @@ bool DiscImageDevice::Initialize() {
     XELOGFS("DiscImageDevice::Initialize");
   }
 
-  ParseState state = {0};
-  state.ptr = mmap_->data();
-  state.size = mmap_->size();
-  auto result = Verify(&state);
-  if (result != Error::kSuccess) {
-    XELOGE("Failed to verify disc image header: {}",
-           static_cast<int32_t>(result));
+  xe_gdfx_partition partition;
+  if (!xe_gdfx_find_partition(mmap_->data(), mmap_->size(), &partition)) {
+    XELOGE("Failed to verify disc image header: no game partition found");
     return false;
   }
 
-  result = ReadAllEntries(&state, state.ptr + state.root_offset);
-  if (result != Error::kSuccess) {
-    XELOGE("Failed to read all GDFX entries: {}", static_cast<int32_t>(result));
+  // One block for every directory's walk, here at mount.
+  std::unique_ptr<uint32_t[]> stack(
+      new (std::nothrow) uint32_t[XE_GDFX_WALK_STACK_MAX]);
+  if (!stack) {
+    XELOGE("Failed to read all GDFX entries: out of memory");
     return false;
   }
 
+  auto root_entry = new DiscImageEntry(this, nullptr, "", mmap_.get());
+  root_entry->attributes_ = kFileAttributeDirectory;
+  root_entry_ = std::unique_ptr<Entry>(root_entry);
+  if (!ReadDirectory(partition, partition.root_sector, partition.root_size,
+                     root_entry, stack.get(), 0)) {
+    XELOGE("Failed to read all GDFX entries: the directory is damaged");
+    return false;
+  }
   return true;
 }
 
@@ -67,111 +82,71 @@ Entry* DiscImageDevice::ResolvePath(const std::string_view path) {
   return root_entry_->ResolvePath(path);
 }
 
-DiscImageDevice::Error DiscImageDevice::Verify(ParseState* state) {
-  // Use shared GDFX utility to find the game partition.
-  auto partition = GdfxFindPartition(state->ptr, state->size);
-  if (!partition) {
-    return Error::kErrorFileMismatch;
+bool DiscImageDevice::ReadDirectory(const xe_gdfx_partition& partition,
+                                    uint32_t sector, uint32_t length,
+                                    DiscImageEntry* parent, uint32_t* stack,
+                                    uint32_t depth) {
+  if (depth > kMaxDirectoryDepth) {
+    return false;
   }
-
-  state->game_offset = partition->game_offset;
-  state->root_sector = partition->root_sector;
-  state->root_size = partition->root_size;
-  state->root_offset =
-      state->game_offset + (state->root_sector * kGdfxSectorSize);
-
-  return Error::kSuccess;
-}
-
-bool DiscImageDevice::VerifyMagic(ParseState* state, size_t offset) {
-  return GdfxVerifyMagic(state->ptr, state->size, offset);
-}
-
-DiscImageDevice::Error DiscImageDevice::ReadAllEntries(
-    ParseState* state, const uint8_t* root_buffer) {
-  auto root_entry = new DiscImageEntry(this, nullptr, "", mmap_.get());
-  root_entry->attributes_ = kFileAttributeDirectory;
-  root_entry_ = std::unique_ptr<Entry>(root_entry);
-
-  if (!ReadEntry(state, root_buffer, 0, root_entry)) {
-    return Error::kErrorOutOfMemory;
-  }
-
-  return Error::kSuccess;
-}
-
-bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
-                                uint32_t entry_ordinal,
-                                DiscImageEntry* parent) {
-  const uint8_t* p = buffer + (entry_ordinal * 4);
-
-  uint16_t node_l = xe::load<uint16_t>(p + 0);
-  uint16_t node_r = xe::load<uint16_t>(p + 2);
-  size_t sector = xe::load<uint32_t>(p + 4);
-  size_t length = xe::load<uint32_t>(p + 8);
-  uint8_t attributes = xe::load<uint8_t>(p + 12);
-  uint8_t name_length = xe::load<uint8_t>(p + 13);
-  auto name_buffer = reinterpret_cast<const char*>(p + 14);
-
-  if (node_l == kGdfxPaddingOffset) {
-    const uint32_t padded_ordinal = GdfxPaddedEntryOrdinal(entry_ordinal);
-    return !padded_ordinal || ReadEntry(state, buffer, padded_ordinal, parent);
-  }
-
-  if (node_l && !ReadEntry(state, buffer, node_l, parent)) {
+  const uint8_t* table =
+      xe_gdfx_data(mmap_->data(), mmap_->size(), &partition, sector, length);
+  if (!table) {
+    // Not all inside the image.
     return false;
   }
 
-  // Filename is stored as Windows-1252, convert it to UTF-8.
-  auto ansi_name = std::string(name_buffer, name_length);
-  auto name = xe::win1252_to_utf8(ansi_name);
-  // Fallback to normal name if for whatever reason conversion from 1252 code
-  // page failed.
-  if (name.empty()) {
-    name = ansi_name;
-  }
-
-  auto entry = DiscImageEntry::Create(this, parent, name, mmap_.get());
-  entry->attributes_ = attributes | kFileAttributeReadOnly;
-  entry->size_ = length;
-  entry->allocation_size_ = xe::round_up(length, bytes_per_sector());
-
-  // Set to January 1, 1970 (UTC) in 100-nanosecond intervals
-  entry->create_timestamp_ = 10000 * 11644473600000LL;
-  entry->access_timestamp_ = 10000 * 11644473600000LL;
-  entry->write_timestamp_ = 10000 * 11644473600000LL;
-
-  if (attributes & kFileAttributeDirectory) {
-    // Folder.
-    entry->data_offset_ = 0;
-    entry->data_size_ = 0;
-    if (length) {
-      // Not a leaf - read in children.
-      if (state->size < state->game_offset + (sector * kGdfxSectorSize)) {
-        // Out of bounds read.
-        return false;
-      }
-      // Read child list.
-      uint8_t* folder_ptr =
-          state->ptr + state->game_offset + (sector * kGdfxSectorSize);
-      if (!ReadEntry(state, folder_ptr, 0, entry.get())) {
-        return false;
-      }
+  xe_gdfx_walk walk;
+  xe_gdfx_entry found;
+  xe_gdfx_walk_init(&walk, table, length, stack, XE_GDFX_WALK_STACK_MAX);
+  while (xe_gdfx_walk_next(&walk, &found)) {
+    // The name is stored as Windows-1252: to UTF-8, here on the stack. No
+    // character of it takes more than three bytes.
+    char name[255 * 3];
+    const uint8_t* stored = reinterpret_cast<const uint8_t*>(found.name);
+    const size_t name_size = xe_svod_name_size(stored, found.name_length);
+    if (name_size > sizeof(name) ||
+        !xe_svod_name_write(name, sizeof(name), stored, found.name_length)) {
+      return false;
     }
-  } else {
-    // File.
-    entry->data_offset_ = state->game_offset + (sector * kGdfxSectorSize);
-    entry->data_size_ = length;
+
+    auto entry = DiscImageEntry::Create(
+        this, parent, std::string_view(name, name_size), mmap_.get());
+    entry->attributes_ = found.attributes | kFileAttributeReadOnly;
+    entry->size_ = found.length;
+    entry->allocation_size_ = xe::round_up(found.length, bytes_per_sector());
+    entry->create_timestamp_ = kEpochTimestamp;
+    entry->access_timestamp_ = kEpochTimestamp;
+    entry->write_timestamp_ = kEpochTimestamp;
+    // A directory's sector is kept here until its table is read below; a
+    // file's is where its data is.
+    entry->data_offset_ =
+        (found.attributes & kFileAttributeDirectory)
+            ? found.sector
+            : partition.game_offset + size_t(found.sector) * XE_GDFX_SECTOR;
+    entry->data_size_ =
+        (found.attributes & kFileAttributeDirectory) ? 0 : found.length;
+    parent->children_.emplace_back(std::move(entry));
   }
-
-  // Add to parent.
-  parent->children_.emplace_back(std::move(entry));
-
-  // Read next file in the list.
-  if (node_r && !ReadEntry(state, buffer, node_r, parent)) {
+  if (walk.damaged) {
     return false;
   }
 
+  // The walk is over, so the directories in it can use its scratch.
+  for (auto& child : parent->children_) {
+    if (!(child->attributes() & kFileAttributeDirectory)) {
+      continue;
+    }
+    auto directory = static_cast<DiscImageEntry*>(child.get());
+    const uint32_t child_sector = uint32_t(directory->data_offset_);
+    directory->data_offset_ = 0;
+    // Nothing to read for a leaf.
+    if (directory->size_ &&
+        !ReadDirectory(partition, child_sector, uint32_t(directory->size_),
+                       directory, stack, depth + 1)) {
+      return false;
+    }
+  }
   return true;
 }
 

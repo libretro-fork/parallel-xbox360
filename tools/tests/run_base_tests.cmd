@@ -11,7 +11,15 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /c /I. /Ithird_party/libretro-c
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_text_test.c %OUT%\encoding_utf.obj %OUT%\compat_strl.obj /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\text-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_gdfx_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\gdfx-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\gdfx-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\text-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_gdfx_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\gdfx-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\gdfx-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\base-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -19,7 +27,15 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /c /I. /Ithird_party/libretro-c
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_text_test.c %OUT%\encoding_utf.obj %OUT%\compat_strl.obj /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\text-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_gdfx_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\gdfx-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\gdfx-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\text-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_gdfx_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\gdfx-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\gdfx-check.exe
 if not "%errorlevel%"=="0" goto fail
 popd
 exit /b 0
