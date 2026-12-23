@@ -9,6 +9,7 @@
 
 #include <ranges>
 
+#include "libretro/core_user_data.h"
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
@@ -213,28 +214,14 @@ uint32_t XamUserReadProfileSettingsEx(
     return X_ERROR_INVALID_PARAMETER;
   }
 
-  uint32_t needed_header_size = 0;
-  uint32_t needed_data_size = 0;
-  for (uint32_t i = 0; i < setting_count; ++i) {
-    needed_header_size += sizeof(X_USER_PROFILE_SETTING);
-    const AttributeKey setting_key =
-        UserData::get_attribute_key(static_cast<uint32_t>(setting_ids[i]));
-    switch (static_cast<X_USER_DATA_TYPE>(setting_key.type)) {
-      case X_USER_DATA_TYPE::WSTRING:
-      case X_USER_DATA_TYPE::BINARY:
-        needed_data_size += setting_key.size;
-        break;
-      default:
-        break;
-    }
+  // No settings to read, or a size past 32 bits. A read by XUID is sized for
+  // at least the one user it is filled for.
+  uint32_t needed_size = 0;
+  if (!xe_profile_read_size(reinterpret_cast<const uint8_t*>(setting_ids),
+                            setting_count, xuids != nullptr, xuid_count,
+                            &needed_size)) {
+    return X_ERROR_INVALID_PARAMETER;
   }
-  if (xuids) {
-    needed_header_size *= xuid_count;
-    needed_data_size *= xuid_count;
-  }
-  needed_header_size += sizeof(X_USER_READ_PROFILE_SETTINGS);
-
-  uint32_t needed_size = needed_header_size + needed_data_size;
   if (!buffer || buffer_size < needed_size) {
     if (!buffer_size) {
       *buffer_size_ptr = needed_size;
@@ -354,7 +341,8 @@ dword_result_t XamUserWriteProfileSettings_entry(
 
   auto run = [=](uint32_t& extended_error, uint32_t& length) {
     bool was_avatar_setting_changed = false;
-    const uint8_t user_index_bit = (1 << user_index) & 0xF;
+    const uint8_t user_index_bit =
+        user_index < XUserMaxUserCount ? uint8_t(1 << user_index) : 0;
     // Update and save settings.
     const auto& user_profile =
         kernel_state()->xam_state()->GetUserProfile(user_index);
@@ -366,7 +354,11 @@ dword_result_t XamUserWriteProfileSettings_entry(
       return X_ERROR_NO_SUCH_USER;
     }
 
-    for (uint32_t n = 0; n < setting_count; ++n) {
+    // As many as the guest's address space has from there.
+    const uint32_t count =
+        xe_guest_array_count(settings.guest_address(), setting_count,
+                             sizeof(X_USER_PROFILE_SETTING));
+    for (uint32_t n = 0; n < count; ++n) {
       const UserSetting setting = UserSetting(&settings[n]);
       if (setting.get_setting_id() ==
           static_cast<uint32_t>(

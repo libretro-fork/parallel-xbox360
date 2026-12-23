@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "libretro/core_user_data.h"
 #include "xenia/base/byte_order.h"
 #include "xenia/base/string_util.h"
 #include "xenia/xbox.h"
@@ -74,7 +75,7 @@ static_assert_size(X_USER_DATA, 16);
 using UserDataTypes = std::variant<uint32_t, int32_t, float, int64_t, double,
                                    std::u16string, std::vector<uint8_t>>;
 
-constexpr uint32_t kMaxUserDataSize = 0x03E8;
+constexpr uint32_t kMaxUserDataSize = XE_USER_DATA_MAX;
 constexpr uint32_t kInvalidSize = 0xFFFF;
 
 constexpr uint32_t kPropertyScopeMask = 0x8000;
@@ -118,17 +119,10 @@ class UserData {
       const char16_t* str_begin =
           reinterpret_cast<const char16_t*>(get_extended_data().data());
 
-      // Create string from data with explicit size instead of relying on null
-      // terminator
-      std::u16string input_str(str_begin, char_count);
-
-      // Swap bytes for each character
-      std::u16string output_str;
-      output_str.reserve(input_str.size());
-      for (const auto& ch : input_str) {
-        output_str.push_back(xe::byte_swap(ch));
-      }
-
+      // The size is the data's, not a terminator's; swapped straight into the
+      // string returned.
+      std::u16string output_str(char_count, u'\0');
+      xe::copy_and_swap(output_str.data(), str_begin, char_count);
       return output_str;
     }
 
@@ -158,43 +152,15 @@ class UserData {
   }
 
   static uint16_t get_max_size(uint32_t id) {
-    return std::min<uint16_t>(get_attribute_key(id).size, kMaxUserDataSize);
+    return static_cast<uint16_t>(xe_user_data_max_size(id));
   }
 
   static bool requires_additional_data(uint32_t id) {
-    const auto type = get_type(id);
-
-    return type == X_USER_DATA_TYPE::BINARY ||
-           type == X_USER_DATA_TYPE::WSTRING;
+    return xe_user_data_type_has_buffer(xe_user_data_type(id)) != 0;
   }
 
   static uint32_t get_valid_data_size(uint32_t id, uint32_t provided_size) {
-    if (!requires_additional_data(id)) {
-      if (provided_size == sizeof(uint32_t) ||
-          provided_size == sizeof(uint64_t)) {
-        return provided_size;
-      }
-
-      switch (get_type(id)) {
-        case X_USER_DATA_TYPE::CONTEXT:
-        case X_USER_DATA_TYPE::FLOAT:
-        case X_USER_DATA_TYPE::INT32:
-          return sizeof(uint32_t);
-
-        case X_USER_DATA_TYPE::DATETIME:
-        case X_USER_DATA_TYPE::DOUBLE:
-        case X_USER_DATA_TYPE::INT64:
-          return sizeof(uint64_t);
-      }
-
-      return sizeof(uint64_t);
-    }
-
-    if (!provided_size) {
-      return kMaxUserDataSize;
-    }
-
-    return std::min(static_cast<uint32_t>(get_max_size(id)), provided_size);
+    return xe_user_data_valid_size(id, provided_size);
   }
 
   size_t get_data_size() const {
@@ -222,7 +188,6 @@ class UserData {
 
   // From guest - Property specific ctor. Property transfer raw data directly.
   UserData(X_USER_DATA_TYPE data_type, std::span<const uint8_t> data);
-  UserData(std::span<const uint8_t> data);
 
   // For data from GPD
   UserData(const X_USER_DATA_TYPE data_type, const X_USER_DATA_UNION* user_data,

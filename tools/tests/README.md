@@ -100,7 +100,9 @@ terminator and to a count before, at and past it, and an empty one), and
 goes through `XConfig` with no kernel running: reads, and writes of a value
 already set, of a language and a volume the setting does not take, of too
 few bytes and of no buffer, none of which may reach for the title's config
-file.
+file. A string profile setting has to keep the guest's bytes and give them
+back in the host's order, and strings are measured through both overloads
+of `size_in_bytes`.
 
 ## Base containers
 
@@ -247,6 +249,13 @@ and number, which must read as nothing; then writes of a value already
 there, of a language, a region and a volume the setting does not take
 (infinities and NaNs among them), of fewer bytes than the setting has, of
 no buffer, and of every setting that takes no write.
+
+`core_user_data_test.c` covers `core_user_data.h`: keys taken apart, the
+size taken of a number, a string and a binary for each size a title can
+give, the buffer a read of profile settings needs (by XUID for no users,
+for several, and for the first count of users that takes it past 32 bits;
+no settings, 33, no keys), and an array of records at a guest address
+with ten records' room left before the end of the address space.
 
 ## Formatting, paths and pixel rows
 

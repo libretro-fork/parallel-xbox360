@@ -431,17 +431,15 @@ inline vec128_t from_string<vec128_t>(const std::string_view value,
   return v;
 }
 
-inline size_t size_in_bytes(std::variant<std::string, std::u16string> string,
+// Taken as views: measuring a string does not copy it.
+inline size_t size_in_bytes(std::string_view string,
                             bool include_terminator = true) {
-  if (std::holds_alternative<std::string>(string)) {
-    return std::get<std::string>(string).size() + include_terminator;
-  } else if (std::holds_alternative<std::u16string>(string)) {
-    return (std::get<std::u16string>(string).size() + include_terminator) *
-           sizeof(char16_t);
-  } else {
-    assert_always();
-  }
-  return 0;
+  return string.size() + include_terminator;
+}
+
+inline size_t size_in_bytes(std::u16string_view string,
+                            bool include_terminator = true) {
+  return (string.size() + include_terminator) * sizeof(char16_t);
 }
 
 // Swapped straight out of the guest's bytes into the string returned: no copy

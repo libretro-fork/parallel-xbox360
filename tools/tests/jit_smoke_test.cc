@@ -35,6 +35,7 @@
 #include "xenia/cpu/thread_state.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/util/object_table.h"
+#include "xenia/kernel/xam/user_settings.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/kernel/xobject.h"
 #include "xenia/memory.h"
@@ -487,6 +488,41 @@ bool ConsoleSettingsStoreOnlyChanges() {
                                      XCONFIG_USER_COUNTRY) == 103;
 }
 
+// A string setting keeps the guest's bytes and gives them back in the host's
+// order, terminator included as before; strings are measured without a copy.
+bool ProfileStringsComeBackWhole() {
+  using namespace xe::kernel::xam;
+  namespace su = xe::string_util;
+  if (su::size_in_bytes(std::string("abc")) != 4 ||
+      su::size_in_bytes(std::string("abc"), false) != 3 ||
+      su::size_in_bytes("") != 1 ||
+      su::size_in_bytes(std::u16string(u"ab")) != 6 ||
+      su::size_in_bytes(u"ab", false) != 4 ||
+      su::size_in_bytes(std::u16string(), false) != 0) {
+    return false;
+  }
+  alignas(2) static const uint8_t guest[] = {0x00, 0x41, 0x20, 0xAC,
+                                             0x00, 0x62, 0x00, 0x00};
+  const auto id = static_cast<UserSettingId>(
+      SettingKey(X_USER_DATA_TYPE::WSTRING, 0x40, 0x40));
+  const UserSetting setting(
+      id, std::u16string(reinterpret_cast<const char16_t*>(guest), 3));
+  const auto extended = setting.get_extended_data();
+  if (extended.size() != 8 || std::memcmp(extended.data(), guest, 8) != 0) {
+    return false;
+  }
+  const auto host = std::get<std::u16string>(setting.get_host_data());
+  if (host != std::u16string(u"A\u20ACb\0", 4)) {
+    return false;
+  }
+  const UserSetting none(id, std::u16string());
+  return std::get<std::u16string>(none.get_host_data()) ==
+             std::u16string(u"\0", 1) &&
+         UserSetting::get_valid_data_size(static_cast<uint32_t>(id), 0x80) ==
+             0x40 &&
+         UserSetting::get_max_size(0x6FFF0001u) == 1000;
+}
+
 bool PassTablesGiveTheSameAnswers() {
   xe::cpu::compiler::Compiler compiler(nullptr);
   struct {
@@ -542,6 +578,10 @@ int main() {
   }
   if (!GuestStringsReadSwapped()) {
     puts("FAIL: guest wide strings");
+    return 1;
+  }
+  if (!ProfileStringsComeBackWhole()) {
+    puts("FAIL: profile strings");
     return 1;
   }
   if (!ConsoleSettingsStoreOnlyChanges()) {

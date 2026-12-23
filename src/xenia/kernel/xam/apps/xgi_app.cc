@@ -10,6 +10,7 @@
 #include "xenia/kernel/xam/apps/xgi_app.h"
 #include "xenia/kernel/xsession.h"
 
+#include "libretro/core_user_data.h"
 #include "xenia/base/logging.h"
 
 namespace xe {
@@ -155,6 +156,12 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
             xgi_property->user_index);
       }
 
+      // A value is read from the title's pointer; there is none to read from
+      // a null one.
+      if (!xgi_property->data_address) {
+        return X_E_INVALIDARG;
+      }
+
       if (user) {
         Property property(
             xgi_property->property_id,
@@ -182,7 +189,10 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
              write_achievements->num_achievements.get(),
              write_achievements->achievements_ptr.get());
 
-      for (uint32_t i = 0; i < write_achievements->num_achievements; i++) {
+      const uint32_t count = xe_guest_array_count(
+          write_achievements->achievements_ptr,
+          write_achievements->num_achievements, sizeof(X_USER_ACHIEVEMENT));
+      for (uint32_t i = 0; i < count; i++) {
         const X_USER_ACHIEVEMENT& achievement = achievements[i];
 
         kernel_state_->achievement_manager()->EarnAchievement(
@@ -360,7 +370,10 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
           memory_->TranslateVirtual<X_USER_AVATAR_ASSET*>(
               award_avatar_assets->assets_ptr);
 
-      for (uint32_t i = 0; i < award_avatar_assets->num_assets; i++) {
+      const uint32_t count = xe_guest_array_count(
+          award_avatar_assets->assets_ptr, award_avatar_assets->num_assets,
+          sizeof(X_USER_AVATAR_ASSET));
+      for (uint32_t i = 0; i < count; i++) {
         const X_USER_AVATAR_ASSET& avatar_asset = avatar_assets[i];
 
         const auto user =

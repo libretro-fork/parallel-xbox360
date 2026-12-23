@@ -30,18 +30,6 @@ Property::Property(uint32_t property_id, uint32_t value_size,
   property_id_ = get_attribute_key(property_id);
 }
 
-Property::Property(const uint8_t* serialized_data, size_t data_size)
-    : UserData(std::span<const uint8_t>(serialized_data, data_size)) {
-  property_id_ =
-      get_attribute_key(*reinterpret_cast<const uint32_t*>(serialized_data));
-}
-
-Property::Property(std::span<const uint8_t> serialized_data)
-    : UserData(serialized_data) {
-  property_id_ = get_attribute_key(
-      *reinterpret_cast<const uint32_t*>(serialized_data.data()));
-}
-
 std::vector<uint8_t> Property::Serialize() const {
   std::vector<uint8_t> serialized_property(
       sizeof(AttributeKey) + sizeof(X_USER_DATA) + extended_data_.size());

@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- `XamUserReadProfileSettings` by XUID with a count of no XUIDs asks for the buffer it fills. The size was multiplied by the count, so with none it came to the 8-byte header, and up to 32 settings and their strings were then written into a buffer checked for 8 bytes. A count that takes the size past 32 bits, and a null array of setting ids, are refused; the size wrapped, and the ids were read through the null pointer.
+- `XamUserWriteProfileSettings`, `XUserWriteAchievements` and `XUserAwardAvatarAssets` walk no further than the guest's address space. Each went through an array of records by the title's count, up to four billion of them, from a host pointer.
+- `XUserSetProperty` with no value pointer fails with `E_INVALIDARG`. Up to 1000 bytes were read from address 0, a page that is not readable by default.
+- `XMPCreateTitlePlaylist` reads a song's title, artist, album and genre only where the descriptor has them, and as many descriptors as the address space has. A null pointer among them was read as a string.
+- The pieces are `libretro/core_user_data.h` (C89): a key's number, size and type, the size kept of a value, the buffer a read needs and the records of a guest array that exist.
+- Measuring a string with `size_in_bytes` no longer copies it into a variant first, and a profile string is swapped into the string returned rather than copied and then appended to character by character. Two constructors that read a property out of serialized bytes without looking at their length, and had no callers, are removed.
 - `XamGetLanguageLocaleFallbackString` returns null for a number that is no language's. The number is the title's and indexed an array of 18 addresses in the host; the check was a debug assert.
 - `XamGetCountry` returns the console's country. It read the one-byte setting as four and so always returned 0.
 - A title's write to the console configuration (`ExSetXConfigSetting`, `ExReadModifyWriteXConfigSettingUlong`, `XamSetCountry`) is stored only when it changes a value. Each write read the title's config file, parsed it and wrote it again, on the title's thread, and the region did so twice; a title setting what is already set now touches no file.

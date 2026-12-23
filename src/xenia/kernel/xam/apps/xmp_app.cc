@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xam/apps/xmp_app.h"
 
+#include "libretro/core_user_data.h"
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
 #include "xenia/xbox.h"
@@ -52,21 +53,24 @@ X_HRESULT XmpApp::XMPCreateTitlePlaylist(
     XMP_SONGDESCRIPTOR* song_descriptor =
         memory_->TranslateVirtual<XMP_SONGDESCRIPTOR*>(songs_ptr);
 
-    for (uint32_t i = 0; i < song_count; ++i) {
+    // A song's text is optional: none is read through a null pointer.
+    const auto text = [this](uint32_t address) {
+      return address ? xe::load_and_swap<std::u16string>(
+                           memory_->TranslateVirtual(address))
+                     : std::u16string();
+    };
+    // As many descriptors as the guest's address space has from there.
+    const uint32_t count = xe_guest_array_count(songs_ptr, song_count,
+                                                sizeof(XMP_SONGDESCRIPTOR));
+    for (uint32_t i = 0; i < count; ++i) {
       auto song = std::make_unique<Song>();
       song->handle = ++next_song_handle_;
-      song->file_path = xe::load_and_swap<std::u16string>(
-          memory_->TranslateVirtual(song_descriptor[i].file_path_ptr));
-      song->name = xe::load_and_swap<std::u16string>(
-          memory_->TranslateVirtual(song_descriptor[i].title_ptr));
-      song->artist = xe::load_and_swap<std::u16string>(
-          memory_->TranslateVirtual(song_descriptor[i].artist_ptr));
-      song->album = xe::load_and_swap<std::u16string>(
-          memory_->TranslateVirtual(song_descriptor[i].album_ptr));
-      song->album_artist = xe::load_and_swap<std::u16string>(
-          memory_->TranslateVirtual(song_descriptor[i].album_artist_ptr));
-      song->genre = xe::load_and_swap<std::u16string>(
-          memory_->TranslateVirtual(song_descriptor[i].genre_ptr));
+      song->file_path = text(song_descriptor[i].file_path_ptr);
+      song->name = text(song_descriptor[i].title_ptr);
+      song->artist = text(song_descriptor[i].artist_ptr);
+      song->album = text(song_descriptor[i].album_ptr);
+      song->album_artist = text(song_descriptor[i].album_artist_ptr);
+      song->genre = text(song_descriptor[i].genre_ptr);
       song->track_number = song_descriptor[i].track_number;
       song->duration_ms = song_descriptor[i].duration;
       song->format = static_cast<SongFormat>(

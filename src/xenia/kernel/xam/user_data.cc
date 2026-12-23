@@ -114,19 +114,6 @@ UserData::UserData(X_USER_DATA_TYPE data_type, std::span<const uint8_t> data) {
   extended_data_.insert(extended_data_.begin(), data.begin(), data.end());
 }
 
-UserData::UserData(std::span<const uint8_t> data) {
-  data_ =
-      *reinterpret_cast<const X_USER_DATA*>(data.data() + sizeof(AttributeKey));
-
-  if (requires_additional_data()) {
-    std::span<const uint8_t> extended_data = data.subspan(
-        sizeof(AttributeKey) + sizeof(X_USER_DATA), data_.data.binary.size);
-
-    extended_data_.insert(extended_data_.begin(), extended_data.begin(),
-                          extended_data.end());
-  }
-}
-
 UserData::UserData(const X_USER_DATA_TYPE data_type,
                    const X_USER_DATA_UNION* user_data,
                    std::span<const uint8_t> extended_data) {
