@@ -8,6 +8,8 @@
  */
 
 #include "xenia/base/cvar.h"
+#include <encodings/utf.h>
+
 #include "libretro/core_utf8.h"
 
 #include "xenia/base/console.h"
@@ -18,7 +20,7 @@
 namespace {
 void AppendCharacter(std::string& result, uint32_t c) {
   char bytes[4];
-  result.append(bytes, xe_utf8_put(bytes, c));
+  result.append(bytes, utf8_put(bytes, c));
 }
 }  // namespace
 

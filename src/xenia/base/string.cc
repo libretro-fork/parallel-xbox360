@@ -20,6 +20,8 @@
 #include <strings.h>
 #endif  // !XE_PLATFORM_WIN32
 
+#include <encodings/utf.h>
+
 #include "libretro/core_utf8.h"
 
 namespace xe {
@@ -49,12 +51,27 @@ char* xe_strdup(const char* source) {
 }
 
 std::string to_utf8(const std::u16string_view source) {
-  // Sized, then written in place. Text that is not UTF-16 gets U+FFFD where
-  // it goes wrong, not an exception.
-  std::string result(
-      xe_utf8_from_utf16(nullptr, 0, source.data(), source.size()), '\0');
-  xe_utf8_from_utf16(result.data(), result.size(), source.data(),
-                     source.size());
+  // libretro-common decodes, a surrogate without its other half to U+FFFD,
+  // and encodes. No unit takes more than three bytes, and a pair takes four.
+  const uint16_t* in = reinterpret_cast<const uint16_t*>(source.data());
+  size_t left = source.size();
+  std::string result(left * 3, '\0');
+  char* out = result.data();
+  uint32_t characters[256];
+  while (left) {
+    size_t units = left < 256 ? left : 256;
+    // A pair is not split across two rounds.
+    if (units < left && (in[units - 1] & 0xFC00) == 0xD800) {
+      --units;
+    }
+    const size_t count = utf16_conv_utf32(characters, 256, in, units);
+    for (size_t i = 0; i < count; ++i) {
+      out += utf8_put(out, characters[i]);
+    }
+    in += units;
+    left -= units;
+  }
+  result.resize(size_t(out - result.data()));
   return result;
 }
 

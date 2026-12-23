@@ -12,5 +12,6 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
 "$out/base"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
-  tools/tests/core_text_test.c -o "$out/text"
+  tools/tests/core_text_test.c third_party/libretro-common/encodings/encoding_utf.c \
+  third_party/libretro-common/compat/compat_strl.c -o "$out/text"
 "$out/text"

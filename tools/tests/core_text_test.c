@@ -1,5 +1,6 @@
-/* The C89 modules under xe::utf8, xe::to_utf8 / to_utf16 and
- * xe::StringBuffer: libretro/core_utf8.h and core_string_buffer.h. */
+/* The C89 modules under xe::utf8, xe::to_utf16 and xe::StringBuffer:
+ * libretro/core_utf8.h and core_string_buffer.h, with libretro-common's
+ * <encodings/utf.h> for what the core takes from there. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,8 @@ static void *test_reallocate(void *block, size_t size) {
 #define XE_STRING_BUFFER_ALLOCATE test_allocate
 #define XE_STRING_BUFFER_REALLOCATE test_reallocate
 
+#include <encodings/utf.h>
+
 #include "libretro/core_string_buffer.h"
 #include "libretro/core_utf8.h"
 
@@ -32,8 +35,8 @@ static int failures;
 #define S(text) text, sizeof(text) - 1
 
 static void test_characters(void) {
-  /* Every character goes out and comes back as itself, in as many bytes
-   * as its range takes. */
+  /* Every character libretro-common writes is read back as itself, from
+   * as many bytes as its range takes. */
   uint32_t c;
   char bytes[8];
   size_t pos, n;
@@ -53,7 +56,7 @@ static void test_characters(void) {
   };
   for (c = 0; c <= 0x10FFFF; ++c) {
     if (c >= 0xD800 && c <= 0xDFFF) continue;
-    n = xe_utf8_put(bytes, c);
+    n = utf8_put(bytes, c);
     pos = 0;
     if (n != (size_t)(c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4) ||
         xe_utf8_next(bytes, n, &pos) != c || pos != n) {
@@ -209,23 +212,16 @@ static void test_utf16(void) {
                                   0xD83D, 'b', 0xDE00};
   static const char narrow[] =
       "a\xC3\xA9\xE4\xB8\xAD\xF0\x9F\x98\x80\xEF\xBF\xBD" "b\xEF\xBF\xBD";
-  char out[40], odd[1 + sizeof(wide)];
+  char out[40], odd[1 + 16 * sizeof(uint16_t)];
   uint16_t back[16];
   size_t n;
-  n = xe_utf8_from_utf16(NULL, 0, wide, 8);
-  CHECK(n == sizeof(narrow) - 1);
-  memset(out, '#', sizeof(out));
-  CHECK(xe_utf8_from_utf16(out, sizeof(out), wide, 8) == n);
-  CHECK(!memcmp(out, narrow, n) && out[n] == '#');
-  /* Short of room, it writes whole characters only and still says how
-   * long the text is. */
-  memset(out, '#', sizeof(out));
-  CHECK(xe_utf8_from_utf16(out, 4, wide, 8) == n);
-  CHECK(!memcmp(out, "a\xC3\xA9#", 4));
-  /* At an odd address. */
-  memcpy(odd + 1, wide, sizeof(wide));
-  CHECK(xe_utf8_from_utf16(out, sizeof(out), odd + 1, 8) == n);
-  CHECK(!memcmp(out, narrow, n));
+  uint32_t points[8];
+  size_t i, count;
+  /* The other way is libretro-common's, a character at a time: the same
+   * text, with U+FFFD for each half alone. */
+  count = utf16_conv_utf32(points, 8, wide, 8);
+  for (n = 0, i = 0; i < count; ++i) n += utf8_put(out + n, points[i]);
+  CHECK(count == 7 && n == sizeof(narrow) - 1 && !memcmp(out, narrow, n));
 
   CHECK(xe_utf8_to_utf16(NULL, 0, narrow, 10) == 5);
   memset(back, 0x55, sizeof(back));
@@ -234,6 +230,9 @@ static void test_utf16(void) {
   memset(back, 0x55, sizeof(back));
   CHECK(xe_utf8_to_utf16(back, 4, narrow, 10) == 5);
   CHECK(back[2] == 0x4E2D && back[3] == 0x5555);
+  /* At an odd address. */
+  CHECK(xe_utf8_to_utf16(odd + 1, 16, narrow, 10) == 5);
+  CHECK(!memcmp(odd + 1, wide, 5 * sizeof(uint16_t)));
   CHECK(xe_utf8_to_utf16(back, 16, "\xFF" "a", 2) == 2);
   CHECK(back[0] == 0xFFFD && back[1] == 'a');
 }

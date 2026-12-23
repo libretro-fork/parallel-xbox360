@@ -16,7 +16,11 @@
  * so separators, ASCII case and whole substrings are the same answer byte
  * by byte as character by character. Text that is not valid UTF-8 is not
  * an error: its stray bytes are bytes to the byte-wise functions, and one
- * U+FFFD each to those that go by characters. */
+ * U+FFFD each to those that go by characters.
+ *
+ * This is what libretro-common's <encodings/utf.h> does not have: reading
+ * text that has a length and no terminator, and checking it. Use that
+ * header for the rest. */
 
 #define XE_UTF8_NPOS ((size_t)-1)
 #define XE_UTF8_REPLACEMENT 0xFFFDu
@@ -45,28 +49,6 @@ static INLINE uint32_t xe_utf8_next(const char *text, size_t size,
   }
   *pos += 1;
   return XE_UTF8_REPLACEMENT;
-}
-
-/* Writes @c to @out, which has room for four bytes, and returns how many
- * it took. */
-static INLINE size_t xe_utf8_put(char *out, uint32_t c) {
-  if (c < 0x80) { out[0] = (char)c; return 1; }
-  if (c < 0x800) {
-    out[0] = (char)(0xC0 | (c >> 6));
-    out[1] = (char)(0x80 | (c & 0x3F));
-    return 2;
-  }
-  if (c < 0x10000) {
-    out[0] = (char)(0xE0 | (c >> 12));
-    out[1] = (char)(0x80 | ((c >> 6) & 0x3F));
-    out[2] = (char)(0x80 | (c & 0x3F));
-    return 3;
-  }
-  out[0] = (char)(0xF0 | ((c >> 18) & 0x07));
-  out[1] = (char)(0x80 | ((c >> 12) & 0x3F));
-  out[2] = (char)(0x80 | ((c >> 6) & 0x3F));
-  out[3] = (char)(0x80 | (c & 0x3F));
-  return 4;
 }
 
 /* How many characters. */
@@ -248,39 +230,13 @@ static INLINE size_t xe_utf8_canonicalize(char *out, const char *path,
   return length;
 }
 
-/* UTF-16 in host byte order, read and written a byte at a time so the
- * text may be of any 16-bit type and lie at any address. A surrogate
- * without its other half, like any byte that is not UTF-8, comes out as
- * U+FFFD. */
-
-static INLINE uint32_t xe_utf16_unit(const void *text, size_t index) {
-  uint16_t unit;
-  memcpy(&unit, (const char *)text + index * 2, 2);
-  return unit;
-}
-
-/* Writes @units of UTF-16 as UTF-8, up to @capacity bytes, and returns the
- * length the whole text takes: call with no capacity for the size. */
-static INLINE size_t xe_utf8_from_utf16(char *out, size_t capacity,
-    const void *text, size_t units) {
-  size_t i = 0, length = 0;
-  while (i < units) {
-    uint32_t c = xe_utf16_unit(text, i++);
-    char bytes[4];
-    size_t n;
-    if (c >= 0xD800 && c <= 0xDBFF && i < units &&
-        (xe_utf16_unit(text, i) & 0xFC00) == 0xDC00)
-      c = 0x10000 + ((c - 0xD800) << 10) + (xe_utf16_unit(text, i++) - 0xDC00);
-    else if (c >= 0xD800 && c <= 0xDFFF)
-      c = XE_UTF8_REPLACEMENT;
-    n = xe_utf8_put(bytes, c);
-    if (length + n <= capacity) memcpy(out + length, bytes, n);
-    length += n;
-  }
-  return length;
-}
-
-/* The same the other way: UTF-16 units written and counted. */
+/* UTF-8 to UTF-16 in host byte order, written a byte at a time so the
+ * text may be of any 16-bit type and lie at any address. What is not UTF-8
+ * comes out as U+FFFD and the rest of the text follows: libretro-common's
+ * utf8_conv_utf16 stops there instead. Up to @capacity units are written,
+ * whole characters only, and the length the whole text takes is returned:
+ * call with no capacity for the size. (The other way, and writing one
+ * character, are libretro-common's utf16_conv_utf32 and utf8_put.) */
 static INLINE size_t xe_utf8_to_utf16(void *out, size_t capacity,
     const char *text, size_t size) {
   size_t pos = 0, length = 0;

@@ -102,13 +102,15 @@ The C++ classes over them are not built by these runners.
 The same runners build `core_text_test.c` as C89, for `core_utf8.h` and
 `core_string_buffer.h`:
 
-- every character written and read back, and each kind of malformed
-  sequence read as one U+FFFD a byte without reading past the end;
+- every character libretro-common's `utf8_put` writes read back by the
+  core's reader, and each kind of malformed sequence read as one U+FFFD a
+  byte without reading past the end;
 - the hash against a reference, ASCII folding, searching for characters and
   for whole text, and the path functions against tables of cases, with
   canonicalization also done in place;
-- UTF-16 both ways, with lone surrogates, too little room, and text at an
-  odd address;
+- UTF-16 both ways (to UTF-8 through libretro-common, whose
+  `encoding_utf.c` the test links), with lone surrogates, too little room,
+  and text at an odd address;
 - the string buffer against a plain array across several growths, exactly
   full, and with memory refused for the first block and for growth.
 
