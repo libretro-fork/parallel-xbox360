@@ -43,6 +43,8 @@
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_strings.h"
 #include "xenia/kernel/xenumerator.h"
+#include "libretro/core_account.h"
+#include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/user_settings.h"
 #include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/xdbf/gpd_info_profile.h"
@@ -870,6 +872,70 @@ bool ProfileFilesStayInTheirBytes() {
   return true;
 }
 
+// A profile's Account file keeps the bytes it always had, is refused when it
+// is shorter than one, and a record from it has no text past its fields.
+bool AccountFilesKeepTheirFormat() {
+  using namespace xe::kernel::xam;
+  static const uint8_t kHead[2][16] = {
+      {0x1F, 0xF5, 0x40, 0xD4, 0x22, 0x21, 0x0A, 0xB3, 0xB6, 0x35, 0xC1, 0xFF,
+       0xF7, 0xD4, 0x4A, 0x6C},
+      {0xAC, 0x40, 0xD3, 0x43, 0xD7, 0x57, 0x98, 0x7F, 0x01, 0x54, 0x8E, 0x27,
+       0xA6, 0xEB, 0x9E, 0x6D},
+  };
+  static const uint32_t kSum[2] = {0xF1593194u, 0x1B0230F1u};
+  X_XAMACCOUNTINFO info;
+  uint8_t* raw = reinterpret_cast<uint8_t*>(&info);
+  for (size_t i = 0; i < sizeof(info); ++i) {
+    raw[i] = static_cast<uint8_t>(i * 3 + 1);
+  }
+  for (int devkit = 0; devkit < 2; ++devkit) {
+    uint8_t file[XE_ACCOUNT_FILE_BYTES];
+    if (!ProfileManager::EncryptAccountFile(&info, file, devkit != 0)) {
+      return false;
+    }
+    // The bytes the file had before this was a C module.
+    uint32_t sum = 0;
+    for (size_t i = 0; i < sizeof(file); ++i) {
+      sum = sum * 31 + file[i];
+    }
+    if (std::memcmp(file, kHead[devkit], 16) != 0 || sum != kSum[devkit]) {
+      return false;
+    }
+    X_XAMACCOUNTINFO back = {};
+    if (!ProfileManager::DecryptAccountFile(file, sizeof(file), &back,
+                                            devkit != 0) ||
+        std::memcmp(&back, &info, sizeof(info)) != 0 ||
+        ProfileManager::DecryptAccountFile(file, sizeof(file), &back,
+                                           devkit == 0)) {
+      return false;
+    }
+    // A file as long as the record alone was read 24 bytes past its end.
+    auto shorter = std::make_unique<uint8_t[]>(sizeof(info));
+    std::memcpy(shorter.get(), file, sizeof(info));
+    if (ProfileManager::DecryptAccountFile(shorter.get(), sizeof(info), &back,
+                                           devkit != 0) ||
+        ProfileManager::DecryptAccountFile(file, sizeof(file) - 1, &back,
+                                           devkit != 0)) {
+      return false;
+    }
+    file[sizeof(file) - 1] ^= 1;
+    if (ProfileManager::DecryptAccountFile(file, sizeof(file), &back,
+                                           devkit != 0)) {
+      return false;
+    }
+  }
+  // Fields with no terminator end where the field does.
+  std::memset(raw, 0x41, sizeof(info));
+  for (size_t i = 0; i < XE_ACCOUNT_GAMERTAG_CHARS; ++i) {
+    info.gamertag[i] = xe::byte_swap<char16_t>(u'A');
+  }
+  if (info.GetGamertagString().size() != XE_ACCOUNT_GAMERTAG_CHARS ||
+      info.GetOnlineDomain().size() != sizeof(info.online_domain)) {
+    return false;
+  }
+  return true;
+}
+
 bool ContentNamesStayInTheirDirectory() {
   using namespace xe::kernel::xam;
   using xe::X_RESULT;
@@ -1243,6 +1309,10 @@ int main() {
   }
   if (!ProfileFilesStayInTheirBytes()) {
     puts("FAIL: SPA and GPD files");
+    return 1;
+  }
+  if (!AccountFilesKeepTheirFormat()) {
+    puts("FAIL: account files");
     return 1;
   }
   if (!ContentNamesStayInTheirDirectory()) {

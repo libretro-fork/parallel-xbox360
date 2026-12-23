@@ -12,6 +12,7 @@
 
 #include <string_view>
 
+#include "libretro/core_account.h"
 #include "xenia/base/byte_order.h"
 #include "xenia/base/string.h"
 #include "xenia/xbox.h"
@@ -75,7 +76,10 @@ struct X_XAMACCOUNTINFO {
   uint64_t GetOnlineXUID() const { return xuid_online; }
 
   std::string_view GetOnlineDomain() const {
-    return std::string_view(online_domain);
+    // The record is a file's: a field need not hold a terminator.
+    return std::string_view(
+        online_domain,
+        xe_account_text_length(online_domain, sizeof(online_domain)));
   }
 
   uint32_t GetReservedFlags() const { return reserved_flags; };
@@ -99,7 +103,8 @@ struct X_XAMACCOUNTINFO {
   }
 
   std::string GetGamertagString() const {
-    return xe::to_utf8(xe::string_util::read_u16string_and_swap(gamertag));
+    return xe::to_utf8(xe::string_util::read_u16string_and_swap(
+        gamertag, XE_ACCOUNT_GAMERTAG_CHARS));
   }
 
   void ToggleLiveFlag(bool is_live) {
@@ -132,6 +137,9 @@ struct X_XAMACCOUNTINFO {
   }
 };
 static_assert_size(X_XAMACCOUNTINFO, 0x17C);
+static_assert(sizeof(X_XAMACCOUNTINFO::gamertag) ==
+                  XE_ACCOUNT_GAMERTAG_CHARS * sizeof(char16_t),
+              "the gamertag field and its length disagree");
 
 #define X_USER_GET_SIGNIN_INFO_ONLINE_XUID_ONLY 0x00000001
 #define X_USER_GET_SIGNIN_INFO_OFFLINE_XUID_ONLY 0x00000002

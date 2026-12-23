@@ -61,10 +61,12 @@ const static inline uint64_t GenerateXuid() {
 
 class ProfileManager {
  public:
-  static bool DecryptAccountFile(const uint8_t* data, X_XAMACCOUNTINFO* output,
-                                 bool devkit = false);
+  // data holds size bytes of a file; less than an account file is refused.
+  static bool DecryptAccountFile(const uint8_t* data, size_t size,
+                                 X_XAMACCOUNTINFO* output, bool devkit = false);
 
-  static void EncryptAccountFile(const X_XAMACCOUNTINFO* input, uint8_t* output,
+  // output takes XE_ACCOUNT_FILE_BYTES (libretro/core_account.h).
+  static bool EncryptAccountFile(const X_XAMACCOUNTINFO* input, uint8_t* output,
                                  bool devkit = false);
 
   // Profile:

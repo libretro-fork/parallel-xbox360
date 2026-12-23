@@ -31,72 +31,26 @@ DEFINE_string(logged_profile_slot_2_xuid, "",
 DEFINE_string(logged_profile_slot_3_xuid, "",
               "XUID of the profile to load on boot in slot 3", "Profiles");
 
+#include "libretro/core_account.h"
+
+static_assert(sizeof(xe::kernel::xam::X_XAMACCOUNTINFO) == XE_ACCOUNT_INFO_BYTES,
+              "the account record and its file disagree");
+
 namespace xe {
 namespace kernel {
 namespace xam {
 
-bool ProfileManager::DecryptAccountFile(const uint8_t* data,
+bool ProfileManager::DecryptAccountFile(const uint8_t* data, size_t size,
                                         X_XAMACCOUNTINFO* output, bool devkit) {
-  const uint8_t* key = util::GetXeKey(0x19, devkit);
-  if (!key) {
-    return false;  // this shouldn't happen...
-  }
-
-  // Generate RC4 key from data hash
-  uint8_t rc4_key[0x14];
-  util::HmacSha(key, 0x10, data, 0x10, 0, 0, 0, 0, rc4_key, 0x14);
-
-  uint8_t dec_data[sizeof(X_XAMACCOUNTINFO) + 8];
-
-  // Decrypt data
-  util::RC4(rc4_key, 0x10, data + 0x10, sizeof(dec_data), dec_data,
-            sizeof(dec_data));
-
-  // Verify decrypted data against hash
-  uint8_t data_hash[0x14];
-  util::HmacSha(key, 0x10, dec_data, sizeof(dec_data), 0, 0, 0, 0, data_hash,
-                0x14);
-
-  if (std::memcmp(data, data_hash, 0x10) == 0) {
-    // Copy account data to output
-    std::memcpy(output, dec_data + 8, sizeof(X_XAMACCOUNTINFO));
-    return true;
-  }
-
-  return false;
+  return xe_account_decrypt(util::GetXeKey(0x19, devkit), data, size,
+                            reinterpret_cast<uint8_t*>(output)) != 0;
 }
 
-void ProfileManager::EncryptAccountFile(const X_XAMACCOUNTINFO* input,
+bool ProfileManager::EncryptAccountFile(const X_XAMACCOUNTINFO* input,
                                         uint8_t* output, bool devkit) {
-  const uint8_t* key = util::GetXeKey(0x19, devkit);
-  if (!key) {
-    return;  // this shouldn't happen...
-  }
-
-  X_XAMACCOUNTINFO* output_acct =
-      reinterpret_cast<X_XAMACCOUNTINFO*>(output + 0x18);
-  std::memcpy(output_acct, input, sizeof(X_XAMACCOUNTINFO));
-
-  // Set confounder, should be random but meh
-  std::memset(output + 0x10, 0xFD, 8);
-
-  // Encrypted data = xam account info + 8 byte confounder
-  uint32_t enc_data_size = sizeof(X_XAMACCOUNTINFO) + 8;
-
-  // Set data hash
-  uint8_t data_hash[0x14];
-  util::HmacSha(key, 0x10, output + 0x10, enc_data_size, 0, 0, 0, 0, data_hash,
-                0x14);
-
-  std::memcpy(output, data_hash, 0x10);
-
-  // Generate RC4 key from data hash
-  uint8_t rc4_key[0x14];
-  util::HmacSha(key, 0x10, data_hash, 0x10, 0, 0, 0, 0, rc4_key, 0x14);
-
-  // Encrypt data
-  util::RC4(rc4_key, 0x10, output + 0x10, enc_data_size, output + 0x10,
-            enc_data_size);
+  return xe_account_encrypt(util::GetXeKey(0x19, devkit),
+                            reinterpret_cast<const uint8_t*>(input),
+                            output) != 0;
 }
 
 ProfileManager::ProfileManager(KernelState* kernel_state,
@@ -279,33 +233,24 @@ bool ProfileManager::LoadAccount(const uint64_t xuid) {
     return false;
   }
 
-  std::vector<uint8_t> file_data;
-  file_data.resize(output_file->entry()->size());
-
+  // Only an account file's length is read, whatever the file's size.
+  uint8_t file_data[XE_ACCOUNT_FILE_BYTES];
   size_t bytes_read = 0;
-  output_file->ReadSync(
-      std::span<uint8_t>(file_data.data(), output_file->entry()->size()), 0,
-      &bytes_read);
+  output_file->ReadSync(std::span<uint8_t>(file_data, sizeof(file_data)), 0,
+                        &bytes_read);
   output_file->Destroy();
-
-  if (bytes_read < sizeof(X_XAMACCOUNTINFO)) {
-    DismountProfile(xuid);
-    return false;
-  }
-
-  X_XAMACCOUNTINFO tmp_acct;
-  if (!ProfileManager::DecryptAccountFile(file_data.data(), &tmp_acct)) {
-    if (!ProfileManager::DecryptAccountFile(file_data.data(), &tmp_acct,
-                                            true)) {
-      XELOGW("Failed to decrypt account data file for XUID: {}",
-             xuid_as_string);
-      return false;
-    }
-  }
 
   // We don't need profile to be mounted anymore, so for now let's close it.
   // We need it only when we want to login into this account!
   DismountProfile(xuid);
+
+  X_XAMACCOUNTINFO tmp_acct;
+  if (!ProfileManager::DecryptAccountFile(file_data, bytes_read, &tmp_acct) &&
+      !ProfileManager::DecryptAccountFile(file_data, bytes_read, &tmp_acct,
+                                          true)) {
+    XELOGW("Failed to decrypt account data file for XUID: {}", xuid_as_string);
+    return false;
+  }
 
   accounts_.insert_or_assign(xuid, tmp_acct);
   return true;
@@ -642,13 +587,15 @@ bool ProfileManager::UpdateAccount(const uint64_t xuid,
     return false;
   }
 
-  std::vector<uint8_t> encrypted_data;
-  encrypted_data.resize(sizeof(X_XAMACCOUNTINFO) + 0x18);
-  EncryptAccountFile(account, encrypted_data.data());
+  uint8_t encrypted_data[XE_ACCOUNT_FILE_BYTES];
+  if (!EncryptAccountFile(account, encrypted_data)) {
+    output_file->Destroy();
+    return false;
+  }
 
   size_t written_bytes = 0;
   output_file->WriteSync(
-      std::span<uint8_t>(encrypted_data.data(), encrypted_data.size()), 0,
+      std::span<uint8_t>(encrypted_data, sizeof(encrypted_data)), 0,
       &written_bytes);
   output_file->Destroy();
 

@@ -102,12 +102,13 @@ void UserProfile::LoadProfileIcon(XTileType tile_type) {
   }
 
   std::vector<uint8_t> data(file->entry()->size());
-  size_t written_bytes = 0;
-  file->ReadSync(std::span<uint8_t>(data.data(), file->entry()->size()), 0,
-                 &written_bytes);
+  size_t read_bytes = 0;
+  file->ReadSync(std::span<uint8_t>(data.data(), data.size()), 0, &read_bytes);
   file->Destroy();
 
-  profile_images_.insert_or_assign(tile_type, data);
+  // What was read and no more, and handed over, not copied.
+  data.resize(std::min(read_bytes, data.size()));
+  profile_images_.insert_or_assign(tile_type, std::move(data));
 }
 
 void UserProfile::WriteProfileIcon(XTileType tile_type,

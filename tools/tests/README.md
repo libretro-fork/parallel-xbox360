@@ -119,7 +119,10 @@ object pointer has to come back as no object. A GPD
 with more gaps than its free table had rows is written and read back; one
 with entries outside the file or shorter than their record, and an SPA
 whose every count asks for more than is there, load to what fits; both are
-then loaded cut short at each length, and the SPA with each byte set to FF.
+then loaded cut short at each length, and the SPA with each byte set to FF. An
+Account file made with the real primitives has to be, byte for byte, the
+file it was before the codec was a C module, for both keys, and a file as
+long as the record alone is refused.
 
 ## Base containers
 
@@ -312,6 +315,11 @@ at every length, counts that wrap when multiplied, entries inside and
 outside the data, a written file's size from its parts, and the cursor at
 the end of an entry, with record counts it cannot hold and a section end
 that would move it back.
+
+`core_account_test.c` covers `core_account.h` with stand-ins for the two
+primitives, so that the framing alone is under test: a file made and read
+back, every shorter file in a block of exactly its size, any byte changed,
+another key, a primitive that refuses, and text fields with no terminator.
 
 ## Formatting, paths and pixel rows
 
