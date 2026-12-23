@@ -177,6 +177,17 @@ then checks that a slot at or past the end is no slot, that growing keeps
 what is there and never shrinks, and the handle list: four handles held in
 place, a fifth moving them out in order, removal and resizing.
 
+`core_rtl_test.c` covers `core_rtl.h`. System times are taken apart and
+compared with a calendar walked a year and a month at a time: fourteen
+midnights with known dates (1601-01-01, the ends of a leap year, a century
+and a 400-year cycle, three outside 1678 to 2262), the largest signed and
+unsigned times, and 6,000 others, a third of them within two days of a
+year's start; each has to come back as the time it was, and dates that do
+not exist are refused. PE headers are read from a built image with the
+readable range cut at each structure's last byte, and with header offsets
+that are negative, 256 MiB, or just past the end. Copies into counted
+strings are checked byte for byte around their capacity, down to none.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

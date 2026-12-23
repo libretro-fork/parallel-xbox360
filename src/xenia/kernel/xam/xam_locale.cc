@@ -9,6 +9,7 @@
 
 #include <cstring>
 
+#include "libretro/core_rtl.h"
 #include "xenia/base/logging.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -19,8 +20,6 @@
 #include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
 
-#include "third_party/fmt/include/fmt/format.h"
-#include "third_party/fmt/include/fmt/xchar.h"
 
 // TODO(gibbed): put these forward decls in a header somewhere.
 
@@ -524,20 +523,41 @@ dword_result_t XamGetLocaleDateFormat_entry(dword_t locale) {
 
 DECLARE_XAM_EXPORT1(XamGetLocaleDateFormat, kLocale, kImplemented);
 
+// Two digits, or as many as the number has.
+static size_t AppendNumber(char16_t* text, unsigned value, unsigned min_digits) {
+  char16_t digits[10];
+  unsigned count = 0;
+  do {
+    digits[count++] = char16_t(u'0' + value % 10);
+    value /= 10;
+  } while (value);
+  size_t written = 0;
+  for (unsigned pad = count; pad < min_digits; ++pad) {
+    text[written++] = u'0';
+  }
+  while (count) {
+    text[written++] = digits[--count];
+  }
+  return written;
+}
+
+// The date and time of day come from core_rtl.h, in integers: the host's
+// system clock, where it counts nanoseconds, does not reach every time a
+// title can ask about. The text is built in place.
 void XFormatDateString(uint64_t filetime, uint32_t buffer_address,
                        uint32_t buffer_size) {
   auto buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_address);
 
-  auto tp = xe::chrono::WinSystemClock::to_sys(
-      xe::chrono::WinSystemClock::from_file_time(filetime));
-  auto dp = date::floor<date::days>(tp);
-  auto year_month_day = date::year_month_day{dp};
-
-  auto str = fmt::format(u"{:02d}/{:02d}/{}",
-                         static_cast<unsigned>(year_month_day.month()),
-                         static_cast<unsigned>(year_month_day.day()),
-                         static_cast<int>(year_month_day.year()));
-  xe::string_util::copy_and_swap_truncating(buffer, str, buffer_size);
+  xe_rtl_time_fields fields;
+  xe_rtl_time_to_fields(filetime, &fields);
+  char16_t text[32];
+  size_t length = AppendNumber(text, fields.month, 2);
+  text[length++] = u'/';
+  length += AppendNumber(text + length, fields.day, 2);
+  text[length++] = u'/';
+  length += AppendNumber(text + length, fields.year, 1);
+  xe::string_util::copy_and_swap_truncating(
+      buffer, std::u16string_view(text, length), buffer_size);
 }
 
 void XamFormatDateString_entry(dword_t locale_format, qword_t filetime,
@@ -557,14 +577,14 @@ void XFormatTimeString(uint64_t filetime, uint32_t buffer_address,
                        uint32_t buffer_size) {
   auto buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_address);
 
-  auto tp = xe::chrono::WinSystemClock::to_sys(
-      xe::chrono::WinSystemClock::from_file_time(filetime));
-  auto dp = date::floor<date::days>(tp);
-  auto time = date::hh_mm_ss{date::floor<std::chrono::milliseconds>(tp - dp)};
-
-  auto str = fmt::format(u"{:02d}:{:02d}", time.hours().count(),
-                         time.minutes().count());
-  xe::string_util::copy_and_swap_truncating(buffer, str, buffer_size);
+  xe_rtl_time_fields fields;
+  xe_rtl_time_to_fields(filetime, &fields);
+  char16_t text[16];
+  size_t length = AppendNumber(text, fields.hour, 2);
+  text[length++] = u':';
+  length += AppendNumber(text + length, fields.minute, 2);
+  xe::string_util::copy_and_swap_truncating(
+      buffer, std::u16string_view(text, length), buffer_size);
 }
 
 void XamFormatTimeString_entry(dword_t user_index, qword_t filetime,

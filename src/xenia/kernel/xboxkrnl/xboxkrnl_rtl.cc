@@ -12,6 +12,9 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 
 #include <retro_atomic.h>
+#include <encodings/crc32.h>
+
+#include "libretro/core_rtl.h"
 #include "xenia/base/pe_image.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
@@ -248,8 +251,15 @@ DECLARE_XBOXKRNL_EXPORT1(RtlFreeAnsiString, kNone, kImplemented);
 pointer_result_t RtlInitUnicodeString_entry(
     pointer_t<X_UNICODE_STRING> destination, lpu16string_t source) {
   if (source) {
-    destination->length = (uint16_t)source.value().size() * 2;
-    destination->maximum_length = (uint16_t)(source.value().size() + 1) * 2;
+    // Counted where it lies: asking the parameter for its value twice made
+    // two host copies of the string to take a length from.
+    auto bytes = reinterpret_cast<const uint8_t*>(source.host_address());
+    size_t count = 0;
+    while (bytes[count * 2] | bytes[count * 2 + 1]) {
+      ++count;
+    }
+    destination->length = (uint16_t)count * 2;
+    destination->maximum_length = (uint16_t)(count + 1) * 2;
     destination->pointer = source.guest_address();
   } else {
     destination->reset();
@@ -292,13 +302,12 @@ void RtlCopyUnicodeString_entry(pointer_t<X_UNICODE_STRING> destination,
     return;
   }
 
-  auto length = std::min(destination->maximum_length, source->length);
-  if (length > 0) {
-    auto dst_buf = kernel_memory()->TranslateVirtual(destination->pointer);
-    auto src_buf = kernel_memory()->TranslateVirtual(source->pointer);
-    std::memcpy(dst_buf, src_buf, length * 2);
-  }
-  destination->length = length;
+  // Both lengths are in bytes. Twice that many were copied, past the end of
+  // a destination no longer than the source.
+  destination->length = static_cast<uint16_t>(xe_rtl_copy_unicode(
+      kernel_memory()->TranslateVirtual(destination->pointer),
+      destination->maximum_length,
+      kernel_memory()->TranslateVirtual(source->pointer), source->length));
 }
 DECLARE_XBOXKRNL_EXPORT1(RtlCopyUnicodeString, kNone, kImplemented);
 
@@ -322,6 +331,9 @@ dword_result_t RtlUnicodeStringToAnsiString_entry(
   if (alloc_dest) {
     uint32_t buffer_ptr =
         kernel_memory()->SystemHeapAlloc(uint32_t(ansi_str.size() + 1));
+    if (!buffer_ptr) {
+      return X_STATUS_NO_MEMORY;
+    }
 
     memcpy(kernel_memory()->TranslateVirtual(buffer_ptr), ansi_str.data(),
            ansi_str.size() + 1);
@@ -330,17 +342,19 @@ dword_result_t RtlUnicodeStringToAnsiString_entry(
         static_cast<uint16_t>(ansi_str.size() + 1);
     destination_ptr->pointer = static_cast<uint32_t>(buffer_ptr);
   } else {
-    uint32_t buffer_capacity = destination_ptr->maximum_length;
-    auto buffer_ptr =
-        kernel_memory()->TranslateVirtual(destination_ptr->pointer);
-    if (buffer_capacity < ansi_str.size() + 1) {
-      // Too large - we just write what we can.
+    // Too large - we just write what we can, which with no capacity at all
+    // is nothing: the copy was of capacity - 1 bytes, there all of the
+    // address space.
+    unsigned length = 0;
+    if (!xe_rtl_store_text(
+            kernel_memory()->TranslateVirtual(destination_ptr->pointer),
+            destination_ptr->maximum_length, ansi_str.data(), ansi_str.size(),
+            &length)) {
       result = X_STATUS_BUFFER_OVERFLOW;
-      memcpy(buffer_ptr, ansi_str.data(), buffer_capacity - 1);
-    } else {
-      memcpy(buffer_ptr, ansi_str.data(), ansi_str.size() + 1);
     }
-    buffer_ptr[buffer_capacity - 1] = 0;  // \0
+    if (destination_ptr->maximum_length) {
+      destination_ptr->length = static_cast<uint16_t>(length);
+    }
   }
   return result;
 }
@@ -399,36 +413,32 @@ dword_result_t RtlDowncaseUnicodeChar_entry(word_t unicode_char) {
 }
 DECLARE_XBOXKRNL_EXPORT1(RtlDowncaseUnicodeChar, kNone, kImplemented);
 
+// The header offsets core_rtl.h reads by are those of these structures.
+static_assert(offsetof(XIMAGE_NT_HEADERS32, FileHeader) == 4 &&
+              offsetof(XIMAGE_NT_HEADERS32, OptionalHeader) == 24 &&
+              offsetof(XIMAGE_FILE_HEADER, NumberOfSections) == 2 &&
+              offsetof(XIMAGE_FILE_HEADER, SizeOfOptionalHeader) == 16 &&
+              offsetof(XIMAGE_OPTIONAL_HEADER, SizeOfHeaders) == 60 &&
+              offsetof(XIMAGE_OPTIONAL_HEADER, NumberOfRvaAndSizes) == 92 &&
+              offsetof(XIMAGE_OPTIONAL_HEADER, DataDirectory) == 96 &&
+              offsetof(XIMAGE_SECTION_HEADER, VirtualAddress) == 12 &&
+              offsetof(XIMAGE_SECTION_HEADER, SizeOfRawData) == 16 &&
+              sizeof(XIMAGE_SECTION_HEADER) == 40);
+
 // https://undocumented.ntinternals.net/UserMode/Undocumented%20Functions/Executable%20Images/RtlImageNtHeader.html
-static XIMAGE_NT_HEADERS32* ImageNtHeader(uint8_t* module) {
+// The image's own header offset is not followed out of guest memory: it
+// was added to the host pointer as it came, negative or not.
+pointer_result_t RtlImageNtHeader_entry(lpvoid_t module) {
   if (!module) {
     return 0;
   }
-
-  // Little-endian! no swapping!
-
-  auto dos_header = module;
-  auto dos_magic = *reinterpret_cast<const uint16_t*>(&dos_header[0x00]);
-  if (dos_magic != 0x5A4D) {  // 'MZ'
+  const uint32_t base = module.guest_address();
+  uint32_t offset = 0;
+  if (!xe_rtl_image_nt_header(module.as<uint8_t*>(), 0xFFFFFFFFu - base,
+                              &offset)) {
     return 0;
   }
-  auto dos_lfanew = *reinterpret_cast<const int32_t*>(&dos_header[0x3C]);
-
-  auto nt_header = &dos_header[dos_lfanew];
-  auto nt_magic = *reinterpret_cast<const uint32_t*>(&nt_header[0x00]);
-  if (nt_magic != 0x4550) {  // 'PE'
-    return 0;
-  }
-  return reinterpret_cast<XIMAGE_NT_HEADERS32*>(nt_header);
-}
-
-pointer_result_t RtlImageNtHeader_entry(lpvoid_t module) {
-  auto result = ImageNtHeader(module.as<uint8_t*>());
-  if (!result) {
-    return 0;
-  }
-
-  return kernel_memory()->HostToGuestVirtual(result);
+  return base + offset;
 }
 DECLARE_XBOXKRNL_EXPORT1(RtlImageNtHeader, kNone, kImplemented);
 // https://learn.microsoft.com/en-us/windows/win32/api/dbghelp/nf-dbghelp-imagedirectoryentrytodata
@@ -443,57 +453,19 @@ dword_result_t RtlImageDirectoryEntryToData_entry(dword_t Base,
     aligned_base = Base & 0xFFFFFFFE;
     MappedAsImage = false;
   }
-  XIMAGE_NT_HEADERS32* nt_header =
-      ImageNtHeader(ctx->TranslateVirtual<uint8_t*>(aligned_base));
-
-  if (!nt_header) {
+  uint32_t offset = 0;
+  uint32_t size = 0;
+  const int found = xe_rtl_image_directory(
+      ctx->TranslateVirtual<uint8_t*>(aligned_base),
+      0xFFFFFFFFu - aligned_base, MappedAsImage, DirectoryEntry, &offset,
+      &size);
+  if (found == XE_RTL_IMAGE_NONE) {
     return 0;
   }
-  if (nt_header->OptionalHeader.Magic != XIMAGE_NT_OPTIONAL_HDR32_MAGIC) {
-    return 0;
+  if (Size) {
+    xe::store_and_swap<uint32_t>(ctx->TranslateVirtual(Size), size);
   }
-  if (DirectoryEntry >= nt_header->OptionalHeader.NumberOfRvaAndSizes) {
-    return 0;
-  }
-  uint32_t Address =
-      nt_header->OptionalHeader.DataDirectory[DirectoryEntry].VirtualAddress;
-  if (!Address) {
-    return 0;
-  }
-  xe::store_and_swap<uint32_t>(
-      ctx->TranslateVirtual(Size),
-      nt_header->OptionalHeader.DataDirectory[DirectoryEntry].Size);
-  if (MappedAsImage || Address < nt_header->OptionalHeader.SizeOfHeaders) {
-    return aligned_base + Address;
-  }
-
-  uint32_t n_sections = nt_header->FileHeader.NumberOfSections;
-  XIMAGE_SECTION_HEADER* v8 = reinterpret_cast<XIMAGE_SECTION_HEADER*>(
-      reinterpret_cast<char*>(&nt_header->OptionalHeader) +
-      nt_header->FileHeader.SizeOfOptionalHeader);
-  if (!n_sections) {
-    return 0;
-  }
-
-  uint32_t i = 0;
-  while (true) {
-    uint32_t section_virtual_address = v8->VirtualAddress;
-    uint32_t sizeof_section = v8->SizeOfRawData;
-    if (Address >= section_virtual_address &&
-        Address < sizeof_section + section_virtual_address) {
-      break;
-    }
-    ++i;
-    ++v8;
-    if (i >= n_sections) {
-      return 0;
-    }
-  }
-
-  if (v8) {
-    return aligned_base + Address - v8->VirtualAddress;
-  }
-  return 0;
+  return found == XE_RTL_IMAGE_FOUND ? aligned_base + offset : 0;
 }
 
 DECLARE_XBOXKRNL_EXPORT1(RtlImageDirectoryEntryToData, kNone, kImplemented);
@@ -714,122 +686,52 @@ struct X_TIME_FIELDS {
 static_assert_size(X_TIME_FIELDS, 16);
 
 // https://docs.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtltimetotimefields
+// In integers (core_rtl.h). By way of the host's system clock a time before
+// 1678 or after 2262 came out as some other date wherever that clock counts
+// nanoseconds, which is everywhere but Windows.
 void RtlTimeToTimeFields_entry(lpqword_t time_ptr,
                                pointer_t<X_TIME_FIELDS> time_fields_ptr) {
-  // Use host clock because we don't want scaling to be applied, just conversion
-  using xe::chrono::WinSystemClock;
-  auto tp =
-      WinSystemClock::to_sys(WinSystemClock::from_file_time(time_ptr.value()));
-  auto dp = date::floor<date::days>(tp);
-  auto year_month_day = date::year_month_day{dp};
-  auto weekday = date::weekday{dp};
-  auto time = date::hh_mm_ss{date::floor<std::chrono::milliseconds>(tp - dp)};
-  time_fields_ptr->year = static_cast<int>(year_month_day.year());
-  time_fields_ptr->month = static_cast<unsigned>(year_month_day.month());
-  time_fields_ptr->day = static_cast<unsigned>(year_month_day.day());
-  time_fields_ptr->weekday = weekday.c_encoding();
-  time_fields_ptr->hour = time.hours().count();
-  time_fields_ptr->minute = time.minutes().count();
-  time_fields_ptr->second = static_cast<uint16_t>(time.seconds().count());
-  time_fields_ptr->milliseconds =
-      static_cast<uint16_t>(time.subseconds().count());
+  xe_rtl_time_fields fields;
+  xe_rtl_time_to_fields(time_ptr.value(), &fields);
+  time_fields_ptr->year = static_cast<uint16_t>(fields.year);
+  time_fields_ptr->month = static_cast<uint16_t>(fields.month);
+  time_fields_ptr->day = static_cast<uint16_t>(fields.day);
+  time_fields_ptr->weekday = static_cast<uint16_t>(fields.weekday);
+  time_fields_ptr->hour = static_cast<uint16_t>(fields.hour);
+  time_fields_ptr->minute = static_cast<uint16_t>(fields.minute);
+  time_fields_ptr->second = static_cast<uint16_t>(fields.second);
+  time_fields_ptr->milliseconds = static_cast<uint16_t>(fields.milliseconds);
 }
 DECLARE_XBOXKRNL_EXPORT1(RtlTimeToTimeFields, kNone, kImplemented);
 
 // https://docs.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtltimefieldstotime
 dword_result_t RtlTimeFieldsToTime_entry(
     pointer_t<X_TIME_FIELDS> time_fields_ptr, lpqword_t time_ptr) {
-  using xe::chrono::WinSystemClock;
-  if (time_fields_ptr->year < 1601 || time_fields_ptr->month < 1 ||
-      time_fields_ptr->month > 12 || time_fields_ptr->day < 1 ||
-      time_fields_ptr->day > 31 || time_fields_ptr->hour > 23 ||
-      time_fields_ptr->minute > 59 || time_fields_ptr->second > 59 ||
-      time_fields_ptr->milliseconds > 999) {
+  xe_rtl_time_fields fields;
+  fields.year = time_fields_ptr->year;
+  fields.month = time_fields_ptr->month;
+  fields.day = time_fields_ptr->day;
+  fields.hour = time_fields_ptr->hour;
+  fields.minute = time_fields_ptr->minute;
+  fields.second = time_fields_ptr->second;
+  fields.milliseconds = time_fields_ptr->milliseconds;
+  fields.weekday = 0;
+  uint64_t time = 0;
+  if (!xe_rtl_fields_to_time(&fields, &time)) {
     return 0;
   }
-  auto year = date::year{time_fields_ptr->year};
-  auto month = date::month{time_fields_ptr->month};
-  auto day = date::day{time_fields_ptr->day};
-  auto year_month_day = date::year_month_day{year, month, day};
-  if (!year_month_day.ok()) {
-    return 0;
-  }
-  auto dp = static_cast<date::sys_days>(year_month_day);
-  std::chrono::system_clock::time_point time = dp;
-  time += std::chrono::hours{time_fields_ptr->hour};
-  time += std::chrono::minutes{time_fields_ptr->minute};
-  time += std::chrono::seconds{time_fields_ptr->second};
-  time += std::chrono::milliseconds{time_fields_ptr->milliseconds};
-  *time_ptr = WinSystemClock::to_file_time(WinSystemClock::from_sys(time));
+  *time_ptr = time;
   return 1;
 }
 DECLARE_XBOXKRNL_EXPORT1(RtlTimeFieldsToTime, kNone, kImplemented);
-
-static uint32_t crc32_table[256] = {
-    0x00000000u, 0x77073096u, 0xEE0E612Cu, 0x990951BAu, 0x076DC419u,
-    0x706AF48Fu, 0xE963A535u, 0x9E6495A3u, 0x0EDB8832u, 0x79DCB8A4u,
-    0xE0D5E91Eu, 0x97D2D988u, 0x09B64C2Bu, 0x7EB17CBDu, 0xE7B82D07u,
-    0x90BF1D91u, 0x1DB71064u, 0x6AB020F2u, 0xF3B97148u, 0x84BE41DEu,
-    0x1ADAD47Du, 0x6DDDE4EBu, 0xF4D4B551u, 0x83D385C7u, 0x136C9856u,
-    0x646BA8C0u, 0xFD62F97Au, 0x8A65C9ECu, 0x14015C4Fu, 0x63066CD9u,
-    0xFA0F3D63u, 0x8D080DF5u, 0x3B6E20C8u, 0x4C69105Eu, 0xD56041E4u,
-    0xA2677172u, 0x3C03E4D1u, 0x4B04D447u, 0xD20D85FDu, 0xA50AB56Bu,
-    0x35B5A8FAu, 0x42B2986Cu, 0xDBBBC9D6u, 0xACBCF940u, 0x32D86CE3u,
-    0x45DF5C75u, 0xDCD60DCFu, 0xABD13D59u, 0x26D930ACu, 0x51DE003Au,
-    0xC8D75180u, 0xBFD06116u, 0x21B4F4B5u, 0x56B3C423u, 0xCFBA9599u,
-    0xB8BDA50Fu, 0x2802B89Eu, 0x5F058808u, 0xC60CD9B2u, 0xB10BE924u,
-    0x2F6F7C87u, 0x58684C11u, 0xC1611DABu, 0xB6662D3Du, 0x76DC4190u,
-    0x01DB7106u, 0x98D220BCu, 0xEFD5102Au, 0x71B18589u, 0x06B6B51Fu,
-    0x9FBFE4A5u, 0xE8B8D433u, 0x7807C9A2u, 0x0F00F934u, 0x9609A88Eu,
-    0xE10E9818u, 0x7F6A0DBBu, 0x086D3D2Du, 0x91646C97u, 0xE6635C01u,
-    0x6B6B51F4u, 0x1C6C6162u, 0x856530D8u, 0xF262004Eu, 0x6C0695EDu,
-    0x1B01A57Bu, 0x8208F4C1u, 0xF50FC457u, 0x65B0D9C6u, 0x12B7E950u,
-    0x8BBEB8EAu, 0xFCB9887Cu, 0x62DD1DDFu, 0x15DA2D49u, 0x8CD37CF3u,
-    0xFBD44C65u, 0x4DB26158u, 0x3AB551CEu, 0xA3BC0074u, 0xD4BB30E2u,
-    0x4ADFA541u, 0x3DD895D7u, 0xA4D1C46Du, 0xD3D6F4FBu, 0x4369E96Au,
-    0x346ED9FCu, 0xAD678846u, 0xDA60B8D0u, 0x44042D73u, 0x33031DE5u,
-    0xAA0A4C5Fu, 0xDD0D7CC9u, 0x5005713Cu, 0x270241AAu, 0xBE0B1010u,
-    0xC90C2086u, 0x5768B525u, 0x206F85B3u, 0xB966D409u, 0xCE61E49Fu,
-    0x5EDEF90Eu, 0x29D9C998u, 0xB0D09822u, 0xC7D7A8B4u, 0x59B33D17u,
-    0x2EB40D81u, 0xB7BD5C3Bu, 0xC0BA6CADu, 0xEDB88320u, 0x9ABFB3B6u,
-    0x03B6E20Cu, 0x74B1D29Au, 0xEAD54739u, 0x9DD277AFu, 0x04DB2615u,
-    0x73DC1683u, 0xE3630B12u, 0x94643B84u, 0x0D6D6A3Eu, 0x7A6A5AA8u,
-    0xE40ECF0Bu, 0x9309FF9Du, 0x0A00AE27u, 0x7D079EB1u, 0xF00F9344u,
-    0x8708A3D2u, 0x1E01F268u, 0x6906C2FEu, 0xF762575Du, 0x806567CBu,
-    0x196C3671u, 0x6E6B06E7u, 0xFED41B76u, 0x89D32BE0u, 0x10DA7A5Au,
-    0x67DD4ACCu, 0xF9B9DF6Fu, 0x8EBEEFF9u, 0x17B7BE43u, 0x60B08ED5u,
-    0xD6D6A3E8u, 0xA1D1937Eu, 0x38D8C2C4u, 0x4FDFF252u, 0xD1BB67F1u,
-    0xA6BC5767u, 0x3FB506DDu, 0x48B2364Bu, 0xD80D2BDAu, 0xAF0A1B4Cu,
-    0x36034AF6u, 0x41047A60u, 0xDF60EFC3u, 0xA867DF55u, 0x316E8EEFu,
-    0x4669BE79u, 0xCB61B38Cu, 0xBC66831Au, 0x256FD2A0u, 0x5268E236u,
-    0xCC0C7795u, 0xBB0B4703u, 0x220216B9u, 0x5505262Fu, 0xC5BA3BBEu,
-    0xB2BD0B28u, 0x2BB45A92u, 0x5CB36A04u, 0xC2D7FFA7u, 0xB5D0CF31u,
-    0x2CD99E8Bu, 0x5BDEAE1Du, 0x9B64C2B0u, 0xEC63F226u, 0x756AA39Cu,
-    0x026D930Au, 0x9C0906A9u, 0xEB0E363Fu, 0x72076785u, 0x05005713u,
-    0x95BF4A82u, 0xE2B87A14u, 0x7BB12BAEu, 0x0CB61B38u, 0x92D28E9Bu,
-    0xE5D5BE0Du, 0x7CDCEFB7u, 0x0BDBDF21u, 0x86D3D2D4u, 0xF1D4E242u,
-    0x68DDB3F8u, 0x1FDA836Eu, 0x81BE16CDu, 0xF6B9265Bu, 0x6FB077E1u,
-    0x18B74777u, 0x88085AE6u, 0xFF0F6A70u, 0x66063BCAu, 0x11010B5Cu,
-    0x8F659EFFu, 0xF862AE69u, 0x616BFFD3u, 0x166CCF45u, 0xA00AE278u,
-    0xD70DD2EEu, 0x4E048354u, 0x3903B3C2u, 0xA7672661u, 0xD06016F7u,
-    0x4969474Du, 0x3E6E77DBu, 0xAED16A4Au, 0xD9D65ADCu, 0x40DF0B66u,
-    0x37D83BF0u, 0xA9BCAE53u, 0xDEBB9EC5u, 0x47B2CF7Fu, 0x30B5FFE9u,
-    0xBDBDF21Cu, 0xCABAC28Au, 0x53B39330u, 0x24B4A3A6u, 0xBAD03605u,
-    0xCDD70693u, 0x54DE5729u, 0x23D967BFu, 0xB3667A2Eu, 0xC4614AB8u,
-    0x5D681B02u, 0x2A6F2B94u, 0xB40BBE37u, 0xC30C8EA1u, 0x5A05DF1Bu,
-    0x2D02EF8Du,
-};
 
 dword_result_t RtlComputeCrc32_entry(dword_t seed, lpvoid_t buffer,
                                      dword_t length) {
   if (!length) {
     return seed.value();
   }
-  uint32_t hash = ~seed;
-  for (uint32_t i = 0; i < length; ++i) {
-    hash = crc32_table[buffer[i] ^ (hash & 0xFF)] ^ (hash >> 8);
-  }
-  return ~hash;
+  // The same CRC-32 as libretro-common's, which the core already carries.
+  return encoding_crc32(seed, buffer.as<const uint8_t*>(), length);
 }
 DECLARE_XBOXKRNL_EXPORT1(RtlComputeCrc32, kNone, kImplemented);
 
