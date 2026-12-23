@@ -14,8 +14,7 @@
 #include "xenia/base/platform.h"
 #if XE_ARCH_AMD64
 #define XBYAK_NO_OP_NAMES
-#include "third_party/xbyak/xbyak/xbyak.h"
-#include "third_party/xbyak/xbyak/xbyak_util.h"
+#include "xenia/base/xbyak.h"
 DEFINE_int64(x64_extension_mask, -1LL,
              "Bitmask of the instruction set features the x64 recompiler may "
              "use. A feature is used only if the CPU reports it and its bit is "

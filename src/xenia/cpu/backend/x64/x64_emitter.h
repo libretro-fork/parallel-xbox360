@@ -22,8 +22,8 @@
 #include "xenia/cpu/xex_module.h"
 #include "xenia/memory.h"
 // NOTE: must be included last as it expects windows.h to already be included.
-#include "third_party/xbyak/xbyak/xbyak.h"
-#include "third_party/xbyak/xbyak/xbyak_util.h"
+#include "xenia/base/inline_function.h"
+#include "xenia/base/xbyak.h"
 #include "x64_amdfx_extensions.h"
 namespace xe {
 namespace cpu {
@@ -209,7 +209,9 @@ class XbyakAllocator : public Xbyak::Allocator {
 };
 
 class X64Emitter;
-using TailEmitCallback = std::function<void(X64Emitter& e, Xbyak::Label& lbl)>;
+// Kept in the tail list itself: adding tail code allocates no closure.
+using TailEmitCallback =
+    xe::InlineFunction<void(X64Emitter& e, Xbyak::Label& lbl), 160>;
 struct TailEmitter {
   Xbyak::Label label;
   uint32_t alignment;

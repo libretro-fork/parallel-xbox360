@@ -43,3 +43,5 @@ https://github.com/xenia-canary/game-patches at
 `fe957a050e37f5a1e3f485ca43c2e37ee2a9c92d`.
 
 Selected libretro-common sources come from RetroArch commit `c358071531a568859654f46a0826f409495c08be`; see `third_party/libretro-common/SOURCE.txt` for the import manifest and local changes. ZArchive now uses the owned rzstd encoder/decoder and XXH64 checksum implementation.
+
+`third_party/xbyak/xbyak/xbyak.h` differs from its original in one respect: the includer may supply the containers behind `XBYAK_STD_UNORDERED_SET`, `XBYAK_STD_UNORDERED_MAP` and `XBYAK_STD_UNORDERED_MULTIMAP`, and the two lists it keeps are `XBYAK_STD_LIST`, `std::list` unless defined. The core includes it only through `src/xenia/base/xbyak.h`, which supplies pooled ones.

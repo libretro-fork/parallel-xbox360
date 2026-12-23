@@ -19,17 +19,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -37,17 +61,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\gdfx-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -57,17 +105,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -75,17 +147,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\text-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -97,17 +193,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -115,17 +235,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\gdfx-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -135,17 +279,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -153,17 +321,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\base-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -179,17 +371,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -197,17 +413,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\gdfx-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -217,17 +457,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -235,17 +499,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\text-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -257,17 +545,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -275,17 +587,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\gdfx-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -295,17 +631,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -313,17 +673,41 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /MD /O2 /EHsc /std:c++20 /W3 /D_CRT_SECURE_NO_WARNINGS /I. /Isrc /Ithird_party/libretro-common/include tools/tests/jit_storage_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\jit-storage-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\jit-storage-check.exe
 if not "%errorlevel%"=="0" goto fail
 popd
 exit /b 0

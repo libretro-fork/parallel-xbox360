@@ -149,6 +149,14 @@ file line, and switching an `is_enabled` value with the rest of its line kept.
 news only when it changes, and the dead zone over a quarter of the stick's
 range against the rule worked out in the test.
 
+`core_node_pool_test.c` covers `core_node_pool.h`: which sizes are kept, blocks
+handed back out last in first out within their class and never across
+classes, and draining. `jit_storage_test.cc` (C++20) counts allocations:
+`xe::InlineFunction` holding, moving and ending closures makes none, and on
+an x64 host a growing Xbyak generator given 50 functions of 1 to 400 labels
+after a first of 400 makes none either. Built against Xbyak's own header
+instead of `xenia/base/xbyak.h` it fails at the first of them.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

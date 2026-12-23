@@ -15,6 +15,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "xenia/base/inline_function.h"
 #include "xenia/base/arena.h"
 #include "xenia/base/vec128.h"
 #include "xenia/cpu/backend/backend.h"
@@ -56,8 +57,9 @@ class XbyakA64Allocator : public Xbyak_aarch64::Allocator {
 };
 
 class A64Emitter;
+// Kept in the tail list itself: adding tail code allocates no closure.
 using TailEmitCallback =
-    std::function<void(A64Emitter& e, Xbyak_aarch64::Label& lbl)>;
+    xe::InlineFunction<void(A64Emitter& e, Xbyak_aarch64::Label& lbl), 64>;
 struct TailEmitter {
   Xbyak_aarch64::Label label;
   uint32_t alignment;
