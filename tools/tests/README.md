@@ -140,6 +140,10 @@ and `xe_utf8_next_line`.
 names by length and case, gamertags, patch file names, each kind of patch
 file line, and switching an `is_enabled` value with the rest of its line kept.
 
+`core_input_slots_test.c` covers `core_input_slots.h`: a slot's connection is
+news only when it changes, and the dead zone over a quarter of the stick's
+range against the rule worked out in the test.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

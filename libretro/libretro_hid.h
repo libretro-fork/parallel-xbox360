@@ -61,7 +61,7 @@ class LibretroInputDriver final : public InputDriver {
   // One device per RetroPad port, port N bound to guest slot N. Always all
   // of them: a port the frontend unplugs reads as not connected in GetState,
   // so the binding never has to change
-  std::vector<InputDeviceInfo> EnumerateDevices() override;
+  uint32_t controller_ports() const override { return kMaxPorts; }
 
   // Called from libretro frontend thread (retro_run) to update
   // the cached controller state for all ports.
