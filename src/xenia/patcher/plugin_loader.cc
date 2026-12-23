@@ -6,6 +6,7 @@
  * Released under the BSD license - see LICENSE in the root for more details. *
  ******************************************************************************
  */
+#include "libretro/core_name_rules.h"
 #include "xenia/patcher/plugin_loader.h"
 #include "xenia/base/logging.h"
 #include "xenia/config.h"
@@ -43,7 +44,9 @@ void PluginLoader::LoadConfigs() {
       xe::filesystem::ListDirectories(plugins_root_);
 
   dir_files =
-      xe::filesystem::FilterByName(dir_files, std::regex("[A-Fa-f0-9]{8}"));
+      xe::filesystem::FilterByName(dir_files, [](const std::string_view name) {
+        return xe_rule_hex_name(name.data(), name.size(), 8, 1) != 0;
+      });
 
   for (const auto& entry : dir_files) {
     const uint32_t title_id = string_util::from_string<uint32_t>(

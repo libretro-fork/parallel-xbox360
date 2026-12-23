@@ -135,6 +135,10 @@ more captures than a `std::function` holds in place is run through
 `BlockingIoCall::Borrow` without being copied and without an allocation,
 mutable and const closures included. `core_text_test.c` covers `xe_utf8_trim`.
 
+`core_name_rules_test.c` covers `core_name_rules.h`: hexadecimal directory
+names by length and case, gamertags, patch file names, each kind of patch
+file line, and switching an `is_enabled` value with the rest of its line kept.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

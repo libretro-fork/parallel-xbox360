@@ -274,3 +274,5 @@ src/xenia/gpu/trace_protocol.h
 src/xenia/gpu/trace_io_adapter.h
 src/xenia/base/fuzzy.cc
 src/xenia/base/fuzzy.h
+src/xenia/kernel/util/presence_string_builder.cc
+src/xenia/kernel/util/presence_string_builder.h

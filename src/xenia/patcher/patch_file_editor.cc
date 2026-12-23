@@ -7,10 +7,10 @@
  ******************************************************************************
  */
 
+#include "libretro/core_name_rules.h"
 #include "xenia/patcher/patch_file_editor.h"
 
 #include <fstream>
-#include <regex>
 #include <sstream>
 #include <system_error>
 #include <utility>
@@ -77,43 +77,40 @@ PatchFileEditor::PatchFileEditor(std::string_view source_text,
 }
 
 bool PatchFileEditor::UpdateEnabledLine(size_t patch_index, bool new_value) {
-  static const std::regex patch_header(R"(^\s*\[\[patch\]\]\s*$)");
-  static const std::regex section_header(R"(^\s*\[([^\[\]]+)\]\s*$)");
-  static const std::regex is_enabled(R"(^\s*is_enabled\s*=\s*(.+))");
-  static const std::regex comment_line(R"(^\s*#.*)");
-  // [^\n] so a trailing \r from a CRLF source survives into m[3]; . excludes
-  // it.
-  static const std::regex value_regex(
-      R"((^\s*is_enabled\s*=\s*)(true|false)([^\n]*)$)");
-
+  // Lines are told apart by libretro/core_name_rules.h.
   std::vector<size_t> enabled_lines;
   bool in_patch = false;
   for (size_t i = 0; i < lines_.size(); ++i) {
     const std::string& line = lines_[i];
-    if (std::regex_match(line, comment_line)) {
-      continue;
-    }
-    if (std::regex_match(line, patch_header)) {
-      in_patch = true;
-      continue;
-    }
-    if (std::regex_match(line, section_header)) {
-      in_patch = false;
-      continue;
-    }
-    if (in_patch && std::regex_search(line, is_enabled)) {
-      enabled_lines.push_back(i);
+    switch (xe_rule_patch_line(line.data(), line.size())) {
+      case XE_PATCH_LINE_PATCH:
+        in_patch = true;
+        break;
+      case XE_PATCH_LINE_SECTION:
+        in_patch = false;
+        break;
+      case XE_PATCH_LINE_IS_ENABLED:
+        if (in_patch) {
+          enabled_lines.push_back(i);
+        }
+        break;
+      default:
+        break;
     }
   }
   if (patch_index >= enabled_lines.size()) {
     return false;
   }
-  std::smatch m;
+  // Only the value changes: what is before and after it, a comment or the
+  // \r of a CRLF line, stays.
   std::string& line = lines_[enabled_lines[patch_index]];
-  if (!std::regex_match(line, m, value_regex)) {
+  size_t value_length;
+  const size_t value =
+      xe_rule_patch_enabled_value(line.data(), line.size(), &value_length);
+  if (!value) {
     return false;
   }
-  line = m[1].str() + (new_value ? "true" : "false") + m[3].str();
+  line.replace(value, value_length, new_value ? "true" : "false");
   return true;
 }
 

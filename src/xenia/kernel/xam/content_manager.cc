@@ -202,13 +202,20 @@ std::unordered_set<uint32_t> ContentManager::FindPublisherTitleIds(
   }
   std::unordered_set<uint32_t> title_ids = {};
 
-  std::string publisher_id_regex =
-      fmt::format("^{:04X}.*", static_cast<uint16_t>(base_title_id >> 16));
+  // A publisher's titles are the directories whose name begins with its id.
+  char publisher_id[5];
+  const size_t publisher_id_size =
+      fmt::format_to_n(publisher_id, sizeof(publisher_id) - 1, "{:04X}",
+                       static_cast<uint16_t>(base_title_id >> 16))
+          .size;
   // Get all publisher entries
   auto publisher_entries = xe::filesystem::FilterByName(
       xe::filesystem::ListDirectories(root_path_ /
                                       fmt::format("{:016X}", xuid)),
-      std::regex(publisher_id_regex));
+      [&](const std::string_view name) {
+        return name.size() >= publisher_id_size &&
+               !std::memcmp(name.data(), publisher_id, publisher_id_size);
+      });
 
   for (const auto& entry : publisher_entries) {
     std::filesystem::path path_to_publisher_dir =

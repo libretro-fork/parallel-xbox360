@@ -15,11 +15,19 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_vfs_names_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -29,11 +37,19 @@ if not "%errorlevel%"=="0" goto fail
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_vfs_names_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -45,11 +61,19 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_vfs_names_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -59,11 +83,19 @@ if not "%errorlevel%"=="0" goto fail
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_vfs_names_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -79,11 +111,19 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_vfs_names_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -93,11 +133,19 @@ if not "%errorlevel%"=="0" goto fail
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_vfs_names_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -109,11 +157,19 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_vfs_names_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
@@ -123,11 +179,19 @@ if not "%errorlevel%"=="0" goto fail
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_vfs_names_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\vfs-names-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\vfs-names-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_name_rules_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\name-rules-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail

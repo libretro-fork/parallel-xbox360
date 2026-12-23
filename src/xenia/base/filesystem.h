@@ -14,7 +14,6 @@
 #include <iterator>
 #include <memory>
 #include <optional>
-#include <regex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -146,11 +145,19 @@ std::vector<FileInfo> ListFilesUnsorted(const std::filesystem::path& path);
 
 std::vector<FileInfo> ListFiles(const std::filesystem::path& path);
 std::vector<FileInfo> ListDirectories(const std::filesystem::path& path);
+// The files whose name |accept| takes, a bool(std::string_view) given the
+// name in UTF-8. The rules the core has are in libretro/core_name_rules.h.
+template <typename Accept>
 std::vector<FileInfo> FilterByName(const std::vector<FileInfo>& files,
-                                   const std::regex pattern);
-std::vector<FileInfo> FindFileWithName(const std::filesystem::path& path,
-                                       std::string_view name,
-                                       bool recursive = false);
+                                   Accept&& accept) {
+  std::vector<FileInfo> filtered_entries;
+  for (const FileInfo& file : files) {
+    if (accept(std::string_view(xe::path_to_utf8(file.name.filename())))) {
+      filtered_entries.push_back(file);
+    }
+  }
+  return filtered_entries;
+}
 
 bool SetAttributes(const std::filesystem::path& path, uint64_t attributes);
 

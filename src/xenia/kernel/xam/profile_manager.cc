@@ -7,8 +7,8 @@
  ******************************************************************************
  */
 
-#include <regex>
 
+#include "libretro/core_name_rules.h"
 #include "xenia/kernel/xam/profile_manager.h"
 
 #include <map>
@@ -429,7 +429,9 @@ std::vector<uint64_t> ProfileManager::FindProfiles() const {
   auto profiles_directory = xe::filesystem::FilterByName(
       xe::filesystem::ListDirectories(
           kernel_state_->emulator()->content_root()),
-      std::regex("[0-9A-F]{16}"));
+      [](const std::string_view name) {
+        return xe_rule_hex_name(name.data(), name.size(), 16, 0) != 0;
+      });
 
   for (const auto& profile : profiles_directory) {
     const std::string profile_xuid = xe::path_to_utf8(profile.name);
@@ -711,7 +713,9 @@ std::vector<ScannedTitleInfo> ProfileManager::ScanAllProfilesForTitles() const {
   auto content_root = kernel_state_->emulator()->content_root();
   auto profiles_directory = xe::filesystem::FilterByName(
       xe::filesystem::ListDirectories(content_root),
-      std::regex("[0-9A-F]{16}"));
+      [](const std::string_view name) {
+        return xe_rule_hex_name(name.data(), name.size(), 16, 0) != 0;
+      });
 
   for (const auto& profile_dir : profiles_directory) {
     const std::string profile_xuid = xe::path_to_utf8(profile_dir.name);
@@ -792,13 +796,7 @@ std::vector<ScannedTitleInfo> ProfileManager::ScanAllProfilesForTitles() const {
 }
 
 bool ProfileManager::IsGamertagValid(const std::string gamertag) {
-  std::regex pattern(R"(^[A-Za-z][A-Za-z0-9]*( [A-Za-z0-9]+)*$)");
-
-  if (gamertag.length() < 1 || gamertag.length() > 15) {
-    return false;
-  }
-
-  return std::regex_match(gamertag, pattern);
+  return xe_rule_gamertag(gamertag.data(), gamertag.size()) != 0;
 }
 
 }  // namespace xam

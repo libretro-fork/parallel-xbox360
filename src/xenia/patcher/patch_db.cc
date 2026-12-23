@@ -6,10 +6,10 @@
  * Released under the BSD license - see LICENSE in the root for more details. *
  ******************************************************************************
  */
+#include "libretro/core_name_rules.h"
 #include "xenia/patcher/patch_db.h"
 
 #include <algorithm>
-#include <regex>
 #include <unordered_map>
 
 #include "xenia/base/cvar.h"
@@ -29,8 +29,6 @@ namespace patcher {
 
 namespace {
 
-const std::regex kPatchFilenameRegex("^[A-Fa-f0-9]{8}.*\\.patch\\.toml$");
-
 // Hands every readable .patch.toml in dir to visit as (filename, contents).
 template <typename Fn>
 void ForEachPatchFileInDir(const std::filesystem::path& dir, Fn&& visit) {
@@ -39,7 +37,7 @@ void ForEachPatchFileInDir(const std::filesystem::path& dir, Fn&& visit) {
   }
   for (const auto& fi : xe::filesystem::ListFiles(dir)) {
     std::string filename = xe::path_to_utf8(fi.name);
-    if (!std::regex_match(filename, kPatchFilenameRegex)) {
+    if (!xe_rule_patch_file_name(filename.data(), filename.size())) {
       continue;
     }
     std::string contents = xe::filesystem::ReadAllText(fi.path / fi.name);
