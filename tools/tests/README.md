@@ -77,7 +77,12 @@ results and the stack pointer, not speed. First of all four threads post
 from records in their own frames, taking each frame back and overwriting the
 record the moment its call says it is done, and as many closures the
 scheduler owns: every call has to run once and none from an overwritten
-record. Before that
+record. Before that it runs two compiler passes on functions built in
+the test: the simplification pass has to tag a load of an FPR as never a
+denormal when every way into its block stored a clean value, a loop back
+into the block included, and not when one way stored a sum or passed a
+debug break; the dead CR store pass has to leave one, two or three of four
+stores to `cr0` depending on which blocks read it. Before that
 it installs a fatal-error handler as the core does and checks that
 `xe::FatalError` reaches it and returns, and that a thread calling
 `xe::FatalErrorNoReturn` reaches it and goes no further, with the process
@@ -152,10 +157,12 @@ range against the rule worked out in the test.
 `core_node_pool_test.c` covers `core_node_pool.h`: which sizes are kept, blocks
 handed back out last in first out within their class and never across
 classes, and draining. `jit_storage_test.cc` (C++20) counts allocations:
-`xe::InlineFunction` holding, moving and ending closures makes none, and on
-an x64 host a growing Xbyak generator given 50 functions of 1 to 400 labels
-after a first of 400 makes none either. Built against Xbyak's own header
-instead of `xenia/base/xbyak.h` it fails at the first of them.
+`xe::InlineFunction` holding, moving and ending closures makes none, nor
+does copying an `xe::InlinePlainFunction`, and a growing generator given 50
+functions of 1 to 400 labels after a first of 400 makes none either: Xbyak's
+on an x64 host, xbyak_aarch64's on an ARM64 one. Built against the
+assembler's own header instead of `xenia/base/xbyak.h` or
+`xenia/base/xbyak_aarch64.h` it fails at the first of them.
 
 ## Formatting, paths and pixel rows
 

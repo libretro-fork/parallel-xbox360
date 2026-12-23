@@ -75,7 +75,7 @@ SOURCES_CXX += $(wildcard src/xenia/gpu/spirv/*.cpp)
 
 SOURCES_ASM :=
 ifeq ($(ARCH),aarch64)
-SOURCES_CXX += third_party/xbyak_aarch64/src/xbyak_aarch64_impl.cpp \
+SOURCES_CXX += src/xenia/cpu/backend/a64/xbyak/xbyak_aarch64_impl.cc \
  third_party/xbyak_aarch64/src/util_impl.cpp
 INCLUDE_DIRS += third_party/xbyak_aarch64 third_party/xbyak_aarch64/src \
  third_party/xbyak_aarch64/xbyak_aarch64

@@ -27,7 +27,7 @@
 #include "xenia/cpu/xex_module.h"
 #include "xenia/memory.h"
 
-#include "xbyak_aarch64.h"
+#include "xenia/base/xbyak_aarch64.h"
 
 namespace xe {
 namespace cpu {
@@ -446,15 +446,15 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   size_t v128_consts_first_use_ = 0;
 
   // Map from HIR label IDs to xbyak_aarch64 Labels.
-  std::unordered_map<uint32_t, Xbyak_aarch64::Label*> label_map_;
+  xe::pooled::UnorderedMap<uint32_t, Xbyak_aarch64::Label*> label_map_;
 
   // Byte offsets at which labels were bound (keyed by xbyak label id).
   // Used to emit short-form backward branches when the distance is known
   // to be in range. Must be cleared whenever the code generator is reset
   // (xbyak reuses label ids after reset()).
-  std::unordered_map<int, size_t> label_bind_offsets_;
+  xe::pooled::UnorderedMap<int, size_t> label_bind_offsets_;
   // Labels bound with LKeepingRemapBound, keyed like label_bind_offsets_.
-  std::unordered_set<int> remap_kept_label_ids_;
+  xe::pooled::UnorderedSet<int> remap_kept_label_ids_;
   bool emitting_tail_ = false;
   bool tail_item_called_ = false;
   bool remap_kept_branch_after_call_ = false;
@@ -494,8 +494,8 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
     bool remap_bound_valid = false;
     uint32_t count = 0;
   };
-  std::unordered_map<const hir::Block*, uint32_t> expected_preds_;
-  std::unordered_map<const hir::Block*, IncomingState> incoming_state_;
+  xe::pooled::UnorderedMap<const hir::Block*, uint32_t> expected_preds_;
+  xe::pooled::UnorderedMap<const hir::Block*, IncomingState> incoming_state_;
   void RecordIncomingState(const hir::Block* target, FPCRMode mode,
                            bool remap_bound_valid) {
     auto& in = incoming_state_[target];

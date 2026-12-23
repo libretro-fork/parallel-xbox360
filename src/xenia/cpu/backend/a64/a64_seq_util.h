@@ -21,7 +21,7 @@
 #include "xenia/cpu/backend/a64/a64_stack_layout.h"
 #include "xenia/cpu/cpu_flags.h"
 
-#include "xbyak_aarch64.h"
+#include "xenia/base/xbyak_aarch64.h"
 
 #include "xenia/base/arm64_sysreg.h"
 

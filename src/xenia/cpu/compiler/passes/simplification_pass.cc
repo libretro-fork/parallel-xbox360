@@ -15,7 +15,7 @@
 #include "xenia/cpu/cpu_flags.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 
-#include <vector>
+#include <cstring>
 namespace xe {
 namespace cpu {
 namespace compiler {
@@ -157,30 +157,58 @@ bool SimplificationPass::PropagateGuestFPRDenormalProof(HIRBuilder* builder) {
     return block->next && !(last && (last->GetOpcodeNum() == OPCODE_BRANCH ||
                                      last->GetOpcodeNum() == OPCODE_RETURN));
   };
-  std::vector<size_t> first_edge(block_count);
-  std::vector<std::vector<size_t>> incoming(block_count);
-  size_t edge_count = 0;
-  for (Block* block = builder->first_block(); block; block = block->next) {
-    first_edge[block->ordinal] = edge_count;
-    for (Instr* i = block->instr_head; i; i = i->next) {
-      if (const Label* target = i->BranchLabel()) {
-        incoming[target->block->ordinal].push_back(edge_count++);
+  // The tables live in the pass's scratch arena, which the next pass's run
+  // empties: a block's incoming edges are the run of |incoming| from its
+  // entry in |incoming_start| to the next block's.
+  Arena* arena = scratch_arena();
+  const auto scratch = [arena](size_t count) {
+    return static_cast<size_t*>(
+        arena->Alloc((count ? count : 1) * sizeof(size_t), alignof(size_t)));
+  };
+  size_t* first_edge = scratch(block_count);
+  const auto for_each_edge = [&](auto&& visit) {
+    size_t edge = 0;
+    for (Block* block = builder->first_block(); block; block = block->next) {
+      first_edge[block->ordinal] = edge;
+      for (Instr* i = block->instr_head; i; i = i->next) {
+        if (const Label* target = i->BranchLabel()) {
+          visit(target->block->ordinal, edge++);
+        }
+      }
+      if (falls_through(block)) {
+        visit(block->next->ordinal, edge++);
       }
     }
-    if (falls_through(block)) {
-      incoming[block->next->ordinal].push_back(edge_count++);
-    }
+    return edge;
+  };
+  size_t* incoming_start = scratch(block_count + 1);
+  std::memset(incoming_start, 0, (block_count + 1) * sizeof(size_t));
+  const size_t edge_count = for_each_edge(
+      [&](size_t target, size_t) { ++incoming_start[target + 1]; });
+  for (size_t b = 0; b < block_count; ++b) {
+    incoming_start[b + 1] += incoming_start[b];
   }
-  std::vector<uint32_t> edge_clean(edge_count, kAllClean);
+  size_t* incoming = scratch(edge_count);
+  size_t* next_slot = scratch(block_count);
+  std::memcpy(next_slot, incoming_start, block_count * sizeof(size_t));
+  for_each_edge(
+      [&](size_t target, size_t edge) { incoming[next_slot[target]++] = edge; });
+  uint32_t* edge_clean = static_cast<uint32_t*>(arena->Alloc(
+      (edge_count ? edge_count : 1) * sizeof(uint32_t), alignof(uint32_t)));
+  for (size_t e = 0; e < edge_count; ++e) {
+    edge_clean[e] = kAllClean;
+  }
   // The entry block inherits the caller's registers, which say nothing, and a
   // block no edge reaches is entered from somewhere the proof cannot see.
   const auto entry_of = [&](const Block* block) {
-    if (block->ordinal == 0 || incoming[block->ordinal].empty()) {
+    const size_t begin = incoming_start[block->ordinal];
+    const size_t end = incoming_start[block->ordinal + 1];
+    if (block->ordinal == 0 || begin == end) {
       return uint32_t(0);
     }
     uint32_t clean = kAllClean;
-    for (size_t e : incoming[block->ordinal]) {
-      clean &= edge_clean[e];
+    for (size_t at = begin; at < end; ++at) {
+      clean &= edge_clean[incoming[at]];
     }
     return clean;
   };

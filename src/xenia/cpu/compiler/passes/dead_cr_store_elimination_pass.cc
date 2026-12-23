@@ -9,7 +9,7 @@
 
 #include "xenia/cpu/compiler/passes/dead_cr_store_elimination_pass.h"
 
-#include <vector>
+#include <cstring>
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/profiling.h"
@@ -52,7 +52,7 @@ uint32_t MaskForRange(uint32_t offset, uint32_t size) {
 
 // Blocks are numbered by Block::ordinal.
 uint32_t TransferBlock(Block* block, uint32_t live, bool apply,
-                       const std::vector<uint32_t>& live_in) {
+                       const uint32_t* live_in, size_t block_count) {
   Instr* i = block->instr_tail;
   while (i) {
     Instr* prev = i->prev;
@@ -61,7 +61,7 @@ uint32_t TransferBlock(Block* block, uint32_t live, bool apply,
       // Branches are VOLATILE but read no context: only the target's live-in.
       // A block outside the list (never numbered) is assumed to read all CR.
       const uint16_t n = target->block->ordinal;
-      const uint32_t target_live = n < live_in.size() ? live_in[n] : kAllCR;
+      const uint32_t target_live = n < block_count ? live_in[n] : kAllCR;
       if (num == OPCODE_BRANCH) {
         live = target_live;
       } else {
@@ -121,7 +121,10 @@ bool DeadCRStoreEliminationPass::Run(HIRBuilder* builder) {
     return true;
   }
 
-  std::vector<uint32_t> live_in(block_count, 0);
+  // In the pass's scratch arena, which the next pass's run empties.
+  uint32_t* live_in = static_cast<uint32_t*>(scratch_arena()->Alloc(
+      block_count * sizeof(uint32_t), alignof(uint32_t)));
+  std::memset(live_in, 0, block_count * sizeof(uint32_t));
   auto live_out_of = [&](Block* block) -> uint32_t {
     if (!block->outgoing_edge_head) {
       return kAllCR;
@@ -138,7 +141,7 @@ bool DeadCRStoreEliminationPass::Run(HIRBuilder* builder) {
     changed = false;
     for (Block* block = builder->last_block(); block; block = block->prev) {
       const uint32_t result =
-          TransferBlock(block, live_out_of(block), false, live_in);
+          TransferBlock(block, live_out_of(block), false, live_in, block_count);
       if (result != live_in[block->ordinal]) {
         live_in[block->ordinal] = result;
         changed = true;
@@ -147,7 +150,7 @@ bool DeadCRStoreEliminationPass::Run(HIRBuilder* builder) {
   }
 
   for (auto block = builder->first_block(); block; block = block->next) {
-    TransferBlock(block, live_out_of(block), true, live_in);
+    TransferBlock(block, live_out_of(block), true, live_in, block_count);
   }
 
   return true;

@@ -10,9 +10,16 @@ endif()
 # xbyak_aarch64 (ARM64 JIT assembler)
 # ==============================================================================
 if(XE_TARGET_AARCH64)
+  # The assembler's source is built through the core's wrapper, which gives
+  # it the containers every other includer sees (xenia/base/xbyak_aarch64.h).
   add_library(xbyak_aarch64 STATIC
-    xbyak_aarch64/src/xbyak_aarch64_impl.cpp
+    ${PROJECT_SOURCE_DIR}/src/xenia/cpu/backend/a64/xbyak/xbyak_aarch64_impl.cc
     xbyak_aarch64/src/util_impl.cpp
+  )
+  target_include_directories(xbyak_aarch64 PRIVATE
+    ${PROJECT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/third_party/libretro-common/include
   )
   target_include_directories(xbyak_aarch64 PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/xbyak_aarch64

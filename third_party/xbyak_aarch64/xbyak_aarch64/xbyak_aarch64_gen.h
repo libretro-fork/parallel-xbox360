@@ -184,7 +184,7 @@ class CodeGenerator : public CodeArray {
   template <typename T> bool chkVal(T val, T min, T max) { return (min <= val && val <= max); }
 
   // check val (condtional func)
-  template <typename T> bool chkVal(T val, const std::function<bool(T)> &func) { return func(val); }
+  template <typename T, typename F> bool chkVal(T val, const F &func, decltype(func(val)) * = 0) { return func(val); }
 
   // verify (include range)
   void verifyIncRange(uint64_t val, uint64_t min, uint64_t max, int err_type, bool to_i = false) {
@@ -219,14 +219,16 @@ class CodeGenerator : public CodeArray {
   }
 
   // verify (conditional function)
-  void verifyCond(uint64_t val, const std::function<bool(uint64_t)> &func, int err_type) {
+  /* The condition is taken as it is: as a std::function, a lambda that
+     captured more than a pointer went to the heap for every instruction. */
+  template <typename F> void verifyCond(uint64_t val, const F &func, int err_type) {
     if (!chkVal(val, func)) {
       throw Error(err_type);
     }
   }
 
   // verify (conditional function)
-  void verifyNotCond(uint64_t val, const std::function<bool(uint64_t)> &func, int err_type) {
+  template <typename F> void verifyNotCond(uint64_t val, const F &func, int err_type) {
     if (chkVal(val, func)) {
       throw Error(err_type);
     }

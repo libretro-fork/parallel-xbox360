@@ -2,7 +2,9 @@
 // functions are compiled and run, each from its own address so that the
 // emitter's per-function state (labels, tail code) is taken up again a few
 // hundred times, and each called again once compiled. Before that, the
-// emulator's fatal errors: with a handler they must not end the process.
+// emulator's fatal errors: with a handler they must not end the process, and
+// two compiler passes on functions built here, whose tables live in the
+// compiler's scratch arena.
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -19,7 +21,12 @@
 #elif XE_ARCH_ARM64
 #include "xenia/cpu/backend/a64/a64_backend.h"
 #endif
+#include "xenia/cpu/compiler/compiler.h"
+#include "xenia/cpu/compiler/passes/control_flow_analysis_pass.h"
+#include "xenia/cpu/compiler/passes/dead_cr_store_elimination_pass.h"
+#include "xenia/cpu/compiler/passes/simplification_pass.h"
 #include "xenia/cpu/function.h"
+#include "xenia/cpu/hir/hir_builder.h"
 #include "xenia/cpu/module.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/processor.h"
@@ -229,9 +236,158 @@ bool HostCallRecordsStayTheCallers() {
          !late_record_use.load();
 }
 
+// Whether a load of FPR 1 at the function's last block is proven never to be
+// a denormal, for a function of this shape:
+//   entry:  f1 = 1.5;  if (cr6.eq) goto join
+//   middle: f1 = |middle_stores_sum| ? f2 + f3 : 2.5;  [debug break]
+//   join:   load f1;  [if (cr6.eq) goto join];  return
+bool JoinLoadIsProvenClean(xe::cpu::compiler::Compiler* compiler,
+                           bool middle_stores_sum, bool middle_breaks,
+                           bool join_loops) {
+  using namespace xe::cpu::hir;
+  const size_t f = offsetof(xe::cpu::ppc::PPCContext, f);
+  const size_t cr6 = offsetof(xe::cpu::ppc::PPCContext, cr6);
+  HIRBuilder builder;
+  builder.MakeCurrent();
+  Label* join = builder.NewLabel();
+  Label* middle = builder.NewLabel();
+  builder.StoreContext(f + 8, builder.LoadConstantFloat64(1.5));
+  builder.BranchTrue(builder.LoadContext(cr6 + 2, INT8_TYPE), join);
+  builder.MarkLabel(middle);
+  if (middle_stores_sum) {
+    builder.StoreContext(f + 8,
+                         builder.Add(builder.LoadContext(f + 16, FLOAT64_TYPE),
+                                     builder.LoadContext(f + 24, FLOAT64_TYPE)));
+  } else {
+    builder.StoreContext(f + 8, builder.LoadConstantFloat64(2.5));
+  }
+  if (middle_breaks) {
+    builder.DebugBreak();
+  }
+  builder.MarkLabel(join);
+  Value* loaded = builder.LoadContext(f + 8, FLOAT64_TYPE);
+  // Kept alive, so no simplification drops the load.
+  builder.StoreContext(f + 32, loaded);
+  if (join_loops) {
+    builder.BranchTrue(builder.LoadContext(cr6 + 2, INT8_TYPE), join);
+  }
+  builder.Return();
+
+  xe::cpu::compiler::passes::SimplificationPass pass;
+  pass.Initialize(compiler);
+  compiler->scratch_arena()->Reset();
+  bool changed = false;
+  pass.Run(&builder, changed);
+  return (loaded->flags & VALUE_NEVER_F64_DENORMAL) != 0;
+}
+
+// How many of the stores to cr0.lt are left in:
+//   entry:  cr0.lt = 0;  cr0.lt = 1;  [load cr0.lt];  if (cr6.eq) goto last
+//   next:   cr0.lt = 0;  goto last
+//   last:   [load cr0.lt];  cr0.lt = 1;  return
+size_t CRStoresKept(xe::cpu::compiler::Compiler* compiler, bool entry_reads,
+                    bool last_reads) {
+  using namespace xe::cpu::hir;
+  const size_t cr0 = offsetof(xe::cpu::ppc::PPCContext, cr0);
+  const size_t cr6 = offsetof(xe::cpu::ppc::PPCContext, cr6);
+  const size_t r = offsetof(xe::cpu::ppc::PPCContext, r);
+  HIRBuilder builder;
+  builder.MakeCurrent();
+  Label* last = builder.NewLabel();
+  Label* next = builder.NewLabel();
+  builder.StoreContext(cr0, builder.LoadZeroInt8());
+  builder.StoreContext(cr0, builder.LoadConstantInt8(1));
+  if (entry_reads) {
+    builder.StoreContext(r + 8 * 5, builder.ZeroExtend(
+                                        builder.LoadContext(cr0, INT8_TYPE),
+                                        INT64_TYPE));
+  }
+  builder.BranchTrue(builder.LoadContext(cr6 + 2, INT8_TYPE), last);
+  builder.MarkLabel(next);
+  builder.StoreContext(cr0, builder.LoadZeroInt8());
+  builder.Branch(last);
+  builder.MarkLabel(last);
+  if (last_reads) {
+    builder.StoreContext(r + 8 * 6, builder.ZeroExtend(
+                                        builder.LoadContext(cr0, INT8_TYPE),
+                                        INT64_TYPE));
+  }
+  builder.StoreContext(cr0, builder.LoadConstantInt8(1));
+  builder.Return();
+
+  xe::cpu::compiler::passes::ControlFlowAnalysisPass edges;
+  edges.Initialize(compiler);
+  compiler->scratch_arena()->Reset();
+  edges.Run(&builder);
+  xe::cpu::compiler::passes::DeadCRStoreEliminationPass pass;
+  pass.Initialize(compiler);
+  compiler->scratch_arena()->Reset();
+  pass.Run(&builder);
+  size_t kept = 0;
+  for (Block* block = builder.first_block(); block; block = block->next) {
+    for (Instr* i = block->instr_head; i; i = i->next) {
+      if (i->GetOpcodeNum() == OPCODE_STORE_CONTEXT &&
+          static_cast<size_t>(i->src1.offset) == cr0) {
+        ++kept;
+      }
+    }
+  }
+  return kept;
+}
+
+bool PassTablesGiveTheSameAnswers() {
+  xe::cpu::compiler::Compiler compiler(nullptr);
+  struct {
+    bool sum, breaks, loops, proven;
+  } const proofs[] = {
+      // Clean on both ways in.
+      {false, false, false, true},
+      // The same with an edge from the block to itself.
+      {false, false, true, true},
+      // One way in stored a sum, which may be a denormal.
+      {true, false, false, false},
+      {true, false, true, false},
+      // One way in passed something that can write the context unseen.
+      {false, true, false, false},
+  };
+  for (const auto& proof : proofs) {
+    if (JoinLoadIsProvenClean(&compiler, proof.sum, proof.breaks,
+                              proof.loops) != proof.proven) {
+      std::printf("FAIL: denormal proof, sum %d break %d loop %d\n",
+                  proof.sum, proof.breaks, proof.loops);
+      return false;
+    }
+  }
+  struct {
+    bool entry_reads, last_reads;
+    size_t kept;
+  } const stores[] = {
+      // Only the last store reaches the return.
+      {false, false, 1},
+      // The entry's second store is read there, its first never.
+      {true, false, 2},
+      // The last block reads what either way in stored last.
+      {false, true, 3},
+      {true, true, 3},
+  };
+  for (const auto& store : stores) {
+    const size_t kept =
+        CRStoresKept(&compiler, store.entry_reads, store.last_reads);
+    if (kept != store.kept) {
+      std::printf("FAIL: CR stores, entry read %d last read %d: %zu kept\n",
+                  store.entry_reads, store.last_reads, kept);
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 int main() {
+  if (!PassTablesGiveTheSameAnswers()) {
+    return 1;
+  }
   if (!HostCallRecordsStayTheCallers()) {
     puts("FAIL: host calls posted from their callers' frames");
     return 1;

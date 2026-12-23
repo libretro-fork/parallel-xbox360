@@ -39,6 +39,6 @@ ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -O2 -g $san -I. -Isrc \
   tools/tests/blocking_io_call_test.cc -o "$out/blocking-io-call"
 "$out/blocking-io-call"
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -O2 -g $san -I. -Isrc \
-  -Ithird_party/libretro-common/include \
+  -Ithird_party/libretro-common/include -Ithird_party/xbyak_aarch64/xbyak_aarch64 \
   tools/tests/jit_storage_test.cc -o "$out/jit-storage"
 "$out/jit-storage"

@@ -40,6 +40,17 @@ namespace a64 {
 
 using namespace Xbyak_aarch64;
 
+// A label of the function being compiled, from the thread's node pool: there
+// is one for every HIR label, tail and literal, and all go at the function's
+// end.
+static Label* NewPooledLabel() {
+  return new (xe::pooled::NodeAllocator<Label>().allocate(1)) Label();
+}
+static void FreePooledLabel(Label* label) {
+  label->~Label();
+  xe::pooled::NodeAllocator<Label>().deallocate(label, 1);
+}
+
 // Defined in a64_backend.cc.
 extern uint64_t ResolveFunction(void* raw_context, uint64_t target_address);
 extern uint64_t ResolveDynamicCall(void* raw_context, uint64_t target_address);
@@ -265,7 +276,7 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, EmitFunctionInfo& func_info) {
   }
 
   // Allocate the epilog label (owned by label_cache_ for cleanup).
-  auto epilog_label_ptr = new Label();
+  auto epilog_label_ptr = NewPooledLabel();
   label_cache_.push_back(epilog_label_ptr);
   epilog_label_ = epilog_label_ptr;
 
@@ -492,7 +503,7 @@ void A64Emitter::ResetPerFunctionState() {
   // Clean up cached labels.
   epilog_label_ = nullptr;
   for (auto* cached_label : label_cache_) {
-    delete cached_label;
+    FreePooledLabel(cached_label);
   }
   label_cache_.clear();
   v128_consts_.clear();
@@ -501,7 +512,7 @@ void A64Emitter::ResetPerFunctionState() {
   // Clean up HIR->xbyak label map. HIR label ids restart at each function, so
   // stale entries would hand the next function this one's labels.
   for (auto& pair : label_map_) {
-    delete pair.second;
+    FreePooledLabel(pair.second);
   }
   label_map_.clear();
 }
@@ -1192,7 +1203,7 @@ Label& A64Emitter::AddToTail(TailEmitCallback callback, uint32_t alignment) {
 }
 
 Label& A64Emitter::NewCachedLabel() {
-  auto* label = new Label();
+  auto* label = NewPooledLabel();
   label_cache_.push_back(label);
   return *label;
 }
@@ -1266,7 +1277,7 @@ Label& A64Emitter::GetLabel(uint32_t label_id) {
   if (it != label_map_.end()) {
     return *it->second;
   }
-  auto* label = new Label();
+  auto* label = NewPooledLabel();
   label_map_[label_id] = label;
   return *label;
 }
@@ -1283,7 +1294,7 @@ Label& A64Emitter::GetV128ConstLabel(const vec128_t& value) {
   if (v128_consts_.empty()) {
     v128_consts_first_use_ = getSize();
   }
-  auto* label = new Label();
+  auto* label = NewPooledLabel();
   label_cache_.push_back(label);
   v128_consts_.emplace_back(value, label);
   return *label;
@@ -1295,7 +1306,7 @@ bool A64Emitter::FlushV128ConstPool(bool branch_over) {
   }
   Label* skip = nullptr;
   if (branch_over) {
-    skip = new Label();
+    skip = NewPooledLabel();
     label_cache_.push_back(skip);
     b(*skip);
   }

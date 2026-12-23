@@ -21,9 +21,15 @@
 #include "xbyak_aarch64_code_array.h"
 #include "xbyak_aarch64_inner.h"
 
+/* The includer may supply the type a pending jump keeps its encoder in;
+   every file that includes this header then has to supply the same one. */
+#ifndef XBYAK_AARCH64_ENC_FUNC
+#define XBYAK_AARCH64_ENC_FUNC std::function<uint32_t(int64_t)>
+#endif
+
 struct JmpLabel {
   // type of partially applied function for encoding
-  typedef std::function<uint32_t(int64_t)> EncFunc;
+  typedef XBYAK_AARCH64_ENC_FUNC EncFunc;
   size_t endOfJmp; /* offset from top to the end address of jmp */
   EncFunc encFunc;
   explicit JmpLabel(const EncFunc &encFunc, size_t endOfJmp = 0) : endOfJmp(endOfJmp), encFunc(encFunc) {}
@@ -49,6 +55,14 @@ public:
   const uint32_t *getAddress() const;
 };
 
+/* The includer may supply the three containers; every file that includes
+   this header then has to supply the same ones. */
+#ifndef XBYAK_AARCH64_STD_UNORDERED_MAP
+#define XBYAK_AARCH64_STD_UNORDERED_MAP std::unordered_map
+#define XBYAK_AARCH64_STD_UNORDERED_MULTIMAP std::unordered_multimap
+#define XBYAK_AARCH64_STD_UNORDERED_SET std::unordered_set
+#endif
+
 class LabelManager {
 
   // for Label class
@@ -57,9 +71,9 @@ class LabelManager {
     size_t offset;
     int refCount;
   };
-  typedef std::unordered_map<int, ClabelVal> ClabelDefList;
-  typedef std::unordered_multimap<int, const JmpLabel> ClabelUndefList;
-  typedef std::unordered_set<Label *> LabelPtrList;
+  typedef XBYAK_AARCH64_STD_UNORDERED_MAP<int, ClabelVal> ClabelDefList;
+  typedef XBYAK_AARCH64_STD_UNORDERED_MULTIMAP<int, const JmpLabel> ClabelUndefList;
+  typedef XBYAK_AARCH64_STD_UNORDERED_SET<Label *> LabelPtrList;
 
   CodeArray *base_;
   // global : stateList_.front(), local : stateList_.back()

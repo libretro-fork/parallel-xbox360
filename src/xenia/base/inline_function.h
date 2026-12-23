@@ -100,6 +100,46 @@ class InlineFunction<Result(Args...), Capacity> {
   const Ops* ops_ = nullptr;
 };
 
+// The same for closures that are plain data, which is what a few captured
+// integers and a pointer are: copied as bytes, so the holder can be copied
+// too. Anything with a constructor or destructor of its own does not compile.
+template <typename Signature, std::size_t Capacity>
+class InlinePlainFunction;
+
+template <typename Result, typename... Args, std::size_t Capacity>
+class InlinePlainFunction<Result(Args...), Capacity> {
+ public:
+  InlinePlainFunction() = default;
+
+  template <typename Fn, typename Stored = std::decay_t<Fn>,
+            typename = std::enable_if_t<
+                !std::is_same_v<Stored, InlinePlainFunction>>>
+  InlinePlainFunction(Fn&& fn) {
+    static_assert(sizeof(Stored) <= Capacity,
+                  "the closure is larger than its inline storage");
+    static_assert(alignof(Stored) <= alignof(std::max_align_t),
+                  "the closure is over-aligned");
+    static_assert(std::is_trivially_copyable_v<Stored> &&
+                      std::is_trivially_destructible_v<Stored>,
+                  "the closure must be plain data");
+    new (storage_) Stored(std::forward<Fn>(fn));
+    invoke_ = [](const unsigned char* storage, Args... args) -> Result {
+      return (*std::launder(reinterpret_cast<const Stored*>(storage)))(
+          std::forward<Args>(args)...);
+    };
+  }
+
+  explicit operator bool() const { return invoke_ != nullptr; }
+
+  Result operator()(Args... args) const {
+    return invoke_(storage_, std::forward<Args>(args)...);
+  }
+
+ private:
+  Result (*invoke_)(const unsigned char* storage, Args... args) = nullptr;
+  alignas(std::max_align_t) unsigned char storage_[Capacity] = {};
+};
+
 }  // namespace xe
 
 #endif  // XENIA_BASE_INLINE_FUNCTION_H_

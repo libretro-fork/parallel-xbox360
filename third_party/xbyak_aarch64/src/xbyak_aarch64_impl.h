@@ -56,12 +56,13 @@ inline uint64_t replicate(uint64_t v, uint32_t esize, uint32_t size) {
 
 /////////////// ARMv8/SVE psuedo code function ////////////////
 bool checkPtn(uint64_t v, uint32_t esize, uint32_t size) {
-  std::vector<uint64_t> ptns;
+  /* Every esize-bit piece equals the first. */
   uint32_t max_num = size / esize;
-  for (uint32_t i = 0; i < max_num; ++i) {
-    ptns.push_back((v >> (esize * i)) & ones(esize));
+  for (uint32_t i = 1; i < max_num; ++i) {
+    if (((v >> (esize * i)) & ones(esize)) != (v & ones(esize)))
+      return false;
   }
-  return std::all_of(ptns.begin(), ptns.end(), [&ptns](uint64_t x) { return x == ptns[0]; });
+  return true;
 }
 
 uint32_t getPtnSize(uint64_t v, uint32_t size) {
