@@ -14,6 +14,8 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 
 #include "libretro/core_format_double.h"
+#include "libretro/core_format_field.h"
+#include "libretro/core_user_data.h"
 
 DEFINE_bool(log_string_format_kernel_calls, false,
             "Log usage of print formatters like sprintf.", "Logging");
@@ -28,6 +30,13 @@ namespace xboxkrnl {
 //
 // "Format Specification Syntax: printf and wprintf Functions"
 // https://msdn.microsoft.com/en-us/library/56e442dc.aspx
+
+// The characters of @bytes each from a guest address to the end of guest
+// memory: the most an output with no size, or with a size that reaches
+// further, can take.
+static uint32_t GuestRoom(uint32_t address, size_t bytes) {
+  return xe_guest_array_count(address, UINT32_MAX, uint32_t(bytes));
+}
 
 std::string format_double(double value, int32_t precision, uint16_t c,
                           uint32_t flags) {
@@ -80,7 +89,7 @@ int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
         if (!data.put(c)) {
           return -1;
         }
-        ++count;
+        count = xe_format_count_add(count, 1);
         continue;
       }
 
@@ -154,16 +163,16 @@ int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
       // https://msdn.microsoft.com/en-us/library/25366k66.aspx
       case FS_Width: {
         if (c == '*') {
-          width = (int32_t)args.get32();
-          if (width < 0) {
+          int left = 0;
+          width = xe_format_field_star((int32_t)args.get32(), &left);
+          if (left) {
             flags |= FF_LeftJustify;
-            width = -width;
           }
           state = FS_PrecisionStart;
           continue;
         } else if (c >= '0' && c <= '9') {
-          width *= 10;
-          width += c - '0';
+          // As many digits as the format has: held to what an int is.
+          width = xe_format_field_digit(width, c - '0');
           continue;
         }
         state = FS_PrecisionStart;
@@ -191,8 +200,7 @@ int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
           state = FS_Size;
           continue;
         } else if (c >= '0' && c <= '9') {
-          precision *= 10;
-          precision += c - '0';
+          precision = xe_format_field_digit(precision, c - '0');
           continue;
         }
         state = FS_Size;
@@ -426,6 +434,13 @@ int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
           // pointer to integer
           case 'n': {
             auto pointer = (uint32_t)args.get32();
+            // The conversion ends here: what follows is text again, not the
+            // type of this one.
+            state = FS_Unknown;
+            // Stored where the title says, when it says somewhere.
+            if (!pointer) {
+              continue;
+            }
             if (flags & FF_IsShort) {
               xe::store_and_swap<uint16_t>(
                   ppc_context->TranslateVirtual(pointer), (uint16_t)count);
@@ -455,15 +470,18 @@ int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
           // string
           case 's': {
             uint32_t pointer = args.get32();
-            int32_t cap = precision < 0 ? INT32_MAX : precision;
+            int64_t cap = precision < 0 ? INT32_MAX : precision;
 
             if (pointer == 0) {
               auto nullstr = "(null)";
               text.buffer = nullstr;
-              text.length = std::min((int32_t)strlen(nullstr), cap);
+              text.length = (int32_t)std::min<int64_t>(strlen(nullstr), cap);
               text.is_wide = false;
             } else {
               void* str = ppc_context->TranslateVirtual(pointer);
+              // A string with no end is read to the end of guest memory, not
+              // past it.
+              const int64_t room = 0x100000000ll - pointer;
               bool is_wide;
               if (flags & (FF_IsLong | FF_IsWide)) {
                 // "An ls, lS, ws or wS type specifier is synonymous with S in
@@ -480,11 +498,13 @@ int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
 
               if (!is_wide) {
                 length = 0;
+                cap = std::min(cap, room);
                 for (auto s = (const uint8_t*)str; cap > 0 && *s; ++s, cap--) {
                   length++;
                 }
               } else {
                 length = 0;
+                cap = std::min(cap, room / 2);
                 for (auto s = (const uint16_t*)str; cap > 0 && *s; ++s, cap--) {
                   length++;
                 }
@@ -525,18 +545,28 @@ int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
 
     int32_t padding = width - text.length - prefix.length;
 
-    if (!(flags & (FF_LeftJustify | FF_AddLeadingZeros)) && padding > 0) {
-      count += padding;
-      while (padding-- > 0) {
-        if (!data.put(' ')) {
-          return -1;
+    // Padding is counted in full and written only while the output takes
+    // more: a width is the title's number, up to two billion.
+    const auto fill = [&](uint16_t pad) {
+      count = xe_format_count_add(count, padding);
+      for (; padding > 0 && !data.full(); --padding) {
+        if (!data.put(pad)) {
+          return false;
         }
+      }
+      padding = 0;
+      return true;
+    };
+
+    if (!(flags & (FF_LeftJustify | FF_AddLeadingZeros)) && padding > 0) {
+      if (!fill(' ')) {
+        return -1;
       }
     }
 
     if (prefix.length > 0) {
       int32_t remaining = prefix.length;
-      count += prefix.length;
+      count = xe_format_count_add(count, prefix.length);
       auto b = &prefix.buffer[0];
       while (remaining-- > 0) {
         if (!data.put(*b++)) {
@@ -547,11 +577,8 @@ int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
 
     if ((flags & FF_AddLeadingZeros) && !(flags & (FF_LeftJustify)) &&
         padding > 0) {
-      count += padding;
-      while (padding-- > 0) {
-        if (!data.put('0')) {
-          return -1;
-        }
+      if (!fill('0')) {
+        return -1;
       }
     }
 
@@ -581,15 +608,12 @@ int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
         }
       }
     }
-    count += text.length;
+    count = xe_format_count_add(count, text.length);
 
     // right padding
     if ((flags & FF_LeftJustify) && padding > 0) {
-      count += padding;
-      while (padding-- > 0) {
-        if (!data.put(' ')) {
-          return -1;
-        }
+      if (!fill(' ')) {
+        return -1;
       }
     }
 
@@ -640,9 +664,11 @@ dword_result_t _snprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
   StackArgList args(ctx, 3);
   auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
+  const uint32_t capacity = std::min(uint32_t(buffer_count),
+                                     GuestRoom(buffer_ptr, sizeof(char)));
   GuestStringFormatData data(
       reinterpret_cast<const uint8_t*>(format.host_address()), buffer,
-      uint32_t(buffer_count));
+      capacity);
 
   int32_t count = format_core(ctx, data, args, false);
   if (count < 0) {
@@ -650,7 +676,7 @@ dword_result_t _snprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
       buffer[0] = '\0';  // write a null, just to be safe
     }
   } else if (count <= buffer_count) {
-    if (count < buffer_count) {
+    if (uint32_t(count) < capacity) {
       buffer[count] = '\0';
     }
   } else {
@@ -675,14 +701,16 @@ dword_result_t sprintf_entry(dword_t buffer_ptr, lpstring_t format,
   StackArgList args(ctx, 2);
   auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
+  // With no size given, as far as guest memory goes.
+  const uint32_t capacity = GuestRoom(buffer_ptr, sizeof(char));
   GuestStringFormatData data(
       reinterpret_cast<const uint8_t*>(format.host_address()), buffer,
-      UINT32_MAX);
+      capacity);
 
   int32_t count = format_core(ctx, data, args, false);
   if (count <= 0) {
     buffer[0] = '\0';
-  } else {
+  } else if (uint32_t(count) < capacity) {
     buffer[count] = '\0';
   }
   return count;
@@ -706,9 +734,11 @@ dword_result_t _snwprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
   StackArgList args(ctx, 3);
   char16_t* buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
+  const uint32_t capacity = std::min(uint32_t(buffer_count),
+                                     GuestRoom(buffer_ptr, sizeof(char16_t)));
   GuestWideStringFormatData data(
       reinterpret_cast<const uint16_t*>(format.host_address()), buffer,
-      uint32_t(buffer_count));
+      capacity);
 
   int32_t count = format_core(ctx, data, args, true);
   if (count < 0) {
@@ -716,7 +746,7 @@ dword_result_t _snwprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
       buffer[0] = '\0';  // write a null, just to be safe
     }
   } else if (count <= buffer_count) {
-    if (count < buffer_count) {
+    if (uint32_t(count) < capacity) {
       buffer[count] = '\0';
     }
   } else {
@@ -741,14 +771,16 @@ dword_result_t swprintf_entry(dword_t buffer_ptr, lpu16string_t format,
   StackArgList args(ctx, 2);
   char16_t* buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
+  // With no size given, as far as guest memory goes.
+  const uint32_t capacity = GuestRoom(buffer_ptr, sizeof(char16_t));
   GuestWideStringFormatData data(
       reinterpret_cast<const uint16_t*>(format.host_address()), buffer,
-      UINT32_MAX);
+      capacity);
 
   int32_t count = format_core(ctx, data, args, true);
   if (count <= 0) {
     buffer[0] = '\0';
-  } else {
+  } else if (uint32_t(count) < capacity) {
     buffer[count] = '\0';
   }
   return count;
@@ -772,9 +804,11 @@ dword_result_t _vsnprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
   ArrayArgList args(ctx, arg_ptr.guest_address());
   auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
+  const uint32_t capacity = std::min(uint32_t(buffer_count),
+                                     GuestRoom(buffer_ptr, sizeof(char)));
   GuestStringFormatData data(
       reinterpret_cast<const uint8_t*>(format.host_address()), buffer,
-      uint32_t(buffer_count));
+      capacity);
 
   int32_t count = format_core(ctx, data, args, false);
   if (count < 0) {
@@ -784,7 +818,7 @@ dword_result_t _vsnprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
     }
   } else if (count <= buffer_count) {
     // Fit within the buffer.
-    if (count < buffer_count) {
+    if (uint32_t(count) < capacity) {
       buffer[count] = '\0';
     }
   } else {
@@ -812,9 +846,11 @@ dword_result_t _vsnwprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
   ArrayArgList args(ctx, arg_ptr.guest_address());
   char16_t* buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
+  const uint32_t capacity = std::min(uint32_t(buffer_count),
+                                     GuestRoom(buffer_ptr, sizeof(char16_t)));
   GuestWideStringFormatData data(
       reinterpret_cast<const uint16_t*>(format.host_address()), buffer,
-      uint32_t(buffer_count));
+      capacity);
 
   int32_t count = format_core(ctx, data, args, true);
   if (count < 0) {
@@ -824,7 +860,7 @@ dword_result_t _vsnwprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
     }
   } else if (count <= buffer_count) {
     // Fit within the buffer.
-    if (count < buffer_count) {
+    if (uint32_t(count) < capacity) {
       buffer[count] = '\0';
     }
   } else {
@@ -849,14 +885,16 @@ dword_result_t vsprintf_entry(dword_t buffer_ptr, lpstring_t format,
   ArrayArgList args(ctx, arg_ptr.guest_address());
   auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
+  // With no size given, as far as guest memory goes.
+  const uint32_t capacity = GuestRoom(buffer_ptr, sizeof(char));
   GuestStringFormatData data(
       reinterpret_cast<const uint8_t*>(format.host_address()), buffer,
-      UINT32_MAX);
+      capacity);
 
   int32_t count = format_core(ctx, data, args, false);
   if (count <= 0) {
     buffer[0] = '\0';
-  } else {
+  } else if (uint32_t(count) < capacity) {
     buffer[count] = '\0';
   }
   return count;
@@ -879,9 +917,7 @@ dword_result_t _vscwprintf_entry(lpu16string_t format, lpdword_t arg_ptr,
   WideCountFormatData data(
       reinterpret_cast<const uint16_t*>(format.host_address()));
 
-  int32_t count = format_core(ctx, data, args, true);
-  assert_true(count < 0 || data.count() == count);
-  return count;
+  return format_core(ctx, data, args, true);
 }
 DECLARE_XBOXKRNL_EXPORT1(_vscwprintf, kNone, kImplemented);
 
@@ -901,14 +937,16 @@ dword_result_t vswprintf_entry(dword_t buffer_ptr, lpu16string_t format,
   ArrayArgList args(ctx, arg_ptr.guest_address());
   char16_t* buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
+  // With no size given, as far as guest memory goes.
+  const uint32_t capacity = GuestRoom(buffer_ptr, sizeof(char16_t));
   GuestWideStringFormatData data(
       reinterpret_cast<const uint16_t*>(format.host_address()), buffer,
-      UINT32_MAX);
+      capacity);
 
   int32_t count = format_core(ctx, data, args, true);
   if (count <= 0) {
     buffer[0] = '\0';
-  } else {
+  } else if (uint32_t(count) < capacity) {
     buffer[count] = '\0';
   }
   return count;

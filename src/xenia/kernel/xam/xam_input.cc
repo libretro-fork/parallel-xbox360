@@ -97,6 +97,9 @@ DECLARE_XAM_EXPORT1(XamInputGetCapabilitiesEx, kInput, kSketchy);
 dword_result_t XamInputGetCapabilities_entry(
     dword_t user_index, dword_t flags, pointer_t<X_INPUT_CAPABILITIES> caps) {
   X_HRESULT result;
+  if (!caps) {
+    return X_ERROR_BAD_ARGUMENTS;
+  }
   memset(caps, 0x0, sizeof(X_INPUT_CAPABILITIES));
   X_INPUT_CAPABILITIES_EX caps_ex = {};
   result = XamInputGetCapabilitiesEx_entry(1, user_index, flags, &caps_ex);
@@ -176,7 +179,7 @@ dword_result_t XamInputGetKeystrokeEx_entry(
   // user index = index or XUSER_INDEX_ANY
   // flags = XINPUT_FLAG_GAMEPAD (| _ANYUSER | _ANYDEVICE)
 
-  if (!keystroke) {
+  if (!keystroke || !user_index_ptr) {
     return X_ERROR_BAD_ARGUMENTS;
   }
 
@@ -262,6 +265,9 @@ X_HRESULT_result_t XamUserGetDeviceContext_entry(dword_t user_index,
   // Games check the result - usually with some masking.
   // If this function fails they assume zero, so let's fail AND
   // set zero just to be safe.
+  if (!out_ptr) {
+    return X_E_INVALIDARG;
+  }
   *out_ptr = 0;
   if (kernel_state()->xam_state()->IsUserSignedIn(user_index) ||
       (user_index & XUserIndexAny) == XUserIndexAny) {

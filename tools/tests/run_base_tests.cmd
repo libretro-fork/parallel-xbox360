@@ -91,6 +91,10 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\app-messages-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_format_field_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\format-field-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\format-field-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /MD /O2 /EHsc /std:c++20 /W4 /WX /I. /Isrc tools/tests/blocking_io_call_test.cc /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\blocking-io-call-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\blocking-io-call-check.exe

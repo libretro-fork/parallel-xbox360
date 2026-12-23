@@ -91,6 +91,10 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
   tools/tests/core_app_messages_test.c -o "$out/app-messages"
 "$out/app-messages"
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
+  tools/tests/core_format_field_test.c -o "$out/format-field"
+"$out/format-field"
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -O2 -g $san -I. -Isrc \
   tools/tests/blocking_io_call_test.cc -o "$out/blocking-io-call"
 "$out/blocking-io-call"

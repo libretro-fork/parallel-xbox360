@@ -58,6 +58,9 @@ class FormatData {
   virtual uint16_t peek(int32_t offset) = 0;
   virtual void skip(int32_t count) = 0;
   virtual bool put(uint16_t c) = 0;
+  // Whether the output takes no more: what is put from then on is dropped,
+  // so padding need not be put a character at a time.
+  virtual bool full() const { return false; }
 };
 
 class ArgList {
@@ -78,6 +81,10 @@ std::string format_double(double value, int32_t precision, uint16_t c,
 
 int32_t format_core(PPCContext* ppc_context, FormatData& data, ArgList& args,
                     const bool wide);
+
+// The most a format's output into a host string is kept: 16 KiB of
+// characters.
+constexpr size_t kMaxOutput = 0x4000;
 
 class StackArgList : public ArgList {
  public:
@@ -137,9 +144,15 @@ class StringFormatData : public FormatData {
     if (c >= 0x100) {
       return false;
     }
-    output_.push_back(char(c));
+    // A message for the log: no longer than kMaxOutput, whatever width a
+    // conversion asks for.
+    if (output_.size() < kMaxOutput) {
+      output_.push_back(char(c));
+    }
     return true;
   }
+
+  bool full() const { return output_.size() >= kMaxOutput; }
 
   const std::string& str() const { return output_; }
 
@@ -171,9 +184,13 @@ class WideStringFormatData : public FormatData {
   }
 
   bool put(uint16_t c) {
-    output_.push_back(char16_t(c));
+    if (output_.size() < kMaxOutput) {
+      output_.push_back(char16_t(c));
+    }
     return true;
   }
+
+  bool full() const { return output_.size() >= kMaxOutput; }
 
   const std::u16string& wstr() const { return output_; }
 
@@ -218,6 +235,8 @@ class GuestStringFormatData : public FormatData {
     return true;
   }
 
+  bool full() const { return written_ >= capacity_; }
+
  private:
   const uint8_t* input_;
   char* output_;
@@ -257,6 +276,8 @@ class GuestWideStringFormatData : public FormatData {
     return true;
   }
 
+  bool full() const { return written_ >= capacity_; }
+
  private:
   const uint16_t* input_;
   char16_t* output_;
@@ -290,6 +311,9 @@ class WideCountFormatData : public FormatData {
     ++count_;
     return true;
   }
+
+  // Nothing is kept: format_core's own count is the answer.
+  bool full() const { return true; }
 
   const int32_t count() const { return count_; }
 

@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The guest's printf family (`sprintf`, `_snprintf`, `vsprintf`, the wide ones, `DbgPrint`) takes a field width of any size without stalling or overflowing. A width is the title's, from the format's digits or a `*` argument: it was added up in an `int` that overflowed, negated when negative, the most negative included, and then written a character at a time, two billion calls for a field of that width into a buffer of eight. Widths, precisions and the count are kept inside an `int32_t` by `libretro/core_format_field.h` (C89), and padding is written only while the output takes more.
+- `DbgPrint` keeps 16 KiB of a message. It built the whole output in a host string first, of whatever length the widths came to.
+- `sprintf`, `vsprintf`, `swprintf` and `vswprintf` write no further than guest memory goes, and the sized ones no further than that either when the size they are given reaches beyond; the terminator is stored only inside it. A `%s` with no terminator is read to the end of guest memory, not past it.
+- `%n` with a null pointer stores nothing, and the conversion ends there: the character after `%n` was taken as the type of another conversion.
+- `XamInputGetCapabilities`, `XamInputGetKeystrokeEx` and `XamUserGetDeviceContext` fail for a null output pointer, where they wrote through it.
 - A message to a system app (the music player, the game interface, Live, the messenger, XAM) with no argument block fails with `E_INVALIDARG` when its handler reads one. The handlers read their arguments through the title's address as it came, a null one included, which by default is a page the host cannot read. `xe_app_message_block` in `libretro/core_app_messages.h` (C89) has, for each message, how much its handler reads; the app manager checks that before the handler runs.
 - The music player's handlers store results only through pointers that are there: the playlist handle, the volume, the playback controller and its lock, the dash state, and the storage a playlist is played or deleted by.
 - `XMPGetCurrentSong` cuts a song's title, artist, album and genre to the 40 characters each has in the title's record. They were stored at whatever length the title gave them when it made the playlist, over the fields after them and past the record.

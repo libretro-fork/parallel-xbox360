@@ -10,6 +10,7 @@
 #include <memory>
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <thread>
@@ -40,6 +41,7 @@
 #include "xenia/kernel/util/object_table.h"
 #include "xenia/kernel/xam/apps/xmp_app.h"
 #include "xenia/kernel/xam/content_manager.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_strings.h"
 #include "xenia/kernel/xenumerator.h"
 #include "xenia/kernel/xam/user_settings.h"
 #include "xenia/kernel/xconfig.h"
@@ -732,6 +734,106 @@ bool MessageBlocksMatchTheirStructures() {
              kMaxXmpMetadataStringLength * sizeof(char16_t);
 }
 
+// A format's widths are the title's: two billion of padding is counted, and
+// written only as far as the output takes it, so that it costs the output's
+// size and not the width's. Digits without end and the most negative '*'
+// come to the largest width, not to an overflow.
+bool FormatWidthsCostTheOutput() {
+  using namespace xe::kernel::xboxkrnl;
+  struct Args : ArgList {
+    uint64_t values[4] = {};
+    int next = 0;
+    uint32_t get32() { return uint32_t(get64()); }
+    uint64_t get64() { return next < 4 ? values[next++] : 0; }
+  };
+  const auto run = [](const char* format, Args& args, char* out,
+                      uint32_t capacity) {
+    GuestStringFormatData data(reinterpret_cast<const uint8_t*>(format), out,
+                               capacity);
+    return format_core(nullptr, data, args, false);
+  };
+  char out[32];
+  const auto started = std::chrono::steady_clock::now();
+  {
+    Args args;
+    args.values[0] = 7;
+    std::memset(out, '#', sizeof(out));
+    if (run("%5d|", args, out, 16) != 6 || std::memcmp(out, "    7|#", 7)) {
+      return false;
+    }
+  }
+  {
+    // Left, zero-filled and to the right, as before.
+    Args args;
+    args.values[0] = 42;
+    args.values[1] = 42;
+    args.values[2] = 42;
+    std::memset(out, '#', sizeof(out));
+    if (run("%-4d|%04d|%4d", args, out, 16) != 14 ||
+        std::memcmp(out, "42  |0042|  42#", 15)) {
+      return false;
+    }
+  }
+  {
+    // Two fields of two billion into eight characters.
+    Args args;
+    args.values[0] = 1;
+    args.values[1] = 2;
+    std::memset(out, '#', sizeof(out));
+    if (run("%2147483647d%2147483647d", args, out, 8) != 0x7FFFFFFF ||
+        std::memcmp(out, "        #", 9)) {
+      return false;
+    }
+  }
+  {
+    // Twenty digits of width, a precision as long, and the most negative
+    // width from an argument, which puts the text at the left.
+    Args args;
+    args.values[0] = 3;
+    std::memset(out, '#', sizeof(out));
+    if (run("%99999999999999999999d", args, out, 4) != 0x7FFFFFFF ||
+        std::memcmp(out, "    #", 5)) {
+      return false;
+    }
+    Args left;
+    left.values[0] = 0x80000000u;
+    left.values[1] = 5;
+    std::memset(out, '#', sizeof(out));
+    if (run("%*d", left, out, 4) != 0x7FFFFFFF || std::memcmp(out, "5   #", 5)) {
+      return false;
+    }
+    Args precise;
+    precise.values[0] = 9;
+    std::memset(out, '#', sizeof(out));
+    if (run("%.99999999999999999999d|", precise, out, 4) != 510 ||
+        std::memcmp(out, "0000#", 5)) {
+      return false;
+    }
+  }
+  {
+    // %n with nowhere to store stores nothing; the text goes on.
+    Args args;
+    args.values[0] = 0;
+    std::memset(out, '#', sizeof(out));
+    if (run("ab%ncd", args, out, 16) != 4 || std::memcmp(out, "abcd#", 5)) {
+      return false;
+    }
+  }
+  {
+    // A message for the log keeps 16 KiB of a field of two billion.
+    Args args;
+    args.values[0] = 1;
+    StringFormatData data(
+        reinterpret_cast<const uint8_t*>("%2000000000d"));
+    if (format_core(nullptr, data, args, false) != 2000000000 ||
+        data.str().size() != kMaxOutput) {
+      return false;
+    }
+  }
+  // All of it in well under the time two billion characters take.
+  return std::chrono::steady_clock::now() - started < std::chrono::seconds(1);
+}
+
 bool PassTablesGiveTheSameAnswers() {
   xe::cpu::compiler::Compiler compiler(nullptr);
   struct {
@@ -791,6 +893,10 @@ int main() {
   }
   if (!ProfileStringsComeBackWhole()) {
     puts("FAIL: profile strings");
+    return 1;
+  }
+  if (!FormatWidthsCostTheOutput()) {
+    puts("FAIL: format widths");
     return 1;
   }
   if (!MessageBlocksMatchTheirStructures()) {

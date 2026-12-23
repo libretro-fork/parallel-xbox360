@@ -110,7 +110,10 @@ a thumbnail is then written, sized, read back into a buffer of exactly its
 size and refused at one byte over 16 KiB. Enumerators of played titles and of achievements are
 started at, one past and far past their last item, which must give no
 items, and from the middle, which must give the rest. The music player's argument structures are held
-against the sizes the table of message blocks has for them.
+against the sizes the table of message blocks has for them. The guest's printf is run into a small buffer with
+fields of two billion, twenty digits of width, the most negative `*` and a
+`%n` with nowhere to store, for the right text, the right count and all of
+it inside a second.
 
 ## Base containers
 
@@ -284,6 +287,12 @@ buffer's room, with sums that wrap.
 the five apps by the bytes its handler reads, the ones that read none,
 an app there is none of, and the dispatcher's question for a null block,
 one that is there and one too near the end of the address space.
+
+`core_format_field_test.c` covers `core_format_field.h`: a width from
+digits up to, at and past the largest int and from thirty-two nines, a
+width from an argument that is negative or the most negative there is,
+and the count of characters added to at its limit. The runner's UBSan
+makes an overflow in any of them a failure.
 
 ## Formatting, paths and pixel rows
 
