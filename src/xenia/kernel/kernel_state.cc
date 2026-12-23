@@ -120,7 +120,7 @@ KernelState::~KernelState() {
   // The table reset would take the pooled I/O events' handles otherwise.
   while (auto* pooled = static_cast<XEvent*>(xe_pointer_pool_take(&idle_io_events_))) {
     object_ref<XEvent> event(pooled);
-    if (!event->handles().empty()) {
+    if (event->has_handle()) {
       event->ReleaseHandle();
     }
   }
@@ -222,7 +222,7 @@ void KernelState::ReleaseIoEvent(object_ref<XEvent> event) {
   XEvent* pooled = event.release();
   if (!xe_pointer_pool_put(&idle_io_events_, pooled)) {
     event.reset(pooled);
-    if (!event->handles().empty()) event->ReleaseHandle();
+    if (event->has_handle()) event->ReleaseHandle();
   }
 }
 

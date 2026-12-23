@@ -33,6 +33,8 @@
 #include "xenia/cpu/raw_module.h"
 #include "xenia/cpu/thread_state.h"
 #include "xenia/kernel/guest_scheduler.h"
+#include "xenia/kernel/util/object_table.h"
+#include "xenia/kernel/xobject.h"
 #include "xenia/memory.h"
 
 namespace {
@@ -335,6 +337,92 @@ size_t CRStoresKept(xe::cpu::compiler::Compiler* compiler, bool entry_reads,
   return kept;
 }
 
+// The kernel's handle table with objects that are nothing but objects: the
+// handles it gives, and what it says to handles it never gave. One past the
+// last slot used to pass for a slot, so a retain or a close of such a handle
+// counted in the memory after the table.
+bool HandleTableKeepsItsBounds() {
+  using xe::X_HANDLE;
+  using xe::X_STATUS;
+  using xe::kernel::XObject;
+  xe::kernel::util::ObjectTable table;
+  constexpr uint32_t kSlots = 16 * 1024;
+  XObject* guest[3];
+  X_HANDLE handles[3];
+  for (int i = 0; i < 3; ++i) {
+    guest[i] = new XObject(XObject::Type::Event);
+    if (table.AddHandle(guest[i], &handles[i]) != X_STATUS_SUCCESS ||
+        handles[i] != XObject::kHandleBase + uint32_t(i) * 4 ||
+        guest[i]->handle() != handles[i] || !guest[i]->has_handle()) {
+      std::printf("FAIL: guest handle %d is %08X\n", i, handles[i]);
+      return false;
+    }
+  }
+  struct HostObject : XObject {
+    HostObject() : XObject(Type::Event) { host_object_ = true; }
+  };
+  XObject* host = new HostObject();
+  X_HANDLE host_handle = 0;
+  if (table.AddHandle(host, &host_handle) != X_STATUS_SUCCESS ||
+      host_handle != XObject::kHandleHostBase + 4) {
+    std::printf("FAIL: host handle is %08X\n", host_handle);
+    return false;
+  }
+  // A second handle for the same object goes on its list after the first.
+  X_HANDLE second = 0;
+  if (table.DuplicateHandle(handles[1], &second) != X_STATUS_SUCCESS ||
+      second != XObject::kHandleBase + 12 || guest[1]->handle() != handles[1] ||
+      guest[1]->handle_list()->count != 2) {
+    std::printf("FAIL: duplicate handle is %08X\n", second);
+    return false;
+  }
+  for (X_HANDLE handle : {handles[0], handles[2], second, host_handle}) {
+    auto found = table.LookupObject<XObject>(handle);
+    if (!found) {
+      std::printf("FAIL: handle %08X not found\n", handle);
+      return false;
+    }
+  }
+  // The slot after the last one, in either table, and far past it.
+  for (X_HANDLE never : {XObject::kHandleBase + kSlots * 4,
+                         XObject::kHandleHostBase + kSlots * 4,
+                         XObject::kHandleBase + 0x00FFFFFCu}) {
+    if (table.LookupObject<XObject>(never) ||
+        table.RetainHandle(never) != X_STATUS_INVALID_HANDLE ||
+        table.ReleaseHandle(never) != X_STATUS_INVALID_HANDLE ||
+        table.RemoveHandle(never) != X_STATUS_INVALID_HANDLE) {
+      std::printf("FAIL: handle %08X, never given, was taken\n", never);
+      return false;
+    }
+  }
+  // Closed, a handle is off its object's list and its slot is given again.
+  if (table.ReleaseHandle(second) != X_STATUS_SUCCESS ||
+      guest[1]->handle_list()->count != 1 ||
+      table.LookupObject<XObject>(second) ||
+      table.ReleaseHandle(handles[0]) != X_STATUS_SUCCESS ||
+      guest[0]->has_handle()) {
+    std::puts("FAIL: closing a handle");
+    return false;
+  }
+  auto* again = new XObject(XObject::Type::Event);
+  X_HANDLE again_handle = 0;
+  if (table.AddHandle(again, &again_handle) != X_STATUS_SUCCESS ||
+      again_handle != second) {
+    std::printf("FAIL: the next handle is %08X\n", again_handle);
+    return false;
+  }
+  // The table's reset lets go of what is left; these are the test's own.
+  table.Reset();
+  for (XObject* object : {guest[0], guest[1], guest[2], host, again}) {
+    if (object->has_handle()) {
+      std::puts("FAIL: a handle outlived the table's reset");
+      return false;
+    }
+    object->Release();
+  }
+  return true;
+}
+
 bool PassTablesGiveTheSameAnswers() {
   xe::cpu::compiler::Compiler compiler(nullptr);
   struct {
@@ -386,6 +474,9 @@ bool PassTablesGiveTheSameAnswers() {
 
 int main() {
   if (!PassTablesGiveTheSameAnswers()) {
+    return 1;
+  }
+  if (!HandleTableKeepsItsBounds()) {
     return 1;
   }
   if (!HostCallRecordsStayTheCallers()) {

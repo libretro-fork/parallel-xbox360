@@ -721,7 +721,7 @@ void XThread::ReclaimExited() {
   xe::Profiler::RetireThreadLog(scheduler_links_.profiler_log);
   scheduler_links_.profiler_log = nullptr;
   // The guest may already have dropped its handle while the thread ran.
-  if (!handles().empty()) {
+  if (has_handle()) {
     ReleaseHandle();
   }
   // Balances the self Retain in Create, so this is the delete point.

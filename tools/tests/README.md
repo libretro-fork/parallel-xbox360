@@ -82,7 +82,11 @@ the test: the simplification pass has to tag a load of an FPR as never a
 denormal when every way into its block stored a clean value, a loop back
 into the block included, and not when one way stored a sum or passed a
 debug break; the dead CR store pass has to leave one, two or three of four
-stores to `cr0` depending on which blocks read it. Before that
+stores to `cr0` depending on which blocks read it. It also gives a
+kernel `ObjectTable` five bare objects and checks the handles they get, a
+duplicate, lookups, and that a retain, a close and a removal of a handle
+one slot past either table, or far past, are refused; with the old bound
+put back the close corrupts the heap and the run ends there. Before that
 it installs a fatal-error handler as the core does and checks that
 `xe::FatalError` reaches it and returns, and that a thread calling
 `xe::FatalErrorNoReturn` reaches it and goes no further, with the process
@@ -163,6 +167,15 @@ functions of 1 to 400 labels after a first of 400 makes none either: Xbyak's
 on an x64 host, xbyak_aarch64's on an ARM64 one. Built against the
 assembler's own header instead of `xenia/base/xbyak.h` or
 `xenia/base/xbyak_aarch64.h` it fails at the first of them.
+
+`core_handle_table_test.c` covers `core_handle_table.h`. With the first
+table size set to 64 it takes and gives back slots 60,000 times for a guest
+table and as often for a host one, and every slot has to be the one a walk
+over the slots one at a time from the mark finds, which is how the table
+looked for a free slot before; the tables grow seven times on the way. It
+then checks that a slot at or past the end is no slot, that growing keeps
+what is there and never shrinks, and the handle list: four handles held in
+place, a fifth moving them out in order, removal and resizing.
 
 ## Formatting, paths and pixel rows
 

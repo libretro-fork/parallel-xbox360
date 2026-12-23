@@ -17,6 +17,7 @@
 #include "xenia/base/mutex.h"
 #include "xenia/base/string_key.h"
 #include "xenia/kernel/xobject.h"
+#include "libretro/core_handle_table.h"
 #include "xenia/xbox.h"
 
 namespace xe {
@@ -90,12 +91,9 @@ class ObjectTable {
   void PurgeAllObjects();  // Purges the object table of all guest objects
 
  private:
-  struct ObjectTableEntry {
-    int handle_ref_count = 0;
-    XObject* object = nullptr;
-  };
-  ObjectTableEntry* LookupTableInLock(X_HANDLE handle);
-  ObjectTableEntry* LookupTable(X_HANDLE handle);
+  // The slot a handle names, in either table, or null for a handle
+  // outside them.
+  xe_handle_slot* LookupTableInLock(X_HANDLE handle);
   XObject* LookupObject(X_HANDLE handle, bool already_locked);
   void GetObjectsByType(XObject::Type type,
                         std::vector<object_ref<XObject>>* results);
@@ -105,16 +103,13 @@ class ObjectTable {
     handle &= host ? ~XObject::kHandleHostBase : ~XObject::kHandleBase;
     return handle >> 2;
   }
-  X_STATUS FindFreeSlot(uint32_t* out_slot, bool host);
-  bool Resize(uint32_t new_capacity, bool host);
 
   xe::global_critical_region global_critical_region_;
-  uint32_t table_capacity_ = 0;
-  uint32_t host_table_capacity_ = 0;
-  ObjectTableEntry* table_ = nullptr;
-  ObjectTableEntry* host_table_ = nullptr;
-  uint32_t last_free_entry_ = 0;
-  uint32_t last_free_host_entry_ = 0;
+  // Slots, free-slot search and growth are libretro/core_handle_table.h.
+  // Host handles never use slot 0: is_handle_host_object does not take the
+  // bare host base for one.
+  xe_handle_table table_;
+  xe_handle_table host_table_;
   std::unordered_map<string_key_case, X_HANDLE> name_table_;
 };
 

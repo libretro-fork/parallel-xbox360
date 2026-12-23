@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "libretro/core_handle_table.h"
 #include "xenia/base/threading.h"
 #include "xenia/kernel/kernel.h"
 #include "xenia/memory.h"
@@ -197,11 +198,12 @@ class XObject {
   Type type() const;
 
   // Returns the primary handle of this object.
-  X_HANDLE handle() const { return handles_[0]; }
+  X_HANDLE handle() const { return handles_.items[0]; }
 
-  // Returns all associated handles with this object.
-  const std::vector<X_HANDLE>& handles() const { return handles_; }
-  std::vector<X_HANDLE>& handles() { return handles_; }
+  // Whether the object has a handle at all, and all the handles it goes by:
+  // nearly always one, kept in the object (libretro/core_handle_table.h).
+  bool has_handle() const { return handles_.count != 0; }
+  xe_handle_list* handle_list() { return &handles_; }
 
   const std::string& name() const { return name_; }
   uint32_t guest_object() const { return guest_object_ptr_; }
@@ -352,7 +354,7 @@ class XObject {
   retro_atomic_int_t pointer_ref_count_;
 
   Type type_;
-  std::vector<X_HANDLE> handles_;
+  xe_handle_list handles_;
   std::string name_;  // May be zero length.
 
   // Guest pointer for kernel object. Remember: X_OBJECT_HEADER precedes this

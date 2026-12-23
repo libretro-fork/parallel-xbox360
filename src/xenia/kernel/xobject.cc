@@ -36,9 +36,12 @@
 namespace xe {
 namespace kernel {
 
+// The handle list holds plain unsigned values and is saved as handles.
+static_assert(sizeof(unsigned) == sizeof(X_HANDLE));
+
 XObject::XObject(Type type)
     : kernel_state_(nullptr), pointer_ref_count_(1), type_(type) {
-  handles_.reserve(10);
+  xe_handle_list_init(&handles_);
 }
 
 XObject::XObject(KernelState* kernel_state, Type type, bool host_object)
@@ -48,7 +51,7 @@ XObject::XObject(KernelState* kernel_state, Type type, bool host_object)
       guest_object_ptr_(0),
       allocated_guest_object_(false),
       host_object_(host_object) {
-  handles_.reserve(10);
+  xe_handle_list_init(&handles_);
 
   // TODO: Assert kernel_state != nullptr in this constructor.
   if (kernel_state) {
@@ -57,7 +60,8 @@ XObject::XObject(KernelState* kernel_state, Type type, bool host_object)
 }
 
 XObject::~XObject() {
-  assert_true(handles_.empty());
+  assert_true(!handles_.count);
+  xe_handle_list_free(&handles_);
   assert_zero(retro_atomic_load_relaxed_int(&pointer_ref_count_));
 
   if (allocated_guest_object_) {
@@ -80,12 +84,12 @@ Memory* XObject::memory() const { return kernel_state_->memory(); }
 XObject::Type XObject::type() const { return type_; }
 
 void XObject::RetainHandle() {
-  kernel_state_->object_table()->RetainHandle(handles_[0]);
+  kernel_state_->object_table()->RetainHandle(handles_.items[0]);
 }
 
 bool XObject::ReleaseHandle() {
   // FIXME: Return true when handle is actually released.
-  return kernel_state_->object_table()->ReleaseHandle(handles_[0]) ==
+  return kernel_state_->object_table()->ReleaseHandle(handles_.items[0]) ==
          X_STATUS_SUCCESS;
 }
 
@@ -105,7 +109,7 @@ X_STATUS XObject::Delete() {
     if (!name_.empty()) {
       kernel_state_->object_table()->RemoveNameMapping(name_);
     }
-    return kernel_state_->object_table()->RemoveHandle(handles_[0]);
+    return kernel_state_->object_table()->RemoveHandle(handles_.items[0]);
   }
 }
 
@@ -116,8 +120,8 @@ bool XObject::SaveObject(ByteStream* stream) {
   stream->Write(std::string_view(name_));
   stream->Write<uint32_t>(priority_increment());
 
-  stream->Write(uint32_t(handles_.size()));
-  stream->Write(handles_.data(), handles_.size() * sizeof(X_HANDLE));
+  stream->Write(uint32_t(handles_.count));
+  stream->Write(handles_.items, handles_.count * sizeof(X_HANDLE));
 
   return true;
 }
@@ -131,16 +135,16 @@ bool XObject::RestoreObject(ByteStream* stream) {
 
   const uint32_t count = stream->Read<uint32_t>();
   if (count > stream->remaining() / sizeof(X_HANDLE)) return false;
-  handles_.resize(count);
-  stream->Read(handles_.data(), handles_.size() * sizeof(X_HANDLE));
+  if (!xe_handle_list_resize(&handles_, count)) return false;
+  stream->Read(handles_.items, handles_.count * sizeof(X_HANDLE));
 
   // Restore our pointer to our handles in the object table.
-  for (size_t i = 0; i < handles_.size(); i++) {
-    if (kernel_state_->object_table()->RestoreHandle(handles_[i], this) != X_STATUS_SUCCESS)
+  for (size_t i = 0; i < handles_.count; i++) {
+    if (kernel_state_->object_table()->RestoreHandle(handles_.items[i], this) != X_STATUS_SUCCESS)
       return false;
   }
-  if (!name_.empty() && !handles_.empty() &&
-      kernel_state_->object_table()->AddNameMapping(name_, handles_[0]) != X_STATUS_SUCCESS)
+  if (!name_.empty() && handles_.count &&
+      kernel_state_->object_table()->AddNameMapping(name_, handles_.items[0]) != X_STATUS_SUCCESS)
     return false;
 
   return true;
@@ -193,7 +197,7 @@ void XObject::SetAttributes(uint32_t obj_attributes_ptr) {
                     memory()->TranslateVirtual(obj_attributes_ptr + 4)));
   if (!name.empty()) {
     name_ = std::string(name);
-    kernel_state_->object_table()->AddNameMapping(name_, handles_[0]);
+    kernel_state_->object_table()->AddNameMapping(name_, handles_.items[0]);
   }
 }
 
