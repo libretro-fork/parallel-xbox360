@@ -387,6 +387,23 @@ bool HandleTableKeepsItsBounds() {
     std::printf("FAIL: duplicate handle is %08X\n", second);
     return false;
   }
+  // References taken by a count, as an inserted object's are: five more are
+  // given back by five releases with the handle still there, and more than a
+  // handle counts are not taken.
+  if (table.RetainHandle(handles[0], 5) != X_STATUS_SUCCESS ||
+      table.RetainHandle(handles[0], 0xFFFFFFFFu) == X_STATUS_SUCCESS ||
+      table.RetainHandle(handles[0], 0x7FFFFFFFu) == X_STATUS_SUCCESS) {
+    puts("FAIL: counted handle references");
+    return false;
+  }
+  for (int i = 0; i < 5; ++i) {
+    table.ReleaseHandle(handles[0]);
+  }
+  if (!table.LookupObject<XObject>(handles[0]) ||
+      table.RetainHandle(0xF0000000u, 1) != X_STATUS_INVALID_HANDLE) {
+    puts("FAIL: handle gone after its counted references");
+    return false;
+  }
   for (X_HANDLE handle : {handles[0], handles[2], second, host_handle}) {
     auto found = table.LookupObject<XObject>(handle);
     if (!found) {

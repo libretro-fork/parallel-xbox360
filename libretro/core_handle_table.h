@@ -70,6 +70,22 @@ static INLINE xe_handle_slot *xe_handle_table_slot(
   return slot < table->capacity ? &table->slots[slot] : NULL;
 }
 
+/* The most references a slot counts. */
+#define XE_HANDLE_REFERENCES_MAX 0x7FFFFFFF
+
+/* Adds @count references to the slot's. A title asks for them one at a
+ * time or, for an object it inserts, as many at once as it says. Returns 0,
+ * with the count as it was, when it would pass XE_HANDLE_REFERENCES_MAX or
+ * the slot's count is already below zero. */
+static INLINE int xe_handle_slot_retain(xe_handle_slot *slot,
+    unsigned count) {
+  if (slot->ref_count < 0) return 0;
+  if (count > (unsigned)XE_HANDLE_REFERENCES_MAX - (unsigned)slot->ref_count)
+    return 0;
+  slot->ref_count += (int)count;
+  return 1;
+}
+
 /* The object in the slot, NULL for a free slot or one outside the table. */
 static INLINE void *xe_handle_table_object(const xe_handle_table *table,
     unsigned slot) {

@@ -113,7 +113,8 @@ items, and from the middle, which must give the rest. The music player's argumen
 against the sizes the table of message blocks has for them. The guest's printf is run into a small buffer with
 fields of two billion, twenty digits of width, the most negative `*` and a
 `%n` with nowhere to store, for the right text, the right count and all of
-it inside a second.
+it inside a second. A handle is given five references by count and has to
+be there after five releases, and takes no count that passes what it holds.
 
 ## Base containers
 
@@ -195,7 +196,9 @@ over the slots one at a time from the mark finds, which is how the table
 looked for a free slot before; the tables grow seven times on the way. It
 then checks that a slot at or past the end is no slot, that growing keeps
 what is there and never shrinks, and the handle list: four handles held in
-place, a fifth moving them out in order, removal and resizing.
+place, a fifth moving them out in order, removal and resizing. Last come
+references added to a slot by a count: up to the most a slot holds, one
+past it, the largest number, and a slot already below zero.
 
 `core_rtl_test.c` covers `core_rtl.h`. System times are taken apart and
 compared with a calendar walked a year and a month at a time: fourteen

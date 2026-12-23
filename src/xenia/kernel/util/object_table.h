@@ -40,7 +40,9 @@ class ObjectTable {
   X_STATUS AddHandle(XObject* object, X_HANDLE* out_handle,
                      bool force_guest_handle = false);
   X_STATUS DuplicateHandle(X_HANDLE orig, X_HANDLE* out_handle);
-  X_STATUS RetainHandle(X_HANDLE handle);
+  // |count| more references to the handle, or none when that is more than a
+  // handle counts.
+  X_STATUS RetainHandle(X_HANDLE handle, uint32_t count = 1);
   X_STATUS ReleaseHandle(X_HANDLE handle);
   X_STATUS ReleaseHandleInLock(X_HANDLE handle);
   X_STATUS RemoveHandle(X_HANDLE handle);

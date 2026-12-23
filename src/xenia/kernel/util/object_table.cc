@@ -107,7 +107,7 @@ X_STATUS ObjectTable::DuplicateHandle(X_HANDLE handle, X_HANDLE* out_handle) {
   return result;
 }
 
-X_STATUS ObjectTable::RetainHandle(X_HANDLE handle) {
+X_STATUS ObjectTable::RetainHandle(X_HANDLE handle, uint32_t count) {
   auto global_lock = global_critical_region_.Acquire();
 
   xe_handle_slot* entry = LookupTableInLock(handle);
@@ -115,8 +115,9 @@ X_STATUS ObjectTable::RetainHandle(X_HANDLE handle) {
     return X_STATUS_INVALID_HANDLE;
   }
 
-  entry->ref_count++;
-  return X_STATUS_SUCCESS;
+  // More references than the count holds are not taken.
+  return xe_handle_slot_retain(entry, count) ? X_STATUS_SUCCESS
+                                             : X_STATUS_UNSUCCESSFUL;
 }
 
 X_STATUS ObjectTable::ReleaseHandle(X_HANDLE handle) {

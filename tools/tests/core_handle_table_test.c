@@ -194,11 +194,44 @@ static void handle_list(void) {
   xe_handle_list_free(&list);
 }
 
+/* References added by the count a title gives: up to the most a slot
+ * counts and not past it, with the count left as it was. */
+static void retains(void) {
+  xe_handle_slot slot;
+  slot.object = &slot;
+  slot.ref_count = 1;
+  CHECK(xe_handle_slot_retain(&slot, 1) && slot.ref_count == 2);
+  CHECK(xe_handle_slot_retain(&slot, 0) && slot.ref_count == 2);
+  CHECK(xe_handle_slot_retain(&slot, 1000000) && slot.ref_count == 1000002);
+  /* One too many, the largest number, and exactly what is left. */
+  CHECK(!xe_handle_slot_retain(&slot, 0x7FFFFFFFu - 1000002u + 1u));
+  CHECK(slot.ref_count == 1000002);
+  CHECK(!xe_handle_slot_retain(&slot, 0xFFFFFFFFu));
+  CHECK(!xe_handle_slot_retain(&slot, 0x80000000u));
+  CHECK(slot.ref_count == 1000002);
+  CHECK(xe_handle_slot_retain(&slot, 0x7FFFFFFFu - 1000002u));
+  CHECK(slot.ref_count == XE_HANDLE_REFERENCES_MAX);
+  CHECK(!xe_handle_slot_retain(&slot, 1));
+  CHECK(xe_handle_slot_retain(&slot, 0));
+  CHECK(slot.ref_count == XE_HANDLE_REFERENCES_MAX);
+  /* From none. */
+  slot.ref_count = 0;
+  CHECK(xe_handle_slot_retain(&slot, 0x7FFFFFFFu));
+  CHECK(slot.ref_count == XE_HANDLE_REFERENCES_MAX);
+  slot.ref_count = 0;
+  CHECK(!xe_handle_slot_retain(&slot, 0x80000000u) && slot.ref_count == 0);
+  /* A count released below zero takes no more. */
+  slot.ref_count = -1;
+  CHECK(!xe_handle_slot_retain(&slot, 1) && slot.ref_count == -1);
+  CHECK(!xe_handle_slot_retain(&slot, 0) && slot.ref_count == -1);
+}
+
 int main(void) {
   run_against_model(0);
   run_against_model(1);
   edges();
   handle_list();
+  retains();
   if (failures) return 1;
   printf("PASS: handle slots handed out as a slot-by-slot walk would, "
          "through seven growths, and the handle list\n");

@@ -82,8 +82,9 @@ dword_result_t NtAllocateVirtualMemory_entry(lpdword_t base_addr_ptr,
   // _In_     ULONG Protect
   // _In_     BOOLEAN DebugMemory
 
-  assert_not_null(base_addr_ptr);
-  assert_not_null(region_size_ptr);
+  if (!base_addr_ptr || !region_size_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
 
   // Set to TRUE when allocation is from devkit memory area.
   // We don't support separate devkit memory, so just ignore this flag.
@@ -184,6 +185,11 @@ dword_result_t NtAllocateVirtualMemory_entry(lpdword_t base_addr_ptr,
 
   if (adjusted_base != 0) {
     heap = kernel_memory()->LookupHeap(adjusted_base);
+    // No heap has the addresses below 0x80000000 that the stacks end before,
+    // or the last 3 MiB.
+    if (!heap) {
+      return X_STATUS_INVALID_PARAMETER;
+    }
     if (heap->page_size() != page_size) {
       // Specified the wrong page size for the wrong heap.
       return X_STATUS_ACCESS_DENIED;
@@ -303,6 +309,9 @@ dword_result_t NtFreeVirtualMemory_entry(lpdword_t base_addr_ptr,
                                          lpdword_t region_size_ptr,
                                          dword_t free_type,
                                          dword_t debug_memory) {
+  if (!base_addr_ptr || !region_size_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
   uint32_t base_addr_value = base_addr_ptr.value();
   uint32_t region_size_value = region_size_ptr.value();
   // X_MEM_DECOMMIT | X_MEM_RELEASE
@@ -383,6 +392,9 @@ dword_result_t NtQueryVirtualMemory_entry(
     default:
       return X_STATUS_INVALID_PARAMETER;
   }
+  if (!memory_basic_information_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
   auto heap = kernel_state()->memory()->LookupHeap(base_address);
   HeapAllocationInfo alloc_info;
   if (heap == nullptr || !heap->QueryRegionInfo(base_address, &alloc_info)) {
@@ -417,7 +429,7 @@ DECLARE_XBOXKRNL_EXPORT1(NtQueryVirtualMemory, kMemory, kImplemented);
 
 dword_result_t NtAllocateEncryptedMemory_entry(dword_t unk, dword_t region_size,
                                                lpdword_t base_addr_ptr) {
-  if (!region_size) {
+  if (!region_size || !base_addr_ptr) {
     return X_STATUS_INVALID_PARAMETER;
   }
 
@@ -459,7 +471,9 @@ dword_result_t NtFreeEncryptedMemory_entry(dword_t region_type,
 
   auto encrypt_heap = kernel_state()->memory()->LookupHeap(encrypt_address);
 
-  if (encrypt_heap->heap_type() != HeapType::kGuestXex) {
+  // The page number is the title's, and need not come to an address a heap
+  // has.
+  if (!encrypt_heap || encrypt_heap->heap_type() != HeapType::kGuestXex) {
     return X_STATUS_INVALID_PARAMETER;
   }
 
@@ -566,14 +580,16 @@ void MmFreePhysicalMemory_entry(dword_t type, dword_t base_address) {
   assert_true((base_address & 0x1F) == 0);
 
   auto heap = kernel_state()->memory()->LookupHeap(base_address);
-  heap->Release(base_address);
+  if (heap) {
+    heap->Release(base_address);
+  }
 }
 DECLARE_XBOXKRNL_EXPORT1(MmFreePhysicalMemory, kMemory, kImplemented);
 
 dword_result_t MmQueryAddressProtect_entry(dword_t base_address) {
   auto heap = kernel_state()->memory()->LookupHeap(base_address);
   uint32_t access;
-  if (!heap->QueryProtect(base_address, &access)) {
+  if (!heap || !heap->QueryProtect(base_address, &access)) {
     access = 0;
   }
   access = !access ? 0 : ToXdkProtectFlags(access);
@@ -602,7 +618,7 @@ void MmSetAddressProtect_entry(lpvoid_t base_address, dword_t region_size,
   // More research required: 544307D1 uses it with base_address in xex range,
   // which causes write exception in long term. Probably console disables
   // modification of xex range page protection for security reasons.
-  if (heap->heap_type() == HeapType::kGuestXex) {
+  if (!heap || heap->heap_type() == HeapType::kGuestXex) {
     return;
   }
 
@@ -613,7 +629,7 @@ DECLARE_XBOXKRNL_EXPORT1(MmSetAddressProtect, kMemory, kImplemented);
 dword_result_t MmQueryAllocationSize_entry(lpvoid_t base_address) {
   auto heap = kernel_state()->memory()->LookupHeap(base_address);
   uint32_t size;
-  if (!heap->QuerySize(base_address, &size)) {
+  if (!heap || !heap->QuerySize(base_address, &size)) {
     size = 0;
   }
 
@@ -911,7 +927,7 @@ dword_result_t KeGetImagePageTableEntry_entry(dword_t address,
                                               const ppc_context_t& ctx) {
   auto kernel_state = ctx->kernel_state;
   xe::BaseHeap* image_heap = kernel_state->memory()->LookupHeap(address);
-  if (image_heap->heap_type() != HeapType::kGuestXex) {
+  if (!image_heap || image_heap->heap_type() != HeapType::kGuestXex) {
     return 0;
   }
   uint32_t returned_value = address - image_heap->heap_base();
@@ -974,13 +990,18 @@ uint32_t xeMmCreateKernelStack(uint32_t stack_size, uint32_t r4) {
   auto stack_size_aligned = (stack_size + 0xFFF) & 0xFFFFF000;
   uint32_t stack_alignment = (stack_size & 0xF000) ? 0x1000 : 0x10000;
 
-  uint32_t stack_address;
-  kernel_memory()
-      ->LookupHeap(0x70000000)
-      ->AllocRange(0x70000000, 0x7F000000, stack_size_aligned, stack_alignment,
-                   kMemoryAllocationReserve | kMemoryAllocationCommit,
-                   kMemoryProtectRead | kMemoryProtectWrite, false,
-                   &stack_address);
+  // No stack of the size asked for: no address, where the sum below was of
+  // a variable nothing had set.
+  uint32_t stack_address = 0;
+  if (!kernel_memory()
+           ->LookupHeap(0x70000000)
+           ->AllocRange(0x70000000, 0x7F000000, stack_size_aligned,
+                        stack_alignment,
+                        kMemoryAllocationReserve | kMemoryAllocationCommit,
+                        kMemoryProtectRead | kMemoryProtectWrite, false,
+                        &stack_address)) {
+    return 0;
+  }
   return stack_address + stack_size;
 }
 dword_result_t MmCreateKernelStack_entry(dword_t stack_size, dword_t r4) {

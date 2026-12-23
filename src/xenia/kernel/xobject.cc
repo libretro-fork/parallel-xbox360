@@ -84,10 +84,17 @@ Memory* XObject::memory() const { return kernel_state_->memory(); }
 XObject::Type XObject::type() const { return type_; }
 
 void XObject::RetainHandle() {
+  // An object with no handle has none to count on.
+  if (!handles_.count) {
+    return;
+  }
   kernel_state_->object_table()->RetainHandle(handles_.items[0]);
 }
 
 bool XObject::ReleaseHandle() {
+  if (!handles_.count) {
+    return false;
+  }
   // FIXME: Return true when handle is actually released.
   return kernel_state_->object_table()->ReleaseHandle(handles_.items[0]) ==
          X_STATUS_SUCCESS;

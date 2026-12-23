@@ -82,6 +82,11 @@ static void RunPendingGuestObjectDeletes() {
   pending_guest_object_deletes.clear();
   auto thread_state = cpu::ThreadState::Get();
   for (const PendingGuestObjectDelete& pending : pending_deletes) {
+    // An object inserted with no type in its header has no procedures to
+    // run.
+    if (!pending.type_ptr) {
+      continue;
+    }
     auto type =
         kernel_memory()->TranslateVirtual<X_OBJECT_TYPE*>(pending.type_ptr);
     auto processor = kernel_state()->processor();
@@ -283,13 +288,15 @@ dword_result_t ObOpenObjectByName_entry(lpunknown_t obj_attributes_ptr,
   // r5 = 0
   // r6 = out_ptr (handle?)
 
-  if (!obj_attributes_ptr) {
+  if (!obj_attributes_ptr || !handle_ptr) {
     return X_STATUS_INVALID_PARAMETER;
   }
 
   auto obj_attributes = kernel_memory()->TranslateVirtual<X_OBJECT_ATTRIBUTES*>(
       obj_attributes_ptr);
-  assert_true(obj_attributes->name_ptr != 0);
+  if (!obj_attributes->name_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
   auto name = util::TranslateAnsiStringAddress(kernel_memory(),
                                                obj_attributes->name_ptr);
 
@@ -307,6 +314,9 @@ DECLARE_XBOXKRNL_EXPORT1(ObOpenObjectByName, kNone, kImplemented);
 // original
 dword_result_t ObOpenObjectByPointer_entry(lpvoid_t object_ptr,
                                            lpdword_t out_handle_ptr) {
+  if (!out_handle_ptr || !object_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
   *out_handle_ptr = 0;
   auto object = XObject::GetNativeObject<XObject>(kernel_state(), object_ptr);
   if (!object) {
@@ -336,6 +346,9 @@ DECLARE_XBOXKRNL_EXPORT1(ObOpenObjectByPointer, kNone, kImplemented);
 
 dword_result_t ObLookupThreadByThreadId_entry(dword_t thread_id,
                                               lpdword_t out_object_ptr) {
+  if (!out_object_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
   auto thread = kernel_state()->GetThreadByID(thread_id);
   if (!thread) {
     *out_object_ptr = 0;
@@ -359,7 +372,9 @@ dword_result_t ObReferenceObjectByHandle_entry(dword_t handle,
                                                dword_t object_type_ptr,
                                                lpdword_t out_object_ptr) {
   // chrispy: gotta preinit this to 0, kernel is expected to do that
-  *out_object_ptr = 0;
+  if (out_object_ptr) {
+    *out_object_ptr = 0;
+  }
 
   auto object = kernel_state()->object_table()->LookupObject<XObject>(handle);
   if (!object) {
@@ -415,7 +430,12 @@ dword_result_t ObReferenceObjectByName_entry(pointer_t<X_ANSI_STRING> name,
                                              const ppc_context_t& ctx) {
   X_HANDLE handle = X_INVALID_HANDLE_VALUE;
 
-  char* name_str = ctx.TranslateVirtual<char*>(name->pointer);
+  if (!name || !name->pointer) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  // The name is as long as the string says, with or without a terminator.
+  const std::string name_str(ctx.TranslateVirtual<const char*>(name->pointer),
+                             name->length);
   X_STATUS result =
       kernel_state()->object_table()->GetObjectByName(name_str, &handle);
   if (XSUCCEEDED(result)) {
@@ -570,6 +590,10 @@ dword_result_t ObCreateObject_entry(
     const ppc_context_t& context) {
   uint32_t out_object_tmp = 0;
 
+  if (!object_factory || !out_object) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+
   uint32_t result =
       xeObCreateObject(object_factory, optional_attributes,
                        object_size_sans_headers, &out_object_tmp, context);
@@ -582,18 +606,21 @@ dword_result_t ObInsertObject_entry(dword_t object,
                                     pointer_t<X_OBJECT_ATTRIBUTES> attributes,
                                     dword_t pointer_bias,
                                     lpdword_t out_handle) {
-  if (!object || !out_handle) {
+  // An object has its header before it, and no more references than a
+  // handle counts.
+  if (object <= sizeof(X_OBJECT_HEADER) || !out_handle ||
+      pointer_bias >= uint32_t(XE_HANDLE_REFERENCES_MAX)) {
     return X_STATUS_INVALID_PARAMETER;
   }
   auto header = kernel_memory()->TranslateVirtual<X_OBJECT_HEADER*>(
       object - uint32_t(sizeof(X_OBJECT_HEADER)));
   // The creation reference passes to the handle and the caller gets
-  // |pointer_bias| more, which it later drops with ObDereferenceObject.
+  // |pointer_bias| more, which it later drops with ObDereferenceObject:
+  // added in one step, since the number is the title's.
   auto guest_object = object_ref<XGuestObject>(
       new XGuestObject(kernel_state(), object, header->object_type_ptr));
-  for (uint32_t i = 0; i < pointer_bias; ++i) {
-    guest_object->RetainHandle();
-  }
+  kernel_state()->object_table()->RetainHandle(guest_object->handle(),
+                                               pointer_bias);
   guest_object->SetAttributes(attributes.guest_address());
   *out_handle = guest_object->handle();
   return X_STATUS_SUCCESS;
