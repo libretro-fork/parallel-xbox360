@@ -12,48 +12,29 @@
 
 #include <iterator>
 #include <memory>
-#include <string>
-#include <vector>
+#include <string_view>
 
-#include "xenia/base/string.h"
+#include "libretro/core_wildcard.h"
 
 namespace xe {
 namespace filesystem {
 
-class WildcardFlags {
- public:
-  bool FromStart : 1, ToEnd : 1, ExactLength : 1;
-
-  WildcardFlags();
-  WildcardFlags(bool start, bool end, bool exact_length);
-
-  static WildcardFlags FIRST;
-  static WildcardFlags LAST;
-  static WildcardFlags ANY;
-  static WildcardFlags FIRST_AND_LAST;
-};
-
-class WildcardRule {
- public:
-  WildcardRule(const std::string_view match, const WildcardFlags& flags);
-  bool Check(const std::string_view lower,
-             std::string_view::size_type* offset) const;
-
- private:
-  std::string match_;
-  WildcardFlags rules_;
-};
-
+// The pattern and its matching are the C module's (core_wildcard.h).
 class WildcardEngine {
  public:
-  void SetRule(const std::string_view pattern);
+  WildcardEngine() { xe_wildcard_set(&wildcard_, "", 0); }
+
+  void SetRule(const std::string_view pattern) {
+    xe_wildcard_set(&wildcard_, pattern.data(), pattern.size());
+  }
 
   // Always ignoring case
-  bool Match(const std::string_view str) const;
+  bool Match(const std::string_view str) const {
+    return xe_wildcard_match(&wildcard_, str.data(), str.size()) != 0;
+  }
 
  private:
-  std::vector<WildcardRule> rules_;
-  void PreparePattern(const std::string_view pattern);
+  xe_wildcard wildcard_;
 };
 
 }  // namespace filesystem

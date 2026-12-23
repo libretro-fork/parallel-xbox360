@@ -271,3 +271,5 @@ src/xenia/gpu/trace_writer.h
 src/xenia/gpu/trace_writer.cc
 src/xenia/gpu/trace_protocol.h
 src/xenia/gpu/trace_io_adapter.h
+src/xenia/base/fuzzy.cc
+src/xenia/base/fuzzy.h

@@ -12,57 +12,55 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <vector>
 
 #include "xenia/base/literals.h"
+
+#include "libretro/core_arena.h"
 
 namespace xe {
 
 using namespace xe::literals;
 
+// The storage and its rules are the C module's (core_arena.h); this gives
+// it a lifetime and typed allocation.
 class Arena {
  public:
-  explicit Arena(size_t chunk_size = 8_MiB);
-  ~Arena();
+  explicit Arena(size_t chunk_size = 8_MiB) {
+    xe_arena_init(&arena_, chunk_size);
+  }
+  ~Arena() { xe_arena_close(&arena_); }
+  Arena(const Arena&) = delete;
+  Arena& operator=(const Arena&) = delete;
 
-  void Reset();
-  void DebugFill();
+  void Reset() { xe_arena_reset(&arena_); }
+  void DebugFill() { xe_arena_debug_fill(&arena_); }
 
-  void* Alloc(size_t size, size_t align);
+  // align is a power of 2 and not greater than a chunk's alignment, 16.
+  void* Alloc(size_t size, size_t align) {
+    void* p = xe_arena_alloc(&arena_, size, align);
+    if (!p) {
+      throw std::bad_alloc();
+    }
+    return p;
+  }
   template <typename T>
   T* Alloc() {
     return reinterpret_cast<T*>(Alloc(sizeof(T), alignof(T)));
   }
   // When rewinding aligned allocations, any padding that was applied during
   // allocation will be leaked
-  void Rewind(size_t size);
+  void Rewind(size_t size) { xe_arena_rewind(&arena_, size); }
 
-  void* CloneContents();
   template <typename T>
   void CloneContents(std::vector<T>* buffer) {
-    buffer->resize(CalculateSize() / sizeof(T));
-    CloneContents(buffer->data(), buffer->size() * sizeof(T));
+    buffer->resize(xe_arena_size(&arena_) / sizeof(T));
+    xe_arena_copy(&arena_, buffer->data(), buffer->size() * sizeof(T));
   }
 
  private:
-  class Chunk {
-   public:
-    explicit Chunk(size_t chunk_size);
-    ~Chunk();
-
-    Chunk* next;
-
-    size_t capacity;
-    uint8_t* buffer;
-    size_t offset;
-  };
-
-  size_t CalculateSize();
-  void CloneContents(void* buffer, size_t buffer_length);
-
-  size_t chunk_size_;
-  Chunk* head_chunk_;
-  Chunk* active_chunk_;
+  xe_arena arena_;
 };
 
 }  // namespace xe

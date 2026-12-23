@@ -20,6 +20,8 @@
 #include "xenia/base/math.h"
 #include "xenia/base/memory.h"
 
+#include "libretro/core_ring_buffer.h"
+
 namespace xe {
 /*
         todo: this class is CRITICAL to the performance of the entire emulator
@@ -42,68 +44,45 @@ namespace xe {
    code a bit.. like i said, every bit helps in this class
 */
 using ring_size_t = uint32_t;
+// The offsets and their arithmetic are the C module's (core_ring_buffer.h);
+// this adds the typed reads.
 class RingBuffer {
  public:
-  RingBuffer(uint8_t* buffer, size_t capacity);
+  RingBuffer(uint8_t* buffer, size_t capacity) {
+    xe_ring_init(&ring_, buffer, capacity);
+  }
 
-  uint8_t* buffer() const { return buffer_; }
-  ring_size_t capacity() const { return capacity_; }
-  bool empty() const { return read_offset_ == write_offset_; }
+  uint8_t* buffer() const { return ring_.buffer; }
+  ring_size_t capacity() const { return ring_.capacity; }
+  bool empty() const { return ring_.read_offset == ring_.write_offset; }
 
-  ring_size_t read_offset() const { return read_offset_; }
+  ring_size_t read_offset() const { return ring_.read_offset; }
   uintptr_t read_ptr() const {
-    return uintptr_t(buffer_) + static_cast<uintptr_t>(read_offset_);
+    return uintptr_t(ring_.buffer) + static_cast<uintptr_t>(ring_.read_offset);
   }
 
   // todo: offset/ capacity_ is probably always 1 when its over, just check and
   // subtract instead
-  void set_read_offset(size_t offset) { read_offset_ = offset % capacity_; }
-  ring_size_t read_count() const {
-    // chrispy: these branches are unpredictable
-
-    ring_size_t read_offs = read_offset_;
-    ring_size_t write_offs = write_offset_;
-    ring_size_t cap = capacity_;
-
-    ring_size_t offset_delta = write_offs - read_offs;
-    ring_size_t wrap_read_count = (cap - read_offs) + write_offs;
-
-    if (XE_LIKELY(read_offs <= write_offs)) {
-      return offset_delta;  // will be 0 if they are equal, semantically
-                            // identical to old code (i checked the asm, msvc
-                            // does not automatically do this)
-    } else {
-      return wrap_read_count;
-    }
+  void set_read_offset(size_t offset) {
+    ring_.read_offset = static_cast<ring_size_t>(offset % ring_.capacity);
   }
+  ring_size_t read_count() const { return xe_ring_read_count(&ring_); }
 
-  ring_size_t write_offset() const { return write_offset_; }
-  uintptr_t write_ptr() const { return uintptr_t(buffer_) + write_offset_; }
+  ring_size_t write_offset() const { return ring_.write_offset; }
+  uintptr_t write_ptr() const {
+    return uintptr_t(ring_.buffer) + ring_.write_offset;
+  }
   void set_write_offset(size_t offset) {
-    write_offset_ = static_cast<ring_size_t>(offset) % capacity_;
+    ring_.write_offset = static_cast<ring_size_t>(offset) % ring_.capacity;
   }
-  ring_size_t write_count() const {
-    if (read_offset_ == write_offset_) {
-      return capacity_;
-    } else if (write_offset_ < read_offset_) {
-      return read_offset_ - write_offset_;
-    } else {
-      return (capacity_ - write_offset_) + read_offset_;
-    }
-  }
+  ring_size_t write_count() const { return xe_ring_write_count(&ring_); }
 
-  void AdvanceRead(size_t count);
-  void AdvanceWrite(size_t count);
+  void AdvanceRead(size_t count) { xe_ring_advance_read(&ring_, count); }
+  void AdvanceWrite(size_t count) { xe_ring_advance_write(&ring_, count); }
 
-  struct ReadRange {
-    const uint8_t* XE_RESTRICT first;
-
-    const uint8_t* XE_RESTRICT second;
-    ring_size_t first_length;
-    ring_size_t second_length;
-  };
-  ReadRange BeginRead(size_t count);
-  void EndRead(ReadRange read_range);
+  using ReadRange = xe_ring_range;
+  ReadRange BeginRead(size_t count) { return xe_ring_begin_read(&ring_, count); }
+  void EndRead(ReadRange read_range) { xe_ring_end_read(&ring_, read_range); }
 
   /*
         BeginRead, but if there is a second Range it will prefetch all lines of
@@ -128,10 +107,12 @@ class RingBuffer {
     return range;
   }
 
-  size_t Read(uint8_t* buffer, size_t count);
+  size_t Read(uint8_t* buffer, size_t count) {
+    return xe_ring_read(&ring_, buffer, count);
+  }
   template <typename T>
   size_t Read(T* buffer, size_t count) {
-    return Read(reinterpret_cast<uint8_t*>(buffer), count);
+    return xe_ring_read(&ring_, buffer, count);
   }
 
   template <typename T>
@@ -140,7 +121,7 @@ class RingBuffer {
                   "Immediate read only supports basic types!");
 
     T imm;
-    size_t read = Read(reinterpret_cast<uint8_t*>(&imm), sizeof(T));
+    size_t read = xe_ring_read(&ring_, &imm, sizeof(T));
     assert_true(read == sizeof(T));
     return imm;
   }
@@ -151,44 +132,34 @@ class RingBuffer {
                   "Immediate read only supports basic types!");
 
     T imm;
-    size_t read = Read(reinterpret_cast<uint8_t*>(&imm), sizeof(T));
+    size_t read = xe_ring_read(&ring_, &imm, sizeof(T));
     assert_true(read == sizeof(T));
     imm = xe::byte_swap(imm);
     return imm;
   }
 
-  size_t Write(const uint8_t* buffer, size_t count);
+  size_t Write(const uint8_t* buffer, size_t count) {
+    return xe_ring_write(&ring_, buffer, count);
+  }
   template <typename T>
   size_t Write(const T* buffer, size_t count) {
-    return Write(reinterpret_cast<const uint8_t*>(buffer), count);
+    return xe_ring_write(&ring_, buffer, count);
   }
 
   template <typename T>
   size_t Write(T& data) {
-    return Write(reinterpret_cast<const uint8_t*>(&data), sizeof(T));
+    return xe_ring_write(&ring_, &data, sizeof(T));
   }
 
  private:
-  uint8_t* XE_RESTRICT buffer_ = nullptr;
-  ring_size_t capacity_ = 0;
-  ring_size_t read_offset_ = 0;
-  ring_size_t write_offset_ = 0;
+  xe_ring_buffer ring_;
 };
 
+// The command ring's words, which are read at word boundaries.
 template <>
 inline uint32_t RingBuffer::ReadAndSwap<uint32_t>() {
-  ring_size_t read_offset = this->read_offset_;
-  xenia_assert(this->capacity_ >= 4);
-
-  ring_size_t next_read_offset = read_offset + 4;
-
-  if (XE_UNLIKELY(next_read_offset == this->capacity_)) {
-    next_read_offset = 0;
-    // todo: maybe prefetch next? or should that happen much earlier?
-  }
-  this->read_offset_ = next_read_offset;
-  uint32_t ring_value = *(uint32_t*)&this->buffer_[read_offset];
-  return xe::byte_swap(ring_value);
+  xenia_assert(ring_.capacity >= 4);
+  return xe_ring_read_be32(&ring_);
 }
 }  // namespace xe
 

@@ -81,6 +81,24 @@ and the call sites that now fail instead of exiting are not run by it. CI runs i
 Linux x86_64 and arm64 after the build. The A64 backend's run of it has so
 far been a cross build under `qemu-aarch64`, not hardware.
 
+## Base containers
+
+`run_base_tests.sh` / `.cmd` build `core_base_test.c` with
+`libretro/core_arena.c` as C89:
+
+- the ring buffer against a plain queue of the same bytes, through copies,
+  lent ranges and offsets advanced by hand, with the command ring's
+  big-endian words across its end;
+- the bit reader's fields against the same bits taken one at a time, and its
+  copies bit for bit with the neighbouring bits left alone;
+- the arena's alignment, rewind, contents, reuse of the same memory after a
+  reset, and an allocation larger than a chunk, which gets its own and is
+  found again after a reset past the small ones;
+- the wildcard matcher's patterns, including the cases where it has always
+  differed from a glob, and a pattern too long to keep.
+
+The C++ classes over them are not built by these runners.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:

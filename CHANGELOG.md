@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- First step of moving the core's C++ to C89: the JIT's arena, the command and audio ring buffer, the XMA bit reader and the directory wildcard matcher are C89 modules with the C++ classes as inline wrappers. Enumerating a directory with a pattern no longer allocates a lowered copy of every name, and a file name that is not valid UTF-8 no longer throws out of it. A pattern longer than 255 bytes now matches nothing. A JIT allocation larger than an arena chunk gets a chunk of its own instead of being written past one. The unused fuzzy matcher is removed.
+
 - A thread that asks a module for a symbol another thread is still declaring or defining is parked until its status is set, instead of polling in a 100-microsecond sleep loop. The status is now atomic: it was written without the lock its readers held.
 
 - A guest thread that needs a function another thread is already compiling is parked until that compile ends, instead of polling for it in a 10-microsecond sleep loop.
