@@ -9,11 +9,9 @@
 
 #include "xenia/kernel/xconfig.h"
 
-#include <algorithm>
-#include <cmath>
 #include <cstring>
 
-#include "xenia/base/memory.h"
+#include "libretro/core_xconfig.h"
 #include "xenia/config.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -80,169 +78,18 @@ namespace kernel {
 
 namespace {
 
-constexpr uint16_t kMaxSettingSize = 0x40;
-
-// Fills |out| (>= kMaxSettingSize bytes) with the guest-formatted bytes of the
-// requested setting and returns its size, or 0 if the setting is unhandled.
-uint16_t BuildSetting(X_CONFIG_CATEGORY category, uint16_t setting,
-                      uint8_t* out) {
-  switch (category) {
-    case XCONFIG_SECURED_CATEGORY:
-      switch (setting) {
-        case XCONFIG_SECURED_AV_REGION: {
-          uint32_t region = 0;
-          switch (cvars::video_standard) {
-            case 1:  // NTSCM
-              region = X_AV_REGION::NTSCM;
-              break;
-            case 2:  // NTSCJ
-              region = X_AV_REGION::NTSCJ;
-              break;
-            case 3:  // PAL
-              region =
-                  cvars::use_50Hz_mode ? X_AV_REGION::PAL_50 : X_AV_REGION::PAL;
-              break;
-            default:
-              break;
-          }
-          xe::store_and_swap<uint32_t>(out, region);
-          return 4;
-        }
-      }
-      break;
-    case XCONFIG_USER_CATEGORY:
-      switch (setting) {
-        case XCONFIG_USER_TIME_ZONE_BIAS:
-        case XCONFIG_USER_TIME_ZONE_STD_NAME:
-        case XCONFIG_USER_TIME_ZONE_DLT_NAME:
-        case XCONFIG_USER_TIME_ZONE_STD_DATE:
-        case XCONFIG_USER_TIME_ZONE_DLT_DATE:
-        case XCONFIG_USER_TIME_ZONE_STD_BIAS:
-        case XCONFIG_USER_TIME_ZONE_DLT_BIAS:
-          xe::store_and_swap<uint32_t>(out, 0);
-          return 4;
-        case XCONFIG_USER_LANGUAGE:
-          xe::store_and_swap<uint32_t>(out, cvars::user_language);
-          return 4;
-        case XCONFIG_USER_VIDEO_FLAGS:
-          xe::store_and_swap<uint32_t>(out, cvars::widescreen
-                                                ? X_VIDEO_FLAGS::Widescreen
-                                                : X_VIDEO_FLAGS::RatioNormal);
-          return 4;
-        case XCONFIG_USER_AUDIO_FLAGS:
-          xe::store_and_swap<uint32_t>(out, cvars::audio_flag);
-          return 4;
-        case XCONFIG_USER_RETAIL_FLAGS:
-          xe::store_and_swap<uint32_t>(
-              out, X_RETAIL_FLAGS::DashboardInitialized |
-                       (cvars::allow_nui_initialization
-                            ? X_RETAIL_FLAGS::KinectInitialized
-                            : 0));
-          return 4;
-        case XCONFIG_USER_COUNTRY:
-          out[0] = static_cast<uint8_t>(cvars::user_country);
-          return 1;
-        case XCONFIG_USER_PC_FLAGS:
-          // All related flags must be set for PC to function.
-          out[0] =
-              X_PC_FLAGS::XBLAllowed | X_PC_FLAGS::XBLMembershipCreationAllowed;
-          return 1;
-        case XCONFIG_USER_AV_COMPONENT_SCREENSZ: {
-          const auto it =
-              XHDTVResolution.find(cvars::internal_display_resolution);
-          xe::store_and_swap<int32_t>(
-              out, it != XHDTVResolution.cend() ? it->second : 0);
-          return 4;
-        }
-        case XCONFIG_USER_AV_VGA_SCREENSZ: {
-          const auto it =
-              XVGAResolution.find(cvars::internal_display_resolution);
-          xe::store_and_swap<int32_t>(
-              out, it != XVGAResolution.cend() ? it->second : 0);
-          return 4;
-        }
-        case XCONFIG_USER_PC_GAME:
-          xe::store_and_swap<uint32_t>(out,
-                                       X_PC_GAMES_FLAGS::NoGameRestrictions);
-          return 4;
-        case XCONFIG_USER_PC_PASSWORD:
-          std::memset(out, 0, 4);
-          return 4;
-        case XCONFIG_USER_PC_MOVIE:
-          xe::store_and_swap<uint32_t>(out,
-                                       X_PC_MOVIE_FLAGS::NoMovieRestrictions);
-          return 4;
-        case XCONFIG_USER_PC_GAME_RATING:
-          xe::store_and_swap<uint32_t>(out,
-                                       X_PC_GAME_RATING_FLAGS::DefaultGame);
-          return 4;
-        case XCONFIG_USER_PC_MOVIE_RATING:
-          xe::store_and_swap<uint32_t>(out,
-                                       X_PC_MOVIE_RATING_FLAGS::DefaultMovie);
-          return 4;
-        case XCONFIG_USER_PC_HINT:
-          std::memset(out, 0, 0x40);
-          return 0x40;
-        case XCONFIG_USER_PC_HINT_ANSWER:
-          std::memset(out, 0, 0x20);
-          return 0x20;
-        case XCONFIG_USER_ARCADE_FLAGS:
-          xe::store_and_swap<uint32_t>(out, X_ARCADE_FLAGS::AutoDownloadOff);
-          return 4;
-        case XCONFIG_USER_PC_VERSION:
-          xe::store_and_swap<uint32_t>(out, X_PC_VERSION::VersionOne);
-          return 4;
-        case XCONFIG_USER_PC_TV:
-          xe::store_and_swap<uint32_t>(out, X_PC_TV::NoTVRestrictions);
-          return 4;
-        case XCONFIG_USER_PC_TV_RATING:
-          xe::store_and_swap<uint32_t>(out, X_PC_TV_RATING::DefaultTV);
-          return 4;
-        case XCONFIG_USER_PC_EXPLICIT_VIDEO:
-          xe::store_and_swap<uint32_t>(
-              out, X_PC_EXPLICIT_VIDEO::ExplicitVideoAllowed);
-          return 4;
-        case XCONFIG_USER_PC_EXPLICIT_VIDEO_RATING:
-          xe::store_and_swap<uint32_t>(
-              out, X_PC_EXPLICIT_VIDEO_RATING::ExplicitAllowed);
-          return 4;
-        case XCONFIG_USER_PC_UNRATED_VIDEO:
-          xe::store_and_swap<uint32_t>(out, X_PC_EXPLICIT_UNRATED::UnratedALL);
-          return 4;
-        case XCONFIG_USER_PC_UNRATED_VIDEO_RATING:
-          xe::store_and_swap<uint32_t>(
-              out, X_PC_EXPLICIT_UNRATED_RATING::DefaultExplicitUnrated);
-          return 4;
-        case XCONFIG_USER_VIDEO_OUTPUT_BLACK_LEVELS:
-          xe::store_and_swap<uint32_t>(out, X_BLACK_LEVEL::LevelNormal);
-          return 4;
-        case XCONFIG_USER_MUSIC_VOLUME: {
-          const float volume = cvars::xmp_default_volume / 100.0f;
-          xe::store_and_swap<float>(out, volume);
-          return 4;
-        }
-      }
-      break;
-    case XCONFIG_CONSOLE_CATEGORY:
-      switch (setting) {
-        case XCONFIG_CONSOLE_SCREEN_SAVER:
-          xe::store_and_swap<int16_t>(out, X_SCREENSAVER::ScreensaverOff);
-          return 2;
-        case XCONFIG_CONSOLE_AUTO_SHUT_OFF:
-          xe::store_and_swap<int16_t>(out, X_AUTO_SHUTDOWN::AutoShutdownOff);
-          return 2;
-        case XCONFIG_CONSOLE_CAMERA_SETTINGS:
-          xe::store_and_swap<uint32_t>(out, X_CAMERA_FLAGS::AutoAll);
-          return 4;
-        case XCONFIG_CONSOLE_KEYBOARD_LAYOUT:
-          xe::store_and_swap<int16_t>(out, X_KEYBOARD_LAYOUT::KeyboardDefault);
-          return 2;
-      }
-      break;
-    default:
-      break;
-  }
-  return 0;
+xe_xconfig_values CurrentValues() {
+  xe_xconfig_values values;
+  values.language = cvars::user_language;
+  values.country = cvars::user_country;
+  values.video_standard = cvars::video_standard;
+  values.volume = cvars::xmp_default_volume;
+  values.audio_flags = cvars::audio_flag;
+  values.display_resolution = cvars::internal_display_resolution;
+  values.pal_50 = cvars::use_50Hz_mode;
+  values.widescreen = cvars::widescreen;
+  values.kinect = cvars::allow_nui_initialization;
+  return values;
 }
 
 // Updates a cvar's live value and persists it to the running title's per-game
@@ -258,8 +105,9 @@ void StoreConsoleSetting(T& live, const char* name, T value) {
 
 void XConfig::ReadSetting(const X_CONFIG_CATEGORY category,
                           const uint16_t setting_id, void* buffer) {
-  uint8_t scratch[kMaxSettingSize] = {};
-  const uint16_t size = BuildSetting(category, setting_id, scratch);
+  uint8_t scratch[XE_XCONFIG_SETTING_MAX];
+  const xe_xconfig_values values = CurrentValues();
+  const unsigned size = xe_xconfig_read(&values, category, setting_id, scratch);
   if (size) {
     std::memcpy(buffer, scratch, size);
   }
@@ -267,86 +115,52 @@ void XConfig::ReadSetting(const X_CONFIG_CATEGORY category,
 
 uint16_t XConfig::GetSettingSize(const X_CONFIG_CATEGORY category,
                                  const uint16_t setting_id) {
-  uint8_t scratch[kMaxSettingSize];
-  return BuildSetting(category, setting_id, scratch);
+  uint8_t scratch[XE_XCONFIG_SETTING_MAX];
+  const xe_xconfig_values values = CurrentValues();
+  return static_cast<uint16_t>(
+      xe_xconfig_read(&values, category, setting_id, scratch));
 }
 
 void XConfig::WriteSetting(const X_CONFIG_CATEGORY category,
-                           const uint16_t setting_id, const void* buffer) {
-  switch (category) {
-    case XCONFIG_SECURED_CATEGORY:
-      switch (setting_id) {
-        case XCONFIG_SECURED_AV_REGION: {
-          const uint32_t region = xe::load_and_swap<uint32_t>(buffer);
-          int32_t standard = cvars::video_standard;
-          bool pal_50 = cvars::use_50Hz_mode;
-          switch (region) {
-            case X_AV_REGION::NTSCM:
-              standard = 1;
-              pal_50 = false;
-              break;
-            case X_AV_REGION::NTSCJ:
-              standard = 2;
-              pal_50 = false;
-              break;
-            case X_AV_REGION::PAL:
-              standard = 3;
-              pal_50 = false;
-              break;
-            case X_AV_REGION::PAL_50:
-              standard = 3;
-              pal_50 = true;
-              break;
-            default:
-              return;
-          }
-          StoreConsoleSetting<int32_t>(cvars::video_standard, "video_standard",
-                                       standard);
-          StoreConsoleSetting<bool>(cvars::use_50Hz_mode, "use_50Hz_mode",
-                                    pal_50);
-          return;
-        }
-      }
-      break;
-    case XCONFIG_USER_CATEGORY:
-      switch (setting_id) {
-        case XCONFIG_USER_LANGUAGE:
-          StoreConsoleSetting<int32_t>(
-              cvars::user_language, "user_language",
-              static_cast<int32_t>(xe::load_and_swap<uint32_t>(buffer)));
-          return;
-        case XCONFIG_USER_VIDEO_FLAGS:
-          StoreConsoleSetting<bool>(cvars::widescreen, "widescreen",
-                                    (xe::load_and_swap<uint32_t>(buffer) &
-                                     X_VIDEO_FLAGS::Widescreen) != 0);
-          return;
-        case XCONFIG_USER_AUDIO_FLAGS:
-          StoreConsoleSetting<uint32_t>(cvars::audio_flag, "audio_flag",
-                                        xe::load_and_swap<uint32_t>(buffer));
-          return;
-        case XCONFIG_USER_COUNTRY:
-          StoreConsoleSetting<int32_t>(
-              cvars::user_country, "user_country",
-              static_cast<int32_t>(*reinterpret_cast<const uint8_t*>(buffer)));
-          return;
-        case XCONFIG_USER_RETAIL_FLAGS:
-          StoreConsoleSetting<bool>(cvars::allow_nui_initialization,
-                                    "allow_nui_initialization",
-                                    (xe::load_and_swap<uint32_t>(buffer) &
-                                     X_RETAIL_FLAGS::KinectInitialized) != 0);
-          return;
-        case XCONFIG_USER_MUSIC_VOLUME: {
-          const float volume = xe::load_and_swap<float>(buffer);
-          StoreConsoleSetting<int32_t>(
-              cvars::xmp_default_volume, "xmp_default_volume",
-              std::clamp(static_cast<int32_t>(std::lround(volume * 100.0f)), 0,
-                         100));
-          return;
-        }
-      }
-      break;
-    default:
-      break;
+                           const uint16_t setting_id, const void* buffer,
+                           size_t buffer_size) {
+  xe_xconfig_values values = CurrentValues();
+  // Only what the write made different is stored: storing reads the title's
+  // config file and writes it again.
+  const unsigned changed =
+      xe_xconfig_write(&values, category, setting_id,
+                       static_cast<const uint8_t*>(buffer), buffer_size);
+  if (changed & XE_XCONFIG_CHANGED_LANGUAGE) {
+    StoreConsoleSetting<int32_t>(cvars::user_language, "user_language",
+                                 values.language);
+  }
+  if (changed & XE_XCONFIG_CHANGED_COUNTRY) {
+    StoreConsoleSetting<int32_t>(cvars::user_country, "user_country",
+                                 values.country);
+  }
+  if (changed & XE_XCONFIG_CHANGED_VIDEO_STANDARD) {
+    StoreConsoleSetting<int32_t>(cvars::video_standard, "video_standard",
+                                 values.video_standard);
+  }
+  if (changed & XE_XCONFIG_CHANGED_PAL_50) {
+    StoreConsoleSetting<bool>(cvars::use_50Hz_mode, "use_50Hz_mode",
+                              values.pal_50 != 0);
+  }
+  if (changed & XE_XCONFIG_CHANGED_WIDESCREEN) {
+    StoreConsoleSetting<bool>(cvars::widescreen, "widescreen",
+                              values.widescreen != 0);
+  }
+  if (changed & XE_XCONFIG_CHANGED_AUDIO) {
+    StoreConsoleSetting<uint32_t>(cvars::audio_flag, "audio_flag",
+                                  values.audio_flags);
+  }
+  if (changed & XE_XCONFIG_CHANGED_KINECT) {
+    StoreConsoleSetting<bool>(cvars::allow_nui_initialization,
+                              "allow_nui_initialization", values.kinect != 0);
+  }
+  if (changed & XE_XCONFIG_CHANGED_VOLUME) {
+    StoreConsoleSetting<int32_t>(cvars::xmp_default_volume,
+                                 "xmp_default_volume", values.volume);
   }
 }
 

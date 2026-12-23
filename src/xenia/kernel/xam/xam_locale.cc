@@ -684,7 +684,6 @@ dword_result_t XTLGetLanguageV2_entry() {
 DECLARE_XAM_EXPORT1(XTLGetLanguageV2, kNone, kImplemented);
 
 pointer_result_t XamGetLanguageLocaleFallbackString_entry(dword_t language) {
-  assert_false(language >= static_cast<uint32_t>(XLanguage::kMaxLanguages));
   return kernel_state()->xam_state()->GetLanguageFallbackAddress(language);
 }
 DECLARE_XAM_EXPORT1(XamGetLanguageLocaleFallbackString, kNone, kImplemented);
@@ -716,7 +715,8 @@ pointer_result_t XamGetLanguageTypefacePatch_entry(dword_t language) {
 DECLARE_XAM_EXPORT1(XamGetLanguageTypefacePatch, kNone, kSketchy);
 
 dword_result_t XamGetCountry_entry() {
-  return kernel_state()->xconfig()->ReadSetting<uint32_t>(
+  // The country is one byte.
+  return kernel_state()->xconfig()->ReadSetting<uint8_t>(
       XCONFIG_USER_CATEGORY,
       XCONFIG_USER_CATEGORY_ENTRIES::XCONFIG_USER_COUNTRY);
 }
@@ -727,7 +727,8 @@ dword_result_t XamSetCountry_entry(dword_t country) {
 
   kernel_state()->xconfig()->WriteSetting(
       XCONFIG_USER_CATEGORY,
-      XCONFIG_USER_CATEGORY_ENTRIES::XCONFIG_USER_COUNTRY, &country_real);
+      XCONFIG_USER_CATEGORY_ENTRIES::XCONFIG_USER_COUNTRY, &country_real,
+      sizeof(country_real));
 
   return 0;
 }

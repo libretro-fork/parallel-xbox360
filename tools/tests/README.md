@@ -95,6 +95,13 @@ and the call sites that now fail instead of exiting are not run by it. CI runs i
 Linux x86_64 and arm64 after the build. The A64 backend's run of it has so
 far been a cross build under `qemu-aarch64`, not hardware.
 
+It also reads guest wide strings with `read_u16string_and_swap` (to the
+terminator and to a count before, at and past it, and an empty one), and
+goes through `XConfig` with no kernel running: reads, and writes of a value
+already set, of a language and a volume the setting does not take, of too
+few bytes and of no buffer, none of which may reach for the title's config
+file.
+
 ## Base containers
 
 `run_base_tests.sh` / `.cmd` build `core_base_test.c` with
@@ -233,6 +240,13 @@ third buffer, and a total of exactly 65507 bytes and of one more.
 of the 320 contexts by their first and last bytes, and the addresses that
 are no context's (one past the last, before the first, null, far away,
 anything before the contexts exist), which must give -1.
+
+`core_xconfig_test.c` covers `core_xconfig.h`: every setting the core has by
+its bytes, with guards either side of the buffer, and every other category
+and number, which must read as nothing; then writes of a value already
+there, of a language, a region and a volume the setting does not take
+(infinities and NaNs among them), of fewer bytes than the setting has, of
+no buffer, and of every setting that takes no write.
 
 ## Formatting, paths and pixel rows
 

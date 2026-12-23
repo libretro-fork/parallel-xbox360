@@ -12,7 +12,7 @@
 
 #include <concepts>
 #include <cstdint>
-#include <map>
+#include <cstddef>
 
 #include "xenia/base/byte_order.h"
 
@@ -188,29 +188,6 @@ enum X_AV_REGION : uint32_t {
 enum X_VIDEO_FLAGS : uint32_t {
   RatioNormal = 0x00000000,
   Widescreen = 0x00010000,
-};
-
-// XCONFIG_USER_AV_COMPONENT_SCREENSZ
-const static std::map<uint32_t, int32_t> XHDTVResolution = {
-    {0, 0x028001E0},   // 480p
-    {8, 0x050002D0},   // 720p, always widescreen
-    {16, 0x07800438},  // 1080, interlaced added in 1888, always widescreen
-};
-
-// XCONFIG_USER_AV_VGA_SCREENSZ
-const static std::map<uint32_t, int32_t> XVGAResolution = {
-    // Existed since 1888
-    {0, 0x028001E0},   // 680x480
-    {5, 0x035001E0},   // 848x480
-    {6, 0x04000300},   // 1024x768
-    {8, 0x050002D0},   // 1280x720
-    {9, 0x05000300},   // 1280x768
-    {12, 0x05500300},  // 1360x768
-    // added in later Versions
-    {11, 0x05000400},  // 1280x1024
-    {13, 0x05A00384},  // 1440x900
-    {14, 0x0690041A},  // 1680x1050
-    {16, 0x07800438},  // 1920x1080
 };
 
 // XCONFIG_USER_AUDIO_FLAGS
@@ -420,11 +397,12 @@ class XConfig {
     return xe::byte_swap<T>(buffer);
   }
 
-  // Writes a setting's raw (guest big-endian) bytes from |buffer|. Settings
-  // backed by a cvar update the running title's per-game override; the rest
-  // are ignored.
+  // Writes a setting's raw (guest big-endian) bytes from the |buffer_size|
+  // bytes at |buffer|. Settings backed by a cvar update the running title's
+  // per-game override when the value is a new one; the rest, a write shorter
+  // than the setting and a value the setting does not take are ignored.
   void WriteSetting(const X_CONFIG_CATEGORY category, const uint16_t setting_id,
-                    const void* buffer);
+                    const void* buffer, size_t buffer_size);
 
   uint16_t GetSettingSize(const X_CONFIG_CATEGORY category,
                           const uint16_t setting_id);

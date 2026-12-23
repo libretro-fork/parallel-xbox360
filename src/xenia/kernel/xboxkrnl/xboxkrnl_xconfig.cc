@@ -65,9 +65,11 @@ dword_result_t ExSetXConfigSetting_entry(word_t category, word_t setting,
       Handles settings the only have a single flag/value like
      XCONFIG_USER_VIDEO_FLAGS to swap
   */
-  kernel_state()->xconfig()->WriteSetting(
-      static_cast<X_CONFIG_CATEGORY>(category.value()), setting.value(),
-      kernel_memory()->TranslateVirtual<void*>(buffer_ptr));
+  if (buffer_ptr) {
+    kernel_state()->xconfig()->WriteSetting(
+        static_cast<X_CONFIG_CATEGORY>(category.value()), setting.value(),
+        buffer_ptr, buffer_size);
+  }
 
   XELOGI("ExSetXConfigSetting: category: 0x{:04x}, setting: 0x{:04x}",
          static_cast<uint16_t>(category), static_cast<uint16_t>(setting));
@@ -83,13 +85,18 @@ dword_result_t ExReadModifyWriteXConfigSettingUlong_entry(word_t category,
       Handles settings with multiple flags like XCONFIG_USER_RETAIL_FLAGS and
      XCONFIG_CONSOLE_RETAIL_EX_FLAGS
   */
-  uint32_t value = kernel_state()->xconfig()->ReadSetting<uint32_t>(
-      static_cast<X_CONFIG_CATEGORY>(category.value()), setting);
+  const auto config_category = static_cast<X_CONFIG_CATEGORY>(category.value());
+  // Only a setting that is a 32-bit value has bits to change.
+  if (kernel_state()->xconfig()->GetSettingSize(config_category, setting) ==
+      sizeof(uint32_t)) {
+    uint32_t value = kernel_state()->xconfig()->ReadSetting<uint32_t>(
+        config_category, setting);
 
-  value = xe::byte_swap((value & bit_affected) | flag);
+    value = xe::byte_swap((value & bit_affected) | flag);
 
-  kernel_state()->xconfig()->WriteSetting(
-      static_cast<X_CONFIG_CATEGORY>(category.value()), setting, &value);
+    kernel_state()->xconfig()->WriteSetting(config_category, setting, &value,
+                                            sizeof(value));
+  }
 
   XELOGI(
       "ExReadModifyWriteXConfigSettingUlong: category: 0x{:04x}, setting: "

@@ -444,14 +444,12 @@ inline size_t size_in_bytes(std::variant<std::string, std::u16string> string,
   return 0;
 }
 
+// Swapped straight out of the guest's bytes into the string returned: no copy
+// of the unswapped text is made on the way.
 inline std::u16string read_u16string_and_swap(const char16_t* string_ptr) {
-  std::u16string input_str = std::u16string(string_ptr);
-
-  std::u16string output_str = {};
-  output_str.resize(input_str.size() + 1);
-  copy_and_swap_truncating(output_str.data(), input_str,
-                           size_in_bytes(input_str, false));
-  output_str.pop_back();  // Remove nullptr added by copy_and_swap.
+  const size_t length = std::char_traits<char16_t>::length(string_ptr);
+  std::u16string output_str(length, u'\0');
+  xe::copy_and_swap(output_str.data(), string_ptr, length);
   return output_str;
 }
 
@@ -461,10 +459,8 @@ inline std::u16string read_u16string_and_swap(const char16_t* string_ptr,
   std::u16string_view input_str(string_ptr, max_chars);
   input_str = input_str.substr(0, input_str.find(u'\0'));
 
-  std::u16string output_str = {};
-  output_str.resize(input_str.size() + 1);
-  copy_and_swap_truncating(output_str.data(), input_str, output_str.size());
-  output_str.pop_back();  // Remove nullptr added by copy_and_swap.
+  std::u16string output_str(input_str.size(), u'\0');
+  xe::copy_and_swap(output_str.data(), input_str.data(), input_str.size());
   return output_str;
 }
 

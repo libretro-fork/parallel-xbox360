@@ -16,6 +16,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
+#include "xenia/base/string_util.h"
 #if XE_ARCH_AMD64
 #include "xenia/cpu/backend/x64/x64_backend.h"
 #elif XE_ARCH_ARM64
@@ -34,6 +35,7 @@
 #include "xenia/cpu/thread_state.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/util/object_table.h"
+#include "xenia/kernel/xconfig.h"
 #include "xenia/kernel/xobject.h"
 #include "xenia/memory.h"
 
@@ -423,6 +425,68 @@ bool HandleTableKeepsItsBounds() {
   return true;
 }
 
+// A guest's wide string is read to its terminator, or to the count given, and
+// comes back in the host's byte order with nothing after it.
+bool GuestStringsReadSwapped() {
+  using xe::string_util::read_u16string_and_swap;
+  // "Ab" and U+20AC as the guest stores them, then a terminator and text
+  // behind it that is not the string's.
+  alignas(2) static const uint8_t text[] = {0x00, 0x41, 0x00, 0x62, 0x20, 0xAC,
+                                            0x00, 0x00, 0x00, 0x5A, 0x00, 0x00};
+  alignas(2) static const uint8_t empty[] = {0x00, 0x00, 0x00, 0x5A};
+  const char16_t* guest = reinterpret_cast<const char16_t*>(text);
+  const char16_t* none = reinterpret_cast<const char16_t*>(empty);
+  if (read_u16string_and_swap(guest) != u"Ab\u20AC" ||
+      !read_u16string_and_swap(none).empty()) {
+    return false;
+  }
+  // A count that ends before the terminator, at it, past it, and none.
+  return read_u16string_and_swap(guest, 2) == u"Ab" &&
+         read_u16string_and_swap(guest, 3) == u"Ab\u20AC" &&
+         read_u16string_and_swap(guest, 6) == u"Ab\u20AC" &&
+         read_u16string_and_swap(guest, 0).empty() &&
+         read_u16string_and_swap(none, 2).empty();
+}
+
+// The console's settings through XConfig, with no kernel running: reads need
+// none, and a write that changes nothing, or that the setting does not take,
+// must not go looking for the title's config file to store it in.
+bool ConsoleSettingsStoreOnlyChanges() {
+  using namespace xe::kernel;
+  XConfig config;
+  const uint32_t language =
+      config.ReadSetting<uint32_t>(XCONFIG_USER_CATEGORY, XCONFIG_USER_LANGUAGE);
+  const uint8_t country =
+      config.ReadSetting<uint8_t>(XCONFIG_USER_CATEGORY, XCONFIG_USER_COUNTRY);
+  if (language != 1 || country != 103 ||
+      config.GetSettingSize(XCONFIG_USER_CATEGORY, XCONFIG_USER_COUNTRY) != 1 ||
+      config.GetSettingSize(XCONFIG_USER_CATEGORY, XCONFIG_USER_PC_HINT) !=
+          0x40 ||
+      config.GetSettingSize(XCONFIG_IPTV_CATEGORY, 1) != 0) {
+    return false;
+  }
+  const uint8_t same_language[4] = {0, 0, 0, 1};
+  const uint8_t no_language[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+  const uint8_t other_language[4] = {0, 0, 0, 2};
+  const uint8_t not_a_number[4] = {0x7F, 0xC0, 0x00, 0x00};
+  config.WriteSetting(XCONFIG_USER_CATEGORY, XCONFIG_USER_LANGUAGE,
+                      same_language, 4);
+  config.WriteSetting(XCONFIG_USER_CATEGORY, XCONFIG_USER_LANGUAGE,
+                      no_language, 4);
+  config.WriteSetting(XCONFIG_USER_CATEGORY, XCONFIG_USER_LANGUAGE,
+                      other_language, 2);
+  config.WriteSetting(XCONFIG_USER_CATEGORY, XCONFIG_USER_LANGUAGE, nullptr, 4);
+  config.WriteSetting(XCONFIG_USER_CATEGORY, XCONFIG_USER_COUNTRY, &country, 1);
+  config.WriteSetting(XCONFIG_USER_CATEGORY, XCONFIG_USER_MUSIC_VOLUME,
+                      not_a_number, 4);
+  config.WriteSetting(XCONFIG_CONSOLE_CATEGORY, XCONFIG_CONSOLE_SCREEN_SAVER,
+                      other_language, 4);
+  return config.ReadSetting<uint32_t>(XCONFIG_USER_CATEGORY,
+                                      XCONFIG_USER_LANGUAGE) == 1 &&
+         config.ReadSetting<uint8_t>(XCONFIG_USER_CATEGORY,
+                                     XCONFIG_USER_COUNTRY) == 103;
+}
+
 bool PassTablesGiveTheSameAnswers() {
   xe::cpu::compiler::Compiler compiler(nullptr);
   struct {
@@ -474,6 +538,14 @@ bool PassTablesGiveTheSameAnswers() {
 
 int main() {
   if (!PassTablesGiveTheSameAnswers()) {
+    return 1;
+  }
+  if (!GuestStringsReadSwapped()) {
+    puts("FAIL: guest wide strings");
+    return 1;
+  }
+  if (!ConsoleSettingsStoreOnlyChanges()) {
+    puts("FAIL: console settings");
     return 1;
   }
   if (!HandleTableKeepsItsBounds()) {

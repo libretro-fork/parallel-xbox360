@@ -64,8 +64,12 @@ class XamState {
   xe_ui_queue* ui_notifications() const { return ui_notifications_.get(); }
   void AdvanceUiNotifications(double fps);
 
+  // The guest address of a language's locale name, or 0 for a number that is
+  // no language's: the number is the title's.
   uint32_t GetLanguageFallbackAddress(uint32_t index) const {
-    return language_fallback_address_[index];
+    return index < language_fallback_address_.size()
+               ? language_fallback_address_[index]
+               : 0;
   }
 
   uint32_t GetLanguageTypefacePatch(uint32_t language) const;
