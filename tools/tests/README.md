@@ -133,7 +133,8 @@ from its parent's.
 Last, `blocking_io_call_test.cc` (C++20, on its own header): a closure with
 more captures than a `std::function` holds in place is run through
 `BlockingIoCall::Borrow` without being copied and without an allocation,
-mutable and const closures included. `core_text_test.c` covers `xe_utf8_trim`.
+mutable and const closures included. `core_text_test.c` covers `xe_utf8_trim`
+and `xe_utf8_next_line`.
 
 `core_name_rules_test.c` covers `core_name_rules.h`: hexadecimal directory
 names by length and case, gamertags, patch file names, each kind of patch

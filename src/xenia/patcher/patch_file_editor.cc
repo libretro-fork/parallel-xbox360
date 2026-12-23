@@ -8,10 +8,9 @@
  */
 
 #include "libretro/core_name_rules.h"
+#include "libretro/core_utf8.h"
 #include "xenia/patcher/patch_file_editor.h"
 
-#include <fstream>
-#include <sstream>
 #include <system_error>
 #include <utility>
 
@@ -34,10 +33,11 @@ PatchFileEditor::PatchFileEditor(std::string_view source_text,
                                  std::filesystem::path storage_path)
     : storage_path_(std::move(storage_path)) {
   {
-    std::stringstream ss{std::string(source_text)};
-    std::string line;
-    while (std::getline(ss, line)) {
-      lines_.push_back(std::move(line));
+    size_t position = 0, line_length;
+    while (const char* line = xe_utf8_next_line(
+               source_text.data(), source_text.size(), &position, &line_length,
+               0)) {
+      lines_.emplace_back(line, line_length);
     }
   }
 
@@ -117,17 +117,24 @@ bool PatchFileEditor::UpdateEnabledLine(size_t patch_index, bool new_value) {
 bool PatchFileEditor::Save() const {
   std::error_code ec;
   std::filesystem::create_directories(storage_path_.parent_path(), ec);
-  std::ofstream out(storage_path_, std::ios::binary | std::ios::trunc);
-  if (!out.is_open()) {
+  // Joined once, at its full size, and written in one go through the
+  // frontend's file system.
+  size_t size = lines_.empty() ? 0 : lines_.size() - 1;
+  for (const std::string& line : lines_) {
+    size += line.size();
+  }
+  std::string text;
+  text.reserve(size);
+  for (size_t i = 0; i < lines_.size(); ++i) {
+    text += lines_[i];
+    if (i + 1 < lines_.size()) {
+      text += '\n';
+    }
+  }
+  if (!xe::filesystem::WriteAllText(storage_path_, text)) {
     XELOGE("PatchFileEditor: failed to write {}",
            xe::path_to_utf8(storage_path_));
     return false;
-  }
-  for (size_t i = 0; i < lines_.size(); ++i) {
-    out << lines_[i];
-    if (i + 1 < lines_.size()) {
-      out << "\n";
-    }
   }
   return true;
 }

@@ -490,7 +490,7 @@ std::string D3D12CommandProcessor::GetTitleStateSuffix() const {
   if (!render_target_cache_) {
     return {};
   }
-  std::ostringstream suffix;
+  std::string suffix;
   // Rasterizer-ordered views are a feature very rarely used as of 2020 and
   // that faces adoption complications (outside of Direct3D - on Vulkan - at
   // least), but crucial to Xenia - raise awareness of its usage.
@@ -500,10 +500,10 @@ std::string D3D12CommandProcessor::GetTitleStateSuffix() const {
   //  feature" - oscarbg in that issue.
   switch (render_target_cache_->GetPath()) {
     case RenderTargetCache::Path::kHostRenderTargets:
-      suffix << " - RTV/DSV";
+      suffix += " - RTV/DSV";
       break;
     case RenderTargetCache::Path::kPixelShaderInterlock:
-      suffix << " - ROV";
+      suffix += " - ROV";
       break;
     default:
       break;
@@ -513,9 +513,10 @@ std::string D3D12CommandProcessor::GetTitleStateSuffix() const {
   uint32_t draw_resolution_scale_y =
       texture_cache_ ? texture_cache_->draw_resolution_scale_y() : 1;
   if (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) {
-    suffix << ' ' << draw_resolution_scale_x << 'x' << draw_resolution_scale_y;
+    suffix += fmt::format(" {}x{}", draw_resolution_scale_x,
+                          draw_resolution_scale_y);
   }
-  return suffix.str();
+  return suffix;
 }
 
 bool D3D12CommandProcessor::SetupContext() {

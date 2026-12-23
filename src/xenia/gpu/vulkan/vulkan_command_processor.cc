@@ -219,13 +219,13 @@ std::string VulkanCommandProcessor::GetTitleStateSuffix() const {
   if (!render_target_cache_) {
     return {};
   }
-  std::ostringstream suffix;
+  std::string suffix;
   switch (render_target_cache_->GetPath()) {
     case RenderTargetCache::Path::kHostRenderTargets:
-      suffix << " - FBO";
+      suffix += " - FBO";
       break;
     case RenderTargetCache::Path::kPixelShaderInterlock:
-      suffix << " - FSI";
+      suffix += " - FSI";
       break;
     default:
       break;
@@ -235,9 +235,10 @@ std::string VulkanCommandProcessor::GetTitleStateSuffix() const {
   uint32_t draw_resolution_scale_y =
       texture_cache_ ? texture_cache_->draw_resolution_scale_y() : 1;
   if (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) {
-    suffix << ' ' << draw_resolution_scale_x << 'x' << draw_resolution_scale_y;
+    suffix += fmt::format(" {}x{}", draw_resolution_scale_x,
+                          draw_resolution_scale_y);
   }
-  return suffix.str();
+  return suffix;
 }
 
 bool VulkanCommandProcessor::SetupContext() {

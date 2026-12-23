@@ -16,10 +16,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <functional>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 
@@ -358,50 +356,42 @@ bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out) {
 #else
   // No generic POSIX solution exists. The Linux solution should work on all
   // Linux kernel based OS, including Android.
-  std::ifstream memory_maps;
-  memory_maps.open("/proc/self/maps", std::ios_base::in);
-  std::string maps_entry_string;
-
-  while (std::getline(memory_maps, maps_entry_string)) {
-    std::stringstream entry_stream(maps_entry_string);
-    uintptr_t map_region_begin, map_region_end;
-    char separator;
-    char protection[5];  // 4 chars (e.g., "r-xp") + null terminator
-
-    entry_stream >> std::hex >> map_region_begin >> separator >>
-        map_region_end >> protection;
-
-    if (map_region_begin <= reinterpret_cast<uintptr_t>(base_address) &&
-        map_region_end > reinterpret_cast<uintptr_t>(base_address)) {
-      length = map_region_end - reinterpret_cast<uintptr_t>(base_address);
-
-      access_out = ToXeniaProtectFlags(protection);
-
-      // Look at the next consecutive mappings
-      while (std::getline(memory_maps, maps_entry_string)) {
-        std::stringstream next_entry_stream(maps_entry_string);
-        uintptr_t next_map_region_begin, next_map_region_end;
-        char next_protection[5];  // 4 chars (e.g., "r-xp") + null terminator
-
-        next_entry_stream >> std::hex >> next_map_region_begin >> separator >>
-            next_map_region_end >> next_protection;
-        if (map_region_end == next_map_region_begin &&
-            access_out == ToXeniaProtectFlags(next_protection)) {
-          length =
-              next_map_region_end - reinterpret_cast<uintptr_t>(base_address);
-          map_region_end = next_map_region_end;
-          continue;
-        }
-        break;
-      }
-
-      memory_maps.close();
-      return true;
-    }
+  // A line of the map is "begin-end perms ...", with the two addresses in
+  // hexadecimal. Lines longer than the buffer are read on in pieces that do
+  // not parse and are passed over.
+  std::FILE* memory_maps = std::fopen("/proc/self/maps", "r");
+  if (!memory_maps) {
+    return false;
   }
-
-  memory_maps.close();
-  return false;
+  char entry[512];
+  const uintptr_t address = reinterpret_cast<uintptr_t>(base_address);
+  bool found = false;
+  uintptr_t found_end = 0;
+  while (std::fgets(entry, sizeof(entry), memory_maps)) {
+    unsigned long long begin, end;
+    char protection[5];  // 4 chars (e.g., "r-xp") + null terminator
+    if (std::sscanf(entry, "%llx-%llx %4s", &begin, &end, protection) != 3) {
+      continue;
+    }
+    if (!found) {
+      if (begin <= address && end > address) {
+        found = true;
+        found_end = uintptr_t(end);
+        access_out = ToXeniaProtectFlags(protection);
+      }
+      continue;
+    }
+    // The mappings that follow on with the same access are part of it.
+    if (found_end != begin || access_out != ToXeniaProtectFlags(protection)) {
+      break;
+    }
+    found_end = uintptr_t(end);
+  }
+  std::fclose(memory_maps);
+  if (found) {
+    length = found_end - address;
+  }
+  return found;
 #endif  // XE_PLATFORM_MAC
 }
 

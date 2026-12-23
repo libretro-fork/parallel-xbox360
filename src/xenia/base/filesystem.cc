@@ -7,10 +7,12 @@
  ******************************************************************************
  */
 
+#include <streams/file_stream.h>
+
+#include "libretro/core_file.h"
 #include "xenia/base/filesystem.h"
 
 #include <algorithm>
-#include <fstream>
 #include <ios>
 #include <utility>
 
@@ -20,38 +22,42 @@
 namespace xe {
 namespace filesystem {
 
-std::vector<uint8_t> ReadAllBytes(const std::filesystem::path& path) {
-  std::ifstream f(path, std::ios::binary | std::ios::ate);
-  if (!f) {
-    return {};
+namespace {
+
+// The whole file read into storage |make| sizes, through the frontend's file
+// system (core_file.h): one read, straight into the result.
+template <typename Result>
+Result ReadAll(const std::filesystem::path& path) {
+  Result data;
+  xe_file* file = xe_file_open(xe::path_to_utf8(path).c_str());
+  if (!file) {
+    return data;
   }
-  const std::streamoff size = f.tellg();
-  if (size <= 0) {
-    return {};
+  const uint64_t size = xe_file_size(file);
+  if (size && size <= SIZE_MAX) {
+    data.resize(size_t(size));
+    if (!xe_file_read(file, 0, data.data(), data.size())) {
+      data.clear();
+    }
   }
-  std::vector<uint8_t> data(static_cast<size_t>(size));
-  f.seekg(0);
-  if (!f.read(reinterpret_cast<char*>(data.data()), data.size())) {
-    return {};
-  }
+  xe_file_close(file);
   return data;
 }
 
+}  // namespace
+
+std::vector<uint8_t> ReadAllBytes(const std::filesystem::path& path) {
+  return ReadAll<std::vector<uint8_t>>(path);
+}
+
 std::string ReadAllText(const std::filesystem::path& path) {
-  std::ifstream f(path, std::ios::binary | std::ios::ate);
-  if (!f) {
-    return {};
-  }
-  const std::streamoff size = f.tellg();
-  if (size <= 0) {
-    return {};
-  }
-  std::string data(static_cast<size_t>(size), '\0');
-  f.seekg(0);
-  if (!f.read(data.data(), data.size())) {
-    return {};
-  }
-  return data;
+  return ReadAll<std::string>(path);
+}
+
+bool WriteAllBytes(const std::filesystem::path& path, const void* data,
+                   size_t size) {
+  return filestream_write_file(xe::path_to_utf8(path).c_str(), data,
+                               int64_t(size));
 }
 
 bool CreateParentFolder(const std::filesystem::path& path) {

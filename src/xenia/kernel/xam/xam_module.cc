@@ -9,9 +9,6 @@
 
 #include "xenia/kernel/xam/xam_module.h"
 
-#include <fstream>
-#include <iomanip>
-#include <sstream>
 
 #include "xenia/base/math.h"
 #include "xenia/base/string_util.h"

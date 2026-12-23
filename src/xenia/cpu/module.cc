@@ -7,6 +7,8 @@
  ******************************************************************************
  */
 
+#include "libretro/core_utf8.h"
+#include "xenia/base/filesystem.h"
 #include "xenia/cpu/module.h"
 
 #include <rthreads/retro_eventcount.h>
@@ -236,46 +238,56 @@ size_t Module::QuerySymbolCount() {
 }
 
 bool Module::ReadMap(const char* file_name) {
-  std::ifstream infile(file_name);
+  // Read whole through the frontend's file system, then a line at a time.
+  const std::string text = xe::filesystem::ReadAllText(file_name);
+  size_t position = 0, line_length;
+  const char* line_text;
 
   // Skip until '  Address'. Skip the next blank line.
-  std::string line;
-  while (std::getline(infile, line)) {
-    if (line.find("  Address") == 0) {
+  while ((line_text = xe_utf8_next_line(text.data(), text.size(), &position,
+                                        &line_length, 1))) {
+    if (std::string_view(line_text, line_length).starts_with("  Address")) {
       // Skip the next line.
-      std::getline(infile, line);
+      xe_utf8_next_line(text.data(), text.size(), &position, &line_length, 1);
       break;
     }
   }
 
-  std::stringstream sstream;
-  std::string ignore;
   std::string name;
   std::string addr_str;
   std::string type_str;
-  while (std::getline(infile, line)) {
+  while ((line_text = xe_utf8_next_line(text.data(), text.size(), &position,
+                                        &line_length, 1))) {
+    std::string_view line(line_text, line_length);
     // Remove newline.
-    while (line.size() &&
-           (line[line.size() - 1] == '\r' || line[line.size() - 1] == '\n')) {
-      line.erase(line.end() - 1);
+    while (!line.empty() && line.back() == '\r') {
+      line.remove_suffix(1);
     }
 
     // End when we hit the first whitespace.
-    if (line.size() == 0) {
+    if (line.empty()) {
       break;
     }
 
     // Line is [ws][ignore][ws][name][ws][hex addr][ws][(f)][ws][library]
-    sstream.clear();
-    sstream.str(line);
-    sstream >> std::ws;
-    sstream >> ignore;
-    sstream >> std::ws;
-    sstream >> name;
-    sstream >> std::ws;
-    sstream >> addr_str;
-    sstream >> std::ws;
-    sstream >> type_str;
+    // The words of the line in turn, empty once it has run out.
+    const auto next_word = [&line]() {
+      size_t length;
+      line.remove_prefix(
+          xe_utf8_trim(line.data(), line.size(), 1, 0, &length));
+      size_t end = 0;
+      while (end < line.size() && line[end] != ' ' &&
+             unsigned(line[end] - '\t') >= 5u) {
+        ++end;
+      }
+      const std::string_view word = line.substr(0, end);
+      line.remove_prefix(end);
+      return word;
+    };
+    next_word();
+    name = next_word();
+    addr_str = next_word();
+    type_str = next_word();
 
     uint32_t address = (uint32_t)strtoul(addr_str.c_str(), NULL, 16);
     if (!address) {

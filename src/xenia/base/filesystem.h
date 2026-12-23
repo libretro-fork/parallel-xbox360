@@ -60,6 +60,15 @@ std::vector<uint8_t> ReadAllBytes(const std::filesystem::path& path);
 // or for empty files.
 std::string ReadAllText(const std::filesystem::path& path);
 
+// Replaces the file with |size| bytes, through the frontend's file system
+// like the reads. False if it could not all be written.
+bool WriteAllBytes(const std::filesystem::path& path, const void* data,
+                   size_t size);
+inline bool WriteAllText(const std::filesystem::path& path,
+                         const std::string_view text) {
+  return WriteAllBytes(path, text.data(), text.size());
+}
+
 // Opens the file at the given path with the specified mode.
 // This behaves like fopen and the returned handle can be used with stdio.
 FILE* OpenFile(const std::filesystem::path& path, const std::string_view mode);

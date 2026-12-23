@@ -9,10 +9,10 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
-#include <sstream>
 
+#include "libretro/core_utf8.h"
 #include "xenia/base/cvar.h"
+#include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/config.h"
 #include "xenia/patcher/patch_db.h"
@@ -37,10 +37,8 @@ static void install(const fs::path &path, const unsigned char *data,
                     size_t size) {
   std::error_code ec;
   if (fs::exists(path, ec)) return;
-  std::ofstream out(path, std::ios::binary);
-  out.write(reinterpret_cast<const char *>(data),
-            static_cast<std::streamsize>(size));
-  if (out) XELOGI("Wrote {}", path.string());
+  if (xe::filesystem::WriteAllBytes(path, data, size))
+    XELOGI("Wrote {}", path.string());
 }
 
 void install_files(const fs::path &root) {
@@ -70,10 +68,14 @@ uint32_t title_id_of(const fs::path &game) {
 
 Unlock unlock_for(const fs::path &root, uint32_t title_id) {
   if (!title_id) return Unlock::kNone;
-  std::ifstream in(root / kUnlockFile);
+  // Read whole through the frontend's file system, then a line at a time.
+  const std::string text = xe::filesystem::ReadAllText(root / kUnlockFile);
   std::string line;
   Unlock section = Unlock::kNone;
-  while (std::getline(in, line)) {
+  size_t position = 0, line_length;
+  while (const char *line_text = xe_utf8_next_line(
+             text.data(), text.size(), &position, &line_length, 0)) {
+    line.assign(line_text, line_length);
     if (auto hash = line.find('#'); hash != std::string::npos)
       line.erase(hash);
     while (!line.empty() && isspace(static_cast<unsigned char>(line.back())))

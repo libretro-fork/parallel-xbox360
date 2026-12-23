@@ -25,7 +25,6 @@
 #include <cstring>
 #include <cstdarg>
 #include <filesystem>
-#include <fstream>
 #include <algorithm>
 #include <retro_atomic.h>
 #include <rthreads/retro_eventcount.h>
@@ -59,6 +58,7 @@
 #include "xenia/memory.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/filesystem.h"
+#include "libretro/core_utf8.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #ifdef _WIN32
@@ -1692,8 +1692,7 @@ static void xenia_sign_in(void) {
     {
         std::error_code ec;
         if (!std::filesystem::exists(name_file, ec)) {
-            std::ofstream out(name_file);
-            out << "Player\n";
+            xe::filesystem::WriteAllText(name_file, "Player\n");
         }
     }
     auto *profiles =
@@ -1710,8 +1709,11 @@ static void xenia_sign_in(void) {
     // 15 at most
     std::string wanted;
     {
-        std::ifstream in(name_file);
-        std::getline(in, wanted);
+        const std::string text = xe::filesystem::ReadAllText(name_file);
+        size_t position = 0, length;
+        if (const char *line = xe_utf8_next_line(text.data(), text.size(),
+                                                 &position, &length, 1))
+            wanted.assign(line, length);
     }
     std::string gamertag;
     const char *username = wanted.c_str();

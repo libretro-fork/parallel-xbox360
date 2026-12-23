@@ -12,7 +12,6 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 
-#include <iostream>
 
 namespace xe {
 namespace debugging {
@@ -35,7 +34,9 @@ void Break() {
 }
 
 namespace internal {
-void DebugPrint(const char* s) { std::clog << s << std::endl; }
+// There is no debugger channel to print to here, and the core writes nothing
+// to the process's own output: every caller logs the same text.
+void DebugPrint(const char* s) { (void)s; }
 }  // namespace internal
 
 }  // namespace debugging

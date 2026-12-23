@@ -15,6 +15,7 @@
 #include <string_view>
 
 #include "third_party/fmt/include/fmt/format.h"
+#include "libretro/core_utf8.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
@@ -86,14 +87,18 @@ toml::parse_result ParseConfig(const std::filesystem::path& config_path) {
 }
 
 void PrintConfigToLog(const std::filesystem::path& file_path) {
-  std::ifstream file(file_path);
-  if (!file.is_open()) {
+  // An absent file reads as empty, and an empty one has nothing to print.
+  const std::string text = xe::filesystem::ReadAllText(file_path);
+  if (text.empty()) {
     return;
   }
 
   std::string config_dump = "----------- CONFIG DUMP -----------\n";
   std::string config_line = "";
-  while (std::getline(file, config_line)) {
+  size_t position = 0, line_length;
+  while (const char* line_text = xe_utf8_next_line(
+             text.data(), text.size(), &position, &line_length, 1)) {
+    config_line.assign(line_text, line_length);
     if (config_line.empty()) {
       continue;
     }
@@ -115,8 +120,6 @@ void PrintConfigToLog(const std::filesystem::path& file_path) {
   }
   config_dump += "----------- END OF CONFIG DUMP ----";
   XELOGI("{}", config_dump);
-
-  file.close();
 }
 
 // Loads an old value a same-name alias maps to one of the cvar's new type into
@@ -414,15 +417,15 @@ void SaveGameConfig(uint32_t title_id, const toml::table& config_table) {
 
   try {
     xe::filesystem::CreateParentFolder(game_config_path);
-    std::ofstream file(game_config_path);
-    if (!file.is_open()) {
-      throw std::runtime_error("Failed to open file for writing");
-    }
-
+    // toml++ writes to a stream, so the text is made in memory and goes to
+    // the file through the frontend's file system in one write.
+    std::ostringstream file;
     file << "# Game-specific config overrides\n";
     file << "# Title ID: " << fmt::format("{:08X}", title_id) << "\n\n";
     file << config_table << "\n";
-    file.close();
+    if (!xe::filesystem::WriteAllText(game_config_path, file.str())) {
+      throw std::runtime_error("Failed to open file for writing");
+    }
 
     XELOGI("Saved game config for title {:08X}", title_id);
   } catch (const std::exception& e) {

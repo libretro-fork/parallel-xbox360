@@ -161,6 +161,24 @@ static INLINE size_t xe_utf8_trim(const char *text, size_t size, int left,
   return start;
 }
 
+/* The next line of @text from *@pos, which is moved past it and its
+ * newline: where it starts, with its length in *@length, or NULL when
+ * there is no more. A line ends at '\n', which is not part of it; text
+ * after the last one is a line too, and a '\r' before the '\n' is taken off
+ * for @strip_return. */
+static INLINE const char *xe_utf8_next_line(const char *text, size_t size,
+    size_t *pos, size_t *length, int strip_return) {
+  size_t start = *pos, end;
+  const char *newline;
+  if (start >= size) return NULL;
+  newline = (const char *)memchr(text + start, '\n', size - start);
+  end = newline ? (size_t)(newline - text) : size;
+  *pos = newline ? end + 1 : size;
+  if (strip_return && end > start && text[end - 1] == '\r') --end;
+  *length = end - start;
+  return text + start;
+}
+
 /* Paths. @separator is "\\" or "/"; splitting is at either. */
 
 /* Either separator becomes @separator and a run of them one; @out holds

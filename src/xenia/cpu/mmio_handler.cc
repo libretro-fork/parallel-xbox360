@@ -455,7 +455,7 @@ bool MMIOHandler::ExceptionCallback(Exception* ex) {
 #if XE_PLATFORM_LINUX || XE_PLATFORM_MAC
     // POSIX exception handling runs inside a signal handler (SIGSEGV / SIGBUS).
     // QueryProtect is not async-signal-safe on either platform: Linux reads
-    // /proc/self/maps via std::ifstream, and macOS issues a mach_msg via
+    // /proc/self/maps through stdio, and macOS issues a mach_msg via
     // mach_vm_region. Either can deadlock or corrupt state if the signal
     // interrupted malloc, the C++ runtime, or another mach reply-port use.
     // Skip the race-condition check and go straight to the callback — if

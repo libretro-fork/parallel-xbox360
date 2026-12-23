@@ -144,6 +144,35 @@ static void test_text(void) {
   CHECK(xe_utf8_trim(S("\xC2\xA0x\xC2\x85"), 1, 1, &length) == 0 &&
         length == 5);
 
+  /* Lines: split at each newline, with what is after the last one, and
+   * nothing after a final newline. */
+  {
+    static const char lines[] = "one\r\n\ntwo\rx\nlast";
+    size_t pos = 0;
+    const char *line;
+    line = xe_utf8_next_line(S(lines), &pos, &length, 1);
+    CHECK(line == lines && length == 3 && pos == 5);
+    line = xe_utf8_next_line(S(lines), &pos, &length, 1);
+    CHECK(line == lines + 5 && length == 0 && pos == 6);
+    line = xe_utf8_next_line(S(lines), &pos, &length, 1);
+    CHECK(line == lines + 6 && length == 5 && pos == 12);
+    line = xe_utf8_next_line(S(lines), &pos, &length, 1);
+    CHECK(line == lines + 12 && length == 4 && pos == 16);
+    CHECK(!xe_utf8_next_line(S(lines), &pos, &length, 1));
+    /* The return is the line's own unless asked off. */
+    pos = 0;
+    line = xe_utf8_next_line(S(lines), &pos, &length, 0);
+    CHECK(line == lines && length == 4 && pos == 5);
+    pos = 0;
+    CHECK(xe_utf8_next_line(S("a\n"), &pos, &length, 1) && length == 1);
+    CHECK(!xe_utf8_next_line(S("a\n"), &pos, &length, 1));
+    pos = 0;
+    CHECK(xe_utf8_next_line(S("\n"), &pos, &length, 1) && length == 0);
+    CHECK(!xe_utf8_next_line(S("\n"), &pos, &length, 1));
+    pos = 0;
+    CHECK(!xe_utf8_next_line(S(""), &pos, &length, 1));
+  }
+
   CHECK(xe_utf8_starts_with(S("game:\\x"), S("game:")));
   CHECK(!xe_utf8_starts_with(S("gam"), S("game:")));
   CHECK(xe_utf8_starts_with(S("x"), S("")));

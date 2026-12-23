@@ -7,13 +7,16 @@
  ******************************************************************************
  */
 
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <cstdlib>
+#include <cstring>
+
 #include "xenia/base/debugging.h"
 
 #include <csignal>
 #include <cstdarg>
-#include <fstream>
-#include <iostream>
-#include <sstream>
 
 #include "xenia/base/string_buffer.h"
 
@@ -21,22 +24,28 @@ namespace xe {
 namespace debugging {
 
 bool IsDebuggerAttached() {
-  std::ifstream proc_status_stream("/proc/self/status");
-  if (!proc_status_stream.is_open()) {
+  // The tracer's process id is a line of /proc/self/status, well inside its
+  // first few kilobytes. Read into this frame: nothing is allocated.
+  char status[4096];
+  const int fd = open("/proc/self/status", O_RDONLY);
+  if (fd < 0) {
     return false;
   }
-  std::string line;
-  while (std::getline(proc_status_stream, line)) {
-    std::istringstream line_stream(line);
-    std::string key;
-    line_stream >> key;
-    if (key == "TracerPid:") {
-      uint32_t tracer_pid;
-      line_stream >> tracer_pid;
-      return tracer_pid != 0;
+  size_t size = 0;
+  for (;;) {
+    const ssize_t got = read(fd, status + size, sizeof(status) - 1 - size);
+    if (got <= 0) {
+      break;
+    }
+    size += size_t(got);
+    if (size == sizeof(status) - 1) {
+      break;
     }
   }
-  return false;
+  close(fd);
+  status[size] = 0;
+  const char* line = std::strstr(status, "TracerPid:");
+  return line && std::strtoul(line + 10, nullptr, 10) != 0;
 }
 
 void Break() {
@@ -51,7 +60,9 @@ void Break() {
 }
 
 namespace internal {
-void DebugPrint(const char* s) { std::clog << s << std::endl; }
+// There is no debugger channel to print to here, and the core writes nothing
+// to the process's own output: every caller logs the same text.
+void DebugPrint(const char* s) { (void)s; }
 }  // namespace internal
 
 }  // namespace debugging
