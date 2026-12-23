@@ -17,7 +17,8 @@ namespace xam {
 X_XDBF_GPD_ACHIEVEMENT* GpdInfoTitle::GetAchievementEntry(const uint32_t id) {
   Entry* entry = GetEntry(static_cast<uint16_t>(GpdSection::kAchievement), id);
 
-  if (!entry) {
+  // A file's entry can be shorter than the record it is read as.
+  if (!entry || entry->data.size() < sizeof(X_XDBF_GPD_ACHIEVEMENT)) {
     return nullptr;
   }
 
@@ -137,8 +138,10 @@ uint32_t GpdInfoTitle::GetTotalGamerscore() const {
 
   uint32_t gamerscore = 0;
   for (const auto id : ids) {
-    gamerscore +=
-        const_cast<GpdInfoTitle*>(this)->GetAchievementEntry(id)->gamerscore;
+    const auto entry = const_cast<GpdInfoTitle*>(this)->GetAchievementEntry(id);
+    if (entry) {
+      gamerscore += entry->gamerscore;
+    }
   }
 
   return gamerscore;
@@ -148,7 +151,7 @@ uint32_t GpdInfoTitle::GetGamerscore() const {
   uint32_t gamerscore = 0;
   for (const auto id : ids) {
     const auto entry = const_cast<GpdInfoTitle*>(this)->GetAchievementEntry(id);
-    if (entry->is_achievement_unlocked()) {
+    if (entry && entry->is_achievement_unlocked()) {
       gamerscore += entry->gamerscore;
     }
   }
@@ -164,7 +167,7 @@ uint32_t GpdInfoTitle::GetUnlockedAchievementCount() const {
   uint32_t count = 0;
   for (const auto id : ids) {
     const auto entry = const_cast<GpdInfoTitle*>(this)->GetAchievementEntry(id);
-    if (entry->is_achievement_unlocked()) {
+    if (entry && entry->is_achievement_unlocked()) {
       count += 1;
     }
   }

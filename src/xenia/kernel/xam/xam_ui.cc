@@ -70,6 +70,8 @@ static dword_result_t XamShowMessageBoxUi(
   std::vector<std::string> buttons;
   for (uint32_t i = 0; i < button_count; ++i) {
     uint32_t button_ptr = button_ptrs[i];
+    // Address 0 translates to a host pointer that is not null.
+    if (!button_ptr) continue;
     auto button = xe::load_and_swap<std::u16string>(
         kernel_state()->memory()->TranslateVirtual(button_ptr));
 

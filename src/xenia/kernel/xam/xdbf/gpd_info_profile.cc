@@ -28,7 +28,9 @@ GpdInfoProfile::GetTitlesInfo() const {
                   return !IsSyncEntry(&entry);
                 }) |
                 std::views::filter([](const auto& entry) {
-                  return IsEntryOfSection(&entry, GpdSection::kTitle);
+                  // A file's entry can be shorter than the record.
+                  return IsEntryOfSection(&entry, GpdSection::kTitle) &&
+                         entry.data.size() >= sizeof(X_XDBF_GPD_TITLE_PLAYED);
                 });
 
   for (const auto& title : titles) {
@@ -43,7 +45,8 @@ X_XDBF_GPD_TITLE_PLAYED* GpdInfoProfile::GetTitleInfo(const uint32_t title_id) {
                  return !IsSyncEntry(&entry);
                }) |
                std::views::filter([](const auto& entry) {
-                 return IsEntryOfSection(&entry, GpdSection::kTitle);
+                 return IsEntryOfSection(&entry, GpdSection::kTitle) &&
+                        entry.data.size() >= sizeof(X_XDBF_GPD_TITLE_PLAYED);
                }) |
                std::views::filter([title_id](const auto& entry) {
                  return static_cast<uint32_t>(entry.info.id) == title_id;

@@ -115,7 +115,11 @@ fields of two billion, twenty digits of width, the most negative `*` and a
 `%n` with nowhere to store, for the right text, the right count and all of
 it inside a second. A handle is given five references by count and has to
 be there after five releases, and takes no count that passes what it holds. A null
-object pointer has to come back as no object.
+object pointer has to come back as no object. A GPD
+with more gaps than its free table had rows is written and read back; one
+with entries outside the file or shorter than their record, and an SPA
+whose every count asks for more than is there, load to what fits; both are
+then loaded cut short at each length, and the SPA with each byte set to FF.
 
 ## Base containers
 
@@ -302,6 +306,12 @@ makes an overflow in any of them a failure.
 no header, a usual one, initial values longer than the data, and sizes
 that wrap 32 bits either way, then indices at, past and far past the
 slots, among them ones whose four-byte offset wraps back inside.
+
+`core_xdbf_test.c` covers `core_xdbf.h`: a file's tables against its size
+at every length, counts that wrap when multiplied, entries inside and
+outside the data, a written file's size from its parts, and the cursor at
+the end of an entry, with record counts it cannot hold and a section end
+that would move it back.
 
 ## Formatting, paths and pixel rows
 

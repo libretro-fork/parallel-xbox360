@@ -44,6 +44,10 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_strings.h"
 #include "xenia/kernel/xenumerator.h"
 #include "xenia/kernel/xam/user_settings.h"
+#include "xenia/kernel/xam/achievement_manager.h"
+#include "xenia/kernel/xam/xdbf/gpd_info_profile.h"
+#include "xenia/kernel/xam/xdbf/gpd_info_title.h"
+#include "xenia/kernel/xam/xdbf/spa_info.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xobject.h"
@@ -560,6 +564,312 @@ bool ProfileStringsComeBackWhole() {
 // the directory itself, its parent, a path - must delete, create and write
 // nothing. Thumbnails go between the file and the caller's memory, and are no
 // larger than a package's header has room for.
+// One XDBF file from its entries: section, id and bytes each, the data one
+// after another, and the free entry that marks its end.
+struct XdbfPart {
+  uint16_t section;
+  uint64_t id;
+  std::vector<uint8_t> bytes;
+};
+
+void Put16(std::vector<uint8_t>& out, uint32_t value) {
+  out.push_back(static_cast<uint8_t>(value >> 8));
+  out.push_back(static_cast<uint8_t>(value));
+}
+
+void Put32(std::vector<uint8_t>& out, uint32_t value) {
+  Put16(out, value >> 16);
+  Put16(out, value & 0xFFFF);
+}
+
+std::vector<uint8_t> Section(const char* magic, uint32_t size = 0) {
+  std::vector<uint8_t> out(magic, magic + 4);
+  Put32(out, 1);
+  Put32(out, size);
+  return out;
+}
+
+std::vector<uint8_t> BuildXdbf(const std::vector<XdbfPart>& parts) {
+  std::vector<uint8_t> out = {'X', 'D', 'B', 'F'};
+  Put32(out, 0x10000);
+  Put32(out, static_cast<uint32_t>(parts.size()));
+  Put32(out, static_cast<uint32_t>(parts.size()));
+  Put32(out, 1);
+  Put32(out, 1);
+  uint32_t offset = 0;
+  for (const XdbfPart& part : parts) {
+    Put16(out, part.section);
+    Put32(out, static_cast<uint32_t>(part.id >> 32));
+    Put32(out, static_cast<uint32_t>(part.id));
+    Put32(out, offset);
+    Put32(out, static_cast<uint32_t>(part.bytes.size()));
+    offset += static_cast<uint32_t>(part.bytes.size());
+  }
+  Put32(out, offset);
+  Put32(out, 0xFFFFFFFFu - offset);
+  for (const XdbfPart& part : parts) {
+    out.insert(out.end(), part.bytes.begin(), part.bytes.end());
+  }
+  return out;
+}
+
+// A title's SPA and a profile's GPD files are XDBF files somebody else wrote.
+// Their counts, offsets and sizes must hold only as far as the bytes go, and
+// a GPD written out must be the one that is read back.
+bool ProfileFilesStayInTheirBytes() {
+  using namespace xe::kernel::xam;
+  const uint16_t kAchievement = static_cast<uint16_t>(GpdSection::kAchievement);
+
+  // A GPD made here, written and read back.
+  GpdInfoTitle made(0x12345678);
+  for (uint32_t id = 1; id <= 3; ++id) {
+    AchievementDetails details(id, u"Label", u"Described", u"Not yet", 10 + id,
+                               5 * id, {}, 0);
+    made.AddAchievement(&details);
+  }
+  // A string replaced by ever longer ones leaves a gap each time, more of
+  // them than the free table had rows for.
+  std::u16string text;
+  for (uint32_t i = 0; i < 1300; ++i) {
+    text.push_back(static_cast<char16_t>(u'a' + i % 26));
+    made.AddString(7, text);
+  }
+  const std::vector<uint8_t> written = made.Serialize();
+  if (written.empty()) {
+    puts("FAIL: a GPD with many gaps is not written");
+    return false;
+  }
+  {
+    GpdInfoTitle read(0x12345678, written);
+    if (!read.IsValid() || read.GetAchievementCount() != 3 ||
+        read.GetTotalGamerscore() != 30 || read.GetString(7) != text ||
+        read.GetAchievementTitle(2) != u"Label" ||
+        read.GetAchievementUnachievedDescription(3) != u"Not yet") {
+      puts("FAIL: a GPD read back is not the one written");
+      return false;
+    }
+    // And it can be changed and written again.
+    read.AddString(8, u"more");
+    GpdInfoTitle again(0x12345678, read.Serialize());
+    if (again.GetString(8) != u"more" || again.GetString(7) != text ||
+        again.GetAchievementCount() != 3) {
+      puts("FAIL: a GPD read, changed and written again");
+      return false;
+    }
+  }
+  // Cut short anywhere, it loads without reading past its end.
+  for (size_t size = 0; size < written.size();
+       size += size < 64 ? 1 : 257) {
+    GpdInfoTitle cut(0x12345678, std::vector<uint8_t>(
+                                     written.begin(), written.begin() + size));
+    cut.GetAchievementCount();
+    cut.GetTotalGamerscore();
+    cut.GetString(7);
+  }
+
+  // An entry said to be 4 GiB, one that starts past the data, and an
+  // achievement shorter than its record.
+  {
+    std::vector<uint8_t> file = BuildXdbf({
+        {kAchievement, 1, std::vector<uint8_t>(0x1C + 8, 0)},
+        {kAchievement, 2, std::vector<uint8_t>(4, 0)},
+        {kAchievement, 3, std::vector<uint8_t>(0x1C, 0)},
+        {kAchievement, 4, std::vector<uint8_t>(0x1C, 0)},
+    });
+    const size_t rows = 24;
+    file[rows + 2 * 18 + 14] = 0xFF;  // entry 3: size 0xFF00001C
+    file[rows + 3 * 18 + 10] = 0x7F;  // entry 4: offset 0x7F......
+    GpdInfoTitle hostile(1, file);
+    if (!hostile.IsValid() || hostile.GetAchievementsIds().size() != 2 ||
+        !hostile.GetAchievementEntry(1) || hostile.GetAchievementEntry(2) ||
+        hostile.GetAchievementEntry(3) || hostile.GetAchievementEntry(4) ||
+        hostile.GetTotalGamerscore() != 0 ||
+        hostile.GetUnlockedAchievementCount() != 0) {
+      puts("FAIL: GPD entries outside the file or shorter than a record");
+      return false;
+    }
+    // It still takes a new entry and writes a file that reads back.
+    hostile.AddString(9, u"kept");
+    GpdInfoTitle back(1, hostile.Serialize());
+    if (back.GetString(9) != u"kept" || !back.GetAchievementEntry(1)) {
+      puts("FAIL: a repaired GPD is not written");
+      return false;
+    }
+  }
+  // Tables larger than the file, and a file that is no GPD: nothing loads,
+  // and an entry can be added all the same.
+  {
+    std::vector<uint8_t> file = BuildXdbf({});
+    file[8] = 0xFF;
+    GpdInfoTitle none(1, file);
+    GpdInfoTitle junk(1, std::vector<uint8_t>(100, 0x41));
+    if (none.IsValid() || junk.IsValid()) {
+      puts("FAIL: a file that is no GPD was taken for one");
+      return false;
+    }
+    junk.AddString(1, u"new");
+    if (junk.GetString(1) != u"new" ||
+        GpdInfoTitle(1, junk.Serialize()).GetString(1) != u"new") {
+      puts("FAIL: an entry added to a GPD that did not load");
+      return false;
+    }
+  }
+  // A dashboard GPD whose title record is cut short lists no such title.
+  {
+    GpdInfoProfile dashboard(BuildXdbf({
+        {static_cast<uint16_t>(GpdSection::kTitle), 0x11,
+         std::vector<uint8_t>(0x27, 0)},
+        {static_cast<uint16_t>(GpdSection::kTitle), 0x22,
+         std::vector<uint8_t>(0x28, 0)},
+    }));
+    if (dashboard.GetTitlesInfo().size() != 1 || dashboard.GetTitleInfo(0x11) ||
+        !dashboard.GetTitleInfo(0x22)) {
+      puts("FAIL: a title record shorter than its structure");
+      return false;
+    }
+  }
+
+  // An SPA: a title header, two strings, and sections whose counts ask for
+  // more records than the file holds.
+  const uint16_t kMeta = static_cast<uint16_t>(SpaSection::kMetadata);
+  std::vector<uint8_t> xthd = Section("XTHD");
+  Put32(xthd, 0x4D5307E6);
+  xthd.resize(12 + 32);
+  std::vector<uint8_t> xstr = Section("XSTR");
+  Put16(xstr, 3);  // three strings, two there
+  Put16(xstr, 0x8000);
+  Put16(xstr, 4);
+  xstr.insert(xstr.end(), {'G', 'a', 'm', 'e'});
+  Put16(xstr, 5);
+  Put16(xstr, 2);
+  xstr.insert(xstr.end(), {'O', 'K'});
+  Put16(xstr, 6);
+  Put16(xstr, 0xFFFF);  // a string of 65535 bytes, none there
+  std::vector<uint8_t> xach = Section("XACH");
+  Put16(xach, 0xFFFF);  // 65535 achievements, two and a half there
+  xach.resize(xach.size() + 0x24 * 2 + 0x12);
+  xach[14 + 1] = 7;                // first id 7
+  xach[14 + 0x24 + 1] = 9;         // second id 9
+  xach[14 + 12 + 1] = 20;          // first gamerscore 20
+  xach[14 + 0x24 + 12 + 1] = 30;   // second gamerscore 30
+  std::vector<uint8_t> xprp = Section("XPRP");
+  Put16(xprp, 0xFFFF);
+  xprp.resize(xprp.size() + 8 * 3 + 5);
+  std::vector<uint8_t> xcxt = Section("XCXT");
+  Put32(xcxt, 0xFFFFFFFFu);
+  xcxt.resize(xcxt.size() + 16 * 2 + 15);
+  // Presence: a property bag whose context count is 4 billion.
+  std::vector<uint8_t> xrpt = Section("XRPT");
+  {
+    std::vector<uint8_t> bag = Section("XPBM", 16);
+    Put32(bag, 0xFFFFFFFFu);
+    Put32(bag, 1);
+    Put32(bag, 0x1234);
+    xrpt.insert(xrpt.end(), bag.begin(), bag.end());
+  }
+  // Matchmaking: a well-formed bag, two contexts and one property.
+  std::vector<uint8_t> xmat = Section("XMAT");
+  {
+    std::vector<uint8_t> bag = Section("XPBM", 8 + 8 + 12);
+    Put32(bag, 2);
+    Put32(bag, 1);
+    Put32(bag, 0x10);
+    Put32(bag, 0x11);
+    Put32(bag, 0x20);
+    xmat.insert(xmat.end(), bag.begin(), bag.end());
+  }
+  // Stats views: one shared view, well formed, then one whose 65535 columns
+  // are not there, then nothing.
+  std::vector<uint8_t> xvc2 = Section("XVC2");
+  Put16(xvc2, 0xFFFF);
+  {
+    Put16(xvc2, 1);
+    Put16(xvc2, 1);
+    Put32(xvc2, 0);
+    Put32(xvc2, 0);
+    xvc2.resize(xvc2.size() + 0x20 * 2);
+    std::vector<uint8_t> bag = Section("XPBM", 8 + 8);
+    Put32(bag, 0);
+    Put32(bag, 0);
+    xvc2.insert(xvc2.end(), bag.begin(), bag.end());
+    Put16(xvc2, 0xFFFF);
+    Put16(xvc2, 0xFFFF);
+    Put32(xvc2, 0);
+    Put32(xvc2, 0);
+    xvc2.resize(xvc2.size() + 0x20);
+  }
+  // The compressed description: said to be 4 GiB, 5 bytes there.
+  std::vector<uint8_t> xsrc = Section("XSRC");
+  Put32(xsrc, 3);
+  xsrc.insert(xsrc.end(), {'a', 'b', 'c'});
+  Put32(xsrc, 1000);
+  Put32(xsrc, 0xFFFFFFFFu);
+  xsrc.insert(xsrc.end(), {1, 2, 3, 4, 5});
+
+  std::vector<uint8_t> spa_file = BuildXdbf({
+      {kMeta, kXdbfIdXthd, xthd},
+      {kMeta, kXdbfIdXach, xach},
+      {kMeta, kXdbfIdXprp, xprp},
+      {kMeta, kXdbfIdXctx, xcxt},
+      {kMeta, kXdbfIdXrpt, xrpt},
+      {kMeta, kXdbfIdXmat, xmat},
+      {kMeta, kXdbfIdXvc2, xvc2},
+      {kMeta, kXdbfIdXsrc, xsrc},
+      {static_cast<uint16_t>(SpaSection::kStringTable), 1, xstr},
+  });
+  {
+    SpaInfo spa(std::span<uint8_t>(spa_file.data(), spa_file.size()));
+    spa.Load();
+    uint32_t compressed = 0, decompressed = 0;
+    const uint8_t* stream = spa.ReadXLast(compressed, decompressed);
+    if (spa.title_id() != 0x4D5307E6 || spa.title_name() != "Game" ||
+        spa.GetStringTableEntry(xe::XLanguage::kEnglish, 5) != "OK" ||
+        !spa.GetStringTableEntry(xe::XLanguage::kEnglish, 6).empty() ||
+        spa.achievement_count() != 2 || spa.total_gamerscore() != 50 ||
+        !spa.GetAchievement(9) || spa.GetProperties().size() != 3 ||
+        spa.GetContexts().size() != 2 ||
+        !spa.GetPresence()->property_bag.contexts.empty() ||
+        !spa.GetPresence()->presence_modes.empty() ||
+        spa.GetMatchCollection()->contexts.size() != 2 ||
+        spa.GetMatchCollection()->properties.size() != 1 ||
+        !spa.GetStatsViews()->empty() || !stream || compressed != 5 ||
+        decompressed != 1000 || stream[4] != 5) {
+      puts("FAIL: an SPA whose counts pass its bytes");
+      return false;
+    }
+  }
+  // Cut short at every length, and every one of its bytes set to FF in turn:
+  // the file loads without reading past its end.
+  for (size_t size = 0; size <= spa_file.size(); ++size) {
+    std::vector<uint8_t> cut(spa_file.begin(), spa_file.begin() + size);
+    SpaInfo spa(std::span<uint8_t>(cut.data(), cut.size()));
+    spa.Load();
+    uint32_t compressed, decompressed;
+    spa.ReadXLast(compressed, decompressed);
+    spa.default_language();
+  }
+  for (size_t at = 0; at < spa_file.size(); ++at) {
+    std::vector<uint8_t> bent = spa_file;
+    bent[at] = 0xFF;
+    SpaInfo spa(std::span<uint8_t>(bent.data(), bent.size()));
+    spa.Load();
+    uint32_t compressed, decompressed;
+    spa.ReadXLast(compressed, decompressed);
+    spa.total_gamerscore();
+  }
+  // No title header: the title is 0, not what memory held.
+  {
+    std::vector<uint8_t> empty = BuildXdbf({});
+    SpaInfo spa(std::span<uint8_t>(empty.data(), empty.size()));
+    spa.Load();
+    if (spa.title_id() != 0 || spa.achievement_count() != 0) {
+      puts("FAIL: an SPA with no title header");
+      return false;
+    }
+  }
+  return true;
+}
+
 bool ContentNamesStayInTheirDirectory() {
   using namespace xe::kernel::xam;
   using xe::X_RESULT;
@@ -929,6 +1239,10 @@ int main() {
   }
   if (!EnumeratorsStopAtTheirLastItem()) {
     puts("FAIL: enumerators past their last item");
+    return 1;
+  }
+  if (!ProfileFilesStayInTheirBytes()) {
+    puts("FAIL: SPA and GPD files");
     return 1;
   }
   if (!ContentNamesStayInTheirDirectory()) {

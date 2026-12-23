@@ -111,6 +111,9 @@ dword_result_t XamCreateEnumeratorHandle_entry(
     dword_t user_index, dword_t app_id, dword_t open_message,
     dword_t close_message, dword_t extra_size, dword_t item_count,
     dword_t flags, lpdword_t out_handle) {
+  if (!out_handle) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   uint32_t enum_handle = 0;
   X_STATUS result = 0;
 

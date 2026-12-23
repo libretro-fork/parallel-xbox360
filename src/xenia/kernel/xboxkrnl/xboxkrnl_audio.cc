@@ -47,7 +47,8 @@ dword_result_t XAudioQueryDriverPerformance_entry(
   auto audio_system = kernel_state()->emulator()->audio_system();
 
   // Get real performance metrics from the audio system
-  apu::AudioSystem::ClientPerformance perf;
+  // Zero for a driver that is not registered, the latency below included.
+  apu::AudioSystem::ClientPerformance perf = {};
   if (audio_system->GetClientPerformance(client_index, &perf)) {
     perf_ptr->frames_submitted = perf.frames_submitted;
     perf_ptr->frames_processed = perf.frames_processed;

@@ -11,6 +11,10 @@
 
 #include <tuple>
 
+#include <cstring>
+
+#include "libretro/core_xdbf.h"
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -49,350 +53,267 @@ bool operator<=(const SpaInfo& first, const SpaInfo& second) {
   return first < second || first == second;
 }
 
+// The file is the title's. Each section is read through a cursor that stops at
+// the end of its entry, and a count is taken only as far as its records are
+// there.
+static bool OpenSection(const Entry* entry, uint32_t magic,
+                        xe_xdbf_cursor* cursor) {
+  if (!entry) {
+    return false;
+  }
+  xe_xdbf_cursor_set(cursor, entry->data.data(), entry->data.size());
+  return xe_xdbf_take_section(cursor, magic, nullptr) != 0;
+}
+
+// An XPBM section: a count of contexts, one of properties, then the ids.
+static bool ReadPropertyBag(xe_xdbf_cursor* cursor, PropertyBag* bag) {
+  const size_t start = cursor->at;
+  uint32_t size, contexts_count, properties_count;
+  if (!xe_xdbf_take_section(cursor, kXdbfSignatureXpbm, &size) ||
+      !xe_xdbf_take_u32(cursor, &contexts_count) ||
+      !xe_xdbf_take_u32(cursor, &properties_count)) {
+    return false;
+  }
+  const uint8_t* contexts =
+      xe_xdbf_take_array(cursor, contexts_count, sizeof(uint32_t));
+  const uint8_t* properties =
+      xe_xdbf_take_array(cursor, properties_count, sizeof(uint32_t));
+  if (!contexts || !properties) {
+    return false;
+  }
+  for (uint32_t i = 0; i < contexts_count; i++) {
+    xe::be<uint32_t> id;
+    memcpy(&id, contexts + size_t(i) * sizeof(uint32_t), sizeof(id));
+    bag->contexts.insert(id);
+  }
+  for (uint32_t i = 0; i < properties_count; i++) {
+    xe::be<uint32_t> id;
+    memcpy(&id, properties + size_t(i) * sizeof(uint32_t), sizeof(id));
+    bag->properties.insert(id);
+  }
+  return xe_xdbf_section_end(cursor, start, size) != 0;
+}
+
 void SpaInfo::LoadLanguageData() {
   for (uint64_t language = 1;
        language < static_cast<uint64_t>(XLanguage::kMaxLanguages); language++) {
-    auto section =
-        GetEntry(static_cast<uint16_t>(SpaSection::kStringTable), language);
-    if (!section) {
+    xe_xdbf_cursor cursor;
+    uint32_t count;
+    if (!OpenSection(
+            GetEntry(static_cast<uint16_t>(SpaSection::kStringTable), language),
+            kXdbfSignatureXstr, &cursor) ||
+        !xe_xdbf_take_u16(&cursor, &count)) {
       continue;
     }
 
-    auto section_header =
-        reinterpret_cast<const XdbfSectionHeaderEx*>(section->data.data());
-    assert_true(section_header->magic == kXdbfSignatureXstr);
-    assert_true(section_header->version == 1);
-
-    const uint8_t* ptr = section->data.data() + sizeof(XdbfSectionHeaderEx);
-
     XdbfLanguageStrings strings;
 
-    for (uint16_t i = 0; i < section_header->count; i++) {
-      const XdbfStringTableEntry* entry =
-          reinterpret_cast<const XdbfStringTableEntry*>(ptr);
-
-      std::string string_data = std::string(
-          reinterpret_cast<const char*>(ptr + sizeof(XdbfStringTableEntry)),
-          entry->string_length);
-
-      strings[entry->id] = string_data;
-
-      ptr += entry->string_length + sizeof(XdbfStringTableEntry);
+    for (uint32_t i = 0; i < count; i++) {
+      uint32_t id, length;
+      if (!xe_xdbf_take_u16(&cursor, &id) ||
+          !xe_xdbf_take_u16(&cursor, &length)) {
+        break;
+      }
+      const uint8_t* text = xe_xdbf_take(&cursor, length);
+      if (!text) {
+        break;
+      }
+      strings[static_cast<uint16_t>(id)].assign(
+          reinterpret_cast<const char*>(text), length);
     }
 
-    language_strings_[static_cast<XLanguage>(language)] = strings;
+    language_strings_[static_cast<XLanguage>(language)] = std::move(strings);
   }
 }
 
 void SpaInfo::LoadAchievements() {
-  auto section =
-      GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXach);
-  if (!section) {
+  xe_xdbf_cursor cursor;
+  uint32_t count;
+  if (!OpenSection(
+          GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXach),
+          kXdbfSignatureXach, &cursor) ||
+      !xe_xdbf_take_u16(&cursor, &count)) {
     return;
   }
 
-  auto section_header =
-      reinterpret_cast<const XdbfSectionHeaderEx*>(section->data.data());
-  assert_true(section_header->magic == kXdbfSignatureXach);
-  assert_true(section_header->version == 1);
+  count = static_cast<uint32_t>(
+      xe_xdbf_fit(&cursor, count, sizeof(AchievementTableEntry)));
+  auto ptr = reinterpret_cast<const AchievementTableEntry*>(
+      xe_xdbf_take_array(&cursor, count, sizeof(AchievementTableEntry)));
 
-  AchievementTableEntry* ptr = reinterpret_cast<AchievementTableEntry*>(
-      section->data.data() + sizeof(XdbfSectionHeaderEx));
-
-  for (uint32_t i = 0; i < section_header->count; i++) {
+  achievements_.reserve(count);
+  for (uint32_t i = 0; ptr && i < count; i++) {
     achievements_.push_back(&ptr[i]);
   }
 }
 
 void SpaInfo::LoadProperties() {
-  auto property_table =
-      GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXprp);
-
-  if (!property_table) {
+  xe_xdbf_cursor cursor;
+  uint32_t count;
+  if (!OpenSection(
+          GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXprp),
+          kXdbfSignatureXprp, &cursor) ||
+      !xe_xdbf_take_u16(&cursor, &count)) {
     return;
   }
 
-  auto xprp_head =
-      reinterpret_cast<const XdbfSectionHeader*>(property_table->data.data());
-  assert_true(xprp_head->magic == kXdbfSignatureXprp);
-  assert_true(xprp_head->version == 1);
+  count = static_cast<uint32_t>(
+      xe_xdbf_fit(&cursor, count, sizeof(XdbfPropertyTableEntry)));
+  auto ptr = reinterpret_cast<const XdbfPropertyTableEntry*>(
+      xe_xdbf_take_array(&cursor, count, sizeof(XdbfPropertyTableEntry)));
 
-  const uint8_t* ptr = property_table->data.data() + sizeof(XdbfSectionHeader);
-  const uint16_t properties_count =
-      xe::byte_swap(*reinterpret_cast<const uint16_t*>(ptr));
-  ptr += sizeof(uint16_t);
-
-  for (uint16_t i = 0; i < properties_count; i++) {
-    auto entry = reinterpret_cast<const XdbfPropertyTableEntry*>(ptr);
-    ptr += sizeof(XdbfPropertyTableEntry);
-    properties_.push_back(entry);
+  properties_.reserve(count);
+  for (uint32_t i = 0; ptr && i < count; i++) {
+    properties_.push_back(&ptr[i]);
   }
 }
 
 void SpaInfo::LoadContexts() {
-  auto contexts_table =
-      GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXctx);
-  if (!contexts_table) {
+  xe_xdbf_cursor cursor;
+  uint32_t count;
+  if (!OpenSection(
+          GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXctx),
+          kXdbfSignatureXcxt, &cursor) ||
+      !xe_xdbf_take_u32(&cursor, &count)) {
     return;
   }
 
-  auto xcxt_head =
-      reinterpret_cast<const XdbfSectionHeader*>(contexts_table->data.data());
-  assert_true(xcxt_head->magic == kXdbfSignatureXcxt);
-  assert_true(xcxt_head->version == 1);
+  count = static_cast<uint32_t>(
+      xe_xdbf_fit(&cursor, count, sizeof(XdbfContextTableEntry)));
+  auto ptr = reinterpret_cast<const XdbfContextTableEntry*>(
+      xe_xdbf_take_array(&cursor, count, sizeof(XdbfContextTableEntry)));
 
-  const uint8_t* ptr = contexts_table->data.data() + sizeof(XdbfSectionHeader);
-  const uint32_t contexts_count =
-      xe::byte_swap(*reinterpret_cast<const uint32_t*>(ptr));
-  ptr += sizeof(uint32_t);
-
-  for (uint32_t i = 0; i < contexts_count; i++) {
-    auto entry = reinterpret_cast<const XdbfContextTableEntry*>(ptr);
-    ptr += sizeof(XdbfContextTableEntry);
-    contexts_.push_back(entry);
+  contexts_.reserve(count);
+  for (uint32_t i = 0; ptr && i < count; i++) {
+    contexts_.push_back(&ptr[i]);
   }
 }
 
 void SpaInfo::LoadStatsViews() {
-  auto stats_metadata =
-      GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXvc2);
-  if (!stats_metadata) {
+  xe_xdbf_cursor cursor;
+  uint32_t shared_view_count;
+  if (!OpenSection(
+          GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXvc2),
+          kXdbfSignatureXvc2, &cursor) ||
+      !xe_xdbf_take_u16(&cursor, &shared_view_count)) {
     return;
   }
 
-  auto xvc2_head =
-      reinterpret_cast<const XdbfSectionHeader*>(stats_metadata->data.data());
-  assert_true(xvc2_head->magic == kXdbfSignatureXvc2);
-  assert_true(xvc2_head->version == 1);
-
   std::vector<SharedView> shared_views = {};
 
-  const uint16_t shared_view_metadata_count =
-      xe::load_and_swap<uint16_t>(xvc2_head + 1);
+  for (uint32_t i = 0; i < shared_view_count; i++) {
+    SharedViewMetaTableEntry meta;
+    const uint8_t* meta_ptr = xe_xdbf_take(&cursor, sizeof(meta));
+    if (!meta_ptr) {
+      return;
+    }
+    memcpy(&meta, meta_ptr, sizeof(meta));
 
-  auto shared_view_meta_table_entry_ptr =
-      reinterpret_cast<const uint8_t*>(xvc2_head + 1);
+    const uint32_t column_count = meta.column_count;
+    const uint32_t row_count = meta.row_count;
+    const uint8_t* columns =
+        xe_xdbf_take_array(&cursor, column_count, sizeof(ViewFieldEntry));
+    const uint8_t* rows =
+        xe_xdbf_take_array(&cursor, row_count, sizeof(ViewFieldEntry));
+    if (!columns || !rows) {
+      return;
+    }
 
-  shared_view_meta_table_entry_ptr += sizeof(uint16_t);
-
-  for (uint32_t i = 0; i < shared_view_metadata_count; i++) {
     SharedView shared_view = {};
-
-    auto shared_view_entry_ptr =
-        reinterpret_cast<const SharedViewMetaTableEntry*>(
-            shared_view_meta_table_entry_ptr);
-
-    auto view_field_ptr =
-        reinterpret_cast<const ViewFieldEntry*>(shared_view_entry_ptr + 1);
-
-    for (uint32_t i = 0; i < shared_view_entry_ptr->column_count; i++) {
-      shared_view.column_entries.push_back(
-          *reinterpret_cast<const ViewFieldEntry*>(view_field_ptr + i));
+    shared_view.column_entries.resize(column_count);
+    if (column_count) {
+      memcpy(shared_view.column_entries.data(), columns,
+             size_t(column_count) * sizeof(ViewFieldEntry));
+    }
+    shared_view.row_entries.resize(row_count);
+    if (row_count) {
+      memcpy(shared_view.row_entries.data(), rows,
+             size_t(row_count) * sizeof(ViewFieldEntry));
     }
 
-    for (uint32_t i = 0; i < shared_view_entry_ptr->row_count; i++) {
-      shared_view.row_entries.push_back(
-          *reinterpret_cast<const ViewFieldEntry*>(
-              view_field_ptr + shared_view_entry_ptr->column_count + i));
+    if (!ReadPropertyBag(&cursor, &shared_view.property_bag)) {
+      return;
     }
 
-    const uint32_t entries_count =
-        shared_view_entry_ptr->column_count + shared_view_entry_ptr->row_count;
-
-    auto xpbm_head = reinterpret_cast<const XdbfSectionHeader*>(view_field_ptr +
-                                                                entries_count);
-
-    assert_true(xpbm_head->magic == kXdbfSignatureXpbm);
-    assert_true(xpbm_head->version == 1);
-
-    const PropertyBagEntry* property_bag_header_ptr =
-        reinterpret_cast<const PropertyBagEntry*>(xpbm_head + 1);
-
-    auto contexts_ptr =
-        reinterpret_cast<const xe::be<uint32_t>*>(property_bag_header_ptr + 1);
-
-    auto properties_ptr = reinterpret_cast<const xe::be<uint32_t>*>(
-        contexts_ptr + property_bag_header_ptr->contexts_count);
-
-    for (uint32_t i = 0; i < property_bag_header_ptr->contexts_count; i++) {
-      shared_view.property_bag.contexts.insert(contexts_ptr[i]);
-    }
-
-    for (uint32_t i = 0; i < property_bag_header_ptr->properties_count; i++) {
-      shared_view.property_bag.properties.insert(properties_ptr[i]);
-    }
-
-    const uint32_t xpbm_size = xpbm_head->size + sizeof(uint32_t);
-
-    shared_view_meta_table_entry_ptr =
-        reinterpret_cast<const uint8_t*>(xpbm_head) + xpbm_size;
-
-    shared_views.push_back(shared_view);
+    shared_views.push_back(std::move(shared_view));
   }
 
-  const uint16_t tables_count =
-      xe::load_and_swap<uint16_t>(shared_view_meta_table_entry_ptr);
+  uint32_t tables_count;
+  if (!xe_xdbf_take_u16(&cursor, &tables_count)) {
+    return;
+  }
+  tables_count = static_cast<uint32_t>(
+      xe_xdbf_fit(&cursor, tables_count, sizeof(StatsViewTableEntry)));
+  const uint8_t* views =
+      xe_xdbf_take_array(&cursor, tables_count, sizeof(StatsViewTableEntry));
 
-  const StatsViewTableEntry* stats_views_ptr =
-      reinterpret_cast<const StatsViewTableEntry*>(
-          shared_view_meta_table_entry_ptr + sizeof(uint16_t));
-
-  const auto views = std::vector<StatsViewTableEntry>(
-      stats_views_ptr, stats_views_ptr + tables_count);
-
-  for (const auto& view : views) {
+  stats_views_.reserve(tables_count);
+  for (uint32_t i = 0; views && i < tables_count; i++) {
     ViewTable view_table = {};
+    memcpy(&view_table.view_entry,
+           views + size_t(i) * sizeof(StatsViewTableEntry),
+           sizeof(StatsViewTableEntry));
 
     // What are kContextByProperty and kContextByContext views?
-    assert_zero(static_cast<uint32_t>(GetViewType(view.flags)));
+    assert_zero(static_cast<uint32_t>(GetViewType(view_table.view_entry.flags)));
 
-    if (view.shared_index < shared_views.size()) {
-      view_table.shared_view = shared_views.at(view.shared_index);
+    if (view_table.view_entry.shared_index < shared_views.size()) {
+      view_table.shared_view = shared_views[view_table.view_entry.shared_index];
     }
 
-    view_table.view_entry = view;
-
-    stats_views_.push_back(view_table);
+    stats_views_.push_back(std::move(view_table));
   }
 }
 
 void SpaInfo::LoadPresenceModes() {
-  auto presence_modes_table =
-      GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXrpt);
-  if (!presence_modes_table) {
+  xe_xdbf_cursor cursor;
+  uint32_t presence_modes_count;
+  if (!OpenSection(
+          GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXrpt),
+          kXdbfSignatureXrpt, &cursor) ||
+      !ReadPropertyBag(&cursor, &presence_.property_bag) ||
+      !xe_xdbf_take_u16(&cursor, &presence_modes_count)) {
     return;
   }
 
-  auto xrpt_head = reinterpret_cast<const XdbfSectionHeader*>(
-      presence_modes_table->data.data());
-  assert_true(xrpt_head->magic == kXdbfSignatureXrpt);
-  assert_true(xrpt_head->version == 1);
-
-  auto xpbm_head_start_ptr = reinterpret_cast<const uint8_t*>(xrpt_head + 1);
-
-  auto xpbm_head =
-      reinterpret_cast<const XdbfSectionHeader*>(xpbm_head_start_ptr);
-
-  assert_true(xpbm_head->magic == kXdbfSignatureXpbm);
-  assert_true(xpbm_head->version == 1);
-
-  const PropertyBagEntry* property_bag_header_ptr =
-      reinterpret_cast<const PropertyBagEntry*>(xpbm_head + 1);
-
-  auto contexts_ptr =
-      reinterpret_cast<const xe::be<uint32_t>*>(property_bag_header_ptr + 1);
-
-  auto properties_ptr = reinterpret_cast<const xe::be<uint32_t>*>(
-      contexts_ptr + property_bag_header_ptr->contexts_count);
-
-  for (uint32_t i = 0; i < property_bag_header_ptr->contexts_count; i++) {
-    presence_.property_bag.contexts.insert(contexts_ptr[i]);
-  }
-
-  for (uint32_t i = 0; i < property_bag_header_ptr->properties_count; i++) {
-    presence_.property_bag.properties.insert(properties_ptr[i]);
-  }
-
-  xpbm_head_start_ptr += xpbm_head->size + sizeof(uint32_t);
-
-  const uint16_t presence_modes_count =
-      xe::load_and_swap<uint16_t>(xpbm_head_start_ptr);
-
-  xpbm_head_start_ptr += sizeof(uint16_t);
-
-  for (size_t i = 0; i < presence_modes_count; i++) {
+  for (uint32_t i = 0; i < presence_modes_count; i++) {
     PropertyBag property_bag = {};
-
-    auto xpbm_head =
-        reinterpret_cast<const XdbfSectionHeader*>(xpbm_head_start_ptr);
-
-    assert_true(xpbm_head->magic == kXdbfSignatureXpbm);
-    assert_true(xpbm_head->version == 1);
-
-    const PropertyBagEntry* property_bag_header_ptr =
-        reinterpret_cast<const PropertyBagEntry*>(xpbm_head + 1);
-
-    auto contexts_ptr =
-        reinterpret_cast<const xe::be<uint32_t>*>(property_bag_header_ptr + 1);
-
-    auto properties_ptr = reinterpret_cast<const xe::be<uint32_t>*>(
-        contexts_ptr + property_bag_header_ptr->contexts_count);
-
-    for (uint32_t i = 0; i < property_bag_header_ptr->contexts_count; i++) {
-      property_bag.contexts.insert(contexts_ptr[i]);
+    if (!ReadPropertyBag(&cursor, &property_bag)) {
+      return;
     }
-
-    for (uint32_t i = 0; i < property_bag_header_ptr->properties_count; i++) {
-      property_bag.properties.insert(properties_ptr[i]);
-    }
-
-    xpbm_head_start_ptr += xpbm_head->size + sizeof(uint32_t);
-
-    presence_.presence_modes.push_back(property_bag);
+    presence_.presence_modes.push_back(std::move(property_bag));
   }
 }
 
 void SpaInfo::LoadMatchmaking() {
-  auto matchmaking_schema =
-      GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXmat);
-  if (!matchmaking_schema) {
+  xe_xdbf_cursor cursor;
+  if (!OpenSection(
+          GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXmat),
+          kXdbfSignatureXmat, &cursor)) {
     return;
   }
-
-  auto xrpt_head = reinterpret_cast<const XdbfSectionHeader*>(
-      matchmaking_schema->data.data());
-  assert_true(xrpt_head->magic == kXdbfSignatureXmat);
-  assert_true(xrpt_head->version == 1);
-
-  auto xpbm_head = reinterpret_cast<const XdbfSectionHeader*>(xrpt_head + 1);
-
-  assert_true(xpbm_head->magic == kXdbfSignatureXpbm);
-  assert_true(xpbm_head->version == 1);
-
-  const PropertyBagEntry* property_bag_header_ptr =
-      reinterpret_cast<const PropertyBagEntry*>(xpbm_head + 1);
-
-  auto contexts_ptr =
-      reinterpret_cast<const xe::be<uint32_t>*>(property_bag_header_ptr + 1);
-
-  auto properties_ptr = reinterpret_cast<const xe::be<uint32_t>*>(
-      contexts_ptr + property_bag_header_ptr->contexts_count);
-
-  for (uint32_t i = 0; i < property_bag_header_ptr->contexts_count; i++) {
-    matchmaking_.contexts.insert(contexts_ptr[i]);
-  }
-
-  for (uint32_t i = 0; i < property_bag_header_ptr->properties_count; i++) {
-    matchmaking_.properties.insert(properties_ptr[i]);
-  }
+  ReadPropertyBag(&cursor, &matchmaking_);
 }
 
 const uint8_t* SpaInfo::ReadXLast(uint32_t& compressed_size,
                                   uint32_t& decompressed_size) {
-  auto xlast_table =
-      GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXsrc);
-  if (!xlast_table) {
+  xe_xdbf_cursor cursor;
+  uint32_t filename_length, compressed, decompressed;
+  if (!OpenSection(
+          GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXsrc),
+          kXdbfSignatureXsrc, &cursor) ||
+      !xe_xdbf_take_u32(&cursor, &filename_length) ||
+      !xe_xdbf_take(&cursor, filename_length) ||
+      !xe_xdbf_take_u32(&cursor, &decompressed) ||
+      !xe_xdbf_take_u32(&cursor, &compressed)) {
     return nullptr;
   }
 
-  auto xlast_head =
-      reinterpret_cast<const XdbfSectionHeader*>(xlast_table->data.data());
-  assert_true(xlast_head->magic == kXdbfSignatureXsrc);
-  assert_true(xlast_head->version == 1);
-
-  const uint8_t* ptr = xlast_table->data.data() + sizeof(XdbfSectionHeader);
-
-  const uint32_t filename_length =
-      xe::byte_swap(*reinterpret_cast<const uint32_t*>(ptr));
-  ptr += sizeof(uint32_t) + filename_length;
-
-  decompressed_size = xe::byte_swap(*reinterpret_cast<const uint32_t*>(ptr));
-  ptr += sizeof(uint32_t);
-
-  compressed_size = xe::byte_swap(*reinterpret_cast<const uint32_t*>(ptr));
-  ptr += sizeof(uint32_t);
-
-  return ptr;
+  // No more of the stream than the entry holds.
+  compressed = static_cast<uint32_t>(xe_xdbf_fit(&cursor, compressed, 1));
+  compressed_size = compressed;
+  decompressed_size = decompressed;
+  return xe_xdbf_take(&cursor, compressed);
 }
 
 XLanguage SpaInfo::GetExistingLanguage(XLanguage language_to_check) const {
@@ -409,7 +330,7 @@ std::span<const uint8_t> SpaInfo::title_icon() const {
 XLanguage SpaInfo::default_language() const {
   auto block =
       GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXstc);
-  if (!block) {
+  if (!block || block->data.size() < sizeof(XdbfXstc)) {
     return XLanguage::kEnglish;
   }
 
@@ -451,21 +372,17 @@ std::string SpaInfo::title_name(XLanguage language) const {
 
 // PRIVATE
 void SpaInfo::LoadTitleInformation() {
-  auto section =
-      GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXthd);
-  if (!section) {
+  xe_xdbf_cursor cursor;
+  if (!OpenSection(
+          GetEntry(static_cast<uint16_t>(SpaSection::kMetadata), kXdbfIdXthd),
+          kXdbfSignatureXthd, &cursor)) {
     return;
   }
 
-  auto section_header =
-      reinterpret_cast<const XdbfSectionHeader*>(section->data.data());
-  assert_true(section_header->magic == kXdbfSignatureXthd);
-  assert_true(section_header->version == 1);
-
-  TitleHeaderData* ptr = reinterpret_cast<TitleHeaderData*>(
-      section->data.data() + sizeof(XdbfSectionHeader));
-
-  title_header_ = *ptr;
+  const uint8_t* ptr = xe_xdbf_take(&cursor, sizeof(TitleHeaderData));
+  if (ptr) {
+    memcpy(&title_header_, ptr, sizeof(TitleHeaderData));
+  }
 }
 
 std::string SpaInfo::GetStringTableEntry(XLanguage language,

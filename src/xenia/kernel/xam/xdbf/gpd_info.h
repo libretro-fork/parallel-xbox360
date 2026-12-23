@@ -193,7 +193,8 @@ class GpdInfo : public XdbfFile {
 
   std::vector<const Entry*> GetSortedEntries() const;
 
-  void ResizeEntryTable();
+  // Header counts follow what is held.
+  void SyncCounts();
   void ReallocateEntry(Entry* entry, uint32_t required_size);
   void MarkSpaceAsFree(uint32_t offset, uint32_t size);
 };

@@ -8,6 +8,7 @@
  */
 
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
+#include "libretro/core_xdbf.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/user_settings.h"
 
@@ -151,48 +152,60 @@ void GpdInfo::AddString(uint32_t id, std::u16string string_data) {
 }
 
 std::vector<uint8_t> GpdInfo::Serialize() const {
-  // Resize to proper size.
-  const uint32_t entries_table_size = sizeof(XdbfEntry) * header_.entry_count;
-  const uint32_t free_table_size = sizeof(XdbfFileLoc) * header_.free_count;
+  // Sized by what is held, not by the header's counts: a table has a row for
+  // every entry, and the data reaches the end of the last of them.
+  XdbfHeader header = header_;
+  const uint32_t entry_count = xe_xdbf_table_count(
+      header_.entry_count, static_cast<uint32_t>(entries_.size()),
+      base_entry_count);
+  const uint32_t free_count = xe_xdbf_table_count(
+      header_.free_count, static_cast<uint32_t>(free_entries_.size()),
+      base_entry_count);
+  uint32_t data_size =
+      free_entries_.empty() ? 0 : free_entries_.back().offset.get();
+  for (const Entry& entry : entries_) {
+    if (!xe_xdbf_extent(&data_size, entry.info.offset,
+                        static_cast<uint32_t>(entry.data.size()))) {
+      return {};
+    }
+  }
+  uint32_t gpd_size;
+  if (entry_count < entries_.size() || free_count < free_entries_.size() ||
+      !xe_xdbf_file_bytes(entry_count, free_count, data_size, &gpd_size)) {
+    return {};
+  }
+  header.entry_count = entry_count;
+  header.entry_used = static_cast<uint32_t>(entries_.size());
+  header.free_count = free_count;
+  header.free_used = static_cast<uint32_t>(free_entries_.size());
 
-  const uint32_t gpd_size = sizeof(XdbfHeader) + entries_table_size +
-                            free_table_size + CalculateEntriesSize();
-
+  // Zeroed, so the unused table rows and the gaps need no fill.
   std::vector<uint8_t> data(gpd_size);
 
-  // Header part
   uint8_t* write_ptr = data.data();
-  // Write header
-  memcpy(write_ptr, &header_, sizeof(XdbfHeader));
+  memcpy(write_ptr, &header, sizeof(XdbfHeader));
   write_ptr += sizeof(XdbfHeader);
 
   // Entries in XDBF are sorted by section lowest-to-highest
   std::vector<const Entry*> entries = GetSortedEntries();
 
+  uint8_t* row = write_ptr;
   for (const auto& entry : entries) {
-    memcpy(write_ptr, &entry->info, sizeof(XdbfEntry));
-    write_ptr += sizeof(XdbfEntry);
+    memcpy(row, &entry->info, sizeof(XdbfEntry));
+    row += sizeof(XdbfEntry);
   }
+  write_ptr += size_t(entry_count) * sizeof(XdbfEntry);
 
-  const auto empty_entries_count = header_.entry_count - entries.size();
-  // Set remaining bytes to 0
-  write_ptr =
-      std::fill_n(write_ptr, empty_entries_count * sizeof(XdbfEntry), 0);
-
-  // Free header part
+  row = write_ptr;
   for (const auto& entry : free_entries_) {
-    memcpy(write_ptr, &entry, sizeof(XdbfFileLoc));
-    write_ptr += sizeof(XdbfFileLoc);
+    memcpy(row, &entry, sizeof(XdbfFileLoc));
+    row += sizeof(XdbfFileLoc);
   }
-
-  const auto empty_free_entries_count =
-      header_.free_count - free_entries_.size();
-  write_ptr =
-      std::fill_n(write_ptr, empty_free_entries_count * sizeof(XdbfFileLoc), 0);
+  write_ptr += size_t(free_count) * sizeof(XdbfFileLoc);
 
   // Entries data
   for (const auto& entry : entries) {
-    if (!entry->info.size) {
+    if (entry->data.empty()) {
       continue;
     }
 
@@ -220,51 +233,67 @@ void GpdInfo::UpsertEntry(Entry* updated_entry) {
 }
 
 uint32_t GpdInfo::FindFreeLocation(const uint32_t entry_size) {
-  assert_false(free_entries_.empty());
+  // The last free entry marks the end of the data. A file that failed to load
+  // left none.
+  if (free_entries_.empty()) {
+    AppendEndMarker(CalculateEntriesSize());
+  }
 
-  uint32_t offset = free_entries_.back().offset;
-
+  // A gap of exactly this size is used up. The end marker is never removed.
   auto itr = std::ranges::find_if(
-      free_entries_,
+      free_entries_.begin(), free_entries_.end() - 1,
       [entry_size](XdbfFileLoc entry) { return entry.size == entry_size; });
 
-  // We have exact match, so just get offset and remove entry
-  if (itr != free_entries_.cend()) {
-    offset = itr->offset;
-    header_.free_used--;
+  if (itr != free_entries_.end() - 1) {
+    const uint32_t offset = itr->offset;
     free_entries_.erase(itr);
     return offset;
   }
 
-  // Check for any entry that matches size.
+  // Else the first that is larger, the end marker at the latest.
   itr = std::ranges::find_if(free_entries_, [entry_size](XdbfFileLoc entry) {
-    return entry.size > entry_size;
+    return entry.size >= entry_size;
   });
+  if (itr == free_entries_.end()) {
+    // Nothing is left below 4 GiB. Serialize() refuses such a file.
+    return free_entries_.back().offset;
+  }
 
-  // There is an requirement that there is always at least one entry, so no need
-  // to check for valid entry.
-  offset = itr->offset;
+  const uint32_t offset = itr->offset;
   itr->offset += entry_size;
   itr->size -= entry_size;
 
   return offset;
 }
 
-void GpdInfo::InsertEntry(Entry* entry) {
-  ResizeEntryTable();
+void GpdInfo::SyncCounts() {
+  header_.entry_used = static_cast<uint32_t>(entries_.size());
+  header_.free_used = static_cast<uint32_t>(free_entries_.size());
+  const uint32_t entry_count = xe_xdbf_table_count(
+      header_.entry_count, header_.entry_used, base_entry_count);
+  const uint32_t free_count = xe_xdbf_table_count(
+      header_.free_count, header_.free_used, base_entry_count);
+  if (entry_count) {
+    header_.entry_count = entry_count;
+  }
+  if (free_count) {
+    header_.free_count = free_count;
+  }
+}
 
+void GpdInfo::InsertEntry(Entry* entry) {
   entry->info.offset = FindFreeLocation(entry->info.size);
 
   entries_.push_back(*entry);
 
-  header_.entry_used++;
+  SyncCounts();
 }
 
 void GpdInfo::DeleteEntry(const Entry* entry) {
   // Don't really remove entry. Just remove entry in the entry table.
   MarkSpaceAsFree(entry->info.offset, entry->info.size);
 
-  auto itr = std::ranges::find_if(entries_, [entry](Entry first) {
+  auto itr = std::ranges::find_if(entries_, [entry](const Entry& first) {
     return entry->info.section == first.info.section &&
            first.info.id == entry->info.id;
   });
@@ -272,7 +301,7 @@ void GpdInfo::DeleteEntry(const Entry* entry) {
   if (itr != entries_.end()) {
     entries_.erase(itr);
   }
-  header_.entry_used--;
+  SyncCounts();
 }
 
 std::vector<const Entry*> GpdInfo::GetSortedEntries() const {
@@ -293,36 +322,24 @@ std::vector<const Entry*> GpdInfo::GetSortedEntries() const {
   return sorted_entries;
 }
 
-void GpdInfo::ResizeEntryTable() {
-  // There is no need to recalculate offsets as they're in relation to end of
-  // this entries count.
-  if (header_.entry_used >= header_.entry_count) {
-    header_.entry_count =
-        xe::round_up(header_.entry_count + 1, base_entry_count, true);
-  }
-
-  if (header_.free_used >= header_.free_count) {
-    header_.free_used =
-        xe::round_up(header_.free_used + 1, base_entry_count, true);
-  }
-}
-
 void GpdInfo::ReallocateEntry(Entry* entry, uint32_t required_size) {
   MarkSpaceAsFree(entry->info.offset, entry->info.size);
 
   // Now find new location for out entry
   entry->info.size = required_size;
   entry->info.offset = FindFreeLocation(required_size);
+  SyncCounts();
 }
 
 void GpdInfo::MarkSpaceAsFree(uint32_t offset, uint32_t size) {
+  if (!size) {
+    return;
+  }
   XdbfFileLoc loc;
   loc.size = size;
   loc.offset = offset;
 
-  ResizeEntryTable();
   free_entries_.emplace(free_entries_.begin(), loc);
-  header_.free_used++;
 }
 
 }  // namespace xam

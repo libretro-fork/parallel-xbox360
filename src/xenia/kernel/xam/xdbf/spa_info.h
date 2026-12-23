@@ -322,7 +322,8 @@ class SpaInfo : public XdbfFile {
   // Base info. There should be comparator between different SpaInfos and entry
   // with newer data should replace old one. Such situation can happen when game
   // adds achievements and so on with DLC.
-  TitleHeaderData title_header_;
+  // Zero until a title header is read: a file may have none.
+  TitleHeaderData title_header_ = {};
 
   // SPA is Read-Only so it's reasonable to make it readonly.
   std::vector<const AchievementTableEntry*> achievements_;

@@ -185,10 +185,8 @@ class XdbfFile {
   uint32_t CalculateDataStartOffset() const;
   uint32_t CalculateEntriesSize() const;
 
- private:
-  bool LoadHeader(const XdbfHeader* header);
-  void LoadEntries(const XdbfEntry* table_of_content, const uint8_t* data_ptr);
-  void LoadFreeEntries(const XdbfFileLoc* free_entries);
+  // Adds the free entry that marks the end of the data.
+  void AppendEndMarker(uint32_t end);
 };
 
 struct X_STRB_HEADER {

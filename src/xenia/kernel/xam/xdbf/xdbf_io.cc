@@ -9,64 +9,79 @@
 
 #include "xenia/kernel/xam/xdbf/xdbf_io.h"
 
+#include <cstring>
+
+#include "libretro/core_xdbf.h"
+
 namespace xe {
 namespace kernel {
 namespace xam {
 
 XdbfFile::XdbfFile(const std::span<const uint8_t> buffer) {
-  if (buffer.size() <= sizeof(XdbfHeader)) {
+  // The file is a title's or was on a drive: its counts, offsets and sizes are
+  // taken only as far as they stay inside it.
+  xe_xdbf_layout layout;
+  if (!xe_xdbf_layout_read(buffer.data(), buffer.size(), &layout)) {
     return;
   }
+  memcpy(&header_, buffer.data(), sizeof(XdbfHeader));
 
-  const uint8_t* ptr = buffer.data();
+  const uint8_t* table = buffer.data() + sizeof(XdbfHeader);
+  const uint8_t* data = buffer.data() + layout.data_offset;
+  uint32_t end = 0;
 
-  if (!LoadHeader(reinterpret_cast<const XdbfHeader*>(ptr))) {
-    return;
+  entries_.reserve(layout.entry_used);
+  for (uint32_t i = 0; i < layout.entry_used; i++) {
+    XdbfEntry info;
+    memcpy(&info, table + size_t(i) * sizeof(XdbfEntry), sizeof(XdbfEntry));
+    if (!xe_xdbf_span_ok(layout.data_bytes, info.offset, info.size)) {
+      continue;
+    }
+    entries_.emplace_back(&info, data);
+    xe_xdbf_extent(&end, info.offset, info.size);
   }
 
-  ptr += sizeof(XdbfHeader);
+  // The last free entry marks the end of the data and runs to the end of the
+  // address space, the others are gaps inside it.
+  const uint8_t* free_table = buffer.data() + layout.free_offset;
+  free_entries_.reserve(size_t(layout.free_used) + 1);
+  for (uint32_t i = 0; i < layout.free_used; i++) {
+    XdbfFileLoc loc;
+    memcpy(&loc, free_table + size_t(i) * sizeof(XdbfFileLoc),
+           sizeof(XdbfFileLoc));
+    if (!xe_xdbf_span_ok(layout.data_bytes, loc.offset, loc.size)) {
+      if (i + 1 == layout.free_used && loc.offset <= layout.data_bytes) {
+        xe_xdbf_extent(&end, loc.offset, 0);
+      }
+      continue;
+    }
+    if (loc.size) {
+      free_entries_.push_back(loc);
+      xe_xdbf_extent(&end, loc.offset, loc.size);
+    }
+  }
+  AppendEndMarker(end);
 
-  const XdbfFileLoc* free_ptr = reinterpret_cast<const XdbfFileLoc*>(
-      ptr + (sizeof(XdbfEntry) * header_.entry_count));
-
-  const uint8_t* data_ptr = reinterpret_cast<const uint8_t*>(free_ptr) +
-                            (sizeof(XdbfFileLoc) * header_.free_count);
-
-  LoadEntries(reinterpret_cast<const XdbfEntry*>(ptr), data_ptr);
-  LoadFreeEntries(free_ptr);
+  header_.entry_used = static_cast<uint32_t>(entries_.size());
+  header_.free_used = static_cast<uint32_t>(free_entries_.size());
 }
 
-bool XdbfFile::LoadHeader(const XdbfHeader* header) {
-  if (!header || header->magic != kXdbfSignatureXdbf) {
-    return false;
-  }
-
-  memcpy(&header_, header, sizeof(XdbfHeader));
-  return true;
+void XdbfFile::AppendEndMarker(uint32_t end) {
+  XdbfFileLoc marker;
+  marker.offset = end;
+  marker.size = 0xFFFFFFFFu - end;
+  free_entries_.push_back(marker);
 }
 
 uint32_t XdbfFile::CalculateEntriesSize() const {
-  // XDBF always contains at least 1 free entry that marks EOF. That's why we
-  // can use it to get size of data in file.
-  return free_entries_.back().offset;
-}
-
-void XdbfFile::LoadEntries(const XdbfEntry* table_of_content,
-                           const uint8_t* data_ptr) {
-  if (!table_of_content || !data_ptr) {
-    return;
+  // The last free entry marks the end of the data. An entry or a gap that
+  // ends past it counts all the same.
+  uint32_t end = free_entries_.empty() ? 0 : free_entries_.back().offset.get();
+  for (const Entry& entry : entries_) {
+    xe_xdbf_extent(&end, entry.info.offset,
+                   static_cast<uint32_t>(entry.data.size()));
   }
-
-  for (uint32_t i = 0; i < header_.entry_used; i++) {
-    entries_.push_back({table_of_content++, data_ptr});
-  }
-}
-
-void XdbfFile::LoadFreeEntries(const XdbfFileLoc* free_entries) {
-  for (uint32_t i = 0; i < header_.free_used; i++) {
-    free_entries_.push_back(*free_entries);
-    free_entries++;
-  }
+  return end;
 }
 
 Entry* XdbfFile::GetEntry(uint16_t section, uint64_t id) {

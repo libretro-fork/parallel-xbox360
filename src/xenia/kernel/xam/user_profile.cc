@@ -71,9 +71,14 @@ void UserProfile::LoadProfileGpds() {
       continue;
     }
 
+    // A file that is no GPD is left out, and a new one is made on launch.
+    GpdInfoTitle title_gpd(gpd->title_id, gpd_data);
+    if (!title_gpd.IsValid()) {
+      continue;
+    }
+
     // Use insert_or_assign to replace existing GPDs when reloading
-    games_gpd_.insert_or_assign(gpd->title_id,
-                                GpdInfoTitle(gpd->title_id, gpd_data));
+    games_gpd_.insert_or_assign(gpd->title_id, std::move(title_gpd));
   }
 }
 
@@ -188,6 +193,10 @@ bool UserProfile::WriteGpd(const uint32_t title_id) {
   }
 
   std::vector<uint8_t> data = gpd->Serialize();
+  // Nothing to write must not empty the file that is there.
+  if (data.empty()) {
+    return false;
+  }
 
   vfs::File* file = nullptr;
   vfs::FileAction action;
