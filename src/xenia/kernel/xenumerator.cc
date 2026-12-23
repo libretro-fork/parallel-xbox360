@@ -9,6 +9,10 @@
 
 #include "xenia/kernel/xenumerator.h"
 
+#include "libretro/core_enumerate.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/memory.h"
+
 namespace xe {
 namespace kernel {
 
@@ -19,6 +23,15 @@ XEnumerator::XEnumerator(KernelState* kernel_state, size_t items_per_enumerate,
       item_size_(item_size) {}
 
 XEnumerator::~XEnumerator() = default;
+
+size_t XEnumerator::BufferRoom(const uint8_t* buffer_data) const {
+  // An enumerator made outside a kernel has no guest memory to measure.
+  if (!kernel_state() || !memory()) {
+    return SIZE_MAX;
+  }
+  const uint32_t address = memory()->HostToGuestVirtual(buffer_data);
+  return static_cast<size_t>(0x100000000ull - address);
+}
 
 X_STATUS XEnumerator::Initialize(uint32_t user_index, uint32_t app_id,
                                  uint32_t open_message, uint32_t close_message,
@@ -63,7 +76,7 @@ uint32_t XStaticUntypedEnumerator::WriteItems(uint8_t* buffer_data,
                                               uint32_t buffer_size,
                                               uint32_t* written_count) {
   const size_t actual_count =
-      std::min(item_count_ - current_item_, items_per_enumerate());
+      xe_enum_take(item_count_, current_item_, items_per_enumerate());
   if (!actual_count) {
     return X_ERROR_NO_MORE_FILES;
   }
@@ -92,7 +105,7 @@ uint32_t XAchievementEnumerator::WriteItems(uint8_t* buffer_data,
                                             uint32_t buffer_size,
                                             uint32_t* written_count) {
   const size_t actual_count =
-      std::min(items_.size() - current_item_, items_per_enumerate());
+      xe_enum_take(items_.size(), current_item_, items_per_enumerate());
   if (!actual_count) {
     return X_ERROR_NO_MORE_FILES;
   }
@@ -103,8 +116,19 @@ uint32_t XAchievementEnumerator::WriteItems(uint8_t* buffer_data,
   assert_false(actual_count > available_count);
 
   auto details = reinterpret_cast<xam::X_ACHIEVEMENT_DETAILS*>(buffer_data);
+  // The strings go after a record for every item of a full batch, and how
+  // many that is was the title's number: not past the end of guest memory.
+  if (items_per_enumerate() >
+      SIZE_MAX / sizeof(xam::X_ACHIEVEMENT_DETAILS)) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   size_t string_offset =
       items_per_enumerate() * sizeof(xam::X_ACHIEVEMENT_DETAILS);
+  if (!xe_enum_fits(
+          BufferRoom(buffer_data), string_offset,
+          actual_count * xam::X_ACHIEVEMENT_DETAILS::kStringBufferSize)) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   auto string_buffer = StringBuffer{
       &buffer_data[string_offset],
       actual_count * xam::X_ACHIEVEMENT_DETAILS::kStringBufferSize};
@@ -135,7 +159,7 @@ uint32_t XTitleEnumerator::WriteItems(uint8_t* buffer_data,
                                       uint32_t buffer_size,
                                       uint32_t* written_count) {
   const size_t actual_count =
-      std::min(items_.size() - current_item_, items_per_enumerate());
+      xe_enum_take(items_.size(), current_item_, items_per_enumerate());
   if (!actual_count) {
     return X_ERROR_NO_MORE_FILES;
   }
@@ -185,7 +209,8 @@ uint32_t XTitleEnumerator::WriteItems(uint8_t* buffer_data,
 uint32_t XUserStatsEnumerator::WriteItems(uint8_t* buffer_data,
                                           uint32_t buffer_size,
                                           uint32_t* written_count) {
-  size_t count = std::min(items_.size() - current_item_, items_per_enumerate());
+  size_t count =
+      xe_enum_take(items_.size(), current_item_, items_per_enumerate());
   if (!count) {
     return X_ERROR_NO_MORE_FILES;
   }
@@ -199,10 +224,12 @@ uint32_t XMPCreateUserPlaylistEnumerator::WriteItems(uint8_t* buffer_data,
                                                      uint32_t buffer_size,
                                                      uint32_t* written_count) {
   // Fixed 545408C0 freezing at main menu.
-  std::memset(buffer_data, 0, buffer_size);
+  // The size is the title's: cleared as far as guest memory goes.
+  std::memset(buffer_data, 0,
+              std::min<size_t>(buffer_size, BufferRoom(buffer_data)));
 
   const size_t actual_count =
-      std::min(items_.size() - current_item_, items_per_enumerate());
+      xe_enum_take(items_.size(), current_item_, items_per_enumerate());
   if (!actual_count) {
     return X_ERROR_NO_MORE_FILES;
   }
@@ -228,7 +255,7 @@ uint32_t ProfileEnumerator::WriteItems(uint8_t* buffer_data,
                                        uint32_t buffer_size,
                                        uint32_t* written_count) {
   const size_t actual_count =
-      std::min(items_.size() - current_item_, items_per_enumerate());
+      xe_enum_take(items_.size(), current_item_, items_per_enumerate());
   if (!actual_count) {
     return X_ERROR_NO_MORE_FILES;
   }
@@ -252,7 +279,7 @@ uint32_t ContentEnumerator::WriteItems(uint8_t* buffer_data,
                                        uint32_t buffer_size,
                                        uint32_t* written_count) {
   const size_t actual_count =
-      std::min(items_.size() - current_item_, items_per_enumerate());
+      xe_enum_take(items_.size(), current_item_, items_per_enumerate());
   if (!actual_count) {
     return X_ERROR_NO_MORE_FILES;
   }

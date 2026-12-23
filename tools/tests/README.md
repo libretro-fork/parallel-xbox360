@@ -107,7 +107,9 @@ and has to refuse. A content manager on a temporary directory is given twenty
 names that are not one entry of it - none, `..`, paths of both kinds - and
 may delete, make and write nothing for them beside the save that is there;
 a thumbnail is then written, sized, read back into a buffer of exactly its
-size and refused at one byte over 16 KiB.
+size and refused at one byte over 16 KiB. Enumerators of played titles and of achievements are
+started at, one past and far past their last item, which must give no
+items, and from the middle, which must give the rest.
 
 ## Base containers
 
@@ -271,6 +273,11 @@ have, and all of it again on a host with no Direct3D 12.
 no name, names of only dots and spaces, names with a separator or a colon,
 every byte value between two letters, and a full 42-byte name with no
 terminator.
+
+`core_enumerate_test.c` covers `core_enumerate.h`: the next batch of an
+enumerator from every start around a short list, at the end, one past it
+and at the largest number there is, and bytes at an offset against a
+buffer's room, with sums that wrap.
 
 ## Formatting, paths and pixel rows
 

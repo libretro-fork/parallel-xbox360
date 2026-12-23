@@ -93,6 +93,10 @@ class XEnumerator : public XObject {
   size_t items_per_enumerate() const { return items_per_enumerate_; }
   size_t extra_size() const { return extra_size_; }
 
+ protected:
+  // The bytes from a title's buffer to the end of guest memory.
+  size_t BufferRoom(const uint8_t* buffer_data) const;
+
  private:
   size_t items_per_enumerate_;
   size_t item_size_;

@@ -64,6 +64,15 @@ X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
 
       assert_true(enum_struct->magic == kXObjSignature);
 
+      // The handle is read out of the title's memory and may name any
+      // enumerator. One item is taken into a record on the stack, so the
+      // enumerator has to be one that gives one item of that size.
+      if (e->items_per_enumerate() != 1 ||
+          e->item_size() != sizeof(XCONTENT_CROSS_TITLE_DATA) ||
+          data_ptr->buffer_size < sizeof(XCONTENT_DATA_INTERNAL)) {
+        return X_E_INVALIDARG;
+      }
+
       XCONTENT_CROSS_TITLE_DATA cross_title_data = {};
       uint8_t* cross_title_data_ptr =
           reinterpret_cast<uint8_t*>(&cross_title_data);
@@ -78,7 +87,8 @@ X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
 
       assert_true(data_ptr->buffer_size == sizeof(XCONTENT_DATA_INTERNAL));
 
-      std::memset(content_data_ptr, 0, data_ptr->buffer_size);
+      // No more than the record is cleared, whatever size the title gives.
+      std::memset(content_data_ptr, 0, sizeof(XCONTENT_DATA_INTERNAL));
 
       if (!result) {
         content_data_ptr->device_id = cross_title_data.content_data.device_id;
@@ -94,11 +104,13 @@ X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
 
       result = X_HRESULT_FROM_WIN32(result);
 
-      xe::be<uint32_t>* items_returned_ptr =
-          memory_->TranslateVirtual<xe::be<uint32_t>*>(
-              data_ptr->items_returned_ptr);
+      if (data_ptr->items_returned_ptr) {
+        xe::be<uint32_t>* items_returned_ptr =
+            memory_->TranslateVirtual<xe::be<uint32_t>*>(
+                data_ptr->items_returned_ptr);
 
-      *items_returned_ptr = item_count;
+        *items_returned_ptr = item_count;
+      }
 
       return result;
     }

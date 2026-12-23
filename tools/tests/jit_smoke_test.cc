@@ -38,6 +38,7 @@
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/util/object_table.h"
 #include "xenia/kernel/xam/content_manager.h"
+#include "xenia/kernel/xenumerator.h"
 #include "xenia/kernel/xam/user_settings.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/kernel/xobject.h"
@@ -635,6 +636,68 @@ bool ContentNamesStayInTheirDirectory() {
   return ok;
 }
 
+// An enumerator's start is the title's. One past the last item, or far
+// past it, gives no items, where the count left came out of a subtraction
+// below zero and the batch was read from behind the list.
+bool EnumeratorsStopAtTheirLastItem() {
+  using namespace xe::kernel;
+  using xe::X_RESULT;
+  alignas(8) static uint8_t buffer[8 * sizeof(XTitleEnumerator::XTITLE_PLAYED)];
+  uint32_t written = 77;
+  const auto played = [](uint32_t id) {
+    xam::TitleInfo title = {};
+    title.id = id;
+    title.title_name = u"Title";
+    return title;
+  };
+  for (const size_t start : {size_t(2), size_t(3), size_t(0xFFFFFFFFu),
+                             ~size_t(0)}) {
+    XTitleEnumerator titles(nullptr, 4, start);
+    titles.AppendItem(played(0x11111111));
+    titles.AppendItem(played(0x22222222));
+    written = 77;
+    if (titles.WriteItems(buffer, sizeof(buffer), &written) !=
+        X_ERROR_NO_MORE_FILES) {
+      return false;
+    }
+  }
+  {
+    // From the second of three, two at a time: two, then none.
+    XTitleEnumerator titles(nullptr, 2, 1);
+    titles.AppendItem(played(0x11111111));
+    titles.AppendItem(played(0x22222222));
+    titles.AppendItem(played(0x33333333));
+    const auto* out =
+        reinterpret_cast<const XTitleEnumerator::XTITLE_PLAYED*>(buffer);
+    if (titles.WriteItems(buffer, sizeof(buffer), &written) !=
+            X_ERROR_SUCCESS ||
+        written != 2 || out[0].base.title_id != 0x22222222u ||
+        out[1].base.title_id != 0x33333333u ||
+        titles.WriteItems(buffer, sizeof(buffer), &written) !=
+            X_ERROR_NO_MORE_FILES) {
+      return false;
+    }
+  }
+  for (const size_t start : {size_t(1), size_t(0x80000000u), ~size_t(0)}) {
+    XAchievementEnumerator achievements(nullptr, 4, start, 0);
+    achievements.AppendItem(xam::AchievementDetails(
+        7, u"Label", u"Description", u"Unachieved", 1, 10, X_FILETIME(),
+        0));
+    if (achievements.WriteItems(buffer, sizeof(buffer), &written) !=
+        X_ERROR_NO_MORE_FILES) {
+      return false;
+    }
+  }
+  XAchievementEnumerator achievements(nullptr, 4, 0, 0);
+  achievements.AppendItem(xam::AchievementDetails(
+      7, u"Label", u"Description", u"Unachieved", 1, 10, X_FILETIME(), 0));
+  const auto* details =
+      reinterpret_cast<const xam::X_ACHIEVEMENT_DETAILS*>(buffer);
+  return achievements.WriteItems(buffer, sizeof(buffer), &written) ==
+             X_ERROR_SUCCESS &&
+         written == 1 && details[0].id == 7 && details[0].gamerscore == 10;
+}
+
 bool PassTablesGiveTheSameAnswers() {
   xe::cpu::compiler::Compiler compiler(nullptr);
   struct {
@@ -694,6 +757,10 @@ int main() {
   }
   if (!ProfileStringsComeBackWhole()) {
     puts("FAIL: profile strings");
+    return 1;
+  }
+  if (!EnumeratorsStopAtTheirLastItem()) {
+    puts("FAIL: enumerators past their last item");
     return 1;
   }
   if (!ContentNamesStayInTheirDirectory()) {

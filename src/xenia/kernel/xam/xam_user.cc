@@ -618,6 +618,10 @@ dword_result_t XamUserCreateAchievementEnumerator_entry(
     entry_size += X_ACHIEVEMENT_DETAILS::kStringBufferSize;
   }
 
+  // The buffer the title is told to bring has a size it can be told.
+  if (count > UINT32_MAX / entry_size) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   *buffer_size_ptr = static_cast<uint32_t>(entry_size * count);
 
   auto e = object_ref<XAchievementEnumerator>(
@@ -682,6 +686,9 @@ dword_result_t XamUserCreateTitlesPlayedEnumerator_entry(
     requester_xuid = xuid;
   }
 
+  if (game_count > UINT32_MAX / sizeof(XTitleEnumerator::XTITLE_PLAYED)) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   *buffer_size_ptr = game_count * sizeof(XTitleEnumerator::XTITLE_PLAYED);
 
   auto e = object_ref<XTitleEnumerator>(
