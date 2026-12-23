@@ -23,7 +23,7 @@ SvodContainerEntry::~SvodContainerEntry() = default;
 std::unique_ptr<SvodContainerEntry> SvodContainerEntry::Create(
     Device* device, Entry* parent, const std::string_view name,
     xe_svod_files* files) {
-  auto path = xe::utf8::join_guest_paths(parent->path(), name);
+  const ChildPath path(parent, name);
   auto entry =
       std::make_unique<SvodContainerEntry>(device, parent, path, files);
 

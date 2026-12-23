@@ -147,8 +147,8 @@ class XFile : public XObject {
   vfs::File* file() const { return file_; }
   uint32_t file_access() const { return file_->file_access(); }
 
-  const std::string& path() const { return file_->entry()->path(); }
-  const std::string& name() const { return file_->entry()->name(); }
+  std::string_view path() const { return file_->entry()->path(); }
+  std::string_view name() const { return file_->entry()->name(); }
 
   uint64_t position() const;
   void set_position(uint64_t value);

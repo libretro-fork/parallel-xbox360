@@ -28,7 +28,7 @@ static float ByteToVolume(uint8_t value, uint8_t max_value) {
   return static_cast<float>(value) / static_cast<float>(max_value);
 }
 
-bool XmpVolumePatch::Matches(const std::string& path, uint32_t length) const {
+bool XmpVolumePatch::Matches(const std::string_view path, uint32_t length) const {
   if (path.find(config_.file_name) == std::string::npos) {
     return false;
   }
@@ -81,14 +81,14 @@ void XmpVolumePatch::PollGuestVolume() {
   }
 }
 
-void XmpVolumePatch::OnFileWrite(const std::string& path, const uint8_t* buffer,
+void XmpVolumePatch::OnFileWrite(const std::string_view path, const uint8_t* buffer,
                                  uint32_t length, uint32_t guest_address) {
   if (Matches(path, length)) {
     ApplyVolume(buffer, length);
   }
 }
 
-void XmpVolumePatch::OnFileRead(const std::string& path, const uint8_t* buffer,
+void XmpVolumePatch::OnFileRead(const std::string_view path, const uint8_t* buffer,
                                 uint32_t length, uint32_t guest_address) {
   if (Matches(path, length)) {
     settings_guest_addr_ = guest_address;

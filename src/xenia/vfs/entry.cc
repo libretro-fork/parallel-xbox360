@@ -23,7 +23,6 @@ namespace vfs {
 Entry::Entry(Device* device, Entry* parent, const std::string_view path)
     : device_(device),
       parent_(parent),
-      path_(path),
       attributes_(0),
       size_(0),
       allocation_size_(0),
@@ -32,8 +31,25 @@ Entry::Entry(Device* device, Entry* parent, const std::string_view path)
       write_timestamp_(0),
       delete_on_close_(false) {
   assert_not_null(device);
-  absolute_path_ = xe::utf8::join_guest_paths(device->mount_path(), path);
-  name_ = xe::utf8::find_name_from_guest_path(path);
+  SetPath(path);
+}
+
+void Entry::SetPath(const std::string_view path) {
+  // One block, written once. |path| may be part of the text it replaces.
+  const std::string& mount_path = device_->mount_path();
+  std::string absolute_path(
+      xe_vfs_names_capacity(mount_path.size(), path.size()), '\0');
+  absolute_path.resize(xe_vfs_names_build(
+      absolute_path.data(), mount_path.data(), mount_path.size(), path.data(),
+      path.size(), &names_));
+  absolute_path_ = std::move(absolute_path);
+}
+
+void Entry::SetRootName(const std::string_view name) {
+  absolute_path_ = name;
+  names_.path_offset = 0;
+  names_.name_offset = 0;
+  names_.name_length = absolute_path_.size();
 }
 
 Entry::~Entry() = default;
@@ -150,11 +166,7 @@ void Entry::Rename(const std::filesystem::path file_path) {
 
   RenameEntryInternal(path_parts);
 
-  const std::string guest_path = xe::utf8::join_guest_paths(path_parts);
-  absolute_path_ =
-      xe::utf8::join_guest_paths(device_->mount_path(), guest_path);
-  path_ = guest_path;
-  name_ = xe::utf8::find_name_from_guest_path(guest_path);
+  SetPath(xe::utf8::join_guest_paths(path_parts));
 }
 
 }  // namespace vfs

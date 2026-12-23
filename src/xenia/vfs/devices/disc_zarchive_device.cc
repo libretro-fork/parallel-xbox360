@@ -41,8 +41,7 @@ bool DiscZarchiveDevice::Initialize() {
   auto root_entry = new DiscZarchiveEntry(this, nullptr, root_path);
   root_entry->attributes_ = kFileAttributeDirectory;
   root_entry->handle_ = static_cast<uint32_t>(handle);
-  root_entry->name_ = root_path;
-  root_entry->absolute_path_ = root_path;
+  root_entry->SetRootName(root_path);
   root_entry_ = std::unique_ptr<Entry>(root_entry);
 
   bool result = ReadAllEntries("", root_entry, nullptr);

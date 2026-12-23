@@ -51,7 +51,7 @@ Entry* NullDevice::ResolvePath(const std::string_view path) {
   }
 
   for (auto& child : root->children()) {
-    if (!xe_strcasecmp(child->path().c_str(), path.data())) {
+    if (xe::utf8::equal_case(child->path(), path)) {
       return child.get();
     }
   }

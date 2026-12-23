@@ -195,7 +195,7 @@ std::unique_ptr<StfsContainerEntry> StfsContainerDevice::ReadEntry(
       XELOGW(
           "STFS failed to read correct block-chain for entry {}, read {} "
           "blocks, expected {}",
-          entry->name_, blocks_read,
+          entry->name(), blocks_read,
           dir_entry->allocated_data_blocks());
       assert_always();
     }

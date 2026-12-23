@@ -64,7 +64,7 @@ Entry* HostPathDevice::ResolvePath(const std::string_view path) {
 namespace {
 
 // Content-type folders are named with an 8-digit hex value (e.g. 00000001).
-bool IsContentTypeName(const std::string& name) {
+bool IsContentTypeName(const std::string_view name) {
   if (name.size() != 8) {
     return false;
   }

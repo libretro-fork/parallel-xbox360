@@ -32,8 +32,8 @@ HostPathEntry::~HostPathEntry() = default;
 HostPathEntry* HostPathEntry::Create(Device* device, Entry* parent,
                                      const std::filesystem::path& full_path,
                                      xe::filesystem::FileInfo file_info) {
-  auto path = xe::utf8::join_guest_paths(parent->path(),
-                                         xe::path_to_utf8(file_info.name));
+  const std::string name = xe::path_to_utf8(file_info.name);
+  const ChildPath path(parent, name);
   auto entry = new HostPathEntry(device, parent, path, full_path);
 
   entry->create_timestamp_ = file_info.create_timestamp;
@@ -168,11 +168,11 @@ bool HostPathEntry::SetCreateTimestamp(uint64_t timestamp) {
   if (device_->is_read_only()) {
     XELOGW(
         "{} - Tried to change read-only creation timestamp for file: {} to: {}",
-        __FUNCTION__, name_, timestamp);
+        __FUNCTION__, name(), timestamp);
     return false;
   }
   XELOGI("{} - Tried to change creation timestamp for file: {} to: {}",
-         __FUNCTION__, name_, timestamp);
+         __FUNCTION__, name(), timestamp);
   return true;
 }
 
@@ -180,22 +180,22 @@ bool HostPathEntry::SetAccessTimestamp(uint64_t timestamp) {
   if (device_->is_read_only()) {
     XELOGW(
         "{} - Tried to change read-only access timestamp for file: {} to: {}",
-        __FUNCTION__, name_, timestamp);
+        __FUNCTION__, name(), timestamp);
     return false;
   }
   XELOGI("{} - Tried to change access timestamp for file: {} to: {}",
-         __FUNCTION__, name_, timestamp);
+         __FUNCTION__, name(), timestamp);
   return true;
 }
 
 bool HostPathEntry::SetWriteTimestamp(uint64_t timestamp) {
   if (device_->is_read_only()) {
     XELOGW("{} - Tried to change read-only write timestamp for file: {} to: {}",
-           __FUNCTION__, name_, timestamp);
+           __FUNCTION__, name(), timestamp);
     return false;
   }
   XELOGI("{} - Tried to change write timestamp for file: {} to: {}",
-         __FUNCTION__, name_, timestamp);
+         __FUNCTION__, name(), timestamp);
   return true;
 }
 

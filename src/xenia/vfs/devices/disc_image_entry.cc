@@ -27,7 +27,7 @@ DiscImageEntry::~DiscImageEntry() = default;
 std::unique_ptr<DiscImageEntry> DiscImageEntry::Create(
     Device* device, Entry* parent, const std::string_view name,
     MappedMemory* mmap) {
-  auto path = xe::utf8::join_guest_paths(parent->path(), name);
+  const ChildPath path(parent, name);
   auto entry = std::make_unique<DiscImageEntry>(device, parent, path, mmap);
   return std::move(entry);
 }

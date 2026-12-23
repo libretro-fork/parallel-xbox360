@@ -23,7 +23,7 @@ StfsContainerEntry::~StfsContainerEntry() = default;
 std::unique_ptr<StfsContainerEntry> StfsContainerEntry::Create(
     Device* device, Entry* parent, const std::string_view name,
     MappedMemory* data) {
-  auto path = xe::utf8::join_guest_paths(parent->path(), name);
+  const ChildPath path(parent, name);
   auto entry = std::make_unique<StfsContainerEntry>(device, parent, path, data);
 
   return std::move(entry);

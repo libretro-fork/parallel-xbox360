@@ -43,9 +43,9 @@ class XmpVolumePatch {
   XmpVolumePatch(KernelState* kernel_state, const XmpVolumeConfig& config)
       : kernel_state_(kernel_state), config_(config) {}
 
-  void OnFileWrite(const std::string& path, const uint8_t* buffer,
+  void OnFileWrite(const std::string_view path, const uint8_t* buffer,
                    uint32_t length, uint32_t guest_address);
-  void OnFileRead(const std::string& path, const uint8_t* buffer,
+  void OnFileRead(const std::string_view path, const uint8_t* buffer,
                   uint32_t length, uint32_t guest_address);
   void OnInputPoll(uint32_t packet_number);
 
@@ -53,7 +53,7 @@ class XmpVolumePatch {
                                                         KernelState* ks);
 
  private:
-  bool Matches(const std::string& path, uint32_t length) const;
+  bool Matches(const std::string_view path, uint32_t length) const;
   void ApplyVolume(const uint8_t* buffer, uint32_t length);
   void PollGuestVolume();
 

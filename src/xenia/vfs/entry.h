@@ -21,6 +21,8 @@
 #include "xenia/base/string_buffer.h"
 #include "xenia/xbox.h"
 
+#include "libretro/core_vfs_names.h"
+
 namespace xe {
 namespace kernel {
 class KernelState;
@@ -84,9 +86,17 @@ class Entry {
 
   Device* device() const { return device_; }
   Entry* parent() const { return parent_; }
-  const std::string& path() const { return path_; }
+  // The path on the device and the name are parts of the absolute path, read
+  // where they lie (core_vfs_names.h): views that last as long as the entry
+  // is not renamed.
+  std::string_view path() const {
+    return std::string_view(absolute_path_).substr(names_.path_offset);
+  }
   const std::string& absolute_path() const { return absolute_path_; }
-  const std::string& name() const { return name_; }
+  std::string_view name() const {
+    return std::string_view(absolute_path_)
+        .substr(names_.name_offset, names_.name_length);
+  }
   uint32_t attributes() const { return attributes_; }
   size_t size() const { return size_; }
   size_t allocation_size() const { return allocation_size_; }
@@ -147,9 +157,14 @@ class Entry {
   xe::global_critical_region global_critical_region_;
   Device* device_;
   Entry* parent_;
-  std::string path_;
+  // Names the entry from its path on the device.
+  void SetPath(const std::string_view path);
+  // For a device whose root goes by one text as its path, absolute path and
+  // name.
+  void SetRootName(const std::string_view name);
+
   std::string absolute_path_;
-  std::string name_;
+  xe_vfs_names names_;
   uint32_t attributes_;  // FileAttributeFlags
   size_t size_;
   size_t allocation_size_;
@@ -158,6 +173,37 @@ class Entry {
   uint64_t write_timestamp_;
   bool delete_on_close_;
   std::vector<std::unique_ptr<Entry>> children_;
+};
+
+// The path on the device of a child of |parent| called |name|, for making its
+// entry: built on the stack when it fits, which any path a title can name
+// does, and not kept.
+class ChildPath {
+ public:
+  ChildPath(const Entry* parent, const std::string_view name) {
+    const std::string_view parent_path = parent->path();
+    const size_t capacity =
+        xe_vfs_names_capacity(parent_path.size(), name.size());
+    char* out = stack_;
+    if (capacity > sizeof(stack_)) {
+      heap_.resize(capacity);
+      out = heap_.data();
+    }
+    xe_vfs_names ignored;
+    size_ = xe_vfs_names_build(out, parent_path.data(), parent_path.size(),
+                               name.data(), name.size(), &ignored);
+    data_ = out;
+  }
+  ChildPath(const ChildPath&) = delete;
+  ChildPath& operator=(const ChildPath&) = delete;
+
+  operator std::string_view() const { return std::string_view(data_, size_); }
+
+ private:
+  char stack_[512];
+  std::string heap_;
+  const char* data_;
+  size_t size_;
 };
 
 }  // namespace vfs

@@ -125,6 +125,11 @@ And `core_gdfx_test.c`, for `core_gdfx.h`, on directory tables it builds:
   the left, to the right and through two entries, and a stack too small;
 - the root lookup by name without regard to case, which skips directories.
 
+And `core_vfs_names_test.c`, for `core_vfs_names.h`: the absolute path, path
+and name of an entry as one text, for the root, mount paths with and without
+a trailing separator, paths that end with separators, and a child's path
+from its parent's.
+
 ## Formatting, paths and pixel rows
 
 `run_sweep_tests.sh` / `.cmd` build four C89 headers with their tests:
