@@ -452,6 +452,154 @@ static void test_motion(void)
    xe_upscaler_tracker_free(tracker);
 }
 
+/* The same draws as a backend whose NDC y runs up gives them (Direct3D 12):
+ * the scale and offset of y the other way, and the same places. */
+static void test_y_up(void)
+{
+   xe_upscaler_viewport down = viewport, up;
+   float clip[4], a[4], b[4];
+   int i;
+   down.ndc_offset[0] = 0.1f; down.ndc_offset[1] = -0.2f;
+   down.x = 64.f; down.y = 32.f;
+   up = down;
+   up.y_up = 1;
+   up.ndc_scale[1] = -down.ndc_scale[1];
+   up.ndc_offset[1] = -down.ndc_offset[1];
+   for (i = 0; i < 2; i++)
+   {
+      int n;
+      for (n = 0; n < 200; n++)
+      {
+         clip[3] = (float)(1.0 + rnd() * 9.0);
+         clip[0] = (float)((rnd() * 2.0 - 1.0) * clip[3]);
+         clip[1] = (float)((rnd() * 2.0 - 1.0) * clip[3]);
+         clip[2] = (float)(rnd() * clip[3]);
+         xe_upscaler_probe(&down, clip, a);
+         xe_upscaler_probe(&up, clip, b);
+         CHECK(fabs(a[0] - b[0]) < 1e-2 && fabs(a[1] - b[1]) < 1e-2 &&
+             a[2] == b[2] && a[3] == b[3]);
+         if (i)
+         {
+            /* moved by the jitter: right and down on the screen in both */
+            xe_upscaler_viewport still = down;
+            still.ndc_offset[0] = 0.1f; still.ndc_offset[1] = -0.2f;
+            xe_upscaler_probe(&still, clip, b);
+            CHECK(fabs((a[0] - b[0]) / a[3] - 0.375) < 1e-3);
+            CHECK(fabs((a[1] - b[1]) / a[3] - 0.25) < 1e-3);
+         }
+      }
+      xe_upscaler_viewport_move(&down, 0.375f, 0.25f);
+      xe_upscaler_viewport_move(&up, 0.375f, 0.25f);
+   }
+   up.width = 0.f;
+   down = up;
+   xe_upscaler_viewport_move(&up, 1.f, 1.f);
+   CHECK(!memcmp(&up, &down, sizeof(up)));
+}
+
+/* A place through @map, over its w. */
+static void through(const double *map, double x, double y, double depth, double *out)
+{
+   double w = map[12] * x + map[13] * y + map[14] * depth + map[15];
+   out[0] = (map[0] * x + map[1] * y + map[2] * depth + map[3]) / w;
+   out[1] = (map[4] * x + map[5] * y + map[6] * depth + map[7]) / w;
+}
+
+static void test_camera(void)
+{
+   xe_upscaler_camera frame;
+   double world[16], map[16], still[16], a[2], b[2];
+   memset(&frame, 0, sizeof(frame));
+   identity(still);
+   identity(world);
+   world[0] = 1.02; world[1] = 0.01; world[2] = 30.0; world[3] = -12.0;
+   world[5] = 0.98; world[7] = 7.0; world[12] = 1e-5; world[13] = -2e-5; world[14] = 0.1;
+
+   /* nothing known, nothing solved */
+   memcpy(map, still, sizeof(map));
+   CHECK(xe_upscaler_camera_take(&frame, 5, 0, 0, 0, 0, map) == 0);
+   CHECK(!frame.agreeing && !memcmp(map, still, sizeof(map)));
+   /* the scene */
+   memcpy(map, world, sizeof(map));
+   CHECK(xe_upscaler_camera_take(&frame, 5, 0, 0, XE_UPSCALER_SOLVED, 200, map) == XE_UPSCALER_SOLVED);
+   CHECK(!memcmp(map, world, sizeof(map)) && frame.agreeing == 200);
+   /* what is drawn over it: a few draws nothing is known of, then a few
+    * that stood still */
+   memcpy(map, still, sizeof(map));
+   CHECK(xe_upscaler_camera_take(&frame, 5, 0, 0, 0, 0, map) == XE_UPSCALER_SOLVED);
+   CHECK(!memcmp(map, world, sizeof(map)));
+   memcpy(map, still, sizeof(map));
+   CHECK(xe_upscaler_camera_take(&frame, 5, 0, 0, XE_UPSCALER_SOLVED | XE_UPSCALER_STILL, 12, map) == XE_UPSCALER_SOLVED);
+   CHECK(!memcmp(map, world, sizeof(map)));
+   /* unsolved for all that agree: a pass with ever so many probes */
+   memcpy(map, still, sizeof(map));
+   CHECK(xe_upscaler_camera_take(&frame, 5, 0, 0, 0, 400, map) == XE_UPSCALER_SOLVED);
+   CHECK(!memcmp(map, world, sizeof(map)) && frame.agreeing == 200);
+   /* the lower tile, 720 lines up the render target: the same places of the
+    * picture went the same way */
+   memcpy(map, still, sizeof(map));
+   CHECK(xe_upscaler_camera_take(&frame, 5, 0, -720, 0, 0, map) == XE_UPSCALER_SOLVED);
+   through(world, 900, 1000, 0.5, a);
+   through(map, 900, 280, 0.5, b);
+   CHECK(fabs(a[0] - b[0]) < 1e-9 && fabs(a[1] - 720 - b[1]) < 1e-9);
+   /* a tile with more behind it is taken as it is, and is the frame's */
+   memcpy(map, world, sizeof(map));
+   map[3] = 5.0;
+   CHECK(xe_upscaler_camera_take(&frame, 5, 32, -720, XE_UPSCALER_SOLVED, 300, map) == XE_UPSCALER_SOLVED);
+   CHECK(map[3] == 5.0 && frame.agreeing == 300);
+   through(map, 100, 200, 0.25, a);
+   memcpy(map, still, sizeof(map));
+   xe_upscaler_camera_take(&frame, 5, 0, 0, 0, 0, map);
+   through(map, 100 - 32, 200 + 720, 0.25, b);
+   CHECK(fabs(a[0] - 32 - b[0]) < 1e-9 && fabs(a[1] + 720 - b[1]) < 1e-9);
+   /* another depth buffer: its own, and the frame's stays when it is less */
+   memcpy(map, still, sizeof(map));
+   CHECK(xe_upscaler_camera_take(&frame, 6, 0, 0, 0, 0, map) == 0 && !memcmp(map, still, sizeof(map)));
+   CHECK(xe_upscaler_camera_take(&frame, 6, 0, 0, XE_UPSCALER_SOLVED | XE_UPSCALER_STILL, 20, map) ==
+       (XE_UPSCALER_SOLVED | XE_UPSCALER_STILL));
+   CHECK(frame.target == 5 && frame.agreeing == 300);
+}
+
+static void test_follow(void)
+{
+   xe_upscaler_shown shown;
+   xe_upscaler_frame frame;
+   uint32_t start;
+   int reset, wrap;
+   for (wrap = 0; wrap < 2; wrap++)
+   {
+      start = wrap ? 0xfffffffeu : 100u;
+      memset(&shown, 0, sizeof(shown));
+      memset(&frame, 0, sizeof(frame));
+      frame.serial = start; frame.history = start - 50;
+      /* the first, and one after a picture without inputs */
+      CHECK(xe_upscaler_follow(&shown, &frame, &reset) == 1 && reset);
+      /* the same again */
+      CHECK(xe_upscaler_follow(&shown, &frame, &reset) == 0 && !reset);
+      frame.serial = start + 1;
+      CHECK(xe_upscaler_follow(&shown, &frame, &reset) == 1 && !reset);
+      /* two never given */
+      frame.serial = start + 4;
+      CHECK(xe_upscaler_follow(&shown, &frame, &reset) == 3 && !reset);
+      /* a cut among those never given, and just before the first of them */
+      frame.serial = start + 7; frame.history = start + 6;
+      CHECK(xe_upscaler_follow(&shown, &frame, &reset) == 1 && reset);
+      frame.serial = start + 9; frame.history = start + 7;
+      CHECK(xe_upscaler_follow(&shown, &frame, &reset) == 2 && !reset);
+      /* the cut itself */
+      frame.serial = start + 10; frame.history = start + 10;
+      CHECK(xe_upscaler_follow(&shown, &frame, &reset) == 1 && reset);
+      CHECK(xe_upscaler_follow(&shown, &frame, &reset) == 0 && !reset);
+      /* too long ago */
+      frame.serial = start + 10 + XE_UPSCALER_GAP_MAX;
+      CHECK(xe_upscaler_follow(&shown, &frame, &reset) == XE_UPSCALER_GAP_MAX && !reset);
+      frame.serial += XE_UPSCALER_GAP_MAX + 1;
+      CHECK(xe_upscaler_follow(&shown, &frame, &reset) == 1 && reset);
+      shown.known = 0;
+      CHECK(xe_upscaler_follow(&shown, &frame, &reset) == 1 && reset);
+   }
+}
+
 int main(void)
 {
    memset(&viewport, 0, sizeof(viewport));
@@ -464,6 +612,9 @@ int main(void)
    test_map();
    test_capture();
    test_motion();
+   test_y_up();
+   test_camera();
+   test_follow();
    if (failures) { printf("%d failure(s)\n", failures); return 1; }
    printf("upscaler: all passed\n");
    return 0;

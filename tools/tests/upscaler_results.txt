@@ -18,7 +18,20 @@ candidates from single draws, four-draw mixes and the identity, then refined by
 least squares over the agreeing pairs. When the scene is resolved, one compute
 pass reads the host depth render target (its first sample when multisampled)
 and writes the depth and, through that map, each pixel's motion. Predicated
-tiling is one capture per tile, placed by the window offset.
+tiling is one capture per tile, placed by the window offset. The motion is
+from where a surface is to where it was the frame before, in pixels of the
+picture, y down, without the jitter: what DLSS, FSR and XeSS take, and what
+RetroArch passes on to them unchanged.
+
+A scene that comes in several passes has one camera: the map with the most
+probes behind it, moved to where the pass is drawn. A pass of fewer draws over
+the same rectangle, after the scene was captured, is something drawn over it
+(particles, a HUD) and leaves the scene's depth and motion as they are.
+
+The GPU thread draws at its own pace, so the picture a retro_run hands over can
+be the one before again, or some pictures after it. Its motion is then scaled
+by the pictures between (up to 4), and it starts the history over when one of
+those the frontend never got was a cut.
 
 While the upscaler takes the frames, host samplers carry its texture LOD bias
 (log2(render / output) - 1 for the frames as they are, in quarter levels down
@@ -78,7 +91,12 @@ Checks run (Linux x86-64, GCC 13; both tests also compile with MinGW-w64)
   20000 signatures do not overflow the fixed tables. Capture constants for a
   whole 720p resolve at 2x, the lower of two tiles and 1152x640 stretched to
   1280x720. End to end in C: a jittered pixel's motion through the map and the
-  capture arithmetic is within 0.05 output pixels of the vertex's own.
+  capture arithmetic is within 0.05 output pixels of the vertex's own. The
+  same draws given with y up (Direct3D 12's viewport transform) and y down land
+  on the same places and are moved the same way by the jitter. A frame's camera
+  across passes, tiles and depth buffers; pictures repeated, skipped, cut
+  among the skipped, and serials that wrap. Each of 13 deliberate breakages of
+  that logic fails the test.
 - core_upscaler_vulkan_test on lavapipe (llvmpipe, LLVM 20.1.2), also under
   VK_LAYER_KHRONOS_validation without messages: both checked-in modules
   against the same arithmetic in C. Depth is copied exactly; motion through a

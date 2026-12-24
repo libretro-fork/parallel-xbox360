@@ -59,11 +59,14 @@ typedef struct xe_upscaler_viewport {
   float ndc_scale[3], ndc_offset[3];
   float x, y, width, height; /* render target pixels */
   float z_min, z_max;
+  int y_up; /* NDC y runs up (Direct3D), not down (Vulkan) */
 } xe_upscaler_viewport;
 /* A clip-space position as the guest shader exports it to where it lands:
  * @q = (X w, Y w, depth w, w), X and Y render target pixels, y down. */
 void xe_upscaler_probe(const xe_upscaler_viewport *viewport, const float *clip,
     float *q);
+/* Moves what @viewport draws by (@x, @y) render target pixels, y down. */
+void xe_upscaler_viewport_move(xe_upscaler_viewport *viewport, float x, float y);
 
 /* ---- The frame's draws --------------------------------------------------- */
 typedef struct xe_upscaler_tracker xe_upscaler_tracker;
@@ -92,6 +95,25 @@ uint64_t xe_upscaler_signature(uint64_t vertex_shader, uint64_t pixel_shader,
  * frame before. @matched, @agreeing: probes, may be NULL. */
 unsigned xe_upscaler_tracker_solve(xe_upscaler_tracker *tracker,
     double tolerance, double *map, unsigned *matched, unsigned *agreeing);
+
+/* ---- The frame's camera -------------------------------------------------- */
+/* A frame's scene can come in several passes, each ending in a resolve:
+ * tiles, or the world and then what is drawn over it. The camera is the
+ * one most probes of any of them told of, kept in picture pixels, for a
+ * pass of a few draws says little or nothing by itself. */
+typedef struct xe_upscaler_camera {
+  double map[16];
+  uint32_t target;   /* the depth render target its depth is of */
+  unsigned agreeing; /* probes; 0: none known */
+  unsigned flags;    /* XE_UPSCALER_SOLVED, XE_UPSCALER_STILL */
+} xe_upscaler_camera;
+/* @map, @flags and @agreeing as a pass was solved, into @target at
+ * (@offset_x, @offset_y) render target pixels from the picture: @map is
+ * replaced with the frame's when that has more behind it. Returns the
+ * flags of what @map is then. */
+unsigned xe_upscaler_camera_take(xe_upscaler_camera *camera, uint32_t target,
+    double offset_x, double offset_y, unsigned flags, unsigned agreeing,
+    double *map);
 
 /* ---- The capture pass ---------------------------------------------------- */
 #define XE_UPSCALER_CAPTURE_FILL     (1u << 0) /* write outside the rectangle too */
@@ -132,8 +154,22 @@ int xe_upscaler_capture_setup(xe_upscaler_capture *capture,
 typedef struct xe_upscaler_frame {
   uint32_t flags;
   uint32_t serial;          /* one more each picture */
+  uint32_t history;         /* serial of the last picture that followed nothing */
   float jitter_x, jitter_y; /* output pixels */
 } xe_upscaler_frame;
+/* The pictures the frontend was given. The GPU thread draws them at its own
+ * pace: the next one given can be the same again, or some after the last,
+ * while its motion is from the one just before it. */
+#define XE_UPSCALER_GAP_MAX 4u
+typedef struct xe_upscaler_shown {
+  uint32_t serial;
+  int known; /* 0: the last one shown had no depth and motion */
+} xe_upscaler_shown;
+/* What @frame's motion is to be scaled by to reach the last one given: 0 for
+ * the same picture, else the pictures between, taken to have moved alike.
+ * @reset: nothing of that one applies. */
+unsigned xe_upscaler_follow(xe_upscaler_shown *shown,
+    const xe_upscaler_frame *frame, int *reset);
 
 #ifdef __cplusplus
 }

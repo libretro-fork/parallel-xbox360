@@ -304,8 +304,7 @@ static struct retro_hw_upscaler_inputs s_upscaler_inputs;
 // the Resolution Scale option decides
 static unsigned s_upscaler_factor = 0;
 // The last picture handed over with inputs, and the retro_runs since
-static uint32_t s_upscaler_serial = 0;
-static bool s_upscaler_serial_known = false;
+static xe_upscaler_shown s_upscaler_shown = {};
 static unsigned s_upscaler_runs = 0;
 // What the log was last told of a request the frames do not fit
 static unsigned s_upscaler_said_width = 0;
@@ -681,7 +680,7 @@ static void upscaler_show_options(void) {
 // runs on (D3D12, on Xenia's own queue) stands
 static void upscaler_detach(void) {
     s_upscaler = nullptr;
-    s_upscaler_serial_known = false;
+    s_upscaler_shown.known = 0;
     xe_upscaler_control_store(0, 0);
     xe_upscaler_lod_bias_store(0);
 }
@@ -784,7 +783,7 @@ static bool upscaler_poll(uint32_t width, uint32_t height) {
         mip_bias = std::log2(float(width) / float(request.output_width)) - 1.0f;
     // (nor for pictures that went without depth and motion: a menu, a
     // video, a device the capture pass does not run on)
-    xe_upscaler_lod_bias_store(out_of_range || !s_upscaler_serial_known
+    xe_upscaler_lod_bias_store(out_of_range || !s_upscaler_shown.known
                                    ? 0 : xe_upscaler_lod_bias_quarters(mip_bias));
     if (out_of_range && s_upscaler_said_width != request.render_width) {
         // Shown without upscaling by the frontend; the scale is the game's
@@ -804,26 +803,26 @@ static void upscaler_submit(const struct retro_hw_upscaler_image &motion,
                             const struct retro_hw_upscaler_image &depth,
                             const xe_upscaler_frame &frame) {
     // The same picture again (a game drawing 30 a second): nothing moved
-    // since it was shown, and its history stands
-    const bool repeated = s_upscaler_serial_known && frame.serial == s_upscaler_serial;
+    // since it was shown, and its history stands. One that came after others
+    // the frontend was never given: the motion of all of them
+    int reset;
+    const unsigned pictures = xe_upscaler_follow(&s_upscaler_shown, &frame, &reset);
     memset(&s_upscaler_inputs, 0, sizeof(s_upscaler_inputs));
     if (frame.flags & XE_UPSCALER_FRAME_INVERTED)
         s_upscaler_inputs.flags |= RETRO_HW_UPSCALER_DEPTH_INVERTED;
-    if ((frame.flags & XE_UPSCALER_FRAME_RESET) && !repeated)
+    if (reset)
         s_upscaler_inputs.flags |= RETRO_HW_UPSCALER_RESET;
     s_upscaler_inputs.motion_vectors = motion;
     s_upscaler_inputs.depth = depth;
     s_upscaler_inputs.jitter_x = frame.jitter_x;
     s_upscaler_inputs.jitter_y = frame.jitter_y;
-    s_upscaler_inputs.mv_scale_x = s_upscaler_inputs.mv_scale_y = repeated ? 1.0e-6f : 1.0f;
+    s_upscaler_inputs.mv_scale_x = s_upscaler_inputs.mv_scale_y = pictures ? float(pictures) : 1.0e-6f;
     s_upscaler_inputs.pre_exposure = 1.0f;
     s_upscaler_inputs.exposure_scale = 1.0f;
     s_upscaler_inputs.frame_time_ms = float(
         (s_upscaler_runs ? s_upscaler_runs : 1) * 1000.0 /
         (core_state.output_fps > 0 ? core_state.output_fps : 60.0));
-    if (!repeated) s_upscaler_runs = 0;
-    s_upscaler_serial = frame.serial;
-    s_upscaler_serial_known = true;
+    if (pictures) s_upscaler_runs = 0;
     s_upscaler->set_inputs(s_upscaler->handle, &s_upscaler_inputs);
 }
 
@@ -1467,7 +1466,7 @@ static void update_video_vulkan(void)
             }
             upscaler_submit(images[0], images[1], upscaler_frame);
         } else
-            s_upscaler_serial_known = false;
+            s_upscaler_shown.known = 0;
         vk_hand_over(f, w, h);
         return;
     }
@@ -1619,7 +1618,7 @@ static bool update_video_d3d12_shared(void)
         }
         upscaler_submit(inputs[0], inputs[1], upscaler_frame);
     } else {
-        s_upscaler_serial_known = false;
+        s_upscaler_shown.known = 0;
     }
     if (xe_d3d12_video_hand_over(&d3d12_video, frame.textures[0], DXGI_FORMAT_R10G10B10A2_UNORM,
             frame.fence, frame.value, width, height, core_state.video_cb))

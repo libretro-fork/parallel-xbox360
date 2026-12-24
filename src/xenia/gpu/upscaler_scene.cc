@@ -11,9 +11,10 @@ namespace xe {
 namespace gpu {
 
 UpscalerScene::UpscalerScene(const RegisterFile& register_file,
-                             const Memory& memory)
+                             const Memory& memory, bool ndc_y_up)
     : register_file_(register_file),
       memory_(memory),
+      ndc_y_up_(ndc_y_up),
       interpreter_(register_file, memory) {}
 
 UpscalerScene::~UpscalerScene() { ShutdownScene(); }
@@ -60,7 +61,7 @@ void UpscalerScene::PositionSink::Export(
 }
 
 bool UpscalerScene::TakeProbes(const Shader& vertex_shader,
-                                const draw_util::ViewportInfo& viewport_info,
+                                const xe_upscaler_viewport& viewport,
                                 float* probes) {
   if (!ShaderInterpreter::CanInterpretShader(vertex_shader) ||
       vertex_shader.memexport_eM_written()) {
@@ -109,18 +110,6 @@ bool UpscalerScene::TakeProbes(const Shader& vertex_shader,
       regs.Get<reg::VGT_MULTI_PRIM_IB_RESET_INDX>().reset_indx;
   const bool reset_enabled =
       regs.Get<reg::PA_SU_SC_MODE_CNTL>().multi_prim_ib_ena;
-
-  xe_upscaler_viewport viewport;
-  for (uint32_t i = 0; i < 3; ++i) {
-    viewport.ndc_scale[i] = viewport_info.ndc_scale[i];
-    viewport.ndc_offset[i] = viewport_info.ndc_offset[i];
-  }
-  viewport.x = float(viewport_info.xy_offset[0]);
-  viewport.y = float(viewport_info.xy_offset[1]);
-  viewport.width = float(viewport_info.xy_extent[0]);
-  viewport.height = float(viewport_info.xy_extent[1]);
-  viewport.z_min = viewport_info.z_min;
-  viewport.z_max = viewport_info.z_max;
 
   interpreter_.SetShader(vertex_shader);
   interpreter_.SetExportSink(&position_sink_);
@@ -238,6 +227,19 @@ void UpscalerScene::DrawActive(
       break;
   }
 
+  xe_upscaler_viewport viewport;
+  for (uint32_t i = 0; i < 3; ++i) {
+    viewport.ndc_scale[i] = viewport_info.ndc_scale[i];
+    viewport.ndc_offset[i] = viewport_info.ndc_offset[i];
+  }
+  viewport.x = float(viewport_info.xy_offset[0]);
+  viewport.y = float(viewport_info.xy_offset[1]);
+  viewport.width = float(extent_x);
+  viewport.height = float(extent_y);
+  viewport.z_min = viewport_info.z_min;
+  viewport.z_max = viewport_info.z_max;
+  viewport.y_up = ndc_y_up_;
+
   // Probes are where the vertices land without the jitter.
   float* probes = xe_upscaler_tracker_draw(
       tracker_, xe_upscaler_signature(
@@ -245,7 +247,7 @@ void UpscalerScene::DrawActive(
                     pixel_shader ? pixel_shader->ucode_data_hash() : 0,
                     index_count,
                     uint32_t(primitive_result.guest_primitive_type)));
-  if (probes && !TakeProbes(vertex_shader, viewport_info, probes)) {
+  if (probes && !TakeProbes(vertex_shader, viewport, probes)) {
     xe_upscaler_tracker_drop(tracker_);
   }
 
@@ -253,24 +255,29 @@ void UpscalerScene::DrawActive(
   // stretch of them.
   pass_jitter_x_ = jitter_x_ / stretch_x_;
   pass_jitter_y_ = jitter_y_ / stretch_y_;
-  viewport_info.ndc_offset[0] += 2.0f * pass_jitter_x_ / float(extent_x);
-  viewport_info.ndc_offset[1] += 2.0f * pass_jitter_y_ / float(extent_y);
+  xe_upscaler_viewport_move(&viewport, pass_jitter_x_, pass_jitter_y_);
+  viewport_info.ndc_offset[0] = viewport.ndc_offset[0];
+  viewport_info.ndc_offset[1] = viewport.ndc_offset[1];
 }
 
 void UpscalerScene::ResolveActive(ui::Presenter* presenter) {
-  const bool inverted = pass_depth_greater_ > pass_depth_less_;
+  const bool inverted = pass_depth_greater_ == pass_depth_less_
+                            ? frame_inverted_
+                            : pass_depth_greater_ > pass_depth_less_;
   const uint32_t depth_key = pass_depth_key_;
+  const uint32_t draws = pass_draws_;
   ClosePass();
 
   // The pass ends here whether or not it is captured.
   double map[16];
-  const unsigned solved =
+  unsigned agreeing = 0;
+  unsigned solved =
       xe_upscaler_tracker_solve(
           tracker_,
           0.25 * double(std::max(
                      render_target_cache_->draw_resolution_scale_x(),
                      render_target_cache_->draw_resolution_scale_y())),
-          map, nullptr, nullptr);
+          map, nullptr, &agreeing);
 
   // The rectangle resolved, as draw_util::GetResolveInfo reads it: on the
   // screen, the window offset then placing it on the render target.
@@ -350,6 +357,16 @@ void UpscalerScene::ResolveActive(ui::Presenter* presenter) {
   if (frame_captured_ && score > frame_score_ + 0.001f) {
     return;
   }
+  // Fewer draws over the same place after the scene was captured are things
+  // drawn over it (particles, a HUD), into a depth buffer that need not hold
+  // the scene any more: its depth and motion stay.
+  const int32_t rect[6] = {resolve.x0,       resolve.y0,      resolve.x1,
+                           resolve.y1,       resolve.window_x, resolve.window_y};
+  if (frame_captured_ && draws < frame_draws_ &&
+      score >= frame_score_ - 0.001f &&
+      !std::memcmp(rect, frame_rect_, sizeof(rect))) {
+    return;
+  }
 
   CaptureSource source;
   if (!AcquireCapture(presenter, depth_key, output_width_, output_height_,
@@ -364,6 +381,10 @@ void UpscalerScene::ResolveActive(ui::Presenter* presenter) {
     frame_captured_ = false;
     fill = true;
   }
+
+  solved = xe_upscaler_camera_take(
+      &camera_, depth_key, double(resolve.window_x) * source.scale_x,
+      double(resolve.window_y) * source.scale_y, solved, agreeing, map);
 
   resolve.scale_x = source.scale_x;
   resolve.scale_y = source.scale_y;
@@ -381,12 +402,16 @@ void UpscalerScene::ResolveActive(ui::Presenter* presenter) {
     RunCapture(source, nullptr, first_write, 0, 0);
     return;
   }
-  RunCapture(
-      source, &capture, first_write,
-      fill ? output_width_ : uint32_t(capture.rect[2] - capture.rect[0]),
-      fill ? output_height_ : uint32_t(capture.rect[3] - capture.rect[1]));
+  if (!RunCapture(
+          source, &capture, first_write,
+          fill ? output_width_ : uint32_t(capture.rect[2] - capture.rect[0]),
+          fill ? output_height_ : uint32_t(capture.rect[3] - capture.rect[1]))) {
+    return;
+  }
 
   frame_captured_ = true;
+  frame_draws_ = draws;
+  std::memcpy(frame_rect_, rect, sizeof(rect));
   frame_score_ = score;
   frame_solved_ = (solved & XE_UPSCALER_SOLVED) != 0;
   frame_inverted_ = inverted;
@@ -416,6 +441,10 @@ xe_upscaler_frame UpscalerScene::NextFrame(uint64_t image_version,
     frame.jitter_x = frame_jitter_x_;
     frame.jitter_y = frame_jitter_y_;
   }
+  if (!valid || (frame.flags & XE_UPSCALER_FRAME_RESET)) {
+    history_ = serial_;
+  }
+  frame.history = history_;
   previous_frame_valid_ = valid;
 
   // The next frame.
@@ -447,6 +476,7 @@ xe_upscaler_frame UpscalerScene::NextFrame(uint64_t image_version,
   ClosePass();
   frame_captured_ = false;
   frame_solved_ = false;
+  camera_.agreeing = 0;
   frame_images_version_ = UINT64_MAX;
   return frame;
 }

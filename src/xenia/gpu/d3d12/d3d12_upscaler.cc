@@ -15,7 +15,7 @@ static_assert(sizeof(xe_upscaler_capture) == 128,
 D3D12Upscaler::D3D12Upscaler(D3D12CommandProcessor& command_processor,
                              const RegisterFile& register_file,
                              const Memory& memory)
-    : UpscalerScene(register_file, memory),
+    : UpscalerScene(register_file, memory, true),
       command_processor_(command_processor) {}
 
 D3D12Upscaler::~D3D12Upscaler() { Shutdown(); }
@@ -122,7 +122,7 @@ bool D3D12Upscaler::AcquireCapture(ui::Presenter* presenter,
   return true;
 }
 
-void D3D12Upscaler::RunCapture(const CaptureSource& source,
+bool D3D12Upscaler::RunCapture(const CaptureSource& source,
                                const xe_upscaler_capture* capture,
                                bool first_write, uint32_t dispatch_width,
                                uint32_t dispatch_height) {
@@ -133,7 +133,7 @@ void D3D12Upscaler::RunCapture(const CaptureSource& source,
   if (!capture ||
       !command_processor_.RequestOneUseSingleViewDescriptors(3, descriptors)) {
     command_processor_.SubmitBarriers();
-    return;
+    return false;
   }
   ID3D12Device* const device =
       command_processor_.GetD3D12Provider().GetDevice();
@@ -166,6 +166,7 @@ void D3D12Upscaler::RunCapture(const CaptureSource& source,
       source.multisampled ? pipeline_multisampled_.Get() : pipeline_.Get());
   command_list.D3DDispatch((dispatch_width + 7) / 8, (dispatch_height + 7) / 8,
                            1);
+  return true;
 }
 
 void D3D12Upscaler::OnSwap(ui::d3d12::D3D12Presenter& presenter,

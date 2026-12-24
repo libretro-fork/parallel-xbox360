@@ -19,7 +19,7 @@ static_assert(sizeof(xe_upscaler_capture) == 128,
 VulkanUpscaler::VulkanUpscaler(VulkanCommandProcessor& command_processor,
                                const RegisterFile& register_file,
                                const Memory& memory)
-    : UpscalerScene(register_file, memory),
+    : UpscalerScene(register_file, memory, false),
       command_processor_(command_processor) {}
 
 VulkanUpscaler::~VulkanUpscaler() { Shutdown(); }
@@ -154,7 +154,7 @@ bool VulkanUpscaler::AcquireCapture(ui::Presenter* presenter,
   return true;
 }
 
-void VulkanUpscaler::RunCapture(const CaptureSource& source,
+bool VulkanUpscaler::RunCapture(const CaptureSource& source,
                                 const xe_upscaler_capture* capture,
                                 bool first_write, uint32_t dispatch_width,
                                 uint32_t dispatch_height) {
@@ -192,12 +192,23 @@ void VulkanUpscaler::RunCapture(const CaptureSource& source,
           VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
           VK_IMAGE_LAYOUT_GENERAL);
     }
+  } else if (capture) {
+    // Passes of one frame write the same images one after another.
+    for (VkImage image : {images.motion, images.depth}) {
+      command_processor_.PushImageMemoryBarrier(
+          image, ui::vulkan::util::InitializeSubresourceRange(),
+          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+          VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
+          VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED,
+          VK_QUEUE_FAMILY_IGNORED, false);
+    }
   }
   // (the barriers stand without a pass: the images are in GENERAL either
   // way, and nothing of the frame is in them)
   command_processor_.SubmitBarriers(true);
   if (!capture) {
-    return;
+    return false;
   }
   command_processor_.BindExternalComputePipeline(
       source.multisampled ? pipeline_multisampled_ : pipeline_);
@@ -212,6 +223,7 @@ void VulkanUpscaler::RunCapture(const CaptureSource& source,
                                     sizeof(*capture), capture);
   command_buffer.CmdVkDispatch((dispatch_width + 7) / 8,
                                (dispatch_height + 7) / 8, 1);
+  return true;
 }
 
 void VulkanUpscaler::OnSwap(ui::vulkan::VulkanPresenter& presenter,

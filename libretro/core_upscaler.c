@@ -98,12 +98,20 @@ void xe_upscaler_probe(const xe_upscaler_viewport *viewport, const float *clip,
 {
    const double w = clip[3];
    const double x = (double)clip[0] * viewport->ndc_scale[0] + viewport->ndc_offset[0] * w;
-   const double y = (double)clip[1] * viewport->ndc_scale[1] + viewport->ndc_offset[1] * w;
+   const double up = (double)clip[1] * viewport->ndc_scale[1] + viewport->ndc_offset[1] * w;
+   const double y = viewport->y_up ? -up : up;
    const double z = (double)clip[2] * viewport->ndc_scale[2] + viewport->ndc_offset[2] * w;
    q[0] = (float)(viewport->x * w + 0.5 * viewport->width * (x + w));
    q[1] = (float)(viewport->y * w + 0.5 * viewport->height * (y + w));
    q[2] = (float)(viewport->z_min * w + ((double)viewport->z_max - viewport->z_min) * z);
    q[3] = (float)w;
+}
+
+void xe_upscaler_viewport_move(xe_upscaler_viewport *viewport, float x, float y)
+{
+   if (!(viewport->width > 0.f) || !(viewport->height > 0.f)) return;
+   viewport->ndc_offset[0] += 2.f * x / viewport->width;
+   viewport->ndc_offset[1] += (viewport->y_up ? -2.f : 2.f) * y / viewport->height;
 }
 
 uint64_t xe_upscaler_signature(uint64_t vertex_shader, uint64_t pixel_shader,
@@ -494,6 +502,61 @@ unsigned xe_upscaler_tracker_solve(xe_upscaler_tracker *tracker, double toleranc
       return 0;
    }
    return flags | XE_UPSCALER_SOLVED;
+}
+
+/* @map of points moved by (@x, @y): T(x, y) map T(-x, -y). */
+static void move_map(const double *map, double x, double y, double *out)
+{
+   int i;
+   double m[16];
+   memcpy(m, map, sizeof(m));
+   for (i = 0; i < 4; i++) m[i * 4 + 3] -= m[i * 4] * x + m[i * 4 + 1] * y;
+   for (i = 0; i < 4; i++)
+   {
+      m[i] += x * m[12 + i];
+      m[4 + i] += y * m[12 + i];
+   }
+   memcpy(out, m, sizeof(m));
+}
+
+unsigned xe_upscaler_camera_take(xe_upscaler_camera *camera, uint32_t target,
+    double offset_x, double offset_y, unsigned flags, unsigned agreeing,
+    double *map)
+{
+   const int solved = (flags & XE_UPSCALER_SOLVED) != 0;
+   if (camera->agreeing && camera->target == target &&
+       (!solved || agreeing < camera->agreeing))
+   {
+      move_map(camera->map, offset_x, offset_y, map);
+      return camera->flags;
+   }
+   if (solved && agreeing > 0 &&
+       (camera->target == target || agreeing >= camera->agreeing))
+   {
+      move_map(map, -offset_x, -offset_y, camera->map);
+      camera->target = target;
+      camera->agreeing = agreeing;
+      camera->flags = flags;
+   }
+   return flags;
+}
+
+unsigned xe_upscaler_follow(xe_upscaler_shown *shown,
+    const xe_upscaler_frame *frame, int *reset)
+{
+   const uint32_t gap = frame->serial - shown->serial;
+   const int known = shown->known;
+   shown->serial = frame->serial;
+   shown->known = 1;
+   *reset = 0;
+   if (known && !gap) return 0;
+   /* (serials wrap: how far each is behind this picture) */
+   if (!known || gap > XE_UPSCALER_GAP_MAX || frame->serial - frame->history < gap)
+   {
+      *reset = 1;
+      return 1;
+   }
+   return gap;
 }
 
 int xe_upscaler_capture_setup(xe_upscaler_capture *capture,

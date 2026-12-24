@@ -68,7 +68,10 @@ class UpscalerScene {
     bool multisampled = false;
   };
 
-  UpscalerScene(const RegisterFile& register_file, const Memory& memory);
+  // @ndc_y_up: as the backend asks GetHostViewportInfo for it
+  // (origin_bottom_left).
+  UpscalerScene(const RegisterFile& register_file, const Memory& memory,
+                bool ndc_y_up);
 
   // False leaves the upscaler off for this render target path.
   bool InitializeScene(RenderTargetCache& render_target_cache);
@@ -88,7 +91,8 @@ class UpscalerScene {
   // After a true AcquireCapture. @first_write: nothing of this frame is in
   // the images yet, whatever read them last is done with them. A null
   // @capture runs no pass (the images are still left as a pass would).
-  virtual void RunCapture(const CaptureSource& source,
+  // False: nothing was written.
+  virtual bool RunCapture(const CaptureSource& source,
                           const xe_upscaler_capture* capture, bool first_write,
                           uint32_t dispatch_width,
                           uint32_t dispatch_height) = 0;
@@ -125,11 +129,12 @@ class UpscalerScene {
                   draw_util::ViewportInfo& viewport_info);
   void ResolveActive(ui::Presenter* presenter);
   bool TakeProbes(const Shader& vertex_shader,
-                  const draw_util::ViewportInfo& viewport_info, float* probes);
+                  const xe_upscaler_viewport& viewport, float* probes);
   void ClosePass();
 
   const RegisterFile& register_file_;
   const Memory& memory_;
+  const bool ndc_y_up_;
   RenderTargetCache* render_target_cache_ = nullptr;
 
   ShaderInterpreter interpreter_;
@@ -151,6 +156,7 @@ class UpscalerScene {
   float next_stretch_x_ = 1.0f;
   float next_stretch_y_ = 1.0f;
   uint32_t serial_ = 0;
+  uint32_t history_ = 0;
   bool previous_frame_valid_ = false;
 
   // The scene draws since the last resolve.
@@ -165,8 +171,14 @@ class UpscalerScene {
   // What the frame has captured.
   bool frame_captured_ = false;
   bool frame_solved_ = false;
+  // (kept from one frame to the next: a pass that tests for equality only
+  // does not say)
   bool frame_inverted_ = false;
   float frame_score_ = 0.0f;
+  // The last pass captured, and the frame's camera.
+  uint32_t frame_draws_ = 0;
+  int32_t frame_rect_[6] = {};
+  xe_upscaler_camera camera_ = {};
   float frame_jitter_x_ = 0.0f;
   float frame_jitter_y_ = 0.0f;
   uint64_t frame_images_version_ = UINT64_MAX;

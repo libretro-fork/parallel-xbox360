@@ -39,7 +39,7 @@ class D3D12Upscaler final : public UpscalerScene {
   bool AcquireCapture(ui::Presenter* presenter, uint32_t depth_key,
                       uint32_t width, uint32_t height,
                       CaptureSource& source_out) override;
-  void RunCapture(const CaptureSource& source,
+  bool RunCapture(const CaptureSource& source,
                   const xe_upscaler_capture* capture, bool first_write,
                   uint32_t dispatch_width, uint32_t dispatch_height) override;
 
