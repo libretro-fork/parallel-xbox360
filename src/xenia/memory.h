@@ -12,7 +12,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -23,6 +22,7 @@
 
 #include "xenia/base/memory.h"
 #include "libretro/core_heap_state.h"
+#include "libretro/core_page_heap.h"
 #include "xenia/base/mutex.h"
 #include "xenia/cpu/mmio_handler.h"
 #include "xenia/guest_pointers.h"
@@ -102,25 +102,14 @@ struct HeapAllocationInfo {
   uint32_t protect;
 };
 
-// Describes a single page in the page table.
-union PageEntry {
-  uint64_t qword;
-  struct {
-    // Base address of the allocated region in 4k pages.
-    uint32_t base_address : 20;
-    // Total number of pages in the allocated region in 4k pages.
-    uint32_t region_page_count : 20;
-    // Protection bits specified during region allocation.
-    // Composed of bits from MemoryProtectFlag.
-    uint32_t allocation_protect : 4;
-    // Current protection bits as of the last Protect.
-    // Composed of bits from MemoryProtectFlag.
-    uint32_t current_protect : 4;
-    // Allocation state of the page as a MemoryAllocationFlag bit mask.
-    uint32_t state : 2;
-    uint32_t reserved : 14;
-  };
-};
+static_assert(int(kMemoryAllocationReserve) == int(XE_PAGE_RESERVED) &&
+              int(kMemoryAllocationCommit) == int(XE_PAGE_COMMITTED) &&
+              int(kMemoryProtectRead) == int(XE_PAGE_READ) &&
+              int(kMemoryProtectWrite) == int(XE_PAGE_WRITE) &&
+              int(kMemoryProtectWriteCombine) == int(XE_PAGE_WRITE_COMBINE));
+static_assert(int(xe::memory::PageAccess::kNoAccess) == int(XE_ACCESS_NONE) &&
+              int(xe::memory::PageAccess::kReadOnly) == int(XE_ACCESS_READ) &&
+              int(xe::memory::PageAccess::kReadWrite) == int(XE_ACCESS_WRITE));
 
 // Heap abstraction for page-based allocation.
 class BaseHeap {
@@ -138,10 +127,10 @@ class BaseHeap {
   uint32_t page_size() const { return page_size_; }
 
   // Amount of pages assigned to heap
-  uint32_t total_page_count() const { return uint32_t(page_table_.size()); }
+  uint32_t total_page_count() const { return table_.page_count; }
 
   // Sum of unreserved pages in heap
-  uint32_t unreserved_page_count() const { return unreserved_page_count_; }
+  uint32_t unreserved_page_count() const { return table_.free_pages; }
 
   // Sum of reserved pages in heap
   uint32_t reserved_page_count() const {
@@ -164,9 +153,6 @@ class BaseHeap {
     return reinterpret_cast<T>(membase_ + heap_base_ + host_address_offset_ +
                                relative_address);
   }
-
-  // Disposes and decommits all memory and clears the page table.
-  virtual void Dispose();
 
   // Dumps information about all allocations within the heap to the log.
   void DumpMap();
@@ -231,7 +217,7 @@ class BaseHeap {
   // heap-relative range. Doesn't take the global lock, for callers holding it.
   xe::memory::PageAccess CommittedRangeAccess(uint32_t relative_address,
                                               uint32_t length) const {
-    uint32_t page_count = uint32_t(page_table_.size());
+    uint32_t page_count = table_.page_count;
     uint32_t page_first = relative_address >> page_size_shift_;
     if (!length || page_first >= page_count) {
       return xe::memory::PageAccess::kNoAccess;
@@ -240,21 +226,8 @@ class BaseHeap {
     if (page_last >= page_count) {
       page_last = page_count - 1;
     }
-    xe::memory::PageAccess access = xe::memory::PageAccess::kNoAccess;
-    for (uint32_t i = page_first; i <= page_last; ++i) {
-      if (!(page_table_[i].state & kMemoryAllocationCommit)) {
-        continue;
-      }
-      xe::memory::PageAccess page_access =
-          ToPageAccess(page_table_[i].current_protect);
-      if (page_access == xe::memory::PageAccess::kReadWrite) {
-        return xe::memory::PageAccess::kReadWrite;
-      }
-      if (page_access == xe::memory::PageAccess::kReadOnly) {
-        access = xe::memory::PageAccess::kReadOnly;
-      }
-    }
-    return access;
+    return xe::memory::PageAccess(
+        xe_page_heap_most_access(&table_, page_first, page_last));
   }
 
   // Queries the currently strictest readability and writability for the entire
@@ -265,6 +238,7 @@ class BaseHeap {
   bool Save(ByteStream* stream, bool contents = true);
   bool Restore(ByteStream* stream, bool contents = true);
 
+  // Forgets every allocation. The memory keeps its contents and protection.
   void Reset();
 
  protected:
@@ -273,20 +247,30 @@ class BaseHeap {
   bool RestorePrepared(const xe_heap_state& view);
   BaseHeap();
 
-  void Initialize(Memory* memory, uint8_t* membase, HeapType heap_type,
+  // False when there is no host memory for the page table.
+  bool Initialize(Memory* memory, uint8_t* membase, HeapType heap_type,
                   uint32_t heap_base, uint32_t heap_size, uint32_t page_size,
                   uint32_t host_address_offset = 0);
 
-  // Rebuilds free_blocks_ by scanning page_table_. Used after Restore.
-  void RebuildFreeBlocks();
+  // The first and last pages of a range that lies in the heap. False for one
+  // that does not, or has no bytes.
+  bool PageRange(uint32_t address, uint32_t size, uint32_t* out_first,
+                 uint32_t* out_last) const;
 
   // Applies `protect` to the host mapping backing the inclusive guest page
   // range. Handles a host page larger than the guest page by protecting whole
   // host pages with the most permissive access any guest page inside one
-  // needs, so a neighbour's protection is never tightened. page_table_ is read
+  // needs, so a neighbour's protection is never tightened. table_ is read
   // for pages outside the range, so it must still hold their current state.
   bool ApplyHostProtect(uint32_t start_page_number, uint32_t end_page_number,
                         uint32_t protect, uint32_t* old_protect);
+
+  // Rounds a request up to whole pages. False when the heap has not as much.
+  bool RoundRequest(uint32_t* size, uint32_t* alignment) const;
+
+  // CommitHostPages, but for a heap whose memory is committed already.
+  bool AllocHostPages(uint32_t start_page_number, uint32_t page_count,
+                      uint32_t protect);
 
   // Backs the guest page range on the host at commit time. Equivalent to a
   // host commit where the guest page size is host-page-aligned, and falls back
@@ -294,13 +278,7 @@ class BaseHeap {
   bool CommitHostPages(uint32_t start_page_number, uint32_t page_count,
                        uint32_t protect);
 
-  // Removes (or splits) the free block covering the given page range.
-  void RemoveFreeBlock(uint32_t start_page, uint32_t page_count);
-
-  // Inserts a free block and coalesces with adjacent free blocks.
-  void InsertFreeBlock(uint32_t start_page, uint32_t page_count);
-
-  // Guest protection updates page_table_ but not the host mapping. Set on the
+  // Guest protection updates table_ but not the host mapping. Set on the
   // physical alias while a GPU import holds a page pin over it.
   bool skip_host_protect_ = false;
 
@@ -312,13 +290,9 @@ class BaseHeap {
   uint32_t page_size_;
   uint32_t page_size_shift_;
   uint32_t host_address_offset_;
-  uint32_t unreserved_page_count_;
   xe::global_critical_region global_critical_region_;
-  std::vector<PageEntry> page_table_;
-
-  // Auxiliary free block tracker: maps start_page -> count of contiguous free
-  // pages. Kept in sync with page_table_ mutations. Not serialized.
-  std::map<uint32_t, uint32_t> free_blocks_;
+  // The guest's pages, and the runs of free ones (core_page_heap.h).
+  xe_page_heap table_;
 };
 
 // Normal heap allowing allocations from guest virtual address ranges.
@@ -328,7 +302,7 @@ class VirtualHeap : public BaseHeap {
   ~VirtualHeap() override;
 
   // Initializes the heap properties and allocates the page table.
-  void Initialize(Memory* memory, uint8_t* membase, HeapType heap_type,
+  bool Initialize(Memory* memory, uint8_t* membase, HeapType heap_type,
                   uint32_t heap_base, uint32_t heap_size, uint32_t page_size);
 };
 
@@ -345,7 +319,7 @@ class PhysicalHeap : public BaseHeap {
   ~PhysicalHeap() override;
 
   // Initializes the heap properties and allocates the page table.
-  void Initialize(Memory* memory, uint8_t* membase, HeapType heap_type,
+  bool Initialize(Memory* memory, uint8_t* membase, HeapType heap_type,
                   uint32_t heap_base, uint32_t heap_size, uint32_t page_size,
                   VirtualHeap* parent_heap);
 
@@ -431,7 +405,7 @@ class PhysicalHeap : public BaseHeap {
     }
     uint32_t guest_page_first =
         system_base > offset ? (system_base - offset) >> page_size_shift_ : 0;
-    uint32_t guest_page_count = uint32_t(page_table_.size());
+    uint32_t guest_page_count = table_.page_count;
     if (guest_page_first >= guest_page_count) {
       return xe::memory::PageAccess::kNoAccess;
     }
@@ -442,12 +416,12 @@ class PhysicalHeap : public BaseHeap {
     xe::memory::PageAccess access = xe::memory::PageAccess::kNoAccess;
     bool any_unallocated = false;
     for (uint32_t i = guest_page_first; i <= guest_page_last; ++i) {
-      if (!page_table_[i].state) {
+      const uint64_t page = table_.pages[i];
+      if (!xe_page_state(page)) {
         any_unallocated = true;
         continue;
       }
-      xe::memory::PageAccess page_access =
-          ToPageAccess(page_table_[i].current_protect);
+      xe::memory::PageAccess page_access = ToPageAccess(xe_page_protect(page));
       if (page_access == xe::memory::PageAccess::kReadWrite) {
         return xe::memory::PageAccess::kReadWrite;
       }
@@ -512,9 +486,6 @@ class Memory {
   // This may fail if the host address space could not be reserved or the
   // mapping to the file system fails.
   bool Initialize();
-
-  // Resets all memory to zero and resets all allocations.
-  void Reset();
 
   // Full file name and path of the memory-mapped file backing all memory.
   const std::filesystem::path& file_name() const { return file_name_; }

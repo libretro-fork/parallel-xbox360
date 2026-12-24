@@ -60,10 +60,6 @@ DEFINE_int32(scribble_heap_value, 0,
              "Memory");
 
 namespace xe {
-uint32_t get_page_count(uint32_t value, uint32_t page_size) {
-  return xe::round_up(value, page_size) / page_size;
-}
-
 /**
  * Memory map:
  * 0x00000000 - 0x3FFFFFFF (1024mb) - virtual 4k pages
@@ -167,16 +163,6 @@ Memory::~Memory() {
     delete invalidation_callback;
   }
 
-  heaps_.v00000000.Dispose();
-  heaps_.v40000000.Dispose();
-  heaps_.v7F000000.Dispose();
-  heaps_.v80000000.Dispose();
-  heaps_.v90000000.Dispose();
-  heaps_.vA0000000.Dispose();
-  heaps_.vC0000000.Dispose();
-  heaps_.vE0000000.Dispose();
-  heaps_.physical.Dispose();
-
   // Unmap all views and close mapping.
   if (mapping_ != xe::memory::kFileMappingHandleInvalid) {
     FlushUserPageTable();
@@ -252,28 +238,38 @@ bool Memory::Initialize() {
   }
 
   // Prepare virtual heaps.
-  heaps_.v00000000.Initialize(this, virtual_membase_, HeapType::kGuestVirtual,
-                              0x00000000, 0x40000000, 4096);
-  heaps_.v40000000.Initialize(this, virtual_membase_, HeapType::kGuestVirtual,
-                              0x40000000, 0x40000000 - 0x01000000, 64 * 1024);
-  heaps_.v80000000.Initialize(this, virtual_membase_, HeapType::kGuestXex,
-                              0x80000000, 0x10000000, 64 * 1024);
-  heaps_.v90000000.Initialize(this, virtual_membase_, HeapType::kGuestXex,
-                              0x90000000, 0x10000000, 4096);
-
-  // Prepare physical heaps.
-  heaps_.physical.Initialize(this, physical_membase_, HeapType::kGuestPhysical,
-                             0x00000000, 0x20000000, 4096);
-  heaps_.vA0000000.Initialize(this, virtual_membase_, HeapType::kGuestPhysical,
-                              0xA0000000, 0x20000000, 64 * 1024,
-                              &heaps_.physical);
-  heaps_.vC0000000.Initialize(this, virtual_membase_, HeapType::kGuestPhysical,
-                              0xC0000000, 0x20000000, 16 * 1024 * 1024,
-                              &heaps_.physical);
-  heaps_.vE0000000.Initialize(this, virtual_membase_, HeapType::kGuestPhysical,
-                              0xE0000000, 0x1FD00000, 4096, &heaps_.physical);
-  heaps_.v7F000000.Initialize(this, virtual_membase_, HeapType::kGuestPhysical,
-                              0x7F000000, 0x00C80000, 4096, &heaps_.physical);
+  if (!heaps_.v00000000.Initialize(this, virtual_membase_,
+                                   HeapType::kGuestVirtual, 0x00000000,
+                                   0x40000000, 4096) ||
+      !heaps_.v40000000.Initialize(this, virtual_membase_,
+                                   HeapType::kGuestVirtual, 0x40000000,
+                                   0x40000000 - 0x01000000, 64 * 1024) ||
+      !heaps_.v80000000.Initialize(this, virtual_membase_,
+                                   HeapType::kGuestXex, 0x80000000, 0x10000000,
+                                   64 * 1024) ||
+      !heaps_.v90000000.Initialize(this, virtual_membase_,
+                                   HeapType::kGuestXex, 0x90000000, 0x10000000,
+                                   4096) ||
+      // The physical memory, and its views.
+      !heaps_.physical.Initialize(this, physical_membase_,
+                                  HeapType::kGuestPhysical, 0x00000000,
+                                  0x20000000, 4096) ||
+      !heaps_.vA0000000.Initialize(this, virtual_membase_,
+                                   HeapType::kGuestPhysical, 0xA0000000,
+                                   0x20000000, 64 * 1024, &heaps_.physical) ||
+      !heaps_.vC0000000.Initialize(this, virtual_membase_,
+                                   HeapType::kGuestPhysical, 0xC0000000,
+                                   0x20000000, 16 * 1024 * 1024,
+                                   &heaps_.physical) ||
+      !heaps_.vE0000000.Initialize(this, virtual_membase_,
+                                   HeapType::kGuestPhysical, 0xE0000000,
+                                   0x1FD00000, 4096, &heaps_.physical) ||
+      !heaps_.v7F000000.Initialize(this, virtual_membase_,
+                                   HeapType::kGuestPhysical, 0x7F000000,
+                                   0x00C80000, 4096, &heaps_.physical)) {
+    XELOGE("Unable to allocate the page tables of guest memory");
+    return false;
+  }
 
   // Protect the first and last 64kb of memory.
   heaps_.v00000000.AllocFixed(
@@ -549,14 +545,6 @@ bool Memory::ClaimUserWindow(uint8_t* user_membase) {
                                   xe::memory::DeallocationType::kRelease);
 }
 
-void Memory::Reset() {
-  heaps_.v00000000.Reset();
-  ReserveKernelPageTable();
-  heaps_.v40000000.Reset();
-  heaps_.v80000000.Reset();
-  heaps_.v90000000.Reset();
-  heaps_.physical.Reset();
-}
 // clang does not like non-standard layout offsetof
 #if XE_COMPILER_MSVC == 1 && XE_COMPILER_CLANG_CL == 0
 XE_NOALIAS
@@ -1007,7 +995,9 @@ void Memory::SystemHeapFree(uint32_t address, uint32_t* out_region_size) {
   }
   // TODO(benvanik): lightweight pool.
   auto heap = LookupHeap(address);
-  heap->Release(address, out_region_size);
+  if (heap) {
+    heap->Release(address, out_region_size);
+  }
 }
 
 void Memory::SetUserPageTable(uint32_t descriptor_address) {
@@ -1643,11 +1633,15 @@ uint32_t FromPageAccess(xe::memory::PageAccess protect) {
 }
 
 BaseHeap::BaseHeap()
-    : membase_(nullptr), heap_base_(0), heap_size_(0), page_size_(0) {}
+    : membase_(nullptr),
+      heap_base_(0),
+      heap_size_(0),
+      page_size_(0),
+      table_() {}
 
-BaseHeap::~BaseHeap() = default;
+BaseHeap::~BaseHeap() { xe_page_heap_free(&table_); }
 
-void BaseHeap::Initialize(Memory* memory, uint8_t* membase, HeapType heap_type,
+bool BaseHeap::Initialize(Memory* memory, uint8_t* membase, HeapType heap_type,
                           uint32_t heap_base, uint32_t heap_size,
                           uint32_t page_size, uint32_t host_address_offset) {
   memory_ = memory;
@@ -1659,27 +1653,20 @@ void BaseHeap::Initialize(Memory* memory, uint8_t* membase, HeapType heap_type,
   xenia_assert(xe::is_pow2(page_size_));
   page_size_shift_ = xe::log2_floor(page_size_);
   host_address_offset_ = host_address_offset;
-  page_table_.resize(heap_size / page_size);
-  unreserved_page_count_ = uint32_t(page_table_.size());
-
-  // Initialize free block tracker with a single block covering the entire heap.
-  free_blocks_.clear();
-  free_blocks_[0] = uint32_t(page_table_.size());
+  xe_page_heap_free(&table_);
+  return xe_page_heap_init(&table_, heap_size / page_size) != 0;
 }
 
-void BaseHeap::Dispose() {
-  // Walk table and release all regions.
-  for (uint32_t page_number = 0; page_number < page_table_.size();
-       ++page_number) {
-    auto& page_entry = page_table_[page_number];
-    if (page_entry.state) {
-      xe::memory::DeallocFixed(TranslateRelative(page_number * page_size_),
-                               page_entry.region_page_count * page_size_,
-                               xe::memory::DeallocationType::kRelease);
-      page_number += page_entry.region_page_count;
-    }
+bool BaseHeap::PageRange(uint32_t address, uint32_t size, uint32_t* out_first,
+                         uint32_t* out_last) const {
+  const uint32_t offset = address - heap_base_;
+  if (address < heap_base_ || offset >= heap_size_ || !size ||
+      size > heap_size_ - offset) {
+    return false;
   }
-  free_blocks_.clear();
+  *out_first = offset >> page_size_shift_;
+  *out_last = (offset + (size - 1)) >> page_size_shift_;
+  return true;
 }
 
 void BaseHeap::DumpMap() {
@@ -1690,13 +1677,15 @@ void BaseHeap::DumpMap() {
   XELOGE("            Heap Base: {:08X}", heap_base_);
   XELOGE("            Heap Size: {0} ({0:08X})", heap_size_);
   XELOGE("            Page Size: {0} ({0:08X})", page_size_);
-  XELOGE("           Page Count: {}", page_table_.size());
+  XELOGE("           Page Count: {}", table_.page_count);
   XELOGE("  Host Address Offset: {0} ({0:08X})", host_address_offset_);
   bool is_empty_span = false;
   uint32_t empty_span_start = 0;
-  for (uint32_t i = 0; i < uint32_t(page_table_.size()); ++i) {
-    auto& page = page_table_[i];
-    if (!page.state) {
+  for (uint32_t i = 0; i < table_.page_count; ++i) {
+    const uint64_t page = table_.pages[i];
+    const uint32_t region = std::max(xe_page_region(page), uint32_t(1));
+    const uint32_t protect = xe_page_protect(page);
+    if (!xe_page_state(page)) {
       if (!is_empty_span) {
         is_empty_span = true;
         empty_span_start = i;
@@ -1711,25 +1700,25 @@ void BaseHeap::DumpMap() {
       is_empty_span = false;
     }
     const char* state_name = "   ";
-    if (page.state & kMemoryAllocationCommit) {
+    if (xe_page_state(page) & kMemoryAllocationCommit) {
       state_name = "COM";
-    } else if (page.state & kMemoryAllocationReserve) {
+    } else if (xe_page_state(page) & kMemoryAllocationReserve) {
       state_name = "RES";
     }
-    char access_r = (page.current_protect & kMemoryProtectRead) ? 'R' : ' ';
-    char access_w = IsWritableProtect(page.current_protect) ? 'W' : ' ';
+    char access_r = (protect & kMemoryProtectRead) ? 'R' : ' ';
+    char access_w = IsWritableProtect(protect) ? 'W' : ' ';
     XELOGE("  {:08X}-{:08X} {:6d}p {:10d}b {} {}{}",
            heap_base_ + i * page_size_,
-           heap_base_ + (i + page.region_page_count) * page_size_,
-           page.region_page_count, page.region_page_count * page_size_,
+           heap_base_ + (i + region) * page_size_,
+           region, region * page_size_,
            state_name, access_r, access_w);
-    i += page.region_page_count - 1;
+    i += region - 1;
   }
   if (is_empty_span) {
     XELOGE("  {:08X}-{:08X} - {} unreserved pages)",
            heap_base_ + empty_span_start * page_size_,
            heap_base_ + (heap_size_ - 1),
-           page_table_.size() - empty_span_start);
+           table_.page_count - empty_span_start);
   }
 }
 
@@ -1738,17 +1727,11 @@ bool BaseHeap::Save(ByteStream* stream, bool contents) {
 
   stream->Write<uint32_t>(heap_base_);
   stream->Write<uint32_t>(page_size_);
-  stream->Write<uint32_t>(static_cast<uint32_t>(page_table_.size()));
-  stream->Write(page_table_.data(), page_table_.size() * sizeof(PageEntry));
+  stream->Write<uint32_t>(table_.page_count);
+  stream->Write(table_.pages, table_.page_count * sizeof(*table_.pages));
   if (!contents) return true;
-  for (size_t i = 0; i < page_table_.size(); i++) {
-    auto& page = page_table_[i];
-    if (!page.state) {
-      // Unallocated.
-      continue;
-    }
-
-    if (page.state & kMemoryAllocationCommit) {
+  for (size_t i = 0; i < table_.page_count; i++) {
+    if (xe_page_state(table_.pages[i]) & kMemoryAllocationCommit) {
       if (stream->measuring()) {
         stream->Advance(page_size_);
         continue;
@@ -1771,22 +1754,13 @@ bool BaseHeap::Save(ByteStream* stream, bool contents) {
   return true;
 }
 
-// Native bitfield ABI only; validation and run planning use C89 scalars.
-static void DecodeHeapStatePage(const void* bytes,xe_heap_page* out) {
-  PageEntry page;
-  std::memcpy(&page,bytes,sizeof(page));
-  out->base=page.base_address;out->count=page.region_page_count;
-  out->state=page.state;out->reserved=page.reserved;
-}
-
 bool BaseHeap::PrepareRestore(ByteStream* stream,bool contents,xe_heap_state* view) {
   if (stream->Read<uint32_t>() != heap_base_ ||
       stream->Read<uint32_t>() != page_size_ ||
-      stream->Read<uint32_t>() != page_table_.size()) return false;
-  const void* entries=stream->ReadView(page_table_.size()*sizeof(PageEntry));
+      stream->Read<uint32_t>() != table_.page_count) return false;
+  const void* entries=stream->ReadView(table_.page_count*sizeof(*table_.pages));
   xe_heap_state plan;
-  if(!xe_heap_state_plan(&plan,entries,page_table_.size(),sizeof(PageEntry),
-          page_size_,contents,DecodeHeapStatePage)) return false;
+  if(!xe_heap_state_plan(&plan,entries,table_.page_count,page_size_,contents)) return false;
   plan.data=static_cast<const unsigned char*>(stream->ReadView(plan.data_bytes));
   *view=plan;return true;
 }
@@ -1797,8 +1771,8 @@ bool BaseHeap::Restore(ByteStream* stream, bool contents) {
 }
 
 bool BaseHeap::RestorePrepared(const xe_heap_state& view) {
-  std::memcpy(page_table_.data(),view.entries,page_table_.size()*sizeof(PageEntry));
-  unreserved_page_count_=view.unreserved;
+  std::memcpy(table_.pages,view.entries,table_.page_count*sizeof(*table_.pages));
+  xe_page_heap_rebuild(&table_);
   xe_heap_scan scan={0,0};
   xe_heap_run run;
   while(xe_heap_state_next(&view,&scan,&run)) {
@@ -1808,113 +1782,28 @@ bool BaseHeap::RestorePrepared(const xe_heap_state& view) {
   }
   // Apply like protections in runs, after every neighbour's metadata is in
   // place. This also handles hosts whose page is larger than a guest page.
-  for (uint32_t i = 0; i < page_table_.size();) {
-    if (!(page_table_[i].state & kMemoryAllocationCommit)) { ++i; continue; }
-    const uint32_t first = i, protect = page_table_[i].current_protect;
-    do { ++i; } while (i < page_table_.size() &&
-        (page_table_[i].state & kMemoryAllocationCommit) &&
-        page_table_[i].current_protect == protect);
+  for (uint32_t i = 0; i < table_.page_count;) {
+    const uint64_t page = table_.pages[i];
+    if (!(xe_page_state(page) & kMemoryAllocationCommit)) { ++i; continue; }
+    const uint32_t first = i, protect = xe_page_protect(page);
+    do { ++i; } while (i < table_.page_count &&
+        (xe_page_state(table_.pages[i]) & kMemoryAllocationCommit) &&
+        xe_page_protect(table_.pages[i]) == protect);
     if (!ApplyHostProtect(first, i - 1, protect, nullptr)) return false;
   }
-  RebuildFreeBlocks();
   return true;
 }
 
-void BaseHeap::RebuildFreeBlocks() {
-  free_blocks_.clear();
-  uint32_t run_start = UINT32_MAX;
-  for (uint32_t i = 0; i < uint32_t(page_table_.size()); ++i) {
-    if (page_table_[i].state == 0) {
-      if (run_start == UINT32_MAX) {
-        run_start = i;
-      }
-    } else {
-      if (run_start != UINT32_MAX) {
-        free_blocks_[run_start] = i - run_start;
-        run_start = UINT32_MAX;
-      }
-    }
-  }
-  if (run_start != UINT32_MAX) {
-    free_blocks_[run_start] = uint32_t(page_table_.size()) - run_start;
-  }
-}
-
-void BaseHeap::RemoveFreeBlock(uint32_t start_page, uint32_t page_count) {
-  if (free_blocks_.empty()) {
-    return;
-  }
-
-  // Find the free block that contains the allocated range.
-  auto it = free_blocks_.upper_bound(start_page);
-  if (it != free_blocks_.begin()) {
-    --it;
-  }
-
-  // Verify the block actually contains our range.
-  uint32_t block_start = it->first;
-  uint32_t block_count = it->second;
-  uint32_t block_end = block_start + block_count;
-  assert_true(start_page >= block_start &&
-              start_page + page_count <= block_end);
-
-  free_blocks_.erase(it);
-
-  // Insert remnant before the allocated range.
-  if (block_start < start_page) {
-    free_blocks_[block_start] = start_page - block_start;
-  }
-
-  // Insert remnant after the allocated range.
-  uint32_t alloc_end = start_page + page_count;
-  if (alloc_end < block_end) {
-    free_blocks_[alloc_end] = block_end - alloc_end;
-  }
-}
-
-void BaseHeap::InsertFreeBlock(uint32_t start_page, uint32_t page_count) {
-  uint32_t new_start = start_page;
-  uint32_t new_count = page_count;
-
-  // Try to merge with block immediately after.
-  auto it_after = free_blocks_.find(start_page + page_count);
-  if (it_after != free_blocks_.end()) {
-    new_count += it_after->second;
-    free_blocks_.erase(it_after);
-  }
-
-  // Try to merge with block immediately before.
-  auto it_at = free_blocks_.lower_bound(start_page);
-  if (it_at != free_blocks_.begin()) {
-    auto it_before = std::prev(it_at);
-    if (it_before->first + it_before->second == start_page) {
-      new_start = it_before->first;
-      new_count += it_before->second;
-      free_blocks_.erase(it_before);
-    }
-  }
-
-  free_blocks_[new_start] = new_count;
-}
-
 void BaseHeap::Reset() {
-  // TODO(DrChat): protect pages.
-  std::memset(page_table_.data(), 0, sizeof(PageEntry) * page_table_.size());
-  unreserved_page_count_ = uint32_t(page_table_.size());
-  // TODO(Triang3l): Remove access callbacks from pages if this is a physical
-  // memory heap.
-
-  // Re-initialize free block tracker.
-  free_blocks_.clear();
-  free_blocks_[0] = uint32_t(page_table_.size());
+  auto global_lock = global_critical_region_.Acquire();
+  xe_page_heap_reset(&table_);
 }
 
 bool BaseHeap::Alloc(uint32_t size, uint32_t alignment,
                      uint32_t allocation_type, uint32_t protect, bool top_down,
                      uint32_t* out_address) {
   *out_address = 0;
-  size = xe::round_up(size, page_size_);
-  alignment = xe::round_up(alignment, page_size_);
+  if (!RoundRequest(&size, &alignment)) return false;
 
   // Exclude the top 240MB of the v40000000 heap (64KB guest pages) from
   // general allocation to protect the thread stack region
@@ -1931,102 +1820,67 @@ bool BaseHeap::Alloc(uint32_t size, uint32_t alignment,
                     protect, top_down, out_address);
 }
 
+bool BaseHeap::RoundRequest(uint32_t* size, uint32_t* alignment) const {
+  // More than the heap has is more than there is; the sizes are the title's,
+  // and rounding one near 4 GB up in 32 bits made it a page.
+  if (xe_page_round(*size, page_size_, heap_size_, size) &&
+      xe_page_round(*alignment, page_size_, heap_size_, alignment)) {
+    return true;
+  }
+  XELOGE("BaseHeap: {:08X} bytes aligned to {:08X} do not fit the heap at {:08X}",
+         *size, *alignment, heap_base_);
+  return false;
+}
+
 bool BaseHeap::AllocFixed(uint32_t base_address, uint32_t size,
                           uint32_t alignment, uint32_t allocation_type,
                           uint32_t protect) {
-  alignment = xe::round_up(alignment, page_size_);
-  size = xe::align(size, alignment);
-  uint32_t page_count = get_page_count(size, page_size_);
-  uint32_t start_page_number = (base_address - heap_base_) / page_size_;
-  uint32_t end_page_number = start_page_number + page_count - 1;
-  if (start_page_number >= page_table_.size() ||
-      end_page_number > page_table_.size()) {
+  uint32_t first, last;
+  if (!RoundRequest(&size, &alignment)) return false;
+  size = xe::round_up(size, alignment);
+  if (!PageRange(base_address, size, &first, &last)) {
     XELOGE("BaseHeap::AllocFixed passed out of range address range");
     return false;
   }
+  // The pages are those of the size from the page the address is in.
+  const uint32_t page_count = size >> page_size_shift_;
 
   auto global_lock = global_critical_region_.Acquire();
 
   // - If we are reserving, the entire range must not be already reserved.
   // - If we are committing it's ok for pages within the range to already be
-  //   committed.
-  const bool is_pure_reserve = allocation_type == kMemoryAllocationReserve;
-  for (uint32_t page_number = start_page_number; page_number <= end_page_number;
-       ++page_number) {
-    uint32_t state = page_table_[page_number].state;
-    if ((allocation_type == kMemoryAllocationReserve) && state) {
-      // Already reserved.
-      XELOGE(
-          "BaseHeap::AllocFixed attempting to reserve an already reserved "
-          "range");
-      return false;
-    }
-    if ((allocation_type == kMemoryAllocationCommit) &&
-        !(state & kMemoryAllocationReserve)) {
-      // Attempting a commit-only op on an unreserved page.
-      // This may be OK.
-      XELOGW("BaseHeap::AllocFixed attempting commit on unreserved page");
-      allocation_type |= kMemoryAllocationReserve;
-      break;
-    }
+  //   committed, or not to be reserved.
+  uint32_t state = allocation_type;
+  if (!xe_page_heap_can_place(&table_, first, page_count, &state)) {
+    XELOGE(
+        "BaseHeap::AllocFixed attempting to reserve an already reserved "
+        "range");
+    return false;
+  }
+  if (state != allocation_type) {
+    XELOGW("BaseHeap::AllocFixed attempting commit on unreserved page");
   }
 
-  // Allocate from host.
-  if (allocation_type == kMemoryAllocationReserve) {
-    // Reserve is not needed, as we are mapped already.
-  } else {
-    if (!ShouldSkipHostCommit(*this)) {
-      if (!CommitHostPages(start_page_number, page_count, protect)) {
-        XELOGE("BaseHeap::AllocFixed failed to alloc range from host");
-        return false;
-      }
-    } else if (cvars::scribble_heap && IsWritableProtect(protect)) {
-      RandomizeMemory(TranslateRelative(start_page_number * page_size_),
-                      page_count * page_size_);
-    }
+  // Reserving takes nothing of the host, as we are mapped already.
+  if (state != kMemoryAllocationReserve &&
+      !AllocHostPages(first, page_count, protect)) {
+    XELOGE("BaseHeap::AllocFixed failed to alloc range from host");
+    return false;
   }
-
-  // Set page state.
-  bool had_free_pages = false;
-  for (uint32_t page_number = start_page_number; page_number <= end_page_number;
-       ++page_number) {
-    auto& page_entry = page_table_[page_number];
-    if (allocation_type & kMemoryAllocationReserve) {
-      // Region is based on reservation.
-      page_entry.base_address = start_page_number;
-      page_entry.region_page_count = page_count;
-    }
-    page_entry.allocation_protect = protect;
-    page_entry.current_protect = protect;
-    if (!(page_entry.state & kMemoryAllocationReserve)) {
-      had_free_pages = true;
-      unreserved_page_count_--;
-    }
-    page_entry.state = kMemoryAllocationReserve | allocation_type;
-  }
-
-  // Update free block tracker if any pages transitioned from free.
-  if (had_free_pages) {
-    if (is_pure_reserve) {
-      // Pure reserve: validation confirmed all pages were free, so the range
-      // is within a single coalesced free block.
-      RemoveFreeBlock(start_page_number, page_count);
-    } else {
-      // Mixed state (commit upgraded to reserve+commit): pages may span
-      // multiple free blocks, rebuild from page_table_.
-      RebuildFreeBlocks();
-    }
-  }
-
+  xe_page_heap_place(&table_, first, page_count, protect, state);
   return true;
 }
-template <typename T>
-static inline T QuickMod(T value, uint32_t modv) {
-  if (xe::is_pow2(modv)) {
-    return value & (modv - 1);
-  } else {
-    return value % modv;
+
+bool BaseHeap::AllocHostPages(uint32_t start_page_number, uint32_t page_count,
+                              uint32_t protect) {
+  if (!ShouldSkipHostCommit(*this)) {
+    return CommitHostPages(start_page_number, page_count, protect);
   }
+  if (cvars::scribble_heap && IsWritableProtect(protect)) {
+    RandomizeMemory(TranslateRelative(start_page_number << page_size_shift_),
+                    page_count << page_size_shift_);
+  }
+  return true;
 }
 
 bool BaseHeap::AllocRange(uint32_t low_address, uint32_t high_address,
@@ -2035,151 +1889,39 @@ bool BaseHeap::AllocRange(uint32_t low_address, uint32_t high_address,
                           bool top_down, uint32_t* out_address) {
   *out_address = 0;
 
-  alignment = xe::round_up(alignment, page_size_);
-  uint32_t page_count = get_page_count(size, page_size_);
-  low_address = std::max(heap_base_, xe::align(low_address, alignment));
-  high_address = std::min(heap_base_ + (heap_size_ - 1), high_address);
-
-  uint32_t low_page_number = (low_address - heap_base_) >> page_size_shift_;
-  // Round the ceiling to the page, the search aligns it to the stride below.
-  uint32_t high_page_number =
-      (high_address - heap_base_ + (page_size_ - 1)) >> page_size_shift_;
-  low_page_number = std::min(uint32_t(page_table_.size()) - 1, low_page_number);
-  high_page_number =
-      std::min(uint32_t(page_table_.size()) - 1, high_page_number);
-
-  if (page_count > (high_page_number - low_page_number)) {
-    XELOGE("BaseHeap::Alloc page count too big for requested range");
-    return false;
-  }
+  if (!RoundRequest(&size, &alignment)) return false;
+  const uint32_t page_count = size >> page_size_shift_;
+  // Relative to the heap, which starts at a multiple of any alignment a
+  // search can keep. The ceiling is rounded to the page, and to the alignment
+  // by the search; the page it is in is not given out.
+  const uint32_t low = low_address > heap_base_ ? low_address - heap_base_ : 0;
+  const uint32_t high =
+      high_address < heap_base_
+          ? 0
+          : std::min(heap_size_ - 1, high_address - heap_base_);
+  const uint32_t low_page = uint32_t(
+      (uint64_t(low) + page_size_ - 1) >> page_size_shift_);
+  const uint32_t high_page =
+      std::min(table_.page_count - 1,
+               (high + (page_size_ - 1)) >> page_size_shift_);
 
   auto global_lock = global_critical_region_.Acquire();
 
-  // Find a free page range using the free block tracker.
-  // The base page must match the requested alignment.
-  uint32_t start_page_number = UINT_MAX;
-  uint32_t end_page_number = UINT_MAX;
-  uint32_t page_scan_stride = alignment >> page_size_shift_;
-
-  if (top_down) {
-    // Search free blocks from high addresses downward.
-    // Find the first block that could overlap our range.
-    auto it = free_blocks_.upper_bound(high_page_number);
-    while (it != free_blocks_.begin()) {
-      --it;
-      uint32_t block_start = it->first;
-      uint32_t block_count = it->second;
-      uint32_t block_end = block_start + block_count;
-
-      // Block is entirely below our search range — stop.
-      if (block_end <= low_page_number) {
-        break;
-      }
-
-      // Skip blocks too small to possibly fit.
-      if (block_count < page_count) {
-        continue;
-      }
-
-      // Compute the highest aligned start within this block and range.
-      // high_page_number is exclusive and rounded down to the stride, so
-      // the top stride of pages is never returned.
-      uint32_t high_aligned =
-          high_page_number - QuickMod(high_page_number, page_scan_stride);
-      uint32_t usable_end = std::min(block_end, high_aligned);
-      if (usable_end < page_count) {
-        continue;
-      }
-      uint32_t latest_start = usable_end - page_count;
-      // Align down to stride.
-      latest_start -= QuickMod(latest_start, page_scan_stride);
-      uint32_t usable_start = std::max(block_start, low_page_number);
-      if (latest_start >= usable_start &&
-          latest_start + page_count <= block_end) {
-        start_page_number = latest_start;
-        end_page_number = latest_start + page_count - 1;
-        break;
-      }
-    }
-  } else {
-    // Search free blocks from low addresses upward.
-    auto it = free_blocks_.lower_bound(low_page_number);
-    // Check if the previous block extends into our range.
-    if (it != free_blocks_.begin()) {
-      auto prev = std::prev(it);
-      if (prev->first + prev->second > low_page_number) {
-        it = prev;
-      }
-    }
-    for (; it != free_blocks_.end(); ++it) {
-      uint32_t block_start = it->first;
-      uint32_t block_count = it->second;
-      uint32_t block_end = block_start + block_count;
-
-      // Block is entirely above our search range — stop.
-      if (block_start > high_page_number) {
-        break;
-      }
-
-      // Skip blocks too small to possibly fit.
-      if (block_count < page_count) {
-        continue;
-      }
-
-      // Compute the lowest aligned start within this block and range.
-      // high_page_number is treated as exclusive — the page at
-      // high_page_number itself is never returned.
-      uint32_t earliest = std::max(block_start, low_page_number);
-      uint32_t aligned_start = xe::round_up(earliest, page_scan_stride, false);
-      if (aligned_start + page_count <= block_end &&
-          aligned_start + page_count <= high_page_number) {
-        start_page_number = aligned_start;
-        end_page_number = aligned_start + page_count - 1;
-        break;
-      }
-    }
-  }
-
-  if (start_page_number == UINT_MAX || end_page_number == UINT_MAX) {
-    // Out of memory.
+  uint32_t first;
+  if (!xe_page_heap_find(&table_, page_count, alignment >> page_size_shift_,
+                         low_page, high_page, top_down, &first)) {
+    // Out of memory, or the range is too small for it.
     XELOGE("BaseHeap::Alloc failed to find contiguous range");
-    // assert_always("Heap exhausted!");
     return false;
   }
-
-  // Update free block tracker.
-  RemoveFreeBlock(start_page_number, page_count);
-
-  // Allocate from host.
-  if (allocation_type == kMemoryAllocationReserve) {
-    // Reserve is not needed, as we are mapped already.
-  } else {
-    if (!ShouldSkipHostCommit(*this)) {
-      if (!CommitHostPages(start_page_number, page_count, protect)) {
-        XELOGE("BaseHeap::Alloc failed to alloc range from host");
-        // Restore the free block since we failed.
-        InsertFreeBlock(start_page_number, page_count);
-        return false;
-      }
-    } else if (cvars::scribble_heap && IsWritableProtect(protect)) {
-      RandomizeMemory(TranslateRelative(start_page_number << page_size_shift_),
-                      page_count << page_size_shift_);
-    }
+  if (allocation_type != kMemoryAllocationReserve &&
+      !AllocHostPages(first, page_count, protect)) {
+    XELOGE("BaseHeap::Alloc failed to alloc range from host");
+    return false;
   }
-
-  // Set page state.
-  for (uint32_t page_number = start_page_number; page_number <= end_page_number;
-       ++page_number) {
-    auto& page_entry = page_table_[page_number];
-    page_entry.base_address = start_page_number;
-    page_entry.region_page_count = page_count;
-    page_entry.allocation_protect = protect;
-    page_entry.current_protect = protect;
-    page_entry.state = kMemoryAllocationReserve | allocation_type;
-    unreserved_page_count_--;
-  }
-
-  *out_address = heap_base_ + (start_page_number << page_size_shift_);
+  xe_page_heap_place(&table_, first, page_count, protect,
+                     allocation_type | kMemoryAllocationReserve);
+  *out_address = heap_base_ + (first << page_size_shift_);
   return true;
 }
 
@@ -2187,8 +1929,6 @@ bool BaseHeap::AllocSystemHeap(uint32_t size, uint32_t alignment,
                                uint32_t allocation_type, uint32_t protect,
                                bool top_down, uint32_t* out_address) {
   *out_address = 0;
-  size = xe::round_up(size, page_size_);
-  alignment = xe::round_up(alignment, page_size_);
 
   uint32_t low_address = heap_base_;
   if (heap_type_ == xe::HeapType::kGuestVirtual) {
@@ -2202,95 +1942,54 @@ bool BaseHeap::AllocSystemHeap(uint32_t size, uint32_t alignment,
 }
 
 bool BaseHeap::Decommit(uint32_t address, uint32_t size) {
-  uint32_t page_count = get_page_count(size, page_size_);
-  uint32_t start_page_number = (address - heap_base_) / page_size_;
-  uint32_t end_page_number = start_page_number + page_count - 1;
-  start_page_number =
-      std::min(uint32_t(page_table_.size()) - 1, start_page_number);
-  end_page_number = std::min(uint32_t(page_table_.size()) - 1, end_page_number);
-
-  auto global_lock = global_critical_region_.Acquire();
-
-  // Release from host.
-  // TODO(benvanik): find a way to actually decommit memory;
-  //     mapped memory cannot be decommitted.
-  /*BOOL result =
-      VirtualFree(TranslateRelative(start_page_number * page_size_),
-                  page_count * page_size_, MEM_DECOMMIT);
-  if (!result) {
-    PLOGW("BaseHeap::Decommit failed due to host VirtualFree failure");
+  uint32_t first, last;
+  if (!PageRange(address, size, &first, &last)) {
+    XELOGE("BaseHeap::Decommit passed out of range address range");
     return false;
-  }*/
-
-  // Perform table change.
-  for (uint32_t page_number = start_page_number; page_number <= end_page_number;
-       ++page_number) {
-    auto& page_entry = page_table_[page_number];
-    page_entry.state &= ~kMemoryAllocationCommit;
   }
-
+  auto global_lock = global_critical_region_.Acquire();
+  // The host keeps the memory: mapped memory cannot be decommitted.
+  xe_page_heap_decommit(&table_, first, last);
   return true;
 }
 
 bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
-  auto global_lock = global_critical_region_.Acquire();
-
-  // Given address must be a region base address.
-  uint32_t base_page_number = (base_address - heap_base_) / page_size_;
-  auto base_page_entry = page_table_[base_page_number];
-  if (base_page_entry.base_address != base_page_number) {
-    XELOGE("BaseHeap::Release failed because address is not a region start");
+  uint32_t first, last;
+  if (!PageRange(base_address, 1, &first, &last)) {
+    XELOGE("BaseHeap::Release address {:08X} out of range", base_address);
     return false;
   }
-
-  if (heap_base_ == 0x00000000 && base_page_number == 0) {
+  if (!base_address || (heap_base_ == 0x00000000 && !first)) {
     XELOGE("BaseHeap::Release: Attempt to free 0!");
     return false;
   }
 
+  auto global_lock = global_critical_region_.Acquire();
+
+  const uint32_t page_count = xe_page_heap_release(&table_, first);
+  if (!page_count) {
+    XELOGE("BaseHeap::Release failed because address is not a region start");
+    return false;
+  }
+  const uint32_t size = page_count << page_size_shift_;
   if (out_region_size) {
-    *out_region_size = (base_page_entry.region_page_count * page_size_);
+    *out_region_size = size;
   }
 
   // Release from host not needed as mapping reserves the range for us.
-  // TODO(benvanik): protect with NOACCESS?
-  /*BOOL result = VirtualFree(
-      TranslateRelative(base_page_number * page_size_), 0, MEM_RELEASE);
-  if (!result) {
-    PLOGE("BaseHeap::Release failed due to host VirtualFree failure");
-    return false;
-  }*/
   // Instead, we just protect it, if we can.
-  if (page_size_ == xe::memory::page_size() ||
-      ((base_page_entry.region_page_count * page_size_) %
-               xe::memory::page_size() ==
-           0 &&
-       ((base_page_number * page_size_) % xe::memory::page_size() == 0))) {
-    // TODO(benvanik): figure out why games are using memory after releasing
-    // it. It's possible this is some virtual/physical stuff where the GPU
-    // still can access it.
-    if (cvars::protect_on_release && !skip_host_protect_) {
-      if (!xe::memory::Protect(TranslateRelative(base_page_number * page_size_),
-                               base_page_entry.region_page_count * page_size_,
-                               xe::memory::PageAccess::kNoAccess, nullptr)) {
-        XELOGW("BaseHeap::Release failed due to host VirtualProtect failure");
-      }
+  // TODO(benvanik): figure out why games are using memory after releasing
+  // it. It's possible this is some virtual/physical stuff where the GPU
+  // still can access it.
+  if (cvars::protect_on_release && !skip_host_protect_ &&
+      (page_size_ == xe::memory::page_size() ||
+       (size % xe::memory::page_size() == 0 &&
+        (first << page_size_shift_) % xe::memory::page_size() == 0))) {
+    if (!xe::memory::Protect(TranslateRelative(first << page_size_shift_), size,
+                             xe::memory::PageAccess::kNoAccess, nullptr)) {
+      XELOGW("BaseHeap::Release failed due to host VirtualProtect failure");
     }
   }
-
-  // Perform table change.
-  uint32_t end_page_number =
-      base_page_number + base_page_entry.region_page_count - 1;
-  for (uint32_t page_number = base_page_number; page_number <= end_page_number;
-       ++page_number) {
-    auto& page_entry = page_table_[page_number];
-    page_entry.qword = 0;
-    unreserved_page_count_++;
-  }
-
-  // Insert freed block into tracker with coalescing.
-  InsertFreeBlock(base_page_number, base_page_entry.region_page_count);
-
   return true;
 }
 
@@ -2305,7 +2004,7 @@ bool BaseHeap::ApplyHostProtect(uint32_t start_page_number,
   if (skip_host_protect_) {
     // Host is pinned writable - report the tracked protection.
     if (old_protect) {
-      *old_protect = page_table_[start_page_number].current_protect;
+      *old_protect = xe_page_protect(table_.pages[start_page_number]);
     }
     return true;
   }
@@ -2355,15 +2054,15 @@ bool BaseHeap::ApplyHostProtect(uint32_t start_page_number,
       }
       uint32_t last_guest_page =
           (host_page_end - host_address_offset_) >> page_size_shift_;
-      if (last_guest_page >= page_table_.size()) {
-        last_guest_page = static_cast<uint32_t>(page_table_.size()) - 1;
+      if (last_guest_page >= table_.page_count) {
+        last_guest_page = table_.page_count - 1;
       }
 
       xe::memory::PageAccess host_access = xe::memory::PageAccess::kNoAccess;
       for (uint32_t p = first_guest_page; p <= last_guest_page; ++p) {
         uint32_t page_prot = (p >= start_page_number && p <= end_page_number)
                                  ? protect
-                                 : page_table_[p].current_protect;
+                                 : xe_page_protect(table_.pages[p]);
         xe::memory::PageAccess page_access = ToPageAccess(page_prot);
         if (page_access == xe::memory::PageAccess::kReadWrite) {
           host_access = xe::memory::PageAccess::kReadWrite;
@@ -2382,14 +2081,14 @@ bool BaseHeap::ApplyHostProtect(uint32_t start_page_number,
     }
 
     if (old_protect) {
-      *old_protect = page_table_[start_page_number].current_protect;
+      *old_protect = xe_page_protect(table_.pages[start_page_number]);
     }
     return true;
   }
 
   XELOGW("BaseHeap::Protect: unaligned to host page size; skipping mprotect");
   if (old_protect) {
-    *old_protect = page_table_[start_page_number].current_protect;
+    *old_protect = xe_page_protect(table_.pages[start_page_number]);
   }
 #if XE_PLATFORM_MAC
   return true;
@@ -2452,219 +2151,133 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
   //  fails and returns without modifying the access protection of any pages in
   //  the specified region."
 
-  uint32_t start_page_number = (address - heap_base_) >> page_size_shift_;
-  if (start_page_number >= page_table_.size()) {
-    XELOGE("BaseHeap::Protect failed due to out-of-bounds base address {:08X}",
-           address);
-    return false;
-  }
-  uint32_t end_page_number =
-      uint32_t((uint64_t(address) + size - 1 - heap_base_) >> page_size_shift_);
-  if (end_page_number >= page_table_.size()) {
+  uint32_t first, last;
+  if (!PageRange(address, size, &first, &last)) {
     XELOGE(
         "BaseHeap::Protect failed due to out-of-bounds range ({:08X} bytes "
-        "from {:08x})",
+        "from {:08X})",
         size, address);
     return false;
   }
 
   auto global_lock = global_critical_region_.Acquire();
 
-  // Ensure all pages are in the same reserved region and all are committed.
-  uint32_t first_base_address = UINT_MAX;
-  for (uint32_t page_number = start_page_number; page_number <= end_page_number;
-       ++page_number) {
-    auto page_entry = page_table_[page_number];
-    if (first_base_address == UINT_MAX) {
-      first_base_address = page_entry.base_address;
-    } else if (first_base_address != page_entry.base_address) {
-      XELOGE("BaseHeap::Protect failed due to request spanning regions");
-      return false;
-    }
-    if (!(page_entry.state & kMemoryAllocationCommit)) {
-      XELOGE("BaseHeap::Protect failed due to uncommitted page");
-      return false;
-    }
-  }
-  if (!ApplyHostProtect(start_page_number, end_page_number, protect,
-                        old_protect)) {
+  if (!xe_page_heap_is_committed(&table_, first, last)) {
+    XELOGE(
+        "BaseHeap::Protect failed due to request spanning regions or an "
+        "uncommitted page");
     return false;
   }
-
-  // Perform table change.
-  for (uint32_t page_number = start_page_number; page_number <= end_page_number;
-       ++page_number) {
-    auto& page_entry = page_table_[page_number];
-    page_entry.current_protect = protect;
+  if (!ApplyHostProtect(first, last, protect, old_protect)) {
+    return false;
   }
-
+  xe_page_heap_protect(&table_, first, last, protect);
   return true;
 }
 
 bool BaseHeap::QueryRegionInfo(uint32_t base_address,
                                HeapAllocationInfo* out_info,
                                uint32_t max_region_size) {
-  uint32_t start_page_number = (base_address - heap_base_) >> page_size_shift_;
-  if (start_page_number > page_table_.size()) {
+  uint32_t first, last;
+  if (!PageRange(base_address, 1, &first, &last)) {
     XELOGE("BaseHeap::QueryRegionInfo base page out of range");
     return false;
   }
 
   auto global_lock = global_critical_region_.Acquire();
 
-  auto start_page_entry = page_table_[start_page_number];
+  const uint64_t page = table_.pages[first];
+  *out_info = {};
   out_info->base_address = base_address;
-  out_info->allocation_base = 0;
-  out_info->allocation_protect = 0;
-  out_info->allocation_size = 0;
-  out_info->region_size = 0;
-  out_info->state = 0;
-  out_info->protect = 0;
-  if (start_page_entry.state) {
+  if (xe_page_state(page)) {
     // Committed/reserved region.
     out_info->allocation_base =
-        heap_base_ + (start_page_entry.base_address << page_size_shift_);
-    out_info->allocation_protect = start_page_entry.allocation_protect;
-    out_info->allocation_size = start_page_entry.region_page_count
-                                << page_size_shift_;
-    out_info->state = start_page_entry.state;
-    out_info->protect = start_page_entry.current_protect;
-
-    // Scan forward and report the size of the region matching the initial
-    // base address's attributes.
-    for (uint32_t page_number = start_page_number;
-         page_number <
-         start_page_entry.base_address + start_page_entry.region_page_count;
-         ++page_number) {
-      auto page_entry = page_table_[page_number];
-      if (page_entry.base_address != start_page_entry.base_address ||
-          page_entry.state != start_page_entry.state ||
-          page_entry.current_protect != start_page_entry.current_protect) {
-        // Different region or different properties within the region; done.
-        break;
-      }
-      out_info->region_size += page_size_;
-      if (out_info->region_size >= max_region_size) {
-        break;
-      }
-    }
-  } else {
-    // Free region.
-    for (uint32_t page_number = start_page_number;
-         page_number < page_table_.size(); ++page_number) {
-      auto page_entry = page_table_[page_number];
-      if (page_entry.state) {
-        // First non-free page; done with region.
-        break;
-      }
-      out_info->region_size += page_size_;
-      if (out_info->region_size >= max_region_size) {
-        break;
-      }
-    }
+        heap_base_ + (xe_page_base(page) << page_size_shift_);
+    out_info->allocation_protect = xe_page_allocated_protect(page);
+    out_info->allocation_size = xe_page_region(page) << page_size_shift_;
+    out_info->state = xe_page_state(page);
+    out_info->protect = xe_page_protect(page);
   }
+  // The pages from here on that have the first one's attributes.
+  const uint32_t max_pages =
+      uint32_t((uint64_t(max_region_size) + page_size_ - 1) >>
+               page_size_shift_);
+  out_info->region_size =
+      xe_page_heap_alike(&table_, first, std::max(max_pages, uint32_t(1)))
+      << page_size_shift_;
   return true;
 }
 
 bool BaseHeap::QuerySize(uint32_t address, uint32_t* out_size) {
-  uint32_t page_number = (address - heap_base_) >> page_size_shift_;
-  if (page_number > page_table_.size()) {
+  uint32_t first, last;
+  if (!PageRange(address, 1, &first, &last)) {
     XELOGE("BaseHeap::QuerySize base page out of range");
     *out_size = 0;
     return false;
   }
   auto global_lock = global_critical_region_.Acquire();
-  auto page_entry = page_table_[page_number];
-  *out_size = (page_entry.region_page_count << page_size_shift_);
+  *out_size = xe_page_region(table_.pages[first]) << page_size_shift_;
   return true;
 }
+
 bool BaseHeap::QueryProtect(uint32_t address, uint32_t* out_protect) {
-  uint32_t page_number = (address - heap_base_) >> page_size_shift_;
-  if (page_number > page_table_.size()) {
+  uint32_t first, last;
+  if (!PageRange(address, 1, &first, &last)) {
     XELOGE("BaseHeap::QueryProtect base page out of range");
     *out_protect = 0;
     return false;
   }
   auto global_lock = global_critical_region_.Acquire();
-  auto page_entry = page_table_[page_number];
-  *out_protect = page_entry.current_protect;
+  *out_protect = xe_page_protect(table_.pages[first]);
   return true;
 }
 
 bool BaseHeap::IsPageCommitted(uint32_t address) {
-  if (address < heap_base_ || address - heap_base_ >= heap_size_) {
+  uint32_t first, last;
+  if (!PageRange(address, 1, &first, &last)) {
     return false;
   }
   auto global_lock = global_critical_region_.Acquire();
-  return (page_table_[(address - heap_base_) >> page_size_shift_].state &
-          kMemoryAllocationCommit) != 0;
+  return (xe_page_state(table_.pages[first]) & kMemoryAllocationCommit) != 0;
 }
 
 bool BaseHeap::IsRangeUnallocated(uint32_t address, uint32_t size) {
-  if (address < heap_base_ || (address - heap_base_) >= heap_size_ ||
-      size > heap_size_ - (address - heap_base_)) {
+  uint32_t first, last;
+  if (!PageRange(address, size, &first, &last)) {
     return false;
   }
-  uint32_t first = (address - heap_base_) >> page_size_shift_;
-  uint32_t last = (address + (size - 1) - heap_base_) >> page_size_shift_;
   auto global_lock = global_critical_region_.Acquire();
-  for (uint32_t i = first; i <= last; ++i) {
-    if (page_table_[i].state) {
-      return false;
-    }
-  }
-  return true;
+  return xe_page_heap_is_free(&table_, first, last) != 0;
 }
 
 xe::memory::PageAccess BaseHeap::QueryRangeAccess(uint32_t low_address,
                                                   uint32_t high_address) {
-  if (low_address > high_address || low_address < heap_base_ ||
-      (high_address - heap_base_) >= heap_size_) {
+  uint32_t first, last;
+  if (low_address > high_address ||
+      !PageRange(low_address, high_address - low_address + 1, &first, &last)) {
     return xe::memory::PageAccess::kNoAccess;
   }
-  uint32_t low_page_number = (low_address - heap_base_) >> page_size_shift_;
-  uint32_t high_page_number = (high_address - heap_base_) >> page_size_shift_;
-  bool all_readable = true;
-  bool all_writable = true;
-  {
-    auto global_lock = global_critical_region_.Acquire();
-    for (uint32_t i = low_page_number; i <= high_page_number; ++i) {
-      uint32_t page_protect = page_table_[i].current_protect;
-      if (!(page_protect & kMemoryProtectRead)) {
-        all_readable = false;
-      }
-      // Check if page is writable in any form (Write or WriteCombine)
-      if (!(page_protect & kMemoryProtectWrite) &&
-          !(page_protect & kMemoryProtectWriteCombine)) {
-        all_writable = false;
-      }
-    }
-  }
-  if (all_readable && all_writable) {
-    return xe::memory::PageAccess::kReadWrite;
-  } else if (all_readable) {
-    return xe::memory::PageAccess::kReadOnly;
-  } else {
-    return xe::memory::PageAccess::kNoAccess;
-  }
+  auto global_lock = global_critical_region_.Acquire();
+  return xe::memory::PageAccess(
+      xe_page_heap_least_access(&table_, first, last));
 }
 
 VirtualHeap::VirtualHeap() = default;
 
 VirtualHeap::~VirtualHeap() = default;
 
-void VirtualHeap::Initialize(Memory* memory, uint8_t* membase,
+bool VirtualHeap::Initialize(Memory* memory, uint8_t* membase,
                              HeapType heap_type, uint32_t heap_base,
                              uint32_t heap_size, uint32_t page_size) {
-  BaseHeap::Initialize(memory, membase, heap_type, heap_base, heap_size,
-                       page_size);
+  return BaseHeap::Initialize(memory, membase, heap_type, heap_base, heap_size,
+                              page_size);
 }
 
 PhysicalHeap::PhysicalHeap() : parent_heap_(nullptr) {}
 
 PhysicalHeap::~PhysicalHeap() = default;
 
-void PhysicalHeap::Initialize(Memory* memory, uint8_t* membase,
+bool PhysicalHeap::Initialize(Memory* memory, uint8_t* membase,
                               HeapType heap_type, uint32_t heap_base,
                               uint32_t heap_size, uint32_t page_size,
                               VirtualHeap* parent_heap) {
@@ -2676,8 +2289,10 @@ void PhysicalHeap::Initialize(Memory* memory, uint8_t* membase,
     host_address_offset = 0;
   }
 
-  BaseHeap::Initialize(memory, membase, heap_type, heap_base, heap_size,
-                       page_size, host_address_offset);
+  if (!BaseHeap::Initialize(memory, membase, heap_type, heap_base, heap_size,
+                            page_size, host_address_offset)) {
+    return false;
+  }
   parent_heap_ = parent_heap;
 
   // The physical base offset (host_address_offset) must be a multiple of
@@ -2694,6 +2309,7 @@ void PhysicalHeap::Initialize(Memory* memory, uint8_t* membase,
       (size_t(heap_size_) + host_address_offset + (system_page_size_ - 1)) /
       system_page_size_;
   system_page_flags_.resize((system_page_count_ + 63) / 64);
+  return true;
 }
 
 bool PhysicalHeap::Alloc(uint32_t size, uint32_t alignment,
@@ -2706,8 +2322,7 @@ bool PhysicalHeap::Alloc(uint32_t size, uint32_t alignment,
   top_down = true;
 
   // Adjust alignment size our page size differs from the parent.
-  size = xe::round_up(size, page_size_);
-  alignment = xe::round_up(alignment, page_size_);
+  if (!RoundRequest(&size, &alignment)) return false;
 
   auto global_lock = global_critical_region_.Acquire();
 
@@ -2731,7 +2346,9 @@ bool PhysicalHeap::Alloc(uint32_t size, uint32_t alignment,
   const uint32_t address = heap_base_ + parent_address - parent_heap_start;
   // The parent search already returned an alignment-aligned physical address.
   assert_true(GetPhysicalAddress(address) % alignment == 0);
-  if (!BaseHeap::AllocFixed(address, size, alignment, allocation_type,
+  // As many pages as were taken there: rounding the size up to the alignment
+  // too ran over the allocations after it.
+  if (!BaseHeap::AllocFixed(address, size, page_size_, allocation_type,
                             protect)) {
     XELOGE(
         "PhysicalHeap::Alloc unable to pin physical memory in physical heap");
@@ -2739,8 +2356,8 @@ bool PhysicalHeap::Alloc(uint32_t size, uint32_t alignment,
     return false;
   }
   // Pages the GPU marked valid while unowned carry no write watch.
-  TriggerCallbacks(std::move(global_lock), address, xe::align(size, alignment),
-                   true, true, true, true, true);
+  TriggerCallbacks(std::move(global_lock), address, size, true, true, true, true,
+                   true);
   *out_address = address;
   return true;
 }
@@ -2749,8 +2366,7 @@ bool PhysicalHeap::AllocFixed(uint32_t base_address, uint32_t size,
                               uint32_t alignment, uint32_t allocation_type,
                               uint32_t protect) {
   // Adjust alignment size our page size differs from the parent.
-  size = xe::round_up(size, page_size_);
-  alignment = xe::round_up(alignment, page_size_);
+  if (!RoundRequest(&size, &alignment)) return false;
 
   auto global_lock = global_critical_region_.Acquire();
 
@@ -2800,8 +2416,7 @@ bool PhysicalHeap::AllocRange(uint32_t low_address, uint32_t high_address,
   *out_address = 0;
 
   // Adjust alignment size our page size differs from the parent.
-  size = xe::round_up(size, page_size_);
-  alignment = xe::round_up(alignment, page_size_);
+  if (!RoundRequest(&size, &alignment)) return false;
 
   auto global_lock = global_critical_region_.Acquire();
 
@@ -2827,7 +2442,9 @@ bool PhysicalHeap::AllocRange(uint32_t low_address, uint32_t high_address,
       heap_base_ + parent_address - GetPhysicalAddress(heap_base_);
   // The parent search already returned an alignment-aligned physical address.
   assert_true(GetPhysicalAddress(address) % alignment == 0);
-  if (!BaseHeap::AllocFixed(address, size, alignment, allocation_type,
+  // As many pages as were taken there: rounding the size up to the alignment
+  // too ran over the allocations after it.
+  if (!BaseHeap::AllocFixed(address, size, page_size_, allocation_type,
                             protect)) {
     XELOGE(
         "PhysicalHeap::AllocRange unable to pin physical memory in physical "
@@ -2835,8 +2452,8 @@ bool PhysicalHeap::AllocRange(uint32_t low_address, uint32_t high_address,
     parent_heap_->Release(parent_address);
     return false;
   }
-  TriggerCallbacks(std::move(global_lock), address, xe::align(size, alignment),
-                   true, true, true, true, true);
+  TriggerCallbacks(std::move(global_lock), address, size, true, true, true, true,
+                   true);
   *out_address = address;
   return true;
 }
@@ -3046,7 +2663,7 @@ XE_NOINLINE void PhysicalHeap::EnableAccessCallbacksInner(
 #endif
 
     uint32_t guest_page_number = SystemPagenumToGuestPagenum(i);
-    if (guest_page_number >= page_table_.size()) {
+    if (guest_page_number >= table_.page_count) {
       XELOGE(
           "Access callback page OOB: system_page={} guest_page={} "
           "offset=0x{:X}",

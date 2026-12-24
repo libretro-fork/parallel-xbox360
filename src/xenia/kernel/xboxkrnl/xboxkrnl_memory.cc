@@ -429,7 +429,7 @@ DECLARE_XBOXKRNL_EXPORT1(NtQueryVirtualMemory, kMemory, kImplemented);
 
 dword_result_t NtAllocateEncryptedMemory_entry(dword_t unk, dword_t region_size,
                                                lpdword_t base_addr_ptr) {
-  if (!region_size || !base_addr_ptr) {
+  if (!region_size || region_size > 16 * 1024 * 1024 || !base_addr_ptr) {
     return X_STATUS_INVALID_PARAMETER;
   }
 
@@ -518,6 +518,10 @@ uint32_t xeMmAllocatePhysicalMemoryEx(uint32_t flags, uint32_t region_size,
   // Round up the region size and alignment to the next page.
   uint32_t adjusted_size = xe::round_up(region_size, page_size);
   uint32_t adjusted_alignment = xe::round_up(alignment, page_size);
+  // Rounding a size near 4 GB up in 32 bits makes it next to nothing.
+  if (adjusted_size < region_size || adjusted_alignment < alignment) {
+    return 0;
+  }
 
   uint32_t allocation_type = kMemoryAllocationReserve | kMemoryAllocationCommit;
   uint32_t protect = FromXdkProtectFlags(protect_bits);

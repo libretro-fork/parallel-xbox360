@@ -38,9 +38,9 @@ int main(int argc,char**) {
   CHECK(memory.LookupHeap(virt)->Protect(virt,8192,xe::kMemoryProtectRead|xe::kMemoryProtectWrite,nullptr));
   std::memset(memory.TranslateVirtual(virt),0x91,8192);
   std::memset(memory.TranslateVirtual(phys),0x14,8192);
-  xe::PageEntry original,damaged;
+  uint64_t original,damaged;
   std::memcpy(&original,bytes+save.offset()-sizeof(original),sizeof(original));
-  damaged=original;damaged.reserved=1;
+  damaged=original|uint64_t(1)<<XE_PAGE_BITS;
   std::memcpy(bytes+save.offset()-sizeof(damaged),&damaged,sizeof(damaged));
   xe::ByteStream malformed(bytes,save.offset());
   CHECK(!memory.Restore(&malformed));

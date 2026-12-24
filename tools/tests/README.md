@@ -1771,6 +1771,13 @@ virtual/physical allocations. It uses Memory only, with no GPU or guest JIT.
 Its optional argument is only for reproducing the archived partial-mutation
 behavior with the archived memory object. See heap_state_results.txt.
 
+The same scripts run `core_page_heap_test.c`: the heaps' page table and free runs
+against a plain table, every page compared after each of 120,000 steps.
+`run_guest_heap_tests.sh` and `.cmd` link the built core and run
+`memory_state_test.cc` and `guest_heap_test.cc`, which asks the real heaps what a
+title can: freeing nothing, ranges past a heap's end, a region inside another and
+physical allocations aligned to more than their size.
+
 Vblank state-operation boundary
 -------------------------------
 `run_vblank_tests.sh` or `.cmd` builds the production C89 vblank queue, pause

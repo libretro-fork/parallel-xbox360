@@ -15,6 +15,7 @@ target_include_directories(xenia-base PRIVATE "${PROJECT_SOURCE_DIR}/third_party
 target_sources(xenia-base PRIVATE "${PROJECT_SOURCE_DIR}/libretro/core_mpsc_records.c" "${PROJECT_SOURCE_DIR}/libretro/core_vblank.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_arena.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_bitmap.c"
+  "${PROJECT_SOURCE_DIR}/libretro/core_page_heap.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_socket_worker.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_gpu_retire.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_upscaler.c"
