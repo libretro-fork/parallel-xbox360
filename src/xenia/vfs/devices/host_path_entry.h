@@ -51,8 +51,8 @@ class HostPathEntry : public Entry {
   std::unique_ptr<Entry> CreateEntryInternal(const std::string_view name,
                                              uint32_t attributes) override;
   bool DeleteEntryInternal(Entry* entry) override;
-  void RenameEntryInternal(
-      const std::vector<std::string_view>& path_parts) override;
+  bool RenameEntryInternal(Entry* parent, const std::string_view name) override;
+  void ParentMoved() override;
 
   std::filesystem::path host_path_;
   // When set, size_ is a synthesized value (e.g. an STFS container size for a

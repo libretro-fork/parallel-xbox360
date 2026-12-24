@@ -20,6 +20,8 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xthread.h"
 
+#include "libretro/core_file_request.h"
+
 namespace xe {
 namespace kernel {
 
@@ -41,7 +43,10 @@ XFile::XFile() : XObject(kObjectType), completion_port_lock_() {
 XFile::~XFile() {
   // TODO(benvanik): signal that the file is closing?
   async_event_->Set();
-  file_->Destroy();
+  // A handle whose file was gone when its state was restored has none.
+  if (file_) {
+    file_->Destroy();
+  }
 }
 
 GuestScheduler::BlockingCallClass XFile::io_call_class() const {
@@ -101,11 +106,10 @@ X_STATUS XFile::QueryDirectoryInternal(X_FILE_DIRECTORY_INFORMATION* out_info,
     }
   }
 
-  auto end = reinterpret_cast<uint8_t*>(out_info) + length;
-  const auto& entry_name = entry->name();
-  if (reinterpret_cast<uint8_t*>(&out_info->file_name[0]) + entry_name.size() >
-      end) {
-    assert_always("Buffer overflow?");
+  const auto entry_name = entry->name();
+  if (length < offsetof(X_FILE_DIRECTORY_INFORMATION, file_name) ||
+      entry_name.size() >
+          length - offsetof(X_FILE_DIRECTORY_INFORMATION, file_name)) {
     return X_STATUS_NO_SUCH_FILE;
   }
 
@@ -145,10 +149,7 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
                              uint32_t buffer_length, uint64_t byte_offset,
                              uint32_t* out_bytes_read, uint32_t apc_context,
                              bool notify_completion) {
-  if (byte_offset == uint64_t(-1)) {
-    // Read from current position.
-    byte_offset = position_.load();
-  }
+  byte_offset = xe_file_read_offset(byte_offset, position_.load());
 
   size_t bytes_read = 0;
   X_STATUS result = X_STATUS_SUCCESS;
@@ -230,10 +231,7 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
               }
             }
 
-            if (byte_offset) {
-              position_.store(byte_offset);
-            }
-            position_.fetch_add(bytes_read);
+            position_.store(byte_offset + bytes_read);
           }
         }
       }
@@ -272,8 +270,7 @@ uint64_t XFile::ReserveDriveTime(uint64_t byte_offset, uint32_t length) {
   if (!length) {
     return 0;
   }
-  const uint64_t offset =
-      byte_offset == uint64_t(-1) ? position_.load() : byte_offset;
+  const uint64_t offset = xe_file_read_offset(byte_offset, position_.load());
   if (offset >= file_->entry()->size()) {
     return 0;
   }
@@ -336,44 +333,31 @@ X_STATUS XFile::ReadScatterInternal(uint32_t segments_guest_address,
   std::lock_guard<std::mutex> lock(file_lock_);
   X_STATUS result = X_STATUS_SUCCESS;
 
-  // segments points to an array of buffer pointers of type
-  // "FILE_SEGMENT_ELEMENT", but they can just be treated as normal pointers
-  xe::be<uint32_t>* segments = reinterpret_cast<xe::be<uint32_t>*>(
-      memory()->TranslateVirtual(segments_guest_address));
-
-  // TODO: not sure if this is meant to change depending on buffer address?
-  // (only game seen using this always seems to use 4096-byte buffers)
-  uint32_t page_size = 4096;
-
-  uint32_t read_total = 0;
-  uint32_t read_remain = length;
-  while (read_remain) {
-    uint32_t read_length = read_remain;
-    uint32_t read_buffer = *segments;
-    if (read_length > page_size) {
-      read_length = page_size;
-      segments++;
-    }
-
+  // The array is of FILE_SEGMENT_ELEMENT, which can be treated as pointers.
+  // TODO: not sure if the page size is meant to change depending on buffer
+  // address? (only game seen using this always seems to use 4096-byte buffers)
+  xe_file_scatter scatter;
+  uint32_t segment, read_length;
+  xe_file_scatter_begin(&scatter, segments_guest_address, length,
+                        xe_file_read_offset(byte_offset, position_.load()));
+  while (xe_file_scatter_next(&scatter, &segment, &read_length)) {
     uint32_t bytes_read = 0;
-    result =
-        ReadInternal(read_buffer, read_length,
-                     byte_offset ? ((byte_offset != -1 && byte_offset != -2)
-                                        ? byte_offset + read_total
-                                        : byte_offset)
-                                 : -1,
-                     &bytes_read, apc_context, false);
-
+    result = ReadInternal(
+        xe::load_and_swap<uint32_t>(memory()->TranslateVirtual(segment)),
+        read_length, scatter.offset, &bytes_read, apc_context, false);
     if (result != X_STATUS_SUCCESS) {
+      // The end of the file is only an error where there was nothing to read.
+      if (result == X_STATUS_END_OF_FILE && scatter.done) {
+        result = X_STATUS_SUCCESS;
+      }
       break;
     }
-
-    read_total += bytes_read;
-    read_remain -= read_length;
+    xe_file_scatter_add(&scatter, read_length, bytes_read);
   }
+  const uint32_t read_total = scatter.done;
 
   if (out_bytes_read) {
-    *out_bytes_read = uint32_t(read_total);
+    *out_bytes_read = read_total;
   }
 
   if (notify_completion) {
@@ -403,8 +387,16 @@ X_STATUS XFile::WriteInternal(uint32_t buffer_guest_address,
   // Those are triggered first as for a guest read, which brings in resolve
   // output guest RAM doesn't have yet. Outside the file lock, as this takes the
   // global one.
+  if (xe_file_guest_bytes(buffer_guest_address, buffer_length) !=
+      buffer_length) {
+    if (out_bytes_written) {
+      *out_bytes_written = 0;
+    }
+    NotifyCompletion(X_STATUS_ACCESS_VIOLATION, 0, apc_context);
+    return X_STATUS_ACCESS_VIOLATION;
+  }
   uint8_t* buffer = memory()->TranslateVirtual(buffer_guest_address);
-  if (buffer_length && UINT32_MAX - buffer_guest_address >= buffer_length) {
+  if (buffer_length) {
     xe::BaseHeap* buffer_heap = memory()->LookupHeap(buffer_guest_address);
     if (buffer_heap && buffer_heap->heap_type() == HeapType::kGuestPhysical &&
         memory()->LookupHeap(buffer_guest_address + buffer_length - 1) ==
@@ -419,16 +411,20 @@ X_STATUS XFile::WriteInternal(uint32_t buffer_guest_address,
   }
 
   std::lock_guard<std::mutex> lock(file_lock_);
-  if (byte_offset == uint64_t(-1)) {
-    // Write from current position.
-    byte_offset = position_.load();
+  if (byte_offset == XE_FILE_AT_END) {
+    entry()->update();
   }
+  byte_offset =
+      xe_file_write_offset(byte_offset, position_.load(), entry()->size());
 
   size_t bytes_written = 0;
-  X_STATUS result = file_->WriteSync(std::span<uint8_t>(buffer, buffer_length),
-                                     size_t(byte_offset), &bytes_written);
+  X_STATUS result = X_STATUS_DISK_FULL;
+  if (xe_file_can_hold(byte_offset, buffer_length)) {
+    result = file_->WriteSync(std::span<uint8_t>(buffer, buffer_length),
+                              size_t(byte_offset), &bytes_written);
+  }
   if (XSUCCEEDED(result)) {
-    position_.fetch_add(bytes_written);
+    position_.store(byte_offset + bytes_written);
   }
 
   if (out_bytes_written) {
@@ -439,25 +435,75 @@ X_STATUS XFile::WriteInternal(uint32_t buffer_guest_address,
   return result;
 }
 
-X_STATUS XFile::SetLength(size_t length) {
+X_STATUS XFile::SetLength(uint64_t length) {
+  // One a title computed wrong is a host file of any size.
+  if (length > XE_FILE_LENGTH_MAX) {
+    return X_STATUS_DISK_FULL;
+  }
   X_STATUS result = X_STATUS_SUCCESS;
   RunSynchronousIo([&]() {
     std::lock_guard<std::mutex> lock(file_lock_);
-    result = file_->SetLength(length);
+    result = file_->SetLength(size_t(length));
+    entry()->update();
   });
   return result;
 }
-X_STATUS XFile::Rename(const std::filesystem::path file_path) {
-  RunSynchronousIo([&]() { entry()->Rename(file_path); });
-  return X_STATUS_SUCCESS;
+
+X_STATUS XFile::SetAllocation(uint64_t length) {
+  if (length > XE_FILE_LENGTH_MAX) {
+    return X_STATUS_DISK_FULL;
+  }
+  X_STATUS result = X_STATUS_SUCCESS;
+  RunSynchronousIo([&]() {
+    std::lock_guard<std::mutex> lock(file_lock_);
+    entry()->update();
+    if (length < entry()->size()) {
+      result = file_->SetLength(size_t(length));
+      entry()->update();
+    }
+  });
+  return result;
+}
+
+X_STATUS XFile::Rename(vfs::Entry* root_entry, const std::string_view path,
+                       bool replace_existing) {
+  auto* file_system = kernel_state()->file_system();
+  if (replace_existing) {
+    // What another handle has open is not replaced.
+    const vfs::Entry* existing = root_entry
+                                     ? root_entry->ResolvePath(path)
+                                     : file_system->ResolvePath(path);
+    for (const auto& other :
+         kernel_state()->object_table()->GetObjectsByType<XFile>()) {
+      if (existing && existing != entry() && other->file_ &&
+          other->entry() == existing) {
+        return X_STATUS_ACCESS_DENIED;
+      }
+    }
+  }
+  X_STATUS result = X_STATUS_SUCCESS;
+  RunSynchronousIo([&]() {
+    result = file_system->RenameEntry(entry(), root_entry, path,
+                                      replace_existing);
+  });
+  return result;
 }
 
 void XFile::RegisterIOCompletionPort(uint32_t key,
                                      object_ref<XIOCompletion> port) {
   std::lock_guard<std::mutex> lock(completion_port_lock_);
 
+  // Setting the same port again changes its key: it is told once of each
+  // request.
+  for (auto& registered : completion_ports_) {
+    if (registered.second.get() == port.get()) {
+      registered.first = key;
+      return;
+    }
+  }
   completion_ports_.push_back({key, port});
 }
+
 bool XFile::Save(ByteStream* stream) {
   // XELOGD("XFile {:08X} ({})", handle(),
   //        file_->entry()->absolute_path().c_str());
@@ -524,7 +570,7 @@ void XFile::NotifyIOCompletionPorts(
     XIOCompletion::IONotification& notification) {
   std::lock_guard<std::mutex> lock(completion_port_lock_);
 
-  for (auto port : completion_ports_) {
+  for (const auto& port : completion_ports_) {
     notification.key_context = port.first;
     port.second->QueueNotification(notification);
   }

@@ -407,6 +407,60 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
   return result;
 }
 
+X_STATUS VirtualFileSystem::RenameEntry(Entry* entry, Entry* root_entry,
+                                        const std::string_view path,
+                                        bool replace_existing) {
+  auto global_lock = global_critical_region_.Acquire();
+
+  std::string canonical_path;
+  std::string_view target = path;
+  if (!xe_guest_path_is_canonical(path.data(), path.size())) {
+    canonical_path = xe::utf8::canonicalize_guest_path(path);
+    target = canonical_path;
+  }
+  const std::string_view base =
+      target.substr(0, xe_utf8_path_base(target.data(), target.size(), '\\'));
+  size_t name_length;
+  const size_t name_offset =
+      xe_utf8_path_name(target.data(), target.size(), '\\', &name_length);
+  const std::string_view name = target.substr(name_offset, name_length);
+  if (!xe_guest_path_is_name(name.data(), name.size())) {
+    return X_STATUS_OBJECT_NAME_INVALID;
+  }
+
+  Entry* parent = root_entry ? root_entry : entry->parent();
+  if (!base.empty()) {
+    parent = root_entry ? root_entry->ResolvePath(base) : ResolvePath(base);
+  }
+  if (!parent || !(parent->attributes() & kFileAttributeDirectory)) {
+    return X_STATUS_OBJECT_PATH_NOT_FOUND;
+  }
+  if (parent->device() != entry->device()) {
+    return X_STATUS_NOT_SAME_DEVICE;
+  }
+  if (!entry->parent() || entry->is_read_only()) {
+    return X_STATUS_ACCESS_DENIED;
+  }
+  // A directory cannot go into itself.
+  for (Entry* above = parent; above; above = above->parent()) {
+    if (above == entry) {
+      return X_STATUS_INVALID_PARAMETER;
+    }
+  }
+  Entry* existing = parent->GetChild(name);
+  if (existing && existing != entry) {
+    if (!replace_existing) {
+      return X_STATUS_OBJECT_NAME_COLLISION;
+    }
+    if ((existing->attributes() & kFileAttributeDirectory) ||
+        !existing->Delete()) {
+      return X_STATUS_ACCESS_DENIED;
+    }
+  }
+  return entry->Rename(parent, name) ? X_STATUS_SUCCESS
+                                     : X_STATUS_ACCESS_DENIED;
+}
+
 X_STATUS VirtualFileSystem::ExtractContentFile(
     Entry* entry, const std::filesystem::path& base_path) {
   if (!entry || (entry->attributes() & kFileAttributeDirectory))

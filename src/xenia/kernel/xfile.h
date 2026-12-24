@@ -179,8 +179,11 @@ class XFile : public XObject {
                  uint64_t byte_offset, uint32_t* out_bytes_written,
                  uint32_t apc_context);
 
-  X_STATUS SetLength(size_t length);
-  X_STATUS Rename(const std::filesystem::path file_path);
+  X_STATUS SetLength(uint64_t length);
+  // The file grows with what is written: an allocation only ever cuts it.
+  X_STATUS SetAllocation(uint64_t length);
+  X_STATUS Rename(vfs::Entry* root_entry, const std::string_view path,
+                  bool replace_existing);
 
   void RegisterIOCompletionPort(uint32_t key, object_ref<XIOCompletion> port);
 

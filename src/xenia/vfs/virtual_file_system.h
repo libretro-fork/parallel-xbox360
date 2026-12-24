@@ -50,6 +50,11 @@ class VirtualFileSystem {
                     bool is_non_directory, File** out_file,
                     FileAction* out_action);
 
+  // Gives |entry| the name and the directory of |path|, which starts at
+  // |root_entry| or, with none, at a device. A name alone stays where it is.
+  X_STATUS RenameEntry(Entry* entry, Entry* root_entry,
+                       const std::string_view path, bool replace_existing);
+
   // Extract one launch-image leaf into the core content directory. Mapped
   // input is borrowed; failures never publish a partial destination.
   static X_STATUS ExtractContentFile(Entry* entry,

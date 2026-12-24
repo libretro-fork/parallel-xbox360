@@ -28,6 +28,7 @@
 #include "xenia/vfs/device.h"
 #include "xenia/xbox.h"
 
+#include "libretro/core_file_request.h"
 #include "libretro/core_guest_path.h"
 
 namespace xe {
@@ -56,7 +57,7 @@ static void WriteIoStatus(X_IO_STATUS_BLOCK* status_block, X_STATUS status,
   status_block->status = status;
 }
 
-// File-pointer reads (offset -1), reads at or past EOF and reads issued with an
+// File-pointer reads (offset -1 or -2), reads at or past EOF and reads issued with an
 // APC from a user APC routine complete inline.
 static bool CompletesAsync(XFile* file, uint64_t byte_offset, XThread* thread,
                            bool queues_apc) {
@@ -161,11 +162,10 @@ dword_result_t NtCreateFile_entry(lpdword_t handle_out, dword_t desired_access,
     allocation_size = *allocation_size_ptr;
   }
 
-  if (!object_attrs) {
-    // ..? Some games do this. This parameter is not optional.
+  if (!object_attrs || !handle_out) {
+    // ..? Some games do this. These parameters are not optional.
     return X_STATUS_INVALID_PARAMETER;
   }
-  assert_not_null(handle_out);
 
   // A null name opens what the root directory handle refers to. That's how a
   // file is reopened from a handle.
@@ -191,19 +191,21 @@ dword_result_t NtCreateFile_entry(lpdword_t handle_out, dword_t desired_access,
     return X_STATUS_OBJECT_NAME_INVALID;
   }
 
+  // Held while the open uses its entry.
+  object_ref<XFile> root_file;
   if (has_root_handle) {
-    auto root_file = kernel_state()->object_table()->LookupObject<XFile>(
+    root_file = kernel_state()->object_table()->LookupObject<XFile>(
         object_attrs->root_directory);
-    assert_not_null(root_file);
-    assert_true(root_file->type() == XObject::Type::File);
-
+    if (!root_file) {
+      return X_STATUS_INVALID_HANDLE;
+    }
     root_entry = root_file->entry();
   }
 
   // Attempt open (or create). The host open can block on a slow drive.
-  vfs::File* vfs_file;
-  vfs::FileAction file_action;
-  X_STATUS result;
+  vfs::File* vfs_file = nullptr;
+  vfs::FileAction file_action = vfs::FileAction::kDoesNotExist;
+  X_STATUS result = X_STATUS_UNSUCCESSFUL;
   kernel_state()->RunBlockingIo(
       [&]() {
         result = kernel_state()->file_system()->OpenFile(
@@ -286,7 +288,8 @@ dword_result_t NtReadFile_entry(dword_t file_handle, dword_t event_handle,
     uint32_t buffer_address = buffer.guest_address();
     uint32_t length = buffer_length;
     uint64_t byte_offset =
-        byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr) : -1;
+        byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr)
+                        : XE_FILE_AT_POSITION;
     uint32_t apc_routine = static_cast<uint32_t>(apc_routine_ptr);
     uint32_t apc_context_address = apc_context.guest_address();
     X_IO_STATUS_BLOCK* status_block = io_status_block;
@@ -377,7 +380,8 @@ dword_result_t NtReadFileScatter_entry(
     uint32_t segments_address = segment_array.guest_address();
     uint32_t read_length = length;
     uint64_t byte_offset =
-        byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr) : -1;
+        byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr)
+                        : XE_FILE_AT_POSITION;
     uint32_t apc_routine = static_cast<uint32_t>(apc_routine_ptr);
     uint32_t apc_context_address = apc_context.guest_address();
     X_IO_STATUS_BLOCK* status_block = io_status_block;
@@ -464,12 +468,13 @@ dword_result_t NtWriteFile_entry(dword_t file_handle, dword_t event_handle,
   // Execute write.
   if (XSUCCEEDED(result)) {
     // TODO(benvanik): async path.
-    if (true || file->is_synchronous()) {
+    {
       // Synchronous request.
       uint32_t bytes_written = 0;
       result = file->Write(
           buffer.guest_address(), buffer_length,
-          byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr) : -1,
+          byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr)
+                          : XE_FILE_AT_POSITION,
           &bytes_written, apc_context);
 
       if (io_status_block) {
@@ -484,10 +489,6 @@ dword_result_t NtWriteFile_entry(dword_t file_handle, dword_t event_handle,
                    io_status_block.guest_address());
       }
 
-      if (!file->is_synchronous()) {
-        result = X_STATUS_PENDING;
-      }
-
       // Mark that we should signal the event now. We do this after
       // we have written the info out.
       signal_event = true;
@@ -500,13 +501,10 @@ dword_result_t NtWriteFile_entry(dword_t file_handle, dword_t event_handle,
                              buffer.guest_address());
         }
       }
-    } else {
-      // X_STATUS_PENDING if not returning immediately.
-      result = X_STATUS_PENDING;
 
-      if (io_status_block) {
-        io_status_block->status = X_STATUS_PENDING;
-        io_status_block->information = 0;
+      // The caller of an async handle finds how it went in the status block.
+      if (!file->is_synchronous()) {
+        result = X_STATUS_PENDING;
       }
     }
   }
@@ -566,16 +564,16 @@ dword_result_t NtRemoveIoCompletion_entry(
     dword_t handle, lpdword_t key_context, lpdword_t apc_context,
     pointer_t<X_IO_STATUS_BLOCK> io_status_block, lpqword_t timeout) {
   X_STATUS status = X_STATUS_SUCCESS;
-  uint32_t info = 0;
 
   auto port =
       kernel_state()->object_table()->LookupObject<XIOCompletion>(handle);
   if (!port) {
-    status = X_STATUS_INVALID_HANDLE;
+    return X_STATUS_INVALID_HANDLE;
   }
 
+  // A relative timeout is negative: all 64 bits of it.
   uint64_t timeout_ticks =
-      timeout ? static_cast<uint32_t>(*timeout)
+      timeout ? static_cast<uint64_t>(*timeout)
               : static_cast<uint64_t>(std::numeric_limits<int64_t>::min());
   XIOCompletion::IONotification notification;
   if (port->WaitForNotification(timeout_ticks, &notification)) {
@@ -612,6 +610,9 @@ DECLARE_XBOXKRNL_EXPORT1(NtCancelIoFile, kFileSystem, kStub);
 dword_result_t NtQueryFullAttributesFile_entry(
     pointer_t<X_OBJECT_ATTRIBUTES> obj_attribs,
     pointer_t<X_FILE_NETWORK_OPEN_INFORMATION> file_info) {
+  if (!obj_attribs || !file_info) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
   auto object_name =
       util::TranslateAnsiStringPointer(kernel_memory(), obj_attribs->name_ptr);
 
@@ -620,9 +621,9 @@ dword_result_t NtQueryFullAttributesFile_entry(
       obj_attribs->root_directory != 0) {
     root_file = kernel_state()->object_table()->LookupObject<XFile>(
         obj_attribs->root_directory);
-    assert_not_null(root_file);
-    assert_true(root_file->type() == XObject::Type::File);
-    assert_always();
+    if (!root_file) {
+      return X_STATUS_INVALID_HANDLE;
+    }
   }
 
   auto target_path = util::TranslateAnsiPath(kernel_memory(), object_name);
@@ -641,7 +642,9 @@ dword_result_t NtQueryFullAttributesFile_entry(
   vfs::Entry* entry = nullptr;
   kernel_state()->RunBlockingIo(
       [&]() {
-        entry = kernel_state()->file_system()->ResolvePath(target_path);
+        entry = root_file
+                    ? root_file->entry()->ResolvePath(target_path)
+                    : kernel_state()->file_system()->ResolvePath(target_path);
         if (entry) {
           entry->update();
         }
@@ -672,6 +675,9 @@ dword_result_t NtQueryDirectoryFile_entry(
   if (length < 72) {
     return X_STATUS_INFO_LENGTH_MISMATCH;
   }
+  if (!file_info_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
 
   X_STATUS result = X_STATUS_UNSUCCESSFUL;
   uint32_t info = 0;
@@ -685,9 +691,10 @@ dword_result_t NtQueryDirectoryFile_entry(
   }
 
   if (file) {
-    X_FILE_DIRECTORY_INFORMATION dir_info = {0};
-    result =
-        file->QueryDirectory(file_info_ptr, length, name, restart_scan != 0);
+    result = file->QueryDirectory(
+        file_info_ptr,
+        xe_file_guest_bytes(file_info_ptr.guest_address(), length), name,
+        restart_scan != 0);
     if (XSUCCEEDED(result)) {
       info = length;
     }
@@ -724,10 +731,9 @@ DECLARE_XBOXKRNL_EXPORT1(NtFlushBuffersFile, kFileSystem, kStub);
 // https://docs.microsoft.com/en-us/windows/win32/devnotes/ntopensymboliclinkobject
 dword_result_t NtOpenSymbolicLinkObject_entry(
     lpdword_t handle_out, pointer_t<X_OBJECT_ATTRIBUTES> object_attrs) {
-  if (!object_attrs) {
+  if (!object_attrs || !handle_out) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  assert_not_null(handle_out);
 
   assert_true(object_attrs->attributes == 64);  // case insensitive
 
@@ -769,8 +775,13 @@ dword_result_t NtQuerySymbolicLinkObject_entry(
   if (!symlink) {
     return X_STATUS_NO_SUCH_FILE;
   }
-  auto length = std::min(static_cast<size_t>(target->maximum_length),
-                         symlink->target().size());
+  if (!target) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto length = std::min(
+      static_cast<size_t>(target->pointer ? uint16_t(target->maximum_length)
+                                          : uint16_t(0)),
+      symlink->target().size());
   if (length > 0) {
     auto target_buf = kernel_memory()->TranslateVirtual(target->pointer);
     std::memcpy(target_buf, symlink->target().c_str(), length);
@@ -812,6 +823,10 @@ dword_result_t NtDeviceIoControlFile_entry(
   // (checks if the returned values look valid, values below seem to pass the
   // checks)
   constexpr uint32_t cache_size = 0xFF000;
+
+  if (!output_buffer) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
 
   if (io_control_code == X_IOCTL_DISK_GET_DRIVE_GEOMETRY) {
     if (output_buffer_len < sizeof(X_DRIVE_GEOMETRY)) {
@@ -961,10 +976,19 @@ dword_result_t IoCreateDevice_entry(pointer_t<X_DRIVER_OBJECT> driver_object,
   // We'll alloc some scratch space for it so it doesn't cause any exceptions
   auto kernel_mem = ctx->kernel_state->memory();
 
+  // The size of the object and its extension is kept in 16 bits.
+  if (!device_object ||
+      device_extension_size > UINT16_MAX - sizeof(X_DEVICE_OBJECT)) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+
   uint32_t required_size =
       sizeof(X_DEVICE_OBJECT) + xe::align<uint32_t>(device_extension_size, 8);
 
   auto out_guest = kernel_mem->SystemHeapAlloc(required_size);
+  if (!out_guest) {
+    return X_STATUS_NO_MEMORY;
+  }
 
   auto out = kernel_mem->TranslateVirtual<X_DEVICE_OBJECT*>(out_guest);
 

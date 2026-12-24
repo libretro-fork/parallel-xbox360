@@ -122,21 +122,35 @@ bool HostPathEntry::DeleteEntryInternal(Entry* entry) {
   }
 }
 
-void HostPathEntry::RenameEntryInternal(
-    const std::vector<std::string_view>& path_parts) {
-  const std::string relative_path = xe::utf8::join_paths(path_parts);
-  const std::string new_host_path_ = xe::utf8::join_paths(
-      xe::path_to_utf8(static_cast<HostPathDevice*>(device_)->host_path()),
-      relative_path);
-
-  std::error_code ec;
-  std::filesystem::rename(host_path_, new_host_path_, ec);
-  if (ec) {
-    XELOGE("RenameEntryInternal: Failed to rename '{}' to '{}': {}",
-           xe::path_to_utf8(host_path_), new_host_path_, ec.message());
-    return;
+bool HostPathEntry::RenameEntryInternal(Entry* parent,
+                                        const std::string_view name) {
+  if (is_read_only()) {
+    return false;
   }
-  host_path_ = new_host_path_;
+  // A content package shown as its one file is that file's directory.
+  const std::filesystem::path from =
+      reported_size_fixed_ ? host_path_.parent_path() : host_path_;
+  const std::filesystem::path to =
+      static_cast<HostPathEntry*>(parent)->host_path_ / xe::to_path(name);
+  std::error_code ec;
+  std::filesystem::rename(from, to, ec);
+  if (ec) {
+    XELOGE("Failed to rename '{}' to '{}': {}", xe::path_to_utf8(from),
+           xe::path_to_utf8(to), ec.message());
+    return false;
+  }
+  host_path_ = reported_size_fixed_ ? to / host_path_.filename() : to;
+  return true;
+}
+
+void HostPathEntry::ParentMoved() {
+  const std::filesystem::path& above =
+      static_cast<HostPathEntry*>(parent_)->host_path_;
+  host_path_ = reported_size_fixed_
+                   ? above / host_path_.parent_path().filename() /
+                         host_path_.filename()
+                   : above / host_path_.filename();
+  Entry::ParentMoved();
 }
 
 void HostPathEntry::update() {

@@ -130,7 +130,9 @@ class Entry {
   bool Delete();
   void Touch();
 
-  void Rename(const std::filesystem::path file_path);
+  // Moves the entry into |parent|, a directory of the same device, as |name|.
+  // False when the device does not, and nothing has changed.
+  bool Rename(Entry* parent, const std::string_view name);
   // If successful, out_file points to a new file. When finished, call
   // file->Destroy()
   virtual X_STATUS Open(uint32_t desired_access, File** out_file) = 0;
@@ -151,8 +153,11 @@ class Entry {
     return nullptr;
   }
   virtual bool DeleteEntryInternal(Entry* entry) = 0;
-  virtual void RenameEntryInternal(
-      const std::vector<std::string_view>& path_parts) {}
+  virtual bool RenameEntryInternal(Entry* parent, const std::string_view name) {
+    return false;
+  }
+  // The directory above has another path than this entry was made with.
+  virtual void ParentMoved();
 
   xe::global_critical_region global_critical_region_;
   Device* device_;

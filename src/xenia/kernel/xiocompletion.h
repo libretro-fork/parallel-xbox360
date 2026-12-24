@@ -39,7 +39,8 @@ class XIOCompletion : public XObject {
   bool WaitForNotification(uint64_t wait_ticks, IONotification* notify);
 
  private:
-  static constexpr uint32_t kMaxNotifications = 1024;
+  // One that found the semaphore full was queued and never given out.
+  static constexpr uint32_t kMaxNotifications = INT32_MAX;
 
   std::mutex notification_lock_;
   std::queue<IONotification> notifications_;

@@ -317,6 +317,12 @@ outside the data, a written file's size from its parts, and the cursor at
 the end of an entry, with record counts it cannot hold and a section end
 that would move it back.
 
+`core_file_request_test.c` covers `core_file_request.h`, offsets that mean the end or
+the position, lengths past what a file or guest memory holds and scattered reads, and
+`xe_guest_path_is_name`. `run_guest_file_tests.sh` and `.cmd` link the built core and
+call the kernel's file exports themselves, with a guest thread's context, on a folder
+in the build directory: positions, renames, completion waits and bad handles.
+
 `core_xma_scan_test.c` covers `core_xma_scan.h`: packet headers, frames found by
 offset (one bit early, cut by the packet's end, miscounted by an XMA2 header), the
 next frame of a sub-stream, 3,000 packets of noise read in a block of their own size,

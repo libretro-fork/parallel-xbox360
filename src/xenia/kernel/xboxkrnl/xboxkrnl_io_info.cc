@@ -14,10 +14,13 @@
 #include "xenia/kernel/info/volume.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_ob.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xfile.h"
 #include "xenia/vfs/device.h"
 #include "xenia/xbox.h"
+
+#include "libretro/core_file_request.h"
 
 namespace xe {
 namespace kernel {
@@ -60,18 +63,36 @@ dword_result_t NtQueryInformationFile_entry(
   if (info_length < minimum_length) {
     return X_STATUS_INFO_LENGTH_MISMATCH;
   }
+  if (!info_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
 
   auto file = kernel_state()->object_table()->LookupObject<XFile>(file_handle);
   if (!file) {
     return X_STATUS_INVALID_HANDLE;
   }
 
-  info_ptr.Zero(info_length);
+  // Only what the class has: the length is the title's word for its buffer.
+  info_ptr.Zero(minimum_length);
 
   X_STATUS status = X_STATUS_SUCCESS;
   uint32_t out_length;
 
   switch (info_class) {
+    case XFileBasicInformation: {
+      kernel_state()->RunBlockingIo(
+          [&]() { file->entry()->update(); },
+          GuestScheduler::BlockingCallClass::kConcurrent);
+
+      auto info = info_ptr.as<X_FILE_BASIC_INFORMATION*>();
+      info->creation_time = file->entry()->create_timestamp();
+      info->last_access_time = file->entry()->access_timestamp();
+      info->last_write_time = file->entry()->write_timestamp();
+      info->change_time = file->entry()->write_timestamp();
+      info->attributes = file->entry()->attributes();
+      out_length = sizeof(*info);
+      break;
+    }
     case XFileInternalInformation: {
       // Internal unique file pointer. Not sure why anyone would want this.
       // TODO(benvanik): use pointer to fs::entry?
@@ -195,6 +216,9 @@ dword_result_t NtSetInformationFile_entry(
   if (info_length < minimum_length) {
     return X_STATUS_INFO_LENGTH_MISMATCH;
   }
+  if (!info_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
 
   auto file = kernel_state()->object_table()->LookupObject<XFile>(file_handle);
   if (!file) {
@@ -240,19 +264,32 @@ dword_result_t NtSetInformationFile_entry(
     case XFileRenameInformation: {
       auto info = info_ptr.as<X_FILE_RENAME_INFORMATION*>();
       // Compute path, possibly attrs relative.
-      std::filesystem::path target_path =
+      auto target_path =
           util::TranslateAnsiPath(kernel_memory(), &info->ansi_string);
 
+      object_ref<XFile> root_file;
+      if (info->root_dir_handle != 0xFFFFFFFD &&  // ObDosDevices
+          info->root_dir_handle != 0) {
+        root_file = kernel_state()->object_table()->LookupObject<XFile>(
+            info->root_dir_handle);
+        if (!root_file) {
+          return X_STATUS_INVALID_HANDLE;
+        }
+      } else {
+        xeObStripDosDevicesPrefix(target_path);
+      }
+
       // Place IsValidPath in path from where it can be accessed everywhere
-      if (!IsValidPath(xe::path_to_utf8(target_path), false)) {
+      if (!IsValidPath(target_path, false)) {
         return X_STATUS_OBJECT_NAME_INVALID;
       }
 
-      if (!target_path.has_filename()) {
+      if (target_path.empty() || target_path.back() == '\\') {
         return X_STATUS_INVALID_PARAMETER;
       }
 
-      file->Rename(target_path);
+      result = file->Rename(root_file ? root_file->entry() : nullptr,
+                            target_path, info->replace_existing != 0);
       out_length = sizeof(*info);
       break;
     }
@@ -267,30 +304,23 @@ dword_result_t NtSetInformationFile_entry(
     }
     case XFilePositionInformation: {
       auto info = info_ptr.as<X_FILE_POSITION_INFORMATION*>();
+      if (int64_t(uint64_t(info->current_byte_offset)) < 0) {
+        return X_STATUS_INVALID_PARAMETER;
+      }
       file->set_position(info->current_byte_offset);
       out_length = sizeof(*info);
       break;
     }
     case XFileAllocationInformation: {
       auto info = info_ptr.as<X_FILE_ALLOCATION_INFORMATION*>();
-      result = file->SetLength(info->allocation_size);
+      result = file->SetAllocation(info->allocation_size);
       out_length = sizeof(*info);
-
-      // Update the files vfs::Entry information
-      kernel_state()->RunBlockingIo(
-          [&]() { file->entry()->update(); },
-          GuestScheduler::BlockingCallClass::kConcurrent);
       break;
     }
     case XFileEndOfFileInformation: {
       auto info = info_ptr.as<X_FILE_END_OF_FILE_INFORMATION*>();
       result = file->SetLength(info->end_of_file);
       out_length = sizeof(*info);
-
-      // Update the files vfs::Entry information
-      kernel_state()->RunBlockingIo(
-          [&]() { file->entry()->update(); },
-          GuestScheduler::BlockingCallClass::kConcurrent);
       break;
     }
     case XFileCompletionInformation: {
@@ -353,13 +383,16 @@ dword_result_t NtQueryVolumeInformationFile_entry(
   if (info_length < minimum_length) {
     return X_STATUS_INFO_LENGTH_MISMATCH;
   }
+  if (!info_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
 
   auto file = kernel_state()->object_table()->LookupObject<XFile>(file_handle);
   if (!file) {
     return X_STATUS_INVALID_HANDLE;
   }
 
-  info_ptr.Zero(info_length);
+  info_ptr.Zero(minimum_length);
 
   X_STATUS status = X_STATUS_SUCCESS;
   uint32_t out_length;
@@ -393,7 +426,9 @@ dword_result_t NtQueryVolumeInformationFile_entry(
       info->attributes = device->attributes();
       info->component_name_max_length = device->component_name_max_length();
       info->name_length = uint32_t(name.size());
-      if (info_length >= 12 + name.size()) {
+      // The name also has to end inside guest memory.
+      if (xe_file_guest_bytes(info_ptr.guest_address(), info_length) >=
+          offsetof(X_FILE_FS_ATTRIBUTE_INFORMATION, name) + name.size()) {
         std::memcpy(info->name, name.data(), name.size());
         out_length =
             offsetof(X_FILE_FS_ATTRIBUTE_INFORMATION, name) + info->name_length;

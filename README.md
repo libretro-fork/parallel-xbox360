@@ -168,6 +168,8 @@ A profile's `Account` file is read and written by `libretro/core_account.h` (C89
 
 A title need not carry an SPA: a module with no resource named by its title id has none, and `XamState::spa_info()` and `UserTracker`'s copy are then null. Contexts, properties, achievements and gamer pictures of such a title are simply not there. A setting read from a profile as a number (`UserData::get_int32`, `get_int64`) is one only when the value's own type says so, since a GPD holds a value of any type under any key.
 
+A title's file requests are resolved by `libretro/core_file_request.h`: where an offset of -1 or -2 is, what fits in a file, and the pages of a scattered read. `XFile` sets the position from it after every request. Renaming goes through `VirtualFileSystem::RenameEntry` alone; `xe_guest_path_is_name` says what a name can be, and nothing a title writes reaches a host path without it or a lookup in the entries.
+
 The guest heaps' page tables are `libretro/core_page_heap.h`: one 64-bit word a page, 0 when free, and the runs of free pages in an array sized for the worst case when the heap is made, so allocating and freeing guest memory allocates no host memory. `BaseHeap` keeps the lock and the host mapping. `BaseHeap::PageRange` turns an address and a size into pages and is the only place that does; `RoundRequest` rounds a request up without wrapping.
 
 What a title tells the XMA decoder is data, not fact: its buffers are cut to physical memory, an output buffer with no room is left alone, and packet, frame and skip counts only ever move a decoder forward or end its pass. `libretro/core_xma_scan.h` reads the packets for every setting of XMA Decoder that decodes; `old` and `master` are one scheduler (`XmaContextOld`) with two sets of rules.

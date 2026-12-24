@@ -156,17 +156,34 @@ void Entry::Touch() {
   // TODO(benvanik): update timestamps.
 }
 
-void Entry::Rename(const std::filesystem::path file_path) {
-  // Store the string to ensure string_views from split_path remain valid
-  const std::string path_str = xe::path_to_utf8(file_path);
-  std::vector<std::string_view> path_parts = xe::utf8::split_path(path_str);
+bool Entry::Rename(Entry* parent, const std::string_view name) {
+  auto global_lock = global_critical_region_.Acquire();
+  if (!parent_ || parent->device_ != device_ ||
+      !RenameEntryInternal(parent, name)) {
+    return false;
+  }
+  if (parent != parent_) {
+    auto& siblings = parent_->children_;
+    auto self = std::ranges::find_if(
+        siblings, [this](const auto& child) { return child.get() == this; });
+    parent->children_.push_back(std::move(*self));
+    siblings.erase(self);
+    parent_ = parent;
+  }
+  SetPath(ChildPath(parent, name));
+  for (auto& child : children_) {
+    child->ParentMoved();
+  }
+  return true;
+}
 
-  // Remove the root (e.g., "cache:")
-  path_parts.erase(path_parts.begin());
-
-  RenameEntryInternal(path_parts);
-
-  SetPath(xe::utf8::join_guest_paths(path_parts));
+void Entry::ParentMoved() {
+  // The name lies in the text it is replaced with.
+  const std::string own_name(name());
+  SetPath(ChildPath(parent_, own_name));
+  for (auto& child : children_) {
+    child->ParentMoved();
+  }
 }
 
 }  // namespace vfs

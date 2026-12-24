@@ -38,6 +38,18 @@ static INLINE const char *xe_guest_path_next(const char *path, size_t size,
   return path + start;
 }
 
+/* A name an entry can have: one component, and not the directory itself or
+ * the one above. */
+static INLINE int xe_guest_path_is_name(const char *name, size_t size) {
+  size_t i;
+  if (!size || (name[0] == '.' && (size == 1 || (size == 2 && name[1] == '.'))))
+    return 0;
+  for (i = 0; i < size; ++i)
+    if (!name[i] || name[i] == '\\' || name[i] == '/' || name[i] == ':')
+      return 0;
+  return 1;
+}
+
 /* Nothing for canonicalizing to change: backslashes only, one at a time and
  * none at the end, and no "." or ".." component. */
 static INLINE int xe_guest_path_is_canonical(const char *path, size_t size) {
