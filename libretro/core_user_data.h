@@ -45,6 +45,17 @@ static INLINE int xe_user_data_type_has_buffer(unsigned type) {
   return type == XE_USER_DATA_WSTRING || type == XE_USER_DATA_BINARY;
 }
 
+/* Whether a value of this type is a 32-bit or a 64-bit integer. A profile
+ * file can hold a value of any type under any key, so the type that counts
+ * is the value's, not the one its key names. */
+static INLINE int xe_user_data_type_is_s32(unsigned type) {
+  return type == XE_USER_DATA_INT32 || type == XE_USER_DATA_CONTEXT;
+}
+
+static INLINE int xe_user_data_type_is_s64(unsigned type) {
+  return type == XE_USER_DATA_INT64 || type == XE_USER_DATA_DATETIME;
+}
+
 /* The bytes kept for a key's string or binary: the size in the key, held
  * to XE_USER_DATA_MAX. */
 static INLINE uint32_t xe_user_data_max_size(uint32_t key) {

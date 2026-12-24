@@ -387,9 +387,10 @@ dword_result_t XamShowAchievementsUI_entry(dword_t user_index,
     return X_ERROR_NO_SUCH_USER;
   }
 
-  uint32_t proper_title_id =
-      title_id ? title_id.value()
-               : kernel_state()->xam_state()->spa_info()->title_id();
+  const auto spa = kernel_state()->xam_state()->spa_info();
+  uint32_t proper_title_id = title_id ? title_id.value()
+                             : spa    ? spa->title_id()
+                                      : kernel_state()->title_id();
 
   const auto info =
       kernel_state()->xam_state()->user_tracker()->GetUserTitleInfo(

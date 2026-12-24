@@ -99,6 +99,8 @@ class UserData {
     return {extended_data_.data(), extended_data_.size()};
   }
 
+  // The alternative held depends on the value's type, which a file chooses:
+  // a caller that wants a number uses get_int32 or get_int64.
   UserDataTypes get_host_data() const {
     if (data_.type == X_USER_DATA_TYPE::INT32) {
       return data_.data.s32;
@@ -127,6 +129,19 @@ class UserData {
     }
 
     return 0;
+  }
+
+  // The value as an integer, 0 when it is of another type: a profile file
+  // can hold a value of any type under any key.
+  int32_t get_int32() const {
+    return xe_user_data_type_is_s32(static_cast<unsigned>(data_.type))
+               ? data_.data.s32.get()
+               : 0;
+  }
+  int64_t get_int64() const {
+    return xe_user_data_type_is_s64(static_cast<unsigned>(data_.type))
+               ? data_.data.s64.get()
+               : 0;
   }
 
   bool is_valid_type() const {

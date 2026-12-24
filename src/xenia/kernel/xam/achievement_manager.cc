@@ -139,8 +139,9 @@ AchievementManager::GetTitleAchievementsInfo(const uint64_t xuid,
 
 bool AchievementManager::DoesAchievementExist(
     const uint32_t achievement_id) const {
-  return kernel_state()->xam_state()->spa_info()->GetAchievement(
-      achievement_id);
+  // A title need not have an SPA, and then has no achievements.
+  const auto spa = kernel_state()->xam_state()->spa_info();
+  return spa && spa->GetAchievement(achievement_id);
 }
 
 void AchievementManager::ShowAchievementEarnedNotification(

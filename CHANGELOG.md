@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A title with no SPA can set and read contexts and properties, write achievements, award a gamer picture and open the achievements screen. `UserTracker::AddProperty`, `UpdateContext`, `GetUserContext`, `GetIcon` and `UpdateMissingAchievemntsIcons`, `AchievementManager::DoesAchievementExist`, `XamWriteGamerTile` and `XamShowAchievementsUI` each went through the SPA pointer, which is null for a module with no resource named by its title id.
+- A profile setting is read as a number by the value's own type. `XamUserGetUserTenure` and the subscription data read took `std::get` of a variant made from the setting, which threw, and ended the process, for a GPD holding another type under the key. `UserData::get_int32` and `get_int64` give 0 for such a value. `XamUserGetUserTenure` also takes null output pointers.
+- `XamWriteGamerTile` writes each picture anew, where a picture awarded twice was appended to itself, and closes the one file it opened when the other did not open.
+- A profile picture is taken for a 64 by 64 or 32 by 32 one by its real size; the width and height were cut to 16 bits first.
 - A profile's `Account` file is taken only when it is as long as an account file. `ProfileManager::LoadAccount` accepted a file as long as the record alone (0x17C bytes) and decrypted 0x18 bytes more than it held. The codec is now `libretro/core_account.h` (C89); `DecryptAccountFile` takes the size and `EncryptAccountFile` says whether it made a file. The bytes written are the ones written before, for both keys.
 - `LoadAccount` reads an account file's length into a buffer on the stack, where it allocated the whole file whatever its size, and `UpdateAccount` writes from one. A profile whose account file does not decrypt is dismounted, where it stayed mounted.
 - A gamertag or online domain with no terminator in its field ends at the field; both were read on into the fields after them.

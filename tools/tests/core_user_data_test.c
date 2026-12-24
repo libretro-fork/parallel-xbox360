@@ -37,6 +37,19 @@ static void test_keys(void) {
   CHECK(xe_user_data_size(0xFFFFFFFFu) == 0xFFF);
   CHECK(xe_user_data_id(0xFFFFFFFFu) == 0xFFFF);
 
+  {
+    /* Integers by the value's own type, every one of the 256 a file can
+     * give. */
+    unsigned type;
+    for (type = 0; type < 256; ++type) {
+      CHECK(xe_user_data_type_is_s32(type) ==
+            (type == XE_USER_DATA_INT32 || type == XE_USER_DATA_CONTEXT));
+      CHECK(xe_user_data_type_is_s64(type) ==
+            (type == XE_USER_DATA_INT64 || type == XE_USER_DATA_DATETIME));
+      CHECK(!(xe_user_data_type_is_s32(type) &&
+              xe_user_data_type_is_s64(type)));
+    }
+  }
   CHECK(xe_user_data_type_has_buffer(XE_USER_DATA_WSTRING));
   CHECK(xe_user_data_type_has_buffer(XE_USER_DATA_BINARY));
   CHECK(!xe_user_data_type_has_buffer(XE_USER_DATA_CONTEXT));

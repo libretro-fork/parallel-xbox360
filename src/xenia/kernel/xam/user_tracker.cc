@@ -312,6 +312,9 @@ std::vector<TitleInfo> UserTracker::GetPlayedTitles(uint64_t xuid) const {
 }
 
 void UserTracker::UpdateMissingAchievemntsIcons() {
+  if (!spa_data_) {
+    return;
+  }
   for (auto& user_xuid : tracked_xuids_) {
     auto user = kernel_state()->xam_state()->GetUserProfile(user_xuid);
     if (!user) {
@@ -481,6 +484,11 @@ void UserTracker::AddProperty(const uint64_t xuid, const Property* property) {
     return;
   }
 
+  // A title need not have an SPA, and then has no properties to match.
+  if (!spa_data_) {
+    return;
+  }
+
   const auto property_id = property->GetPropertyId();
 
   if (property->IsContext()) {
@@ -616,7 +624,7 @@ std::pair<uint32_t, uint32_t> UserTracker::GetUserSubscriptionData(
           user, kDashboardID,
           static_cast<uint32_t>(
               UserSettingId::XPROFILE_SUBSCRIPTION_TYPE_LENGTH_IN_MONTHS))) {
-    data.first = std::get<int32_t>(setting->get_host_data());
+    data.first = setting->get_int32();
   } else {
     data.first = 0;
   }
@@ -625,7 +633,7 @@ std::pair<uint32_t, uint32_t> UserTracker::GetUserSubscriptionData(
           GetSetting(user, kDashboardID,
                      static_cast<uint32_t>(
                          UserSettingId::XPROFILE_SUBSCRIPTION_PAYMENT_TYPE))) {
-    data.second = std::get<int32_t>(setting->get_host_data());
+    data.second = setting->get_int32();
   } else {
     data.second = 0;
   }
@@ -643,7 +651,7 @@ void UserTracker::UpdateContext(uint64_t xuid, uint32_t id, uint32_t value) {
     return;
   }
 
-  const auto& context_data = spa_data_->GetContext(id);
+  const auto context_data = spa_data_ ? spa_data_->GetContext(id) : nullptr;
   if (!context_data) {
     return;
   }
@@ -677,7 +685,7 @@ std::optional<uint32_t> UserTracker::GetUserContext(uint64_t xuid,
     return std::nullopt;
   }
 
-  const auto& context_data = spa_data_->GetContext(id);
+  const auto context_data = spa_data_ ? spa_data_->GetContext(id) : nullptr;
   if (!context_data) {
     return std::nullopt;
   }
@@ -811,10 +819,11 @@ bool UserTracker::UpdateUserIcon(uint64_t xuid,
 
   XTileType icon_type = XTileType::kGameIcon;
 
-  if (std::pair<uint16_t, uint16_t>(width, height) == kProfileIconSize) {
+  // Compared as read: 65600 by 64 is not 64 by 64.
+  if (width == kProfileIconSize.first && height == kProfileIconSize.second) {
     icon_type = XTileType::kPersonalGamerTile;
-  } else if (std::pair<uint16_t, uint16_t>(width, height) ==
-             kProfileIconSizeSmall) {
+  } else if (width == kProfileIconSizeSmall.first &&
+             height == kProfileIconSizeSmall.second) {
     icon_type = XTileType::kPersonalGamerTileSmall;
   } else {
     return false;
@@ -841,6 +850,9 @@ std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
   switch (tile_type) {
     case XTileType::kAchievement: {
       if (title_id == kernel_state()->title_id()) {
+        if (!spa_data_) {
+          return {};
+        }
         return spa_data_->GetIcon(tile_id);
       } else {
         const auto gpd = user->GetGpd(title_id);

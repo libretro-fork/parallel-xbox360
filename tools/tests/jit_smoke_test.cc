@@ -44,6 +44,7 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_strings.h"
 #include "xenia/kernel/xenumerator.h"
 #include "libretro/core_account.h"
+#include "libretro/core_user_data.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/user_settings.h"
 #include "xenia/kernel/xam/achievement_manager.h"
@@ -936,6 +937,43 @@ bool AccountFilesKeepTheirFormat() {
   return true;
 }
 
+// A profile file holds a setting of any type under any key. A number is read
+// by the value's own type, and is 0 when the value is not that number; the
+// read used to throw where the type was not the one the reader named.
+bool SettingsAreReadByTheirOwnType() {
+  using namespace xe::kernel::xam;
+  const uint32_t key = static_cast<uint32_t>(UserSettingId::XPROFILE_TENURE_LEVEL);
+  const uint8_t text[4] = {0, 'x', 0, 0};
+  for (unsigned type = 0; type < 256; ++type) {
+    X_XDBF_GPD_SETTING_HEADER header = {};
+    header.setting_id = key;
+    header.setting_type = static_cast<X_USER_DATA_TYPE>(type);
+    const bool buffered = type == XE_USER_DATA_WSTRING ||
+                          type == XE_USER_DATA_BINARY;
+    if (buffered) {
+      header.base_data.binary.size = sizeof(text);
+    } else if (type == XE_USER_DATA_INT64 || type == XE_USER_DATA_DATETIME) {
+      header.base_data.s64 = 0x0102030405060708ll;
+    } else {
+      header.base_data.s32 = 0x01020304;
+    }
+    UserSetting setting(
+        &header, buffered ? std::span<const uint8_t>(text, sizeof(text))
+                          : std::span<const uint8_t>());
+    const int32_t want32 =
+        type == XE_USER_DATA_INT32 || type == XE_USER_DATA_CONTEXT ? 0x01020304
+                                                                   : 0;
+    const int64_t want64 =
+        type == XE_USER_DATA_INT64 || type == XE_USER_DATA_DATETIME
+            ? 0x0102030405060708ll
+            : 0;
+    if (setting.get_int32() != want32 || setting.get_int64() != want64) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool ContentNamesStayInTheirDirectory() {
   using namespace xe::kernel::xam;
   using xe::X_RESULT;
@@ -1313,6 +1351,10 @@ int main() {
   }
   if (!AccountFilesKeepTheirFormat()) {
     puts("FAIL: account files");
+    return 1;
+  }
+  if (!SettingsAreReadByTheirOwnType()) {
+    puts("FAIL: settings read by another type");
     return 1;
   }
   if (!ContentNamesStayInTheirDirectory()) {

@@ -955,22 +955,34 @@ dword_result_t XamWriteGamerTile_entry(
     const std::filesystem::path small_gamerpic_path =
         gamer_pictures_storage_path / small_gamerpic_filename;
 
-    const auto gamerpic_big_png =
-        kernel_state()->xam_state()->spa_info()->GetIcon(big_tile_id);
+    // A title need not have an SPA, and then has no pictures to award.
+    const auto spa = kernel_state()->xam_state()->spa_info();
+    if (!spa) {
+      extended_error = X_E_FUNCTION_FAILED;
+      return X_ERROR_FUNCTION_FAILED;
+    }
 
-    const auto gamerpic_small_png =
-        kernel_state()->xam_state()->spa_info()->GetIcon(small_tile_id);
+    const auto gamerpic_big_png = spa->GetIcon(big_tile_id);
+
+    const auto gamerpic_small_png = spa->GetIcon(small_tile_id);
 
     const std::error_code ec =
         xe::filesystem::CreateFolder(gamer_pictures_storage_path);
 
-    FILE* big_gamerpic_file = xe::filesystem::OpenFile(big_gamerpic_path, "ab");
+    // Written anew: a picture awarded twice was appended to itself.
+    FILE* big_gamerpic_file = xe::filesystem::OpenFile(big_gamerpic_path, "wb");
     FILE* small_gamerpic_file =
-        xe::filesystem::OpenFile(small_gamerpic_path, "ab");
+        xe::filesystem::OpenFile(small_gamerpic_path, "wb");
 
     X_RESULT result = X_ERROR_SUCCESS;
 
     if (ec || !big_gamerpic_file || !small_gamerpic_file) {
+      if (big_gamerpic_file) {
+        fclose(big_gamerpic_file);
+      }
+      if (small_gamerpic_file) {
+        fclose(small_gamerpic_file);
+      }
       extended_error = X_E_FUNCTION_FAILED;
       return X_ERROR_FUNCTION_FAILED;
     }
@@ -1187,7 +1199,7 @@ dword_result_t XamUserGetUserTenure_entry(
           kernel_state()->xam_state()->user_tracker()->GetSetting(
               user_profile, kDashboardID,
               static_cast<uint32_t>(UserSettingId::XPROFILE_TENURE_LEVEL))) {
-    *tenure_level_ptr = std::get<int32_t>(setting->get_host_data());
+    if (tenure_level_ptr) *tenure_level_ptr = setting->get_int32();
   }
 
   if (const auto setting =
@@ -1195,7 +1207,7 @@ dword_result_t XamUserGetUserTenure_entry(
               user_profile, kDashboardID,
               static_cast<uint32_t>(
                   UserSettingId::XPROFILE_TENURE_MILESTONE))) {
-    *milestone_ptr = std::get<int32_t>(setting->get_host_data());
+    if (milestone_ptr) *milestone_ptr = setting->get_int32();
   }
 
   if (const auto setting =
@@ -1203,7 +1215,7 @@ dword_result_t XamUserGetUserTenure_entry(
               user_profile, kDashboardID,
               static_cast<uint32_t>(
                   UserSettingId::XPROFILE_TENURE_NEXT_MILESTONE_DATE))) {
-    *milestone_date_ptr = std::get<int64_t>(setting->get_host_data());
+    if (milestone_date_ptr) *milestone_date_ptr = setting->get_int64();
   }
 
   return X_ERROR_SUCCESS;

@@ -122,7 +122,8 @@ whose every count asks for more than is there, load to what fits; both are
 then loaded cut short at each length, and the SPA with each byte set to FF. An
 Account file made with the real primitives has to be, byte for byte, the
 file it was before the codec was a C module, for both keys, and a file as
-long as the record alone is refused.
+long as the record alone is refused. A setting of each
+of the 256 types a file can give is read as a number only when it is one.
 
 ## Base containers
 
