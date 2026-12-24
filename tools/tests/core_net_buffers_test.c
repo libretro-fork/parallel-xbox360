@@ -66,6 +66,27 @@ int main(void) {
   put32(buffers + 16, XE_NET_DATAGRAM_MAX - 60000 + 1);
   CHECK(!xe_net_buffers_total(buffers, 3, XE_NET_DATAGRAM_MAX, &total));
 
+  /* An address as text: whole, cut short and not at all. */
+  {
+    char text[17];
+    memset(text, 'x', sizeof(text));
+    CHECK(xe_net_address_text(0xFFFFFFFFu, text, 16) == 15);
+    CHECK(!strcmp(text, "255.255.255.255") && text[16] == 'x');
+    CHECK(xe_net_address_text(0x0A64000Bu, text, 0xFFFFFFFFu) == 11);
+    CHECK(!strcmp(text, "10.100.0.11"));
+    CHECK(xe_net_address_text(0x7F000001u, text, 4) == 9 &&
+          !strcmp(text, "127"));
+    text[0] = 'x';
+    CHECK(xe_net_address_text(0x7F000001u, text, 0) == 9 && text[0] == 'x');
+    CHECK(xe_net_address_text(0, text, 1) == 7 && !text[0]);
+  }
+
+  /* 20 ms, none, and the longest: all from now on. */
+  CHECK(xe_net_wait_ticks(20) == (uint64_t)0 - 200000u);
+  CHECK(xe_net_wait_ticks(0) == 0);
+  CHECK(xe_net_wait_ticks(0xFFFFFFFEu) ==
+        (uint64_t)0 - (uint64_t)0xFFFFFFFEu * 10000u);
+
   if (failures) return 1;
   printf("PASS: guest send buffers added up to a limit, with sums that wrap "
          "and counts past the array refused\n");

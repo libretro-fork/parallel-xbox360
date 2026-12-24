@@ -491,6 +491,7 @@ X_STATUS XThread::Create() {
     });
     if (!fiber_) {
       XELOGE("CreateThread failed (fiber)");
+      ReleaseHandle();
       return X_STATUS_NO_MEMORY;
     }
     // Held until the scheduler reclaims the exited fiber, so a guest handle
@@ -537,6 +538,7 @@ X_STATUS XThread::Create() {
     if (!thread_) {
       // TODO(benvanik): translate error?
       XELOGE("CreateThread failed");
+      ReleaseHandle();
       return X_STATUS_NO_MEMORY;
     }
 

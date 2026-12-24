@@ -84,6 +84,8 @@ bool xeProcessKernelApcs(PPCContext* ctx);
 // Runs the DPCs this guest thread queued while a DPC ran, before it leaves
 // DISPATCH_LEVEL. Called with the DPC still active.
 void xeRunDeferredDpcs(PPCContext* ctx);
+// Drops the DPCs of a title that ended inside one.
+void xeForgetDeferredDpcs();
 
 // Calls a DPC's routine with |arg1| and |arg2| as its system arguments.
 // Called with the DPC active.

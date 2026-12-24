@@ -206,7 +206,9 @@ DECLARE_XAM_EXPORT1(NetDll_XNetCleanup, kNetworking, kImplemented);
 
 dword_result_t XNetLogonGetMachineID_entry(lpqword_t machine_id_ptr) {
   // See Netplay
-  *machine_id_ptr = 0;
+  if (machine_id_ptr) {
+    *machine_id_ptr = 0;
+  }
   return 0x80151802;  // X_ERROR_LOGON_NOT_LOGGED_ON;
 }
 DECLARE_XAM_EXPORT1(XNetLogonGetMachineID, kNetworking, kStub);
@@ -215,6 +217,9 @@ dword_result_t NetDll_XNetGetOpt_entry(dword_t one, dword_t option_id,
                                        lpvoid_t buffer_ptr,
                                        lpdword_t buffer_size) {
   assert_true(one == 1);
+  if (!buffer_ptr || !buffer_size) {
+    return uint32_t(X_WSAError::X_WSAEFAULT);
+  }
   switch (option_id) {
     case 1:
       if (*buffer_size < sizeof(XNetStartupParams)) {
@@ -233,19 +238,22 @@ DECLARE_XAM_EXPORT1(NetDll_XNetGetOpt, kNetworking, kSketchy);
 
 dword_result_t NetDll_XNetRandom_entry(dword_t caller, lpvoid_t buffer_ptr,
                                        dword_t length) {
-  uint8_t* buffer_data_ptr = buffer_ptr.as<uint8_t*>();
-
-  if (buffer_data_ptr == nullptr || length == 0) {
+  if (!buffer_ptr || !length) {
     return X_ERROR_SUCCESS;
   }
+  if (kernel_memory()->QueryRangeAccess(buffer_ptr.guest_address(), length) !=
+      memory::PageAccess::kReadWrite) {
+    return uint32_t(X_WSAError::X_WSAEFAULT);
+  }
+  uint8_t* out = buffer_ptr.as<uint8_t*>();
 
   std::random_device rnd;
   std::mt19937_64 gen(rnd());
-  std::uniform_int_distribution<int> dist(0,
-                                          std::numeric_limits<uint8_t>::max());
-
-  std::generate(buffer_data_ptr, buffer_data_ptr + length,
-                [&]() { return static_cast<uint8_t>(dist(gen)); });
+  for (uint32_t done = 0; done < length; done += sizeof(uint64_t)) {
+    const uint64_t word = gen();
+    std::memcpy(out + done, &word,
+                std::min<uint32_t>(length - done, sizeof(word)));
+  }
 
   return X_ERROR_SUCCESS;
 }
@@ -453,17 +461,19 @@ dword_result_t NetDll_WSAWaitForMultipleEvents_entry(dword_t num_events,
                                                      dword_t wait_all,
                                                      dword_t timeout,
                                                      dword_t alertable) {
-  if (num_events > 64) {
+  if (!num_events || num_events > 64 || !events) {
     XThread::SetLastError(uint32_t(X_WSAError::X_WSA_INVALID_PARAMETER));
     return ~0u;
   }
 
-  uint64_t timeout_wait = (uint64_t)timeout;
+  uint64_t timeout_wait = xe_net_wait_ticks(timeout);
 
   X_STATUS result = 0;
   do {
     result = xboxkrnl::xeNtWaitForMultipleObjectsEx(
-        num_events, events, wait_all, 1, alertable,
+        num_events, events,
+        wait_all ? X_KWAIT_REASON::WaitAll : X_KWAIT_REASON::WaitAny, 1,
+        alertable,
         timeout != -1 ? &timeout_wait : nullptr);
   } while (result == X_STATUS_ALERTED);
 
@@ -472,13 +482,14 @@ dword_result_t NetDll_WSAWaitForMultipleEvents_entry(dword_t num_events,
     XThread::SetLastError(error);
     return ~0u;
   }
-  return 0;
+  // Which event it was, or that none came: the numbers are Winsock's too.
+  return result;
 }
 DECLARE_XAM_EXPORT2(NetDll_WSAWaitForMultipleEvents, kNetworking, kImplemented,
                     kBlocking);
 
 dword_result_t NetDll_WSACreateEvent_entry() {
-  XEvent* ev = new XEvent(kernel_state());
+  auto ev = object_ref<XEvent>(new XEvent(kernel_state()));
   ev->Initialize(true, false);
   return ev->handle();
 }
@@ -542,6 +553,9 @@ struct XnAddrStatus {
 
 dword_result_t NetDll_XNetGetTitleXnAddr_entry(dword_t caller,
                                                pointer_t<XNADDR> addr_ptr) {
+  if (!addr_ptr) {
+    return XnAddrStatus::XNET_GET_XNADDR_NONE;
+  }
   // Just return a loopback address atm.
   addr_ptr->ina.s_addr = htonl(INADDR_LOOPBACK);
   addr_ptr->inaOnline.s_addr = 0;
@@ -568,7 +582,9 @@ DECLARE_XAM_EXPORT1(NetDll_XNetGetTitleXnAddr, kNetworking, kStub);
 
 dword_result_t NetDll_XNetGetDebugXnAddr_entry(dword_t caller,
                                                pointer_t<XNADDR> addr_ptr) {
-  addr_ptr.Zero();
+  if (addr_ptr) {
+    addr_ptr.Zero();
+  }
 
   // XNET_GET_XNADDR_NONE causes caller to gracefully return.
   return XnAddrStatus::XNET_GET_XNADDR_NONE;
@@ -591,7 +607,10 @@ DECLARE_XAM_EXPORT1(XNetLogonGetTitleID, kNetworking, kImplemented);
 void NetDll_XNetInAddrToString_entry(dword_t caller, dword_t in_addr,
                                      lpstring_t string_out,
                                      dword_t string_size) {
-  strncpy(string_out, "666.666.666.666", string_size);
+  // The address is in network order, which is the guest's.
+  if (string_out && string_size) {
+    xe_net_address_text(in_addr, string_out, string_size);
+  }
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetInAddrToString, kNetworking, kStub);
 
@@ -693,15 +712,20 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
       XELOGD("XNetDnsLookup({}) = {} addresses", name, uint32_t(result.cina));
     }
     auto dns_guest = kernel_memory()->SystemHeapAlloc(sizeof(XNDNS));
+    *pdns = dns_guest;
+    if (!dns_guest) {
+      return 10055;  // WSAENOBUFS
+    }
     std::memcpy(kernel_memory()->TranslateVirtual(dns_guest), &result,
                 sizeof(XNDNS));
-    *pdns = dns_guest;
   }
   if (event_handle) {
     auto ev =
         kernel_state()->object_table()->LookupObject<XEvent>(event_handle);
-    assert_not_null(ev);
-    ev->Set(0, false);
+    // The handle is the title's and may be no event's.
+    if (ev) {
+      ev->Set(0, false);
+    }
   }
   return 0;
 }
@@ -723,15 +747,19 @@ dword_result_t NetDll_XNetQosServiceLookup_entry(dword_t caller, dword_t flags,
   // Set pqos as some games will try accessing it despite non-successful result
   if (pqos) {
     auto qos_guest = kernel_memory()->SystemHeapAlloc(sizeof(XNQOS));
-    auto qos = kernel_memory()->TranslateVirtual<XNQOS*>(qos_guest);
-    qos->count = qos->count_pending = 0;
     *pqos = qos_guest;
+    if (!qos_guest) {
+      return 10055;  // WSAENOBUFS
+    }
+    kernel_memory()->Zero(qos_guest, sizeof(XNQOS));
   }
   if (event_handle) {
     auto ev =
         kernel_state()->object_table()->LookupObject<XEvent>(event_handle);
-    assert_not_null(ev);
-    ev->Set(0, false);
+    // The handle is the title's and may be no event's.
+    if (ev) {
+      ev->Set(0, false);
+    }
   }
   return 0;
 }
@@ -778,7 +806,7 @@ dword_result_t XampXAuthStartup_entry(pointer_t<XAUTH_SETTINGS> setttings) {
   // with create false and set registor values to zero after. also checks a pre
   // set overlapped if result = X_ERROR_IO_PENDING and if true call
   // XMsgCancelIORequest for that overlap with wait true
-  if (setttings->SizeOfStruct != 8) {
+  if (!setttings || setttings->SizeOfStruct != 8) {
     return 0x80158401;
   }
 
@@ -792,7 +820,9 @@ void XampXAuthShutdown_entry(lpdword_t xauth_count_ptr) {
   // XMsgCancelIORequest for that overlap with wait true, next call
   // ExRegisterTitleTerminateNotification with same registor as XampXAuthStartup
   // with create set false
-  *xauth_count_ptr = 0;
+  if (xauth_count_ptr) {
+    *xauth_count_ptr = 0;
+  }
 }
 DECLARE_XAM_EXPORT1(XampXAuthShutdown, kNetworking, kStub);
 
@@ -807,17 +837,16 @@ dword_result_t NetDll_socket_entry(dword_t caller, dword_t af, dword_t type,
   XELOGI("NetDll_socket: af={}, type={}, protocol={}", af.value(), type.value(),
          protocol.value());
 
-  XSocket* socket = new XSocket(kernel_state());
+  auto socket = object_ref<XSocket>(new XSocket(kernel_state()));
   X_STATUS result = socket->Initialize(XSocket::AddressFamily((uint32_t)af),
                                        XSocket::Type((uint32_t)type),
                                        XSocket::Protocol((uint32_t)protocol));
 
   if (XFAILED(result)) {
-    socket->Release();
-
     XThread::SetLastError(socket->GetLastWSAError());
     XELOGE("NetDll_socket: failed with error {:08X}",
            socket->GetLastWSAError());
+    socket->ReleaseHandle();
     return -1;
   }
 
@@ -946,6 +975,10 @@ dword_result_t NetDll_bind_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
+  if (!name) {
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAEFAULT));
+    return -1;
+  }
   N_XSOCKADDR_IN native_name(name);
   XELOGI(
       "NetDll_bind: calling socket->Bind, family={}, port={:04X}, addr={:08X}",
@@ -973,6 +1006,10 @@ dword_result_t NetDll_connect_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
+  if (!name) {
+    XThread::SetLastError(uint32_t(X_WSAError::X_WSAEFAULT));
+    return -1;
+  }
   N_XSOCKADDR native_name(name);
   X_STATUS status = socket->Connect(&native_name, namelen);
   if (XFAILED(status)) {
@@ -1035,6 +1072,7 @@ dword_result_t NetDll_accept_entry(dword_t caller, dword_t socket_handle,
 
     return new_socket->handle();
   } else {
+    XThread::SetLastError(socket->GetLastWSAError());
     return -1;
   }
 }
@@ -1182,7 +1220,11 @@ dword_result_t NetDll_recv_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
-  return socket->Recv(buf_ptr, buf_len, flags);
+  const int ret = socket->Recv(buf_ptr, buf_len, flags);
+  if (ret < 0) {
+    XThread::SetLastError(socket->GetLastWSAError());
+  }
+  return ret;
 }
 DECLARE_XAM_EXPORT1(NetDll_recv, kNetworking, kImplemented);
 
@@ -1206,13 +1248,14 @@ dword_result_t NetDll_recvfrom_entry(dword_t caller, dword_t socket_handle,
   int ret = socket->RecvFrom(buf_ptr, buf_len, flags, &native_from,
                              fromlen_ptr ? &native_fromlen : 0);
 
-  if (from_ptr) {
+  // A receive that failed is from nobody.
+  if (from_ptr && ret >= 0) {
     from_ptr->sin_family = native_from.sin_family;
     from_ptr->sin_port = native_from.sin_port;
     from_ptr->sin_addr = native_from.sin_addr;
     std::memset(from_ptr->x_sin_zero, 0, sizeof(from_ptr->x_sin_zero));
   }
-  if (fromlen_ptr) {
+  if (fromlen_ptr && ret >= 0) {
     *fromlen_ptr = native_fromlen;
   }
 
@@ -1305,6 +1348,9 @@ DECLARE_XAM_EXPORT1(NetDll_WSAEventSelect, kNetworking, kImplemented);
 
 dword_result_t NetDll___WSAFDIsSet_entry(dword_t socket_handle,
                                          pointer_t<x_fd_set> fd_set) {
+  if (!fd_set) {
+    return 0;
+  }
   const uint8_t max_fd_count =
       std::min((uint32_t)fd_set->fd_count, uint32_t(64));
   for (uint8_t i = 0; i < max_fd_count; i++) {
@@ -1367,6 +1413,9 @@ DECLARE_XAM_EXPORT1(NetDll_getpeername, kNetworking, kImplemented);
 
 dword_result_t NetDll_XNetCreateKey_entry(dword_t caller, lpdword_t key_id,
                                           lpdword_t exchange_key) {
+  if (!key_id || !exchange_key) {
+    return uint32_t(X_WSAError::X_WSAEFAULT);
+  }
   kernel_memory()->Fill(key_id.guest_address(), 8, 0xBE);
   kernel_memory()->Fill(exchange_key.guest_address(), 16, 0xBE);
   return 0;

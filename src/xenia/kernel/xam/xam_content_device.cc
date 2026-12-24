@@ -81,7 +81,10 @@ dword_result_t XamContentGetDeviceName_entry(dword_t device_id,
   if (device_info == nullptr) {
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
-  auto name = std::u16string(device_info->name);
+  const std::u16string_view name(device_info->name);
+  if (!name_buffer_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   if (name_capacity < name.size() + 1) {
     return X_ERROR_INSUFFICIENT_BUFFER;
   }
@@ -129,39 +132,57 @@ typedef struct {
 } X_CONTENT_DEVICE_DATA;
 static_assert_size(X_CONTENT_DEVICE_DATA, 0x50);
 
+static void DescribeDevice(const DummyDeviceInfo* device_info,
+                           std::u16string_view name,
+                           X_CONTENT_DEVICE_DATA* device_data) {
+  const bool is_hdd = device_info->device_type == DeviceType::HDD;
+  device_data->device_id = static_cast<uint32_t>(device_info->device_id);
+  device_data->device_type = static_cast<uint32_t>(device_info->device_type);
+  device_data->total_bytes =
+      is_hdd ? kernel_state()->content_manager()->GetContentTotalSpace()
+             : device_info->total_bytes;
+  device_data->free_bytes =
+      is_hdd ? kernel_state()->content_manager()->GetContentFreeSpace()
+             : device_info->free_bytes;
+  xe::string_util::copy_and_swap_truncating(
+      device_data->name_chars, name, xe::countof(device_data->name_chars));
+}
+
 dword_result_t XamContentGetDeviceData_entry(
     dword_t device_id, pointer_t<X_CONTENT_DEVICE_DATA> device_data) {
   auto device_info = GetDummyDeviceInfo(device_id);
   if (device_info == nullptr) {
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
+  if (!device_data) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   device_data.Zero();
-  device_data->device_id = static_cast<uint32_t>(device_info->device_id);
-  device_data->device_type = static_cast<uint32_t>(device_info->device_type);
-  device_data->total_bytes =
-      device_info->device_type == DeviceType::HDD
-          ? kernel_state()->content_manager()->GetContentTotalSpace()
-          : device_info->total_bytes;
-  device_data->free_bytes =
-      device_info->device_type == DeviceType::HDD
-          ? kernel_state()->content_manager()->GetContentFreeSpace()
-          : device_info->free_bytes;
-  xe::string_util::copy_and_swap_truncating(
-      device_data->name_chars, device_info->name,
-      xe::countof(device_data->name_chars));
+  DescribeDevice(device_info, device_info->name, device_data);
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamContentGetDeviceData, kContent, kImplemented);
 
-const std::map<DeviceType, std::u16string_view> XDeviceTypeMap = {
-    {DeviceType::HDD, u"Hard Drive"},
-    {DeviceType::MU, u"Memory Unit"},
-    {DeviceType::System, u"System"},
-    {DeviceType::ODD, u"Optical Drive"},
-    {DeviceType::TransferCable, u"Transfer Cable"},
-    {DeviceType::Sapphire, u"Sapphire"},
-    {DeviceType::USBMASS, u"USB Storage"},
-};
+static std::u16string_view DeviceTypeName(DeviceType type) {
+  switch (type) {
+    case DeviceType::HDD:
+      return u"Hard Drive";
+    case DeviceType::MU:
+      return u"Memory Unit";
+    case DeviceType::System:
+      return u"System";
+    case DeviceType::ODD:
+      return u"Optical Drive";
+    case DeviceType::TransferCable:
+      return u"Transfer Cable";
+    case DeviceType::Sapphire:
+      return u"Sapphire";
+    case DeviceType::USBMASS:
+      return u"USB Storage";
+    default:
+      return u"Storage Device";
+  }
+}
 
 dword_result_t XamContentGetLocalizedDeviceData_entry(
     dword_t device_id, pointer_t<X_CONTENT_DEVICE_DATA> device_data) {
@@ -169,28 +190,13 @@ dword_result_t XamContentGetLocalizedDeviceData_entry(
   if (device_info == nullptr) {
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
-
+  if (!device_data) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   device_data.Zero();
-  device_data->device_id = static_cast<uint32_t>(device_info->device_id);
-  device_data->device_type = static_cast<uint32_t>(device_info->device_type);
-  device_data->total_bytes =
-      device_info->device_type == DeviceType::HDD
-          ? kernel_state()->content_manager()->GetContentTotalSpace()
-          : device_info->total_bytes;
-  device_data->free_bytes =
-      device_info->device_type == DeviceType::HDD
-          ? kernel_state()->content_manager()->GetContentFreeSpace()
-          : device_info->free_bytes;
   // enforces name by device type
-  const std::u16string_view device_name =
-      XDeviceTypeMap.contains(device_info->device_type)
-          ? XDeviceTypeMap.at(device_info->device_type)
-          : u"Storage Device";
-
-  xe::string_util::copy_and_swap_truncating(
-      device_data->name_chars, device_name,
-      xe::countof(device_data->name_chars));
-
+  DescribeDevice(device_info, DeviceTypeName(device_info->device_type),
+                 device_data);
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamContentGetLocalizedDeviceData, kContent, kStub);
@@ -200,7 +206,9 @@ dword_result_t XamContentCreateDeviceEnumerator_entry(dword_t content_type,
                                                       dword_t max_count,
                                                       lpdword_t buffer_size_ptr,
                                                       lpdword_t handle_out) {
-  assert_not_null(handle_out);
+  if (!handle_out) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
 
   if (buffer_size_ptr) {
     *buffer_size_ptr = sizeof(X_CONTENT_DEVICE_DATA) * max_count;
@@ -223,20 +231,7 @@ dword_result_t XamContentCreateDeviceEnumerator_entry(dword_t content_type,
     auto device_data = e->AppendItem();
     assert_not_null(device_data);
     if (device_data) {
-      device_data->device_id = static_cast<uint32_t>(device_info->device_id);
-      device_data->device_type =
-          static_cast<uint32_t>(device_info->device_type);
-      device_data->total_bytes =
-          device_info->device_type == DeviceType::HDD
-              ? kernel_state()->content_manager()->GetContentTotalSpace()
-              : device_info->total_bytes;
-      device_data->free_bytes =
-          device_info->device_type == DeviceType::HDD
-              ? kernel_state()->content_manager()->GetContentFreeSpace()
-              : device_info->free_bytes;
-      xe::string_util::copy_and_swap_truncating(
-          device_data->name_chars, device_info->name,
-          xe::countof(device_data->name_chars));
+      DescribeDevice(device_info, device_info->name, device_data);
     }
   }
 

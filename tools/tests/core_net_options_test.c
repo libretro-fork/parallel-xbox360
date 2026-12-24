@@ -203,7 +203,18 @@ static void options(void) {
 }
 #endif
 
+static void flags(void) {
+  CHECK(xe_net_message_flags(0) == 0);
+  CHECK(xe_net_message_flags(0x1) == MSG_OOB);
+  CHECK(xe_net_message_flags(0x2) == MSG_PEEK);
+  CHECK(xe_net_message_flags(0x4) == MSG_DONTROUTE);
+  CHECK(xe_net_message_flags(0x8) == MSG_WAITALL);
+  /* Winsock's partial message and interrupt flags are nothing here. */
+  CHECK(xe_net_message_flags(0x8000 | 0x10 | 0x2) == MSG_PEEK);
+}
+
 int main(void) {
+  flags();
 #ifndef _WIN32
   options();
   if (failures) return 1;

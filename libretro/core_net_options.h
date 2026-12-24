@@ -313,4 +313,16 @@ static INLINE int xe_net_option_get(uint64_t socket, uint32_t level,
   return 0;
 }
 
+/* The guest's flags of a send or a receive as the host's. Winsock's numbers
+ * past the first three are other flags elsewhere (0x8000, a partial message,
+ * is "more to come" on Linux), and one the host has no word for is dropped. */
+static INLINE int xe_net_message_flags(uint32_t flags) {
+  int host = 0;
+  if (flags & 0x1) host |= MSG_OOB;
+  if (flags & 0x2) host |= MSG_PEEK;
+  if (flags & 0x4) host |= MSG_DONTROUTE;
+  if (flags & 0x8) host |= MSG_WAITALL;
+  return host;
+}
+
 #endif /* XENIA_LIBRETRO_CORE_NET_OPTIONS_H_ */

@@ -27,9 +27,6 @@ dword_result_t XamTaskSchedule_entry(lpvoid_t callback, lpvoid_t message,
                                      pointer_t<X_TASK_ARGS> optional_ptr,
                                      lpdword_t handle_ptr,
                                      const ppc_context_t& ctx) {
-  // TODO(gibbed): figure out what this is for
-  *handle_ptr = 12345;
-
   if (optional_ptr) {
     auto v1 = optional_ptr->flags;   // 4, 8, 0x4000008, 0x402008, etc
     auto v2 = optional_ptr->value2;  // 10, 1000, 0xea60, etc
@@ -37,7 +34,8 @@ dword_result_t XamTaskSchedule_entry(lpvoid_t callback, lpvoid_t message,
     XELOGI("Got xam task args: v1 = {:08X}, v2 = {:08X}", v1.get(), v2.get());
   }
 
-  uint32_t stack_size = kernel_state()->GetExecutableModule()->stack_size();
+  auto executable = kernel_state()->GetExecutableModule();
+  uint32_t stack_size = executable ? executable->stack_size() : 0;
 
   // Stack must be aligned to 16kb pages
   stack_size = std::max((uint32_t)0x4000, ((stack_size + 0xFFF) & 0xFFFFF000));
@@ -51,12 +49,23 @@ dword_result_t XamTaskSchedule_entry(lpvoid_t callback, lpvoid_t message,
   if (XFAILED(result)) {
     // Failed!
     XELOGE("XAM task creation failed: {:08X}", result);
+    thread->ReleaseHandle();
+    if (handle_ptr) {
+      *handle_ptr = 0;
+    }
     return result;
   }
 
   XELOGD("XAM task ({:08X}) scheduled asynchronously",
          callback.guest_address());
 
+  // The task's own handle, which XamTaskCloseHandle closes. The thread keeps
+  // itself for as long as it runs.
+  if (handle_ptr) {
+    *handle_ptr = thread->handle();
+  } else {
+    thread->ReleaseHandle();
+  }
   return X_STATUS_SUCCESS;
 }
 DECLARE_XAM_EXPORT2(XamTaskSchedule, kNone, kImplemented, kSketchy);

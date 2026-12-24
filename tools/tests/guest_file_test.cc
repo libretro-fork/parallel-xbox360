@@ -1,56 +1,9 @@
 /* The kernel's file exports as a title calls them, on a real folder. No GPU,
  * guest code or frontend. */
-#include "xenia/emulator.h"
+#include "guest_export_harness.h"
 #include "xenia/base/clock.h"
-#include "xenia/base/logging.h"
-#include "xenia/base/profiling.h"
-#include "xenia/cpu/export_resolver.h"
-#include "xenia/cpu/ppc/ppc_context.h"
-#include "xenia/cpu/thread_state.h"
-#include "xenia/kernel/kernel_state.h"
-#include "xenia/kernel/xthread.h"
-#include "xenia/memory.h"
-#include "xenia/vfs/devices/host_path_device.h"
-#include "xenia/vfs/virtual_file_system.h"
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <string>
-namespace fs = std::filesystem;
-using xe::X_STATUS;
-#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %u: %s\n", unsigned(__LINE__), #x); std::abort(); } } while (0)
-
-static xe::Emulator* emulator;
-static uint32_t scratch;  // guest memory for arguments
-static bool finished;     // an exception ends the guest thread and no more
-
-static uint32_t Call(const char* name, std::initializer_list<uint32_t> args) {
-  auto* context = xe::kernel::XThread::GetCurrentThread()->thread_state()->context();
-  const xe::cpu::Export* target = nullptr;
-  for (auto* e : emulator->export_resolver()->all_exports_by_name())
-    if (!std::strcmp(e->name, name)) target = e;
-  CHECK(target && args.size() <= 10);
-  // Past eight, arguments are on the stack.
-  const uint64_t stack = context->r[1];
-  context->r[1] = scratch + 0x8000;
-  unsigned i = 0;
-  for (uint32_t arg : args) {
-    if (i < 8) context->r[3 + i] = arg;
-    else xe::store_and_swap<uint32_t>(context->virtual_membase + scratch + 0x8000 + 0x54 + (i - 8) * 8, arg);
-    ++i;
-  }
-  target->function_data.trampoline(context);
-  context->r[1] = stack;
-  return uint32_t(context->r[3]);
-}
-
-static uint8_t* At(uint32_t address) { return emulator->memory()->TranslateVirtual(address); }
-static void Put32(uint32_t address, uint32_t value) { xe::store_and_swap<uint32_t>(At(address), value); }
-static void Put64(uint32_t address, uint64_t value) { xe::store_and_swap<uint64_t>(At(address), value); }
-static uint32_t Get32(uint32_t address) { return xe::load_and_swap<uint32_t>(At(address)); }
 
 // An OBJECT_ATTRIBUTES at scratch, with its string.
 static uint32_t Attributes(const char* path, uint32_t root = 0) {
@@ -94,8 +47,6 @@ static std::string Host(const fs::path& path) {
 }
 
 static void Test(const fs::path& box) {
-  scratch = emulator->memory()->SystemHeapAlloc(0x10000);
-  CHECK(scratch);
   uint32_t status, file, other;
 
   // The position follows a request with an offset, as it does one without.
@@ -188,31 +139,9 @@ static void Test(const fs::path& box) {
     CHECK(!Call("NtRemoveIoCompletion", {port, scratch + 0x60, scratch + 0x64, scratch + 0x48, scratch + 0x50}));
     CHECK(Get32(scratch + 0x60) == i);
   }
-  finished = true;
 }
 
 int main() {
-  xe::InitializeLogging("guest_file_test");
-  xe::Profiler::Initialize();
-  const fs::path root = fs::absolute("build/tests/guest-file-run");
-  fs::remove_all(root);
-  fs::create_directories(root / "outer" / "box");
-  xe::Emulator instance({}, root, root, root);
-  emulator = &instance;
-  CHECK(instance.Setup(true, {}, {}, {}) == X_STATUS_SUCCESS);
-  auto device = std::make_unique<xe::vfs::HostPathDevice>("\\Device\\TestCache", root / "outer" / "box", false);
-  CHECK(device->Initialize());
-  instance.file_system()->RegisterDevice(std::move(device));
-  instance.file_system()->RegisterSymbolicLink("cache:", "\\Device\\TestCache");
-  {
-    auto thread = xe::kernel::object_ref<xe::kernel::XHostThread>(new xe::kernel::XHostThread(
-        instance.kernel_state(), 128 * 1024, 0, [&]() { Test(root / "outer" / "box"); return 0; },
-        instance.kernel_state()->GetSystemProcess()));
-    CHECK(thread->Create() == X_STATUS_SUCCESS);
-    xe::threading::Wait(thread->thread(), false);
-  }
-  CHECK(finished);
-  instance.Shutdown();
-  std::puts("PASS: file positions, offsets, lengths, renames, completion waits and handles that are none");
-  return 0;
+  return RunGuestTest("guest_file_test", "cache:", "outer/box", Test,
+      "PASS: file positions, offsets, lengths, renames, completion waits and handles that are none");
 }

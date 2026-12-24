@@ -172,6 +172,8 @@ A title's file requests are resolved by `libretro/core_file_request.h`: where an
 
 An XEX image has one address it can be at. `XexModule::AllocImage` frees what is in the way there, logs it, and leaves the rest of the heap alone. A range a title names is checked with `Memory::QueryRangeAccess` before the core writes to it for the title; it is no access for a range that wraps or leaves its heap.
 
+Between Winsock and the host's sockets stand `libretro/core_net_options.h`, for options and message flags, `core_net_select.h`, for sets, and `core_net_buffers.h`, for gathered buffers, addresses as text and waits in milliseconds. `XSocket` sets its last error on every failure, and the exports hand it to the title.
+
 The guest heaps' page tables are `libretro/core_page_heap.h`: one 64-bit word a page, 0 when free, and the runs of free pages in an array sized for the worst case when the heap is made, so allocating and freeing guest memory allocates no host memory. `BaseHeap` keeps the lock and the host mapping. `BaseHeap::PageRange` turns an address and a size into pages and is the only place that does; `RoundRequest` rounds a request up without wrapping.
 
 What a title tells the XMA decoder is data, not fact: its buffers are cut to physical memory, an output buffer with no room is left alone, and packet, frame and skip counts only ever move a decoder forward or end its pass. `libretro/core_xma_scan.h` reads the packets for every setting of XMA Decoder that decodes; `old` and `master` are one scheduler (`XmaContextOld`) with two sets of rules.

@@ -193,6 +193,10 @@ class XSocket : public XObject {
   // Reads the local or remote address into xenia's own layout. Some hosts lay
   // sockaddr_in out differently.
   X_STATUS QueryName(bool peer, N_XSOCKADDR_IN* name);
+  // False, with the error set, for a socket that is closed, or that has no
+  // data to give or take.
+  bool CheckOpen();
+  bool CheckData();
 
   void RegisterAsyncIo();
   std::shared_ptr<SocketIoContext> socket_io_;

@@ -104,6 +104,9 @@ DECLARE_XAM_EXPORT1(XMsgCancelIORequest, kNone, kImplemented);
 dword_result_t XMsgCompleteIORequest_entry(
     pointer_t<XAM_OVERLAPPED> overlapped_ptr, dword_t result,
     dword_t extended_error, dword_t length) {
+  if (!overlapped_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   kernel_state()->CompleteOverlappedImmediateEx(overlapped_ptr, result,
                                                 extended_error, length);
   return X_ERROR_SUCCESS;
@@ -126,6 +129,13 @@ dword_result_t XamGetOverlappedResult_entry(
     auto ev = kernel_state()->object_table()->LookupObject<XEvent>(
         overlapped_ptr->event);
     result = ev ? ev->Wait(3, 1, 0, nullptr) : X_STATUS_TIMEOUT;
+    // The operation's result, and not that the wait for it went well.
+    if (result == X_STATUS_SUCCESS) {
+      result = overlapped_ptr->result;
+      if (result == X_ERROR_IO_PENDING) {
+        result = X_STATUS_TIMEOUT;
+      }
+    }
   } else {
     result = X_STATUS_TIMEOUT;
   }

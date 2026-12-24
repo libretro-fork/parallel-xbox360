@@ -179,6 +179,7 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
     udp_socket_.emplace(socket_io_->get());
     udp_socket_->open(asio::ip::udp::v4(), ec);
   } else {
+    last_error_ = 10044;  // WSAESOCKTNOSUPPORT
     return X_STATUS_INVALID_PARAMETER;
   }
 
@@ -243,7 +244,7 @@ X_STATUS XSocket::OptionStatus(int result, const xe_net_option_note& note) {
 
 X_STATUS XSocket::GetOption(uint32_t level, uint32_t optname, void* optval_ptr,
                             uint32_t* optlen) {
-  if (!tcp_socket_ && !udp_socket_ && !acceptor_) {
+  if (!CheckOpen()) {
     return X_STATUS_INVALID_HANDLE;
   }
   const uint64_t handle = native_handle();
@@ -276,7 +277,7 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
     return X_STATUS_SUCCESS;
   }
 
-  if (!tcp_socket_ && !udp_socket_ && !acceptor_) {
+  if (!CheckOpen()) {
     return X_STATUS_INVALID_HANDLE;
   }
   const uint64_t handle = native_handle();
@@ -312,9 +313,31 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
   return X_STATUS_SUCCESS;
 }
 
+bool XSocket::CheckOpen() {
+  if (tcp_socket_ || udp_socket_ || acceptor_) {
+    return true;
+  }
+  last_error_ = uint32_t(X_WSAError::X_WSAENOTSOCK);
+  return false;
+}
+
+bool XSocket::CheckData() {
+  if (tcp_socket_ || udp_socket_) {
+    return true;
+  }
+  // A stream that never connected has nothing to read or write.
+  last_error_ =
+      acceptor_ ? 10057 /* WSAENOTCONN */ : uint32_t(X_WSAError::X_WSAENOTSOCK);
+  return false;
+}
+
 X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
-  if (!tcp_socket_ && !udp_socket_ && !acceptor_) {
+  if (!CheckOpen()) {
     return X_STATUS_INVALID_HANDLE;
+  }
+  if (!arg_ptr) {
+    last_error_ = uint32_t(X_WSAError::X_WSAEFAULT);
+    return X_STATUS_INVALID_PARAMETER;
   }
 
   asio::error_code ec;
@@ -361,6 +384,7 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
   }
 
   XELOGE("XSocket::IOControl: unsupported command {:08X}", cmd);
+  last_error_ = 10045;  // WSAEOPNOTSUPP
   return X_STATUS_INVALID_PARAMETER;
 }
 
@@ -427,7 +451,7 @@ void XSocket::RunCooperatively(asio::error_code& ec, RetryMode mode,
 }
 
 X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
-  if (!tcp_socket_ && !udp_socket_ && !acceptor_) {
+  if (!CheckOpen()) {
     return X_STATUS_INVALID_HANDLE;
   }
 
@@ -472,7 +496,7 @@ X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
 }
 
 X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
-  if (!tcp_socket_ && !udp_socket_ && !acceptor_) {
+  if (!CheckOpen()) {
     return X_STATUS_INVALID_HANDLE;
   }
 
@@ -545,6 +569,9 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
 
 X_STATUS XSocket::Listen(int backlog) {
   if (!acceptor_) {
+    if (CheckOpen()) {
+      last_error_ = 10045;  // WSAEOPNOTSUPP
+    }
     return X_STATUS_INVALID_HANDLE;
   }
 
@@ -561,6 +588,9 @@ X_STATUS XSocket::Listen(int backlog) {
 
 object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
   if (!acceptor_) {
+    if (CheckOpen()) {
+      last_error_ = 10045;  // WSAEOPNOTSUPP
+    }
     return nullptr;
   }
 
@@ -601,7 +631,7 @@ object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
 }
 
 int XSocket::Shutdown(int how) {
-  if (!tcp_socket_ && !udp_socket_) {
+  if (!CheckData()) {
     return -1;
   }
 
@@ -634,24 +664,33 @@ int XSocket::Shutdown(int how) {
   return 0;
 }
 
+// A peer that closed the connection is 0 bytes to a title, and no error.
+static void ClearEndOfStream(asio::error_code& ec) {
+  if (ec == asio::error::eof) {
+    ec.clear();
+  }
+}
+
 int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
-  if (!tcp_socket_ && !udp_socket_) {
+  if (!CheckData()) {
     return -1;
   }
 
+  const int host_flags = xe_net_message_flags(flags);
   asio::error_code ec;
   size_t bytes_received = 0;
 
   if (udp_socket_) {
     RunCooperatively(ec, RetryMode::kReceive, [&]() {
       bytes_received =
-          udp_socket_->receive(asio::buffer(buf, buf_len), flags, ec);
+          udp_socket_->receive(asio::buffer(buf, buf_len), host_flags, ec);
     });
   } else if (tcp_socket_) {
     RunCooperatively(ec, RetryMode::kReceive, [&]() {
       bytes_received =
-          tcp_socket_->receive(asio::buffer(buf, buf_len), flags, ec);
+          tcp_socket_->receive(asio::buffer(buf, buf_len), host_flags, ec);
     });
+    ClearEndOfStream(ec);
   }
 
   if (ec) {
@@ -664,10 +703,11 @@ int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
 
 int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                       N_XSOCKADDR_IN* from, uint32_t* from_len) {
-  if (!udp_socket_ && !tcp_socket_) {
+  if (!CheckData()) {
     return -1;
   }
 
+  const int host_flags = xe_net_message_flags(flags);
   asio::error_code ec;
   size_t bytes_received = 0;
 
@@ -675,7 +715,7 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     asio::ip::udp::endpoint sender_endpoint;
     RunCooperatively(ec, RetryMode::kReceive, [&]() {
       bytes_received = udp_socket_->receive_from(asio::buffer(buf, buf_len),
-                                                 sender_endpoint, 0, ec);
+                                                 sender_endpoint, host_flags, ec);
     });
 
     if (!ec && from) {
@@ -690,8 +730,9 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
   } else if (tcp_socket_) {
     RunCooperatively(ec, RetryMode::kReceive, [&]() {
       bytes_received =
-          tcp_socket_->receive(asio::buffer(buf, buf_len), flags, ec);
+          tcp_socket_->receive(asio::buffer(buf, buf_len), host_flags, ec);
     });
+    ClearEndOfStream(ec);
   }
 
   if (ec) {
@@ -703,20 +744,23 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
 }
 
 int XSocket::Send(const uint8_t* buf, uint32_t buf_len, uint32_t flags) {
-  if (!tcp_socket_ && !udp_socket_) {
+  if (!CheckData()) {
     return -1;
   }
 
+  const int host_flags = xe_net_message_flags(flags);
   asio::error_code ec;
   size_t bytes_sent = 0;
 
   if (udp_socket_) {
     RunCooperatively(ec, RetryMode::kSend, [&]() {
-      bytes_sent = udp_socket_->send(asio::buffer(buf, buf_len), flags, ec);
+      bytes_sent =
+          udp_socket_->send(asio::buffer(buf, buf_len), host_flags, ec);
     });
   } else if (tcp_socket_) {
     RunCooperatively(ec, RetryMode::kSend, [&]() {
-      bytes_sent = tcp_socket_->send(asio::buffer(buf, buf_len), flags, ec);
+      bytes_sent =
+          tcp_socket_->send(asio::buffer(buf, buf_len), host_flags, ec);
     });
   }
 
@@ -736,8 +780,7 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
 
 int XSocket::SendTo(const ConstSpan* spans, uint32_t span_count,
                     uint32_t flags, N_XSOCKADDR_IN* to, uint32_t to_len) {
-  if (!udp_socket_ && !tcp_socket_) {
-    last_error_ = 10038;  // WSAENOTSOCK
+  if (!CheckData()) {
     return -1;
   }
   if (!spans || span_count > kMaxGatherSpans) {
@@ -750,6 +793,7 @@ int XSocket::SendTo(const ConstSpan* spans, uint32_t span_count,
     buffers[i] = asio::const_buffer(spans[i].data, spans[i].size);
   }
 
+  const int host_flags = xe_net_message_flags(flags);
   asio::error_code ec;
   size_t bytes_sent = 0;
 
@@ -760,17 +804,17 @@ int XSocket::SendTo(const ConstSpan* spans, uint32_t span_count,
       asio::ip::udp::endpoint endpoint(addr, port);
 
       RunCooperatively(ec, RetryMode::kSend, [&]() {
-        bytes_sent = udp_socket_->send_to(buffers, endpoint, flags, ec);
+        bytes_sent = udp_socket_->send_to(buffers, endpoint, host_flags, ec);
       });
     } else {
       // Send to connected endpoint
       RunCooperatively(ec, RetryMode::kSend, [&]() {
-        bytes_sent = udp_socket_->send(buffers, flags, ec);
+        bytes_sent = udp_socket_->send(buffers, host_flags, ec);
       });
     }
   } else if (tcp_socket_) {
     RunCooperatively(ec, RetryMode::kSend, [&]() {
-      bytes_sent = tcp_socket_->send(buffers, flags, ec);
+      bytes_sent = tcp_socket_->send(buffers, host_flags, ec);
     });
   }
 

@@ -1,62 +1,12 @@
 /* The kernel's module, object, video, info and debug exports as a title calls
  * them, with what a title should not give them. No GPU, guest code or
  * frontend. */
-#include "xenia/emulator.h"
+#include "guest_export_harness.h"
 #include "xenia/base/cvar.h"
-#include "xenia/base/logging.h"
-#include "xenia/base/profiling.h"
-#include "xenia/cpu/export_resolver.h"
-#include "xenia/cpu/ppc/ppc_context.h"
-#include "xenia/cpu/thread_state.h"
 #include "xenia/cpu/xex_module.h"
-#include "xenia/kernel/kernel_state.h"
-#include "xenia/kernel/xthread.h"
-#include "xenia/memory.h"
-#include "xenia/vfs/devices/host_path_device.h"
-#include "xenia/vfs/virtual_file_system.h"
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
 #include <fstream>
-#include <string>
 #include <vector>
 DECLARE_int32(console_type);
-namespace fs = std::filesystem;
-using xe::X_STATUS;
-#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %u: %s\n", unsigned(__LINE__), #x); std::abort(); } } while (0)
-
-static xe::Emulator* emulator;
-static uint32_t scratch;  // guest memory for arguments
-static bool finished;     // an exception ends the guest thread and no more
-
-static uint64_t Call64(const char* name, std::initializer_list<uint64_t> args) {
-  auto* context = xe::kernel::XThread::GetCurrentThread()->thread_state()->context();
-  const xe::cpu::Export* target = nullptr;
-  for (auto* e : emulator->export_resolver()->all_exports_by_name())
-    if (!std::strcmp(e->name, name)) target = e;
-  if (!target) std::fprintf(stderr, "no export %s\n", name);
-  CHECK(target && args.size() <= 10);
-  // Past eight, arguments are on the stack.
-  const uint64_t stack = context->r[1];
-  context->r[1] = scratch + 0x8000;
-  unsigned i = 0;
-  for (uint64_t arg : args) {
-    if (i < 8) context->r[3 + i] = arg;
-    else xe::store_and_swap<uint32_t>(context->virtual_membase + scratch + 0x8000 + 0x54 + (i - 8) * 8, uint32_t(arg));
-    ++i;
-  }
-  target->function_data.trampoline(context);
-  context->r[1] = stack;
-  return context->r[3];
-}
-static uint32_t Call(const char* name, std::initializer_list<uint64_t> args) {
-  return uint32_t(Call64(name, args));
-}
-
-static uint8_t* At(uint32_t address) { return emulator->memory()->TranslateVirtual(address); }
-static void Put32(uint32_t address, uint32_t value) { xe::store_and_swap<uint32_t>(At(address), value); }
-static uint32_t Get32(uint32_t address) { return xe::load_and_swap<uint32_t>(At(address)); }
 
 // An ANSI_STRING at @slot of scratch.
 static uint32_t String(unsigned slot, const char* text) {
@@ -252,8 +202,6 @@ static void TestInfo() {
 }
 
 static void Test(const fs::path& box) {
-  scratch = emulator->memory()->SystemHeapAlloc(0x10000);
-  CHECK(scratch);
   TestModules(box);
   TestLinks();
   TestObjects();
@@ -261,33 +209,11 @@ static void Test(const fs::path& box) {
   TestImages();
   TestDebug();
   TestInfo();
-  finished = true;
 }
 
 int main() {
-  xe::InitializeLogging("guest_system_test");
-  xe::Profiler::Initialize();
-  const fs::path root = fs::absolute("build/tests/guest-system-run");
-  fs::remove_all(root);
-  fs::create_directories(root / "box");
   cvars::console_type = 1;  // a test kit, which has the debug module
-  xe::Emulator instance({}, root, root, root);
-  emulator = &instance;
-  CHECK(instance.Setup(true, {}, {}, {}) == X_STATUS_SUCCESS);
-  auto device = std::make_unique<xe::vfs::HostPathDevice>("\\Device\\TestBox", root / "box", false);
-  for (const char* name : {"header.xex", "cut.xex", "small.xex"}) std::ofstream(root / "box" / name) << "x";
-  CHECK(device->Initialize());
-  instance.file_system()->RegisterDevice(std::move(device));
-  instance.file_system()->RegisterSymbolicLink("box:", "\\Device\\TestBox");
-  {
-    auto thread = xe::kernel::object_ref<xe::kernel::XHostThread>(new xe::kernel::XHostThread(
-        instance.kernel_state(), 128 * 1024, 0, [&]() { Test(root / "box"); return 0; },
-        instance.kernel_state()->GetSystemProcess()));
-    CHECK(thread->Create() == X_STATUS_SUCCESS);
-    xe::threading::Wait(thread->thread(), false);
-  }
-  CHECK(finished);
-  instance.Shutdown();
-  std::puts("PASS: images, links, objects, debug memory, waits and arguments that are none");
-  return 0;
+  return RunGuestTest("guest_system_test", "box:", "box", Test,
+      "PASS: images, links, objects, debug memory, waits and arguments that are none",
+      {"header.xex", "cut.xex", "small.xex"});
 }

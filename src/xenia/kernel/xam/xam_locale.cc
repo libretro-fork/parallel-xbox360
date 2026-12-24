@@ -246,6 +246,19 @@ dword_result_t XamGetOnlineCountryFromLocale_entry(dword_t id) {
 }
 DECLARE_XAM_EXPORT1(XamGetOnlineCountryFromLocale, kLocale, kImplemented);
 
+// All of the string and its terminator, or nothing.
+static uint32_t GiveLocaleString(std::u16string_view value,
+                                 uint32_t buffer_length, char16_t* buffer) {
+  if (!buffer) {
+    return X_E_INVALIDARG;
+  }
+  if (value.size() >= buffer_length) {
+    return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
+  }
+  xe::string_util::copy_and_swap_truncating(buffer, value, buffer_length);
+  return X_E_SUCCESS;
+}
+
 dword_result_t XamGetOnlineCountryString_entry(dword_t id,
                                                dword_t buffer_length,
                                                lpu16string_t buffer) {
@@ -258,14 +271,7 @@ dword_result_t XamGetOnlineCountryString_entry(dword_t id,
     return X_E_NOTFOUND;
   }
 
-  const auto value = std::u16string(str);
-  if (value.size() + 1 > buffer_length) {
-    return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
-  }
-
-  xe::store_and_swap<std::u16string>(buffer, value);
-  static_cast<char16_t*>(buffer)[value.size()] = 0;
-  return X_E_SUCCESS;
+  return GiveLocaleString(str, buffer_length, buffer);
 }
 DECLARE_XAM_EXPORT1(XamGetOnlineCountryString, kLocale, kImplemented);
 
@@ -280,14 +286,7 @@ dword_result_t XamGetCountryString_entry(dword_t id, dword_t buffer_length,
     return X_E_NOTFOUND;
   }
 
-  const auto value = std::u16string(str);
-  if (value.size() + 1 > buffer_length) {
-    return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
-  }
-
-  xe::store_and_swap<std::u16string>(buffer, value);
-  static_cast<char16_t*>(buffer)[value.size()] = 0;
-  return X_E_SUCCESS;
+  return GiveLocaleString(str, buffer_length, buffer);
 }
 DECLARE_XAM_EXPORT1(XamGetCountryString, kLocale, kImplemented);
 
@@ -302,14 +301,7 @@ dword_result_t XamGetLanguageString_entry(dword_t id, dword_t buffer_length,
     return X_E_NOTFOUND;
   }
 
-  const auto value = std::u16string(str);
-  if (value.size() + 1 > buffer_length) {
-    return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
-  }
-
-  xe::store_and_swap<std::u16string>(buffer, value);
-  static_cast<char16_t*>(buffer)[value.size()] = 0;
-  return X_E_SUCCESS;
+  return GiveLocaleString(str, buffer_length, buffer);
 }
 DECLARE_XAM_EXPORT1(XamGetLanguageString, kLocale, kImplemented);
 
@@ -333,13 +325,7 @@ dword_result_t XamGetLanguageLocaleString_entry(dword_t language_id,
 
   const auto value =
       std::u16string(language_str) + u"-" + std::u16string(locale_str);
-  if (value.size() + 1 > buffer_length) {
-    return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
-  }
-
-  xe::store_and_swap<std::u16string>(buffer, value);
-  static_cast<char16_t*>(buffer)[value.size()] = 0;
-  return X_E_SUCCESS;
+  return GiveLocaleString(value, buffer_length, buffer);
 }
 DECLARE_XAM_EXPORT1(XamGetLanguageLocaleString, kLocale, kImplemented);
 
@@ -386,13 +372,7 @@ dword_result_t XamGetOnlineLanguageAndCountryString_entry(
   if (value.empty()) {
     return X_E_NOTFOUND;
   }
-  if (value.size() + 1 > buffer_length) {
-    return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
-  }
-
-  xe::store_and_swap<std::u16string>(buffer, value);
-  static_cast<char16_t*>(buffer)[value.size()] = 0;
-  return X_E_SUCCESS;
+  return GiveLocaleString(value, buffer_length, buffer);
 }
 DECLARE_XAM_EXPORT1(XamGetOnlineLanguageAndCountryString, kLocale,
                     kImplemented);
@@ -420,6 +400,9 @@ DECLARE_XAM_EXPORT1(XamProfileGetLiveLegalLocale, kLocale, kImplemented);
 
 dword_result_t XapipGetLocale_entry(dword_t buffer_length,
                                     lpstring_t buffer_ptr) {
+  if (!buffer_ptr) {
+    return X_E_INVALIDARG;
+  }
   // Console settings only, no profile.
   const auto value = xeXamGetOnlineLanguageAndCountryString(
       static_cast<uint8_t>(kernel_state()->xconfig()->ReadSetting<uint32_t>(
@@ -446,14 +429,7 @@ dword_result_t XamGetLocaleString_entry(dword_t id, dword_t buffer_length,
     return X_E_NOTFOUND;
   }
 
-  const auto value = std::u16string(str);
-  if (value.size() + 1 > buffer_length) {
-    return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
-  }
-
-  xe::store_and_swap<std::u16string>(buffer, value);
-  static_cast<char16_t*>(buffer)[value.size()] = 0;
-  return X_E_SUCCESS;
+  return GiveLocaleString(str, buffer_length, buffer);
 }
 DECLARE_XAM_EXPORT1(XamGetLocaleString, kLocale, kImplemented);
 
@@ -479,14 +455,7 @@ dword_result_t XamGetOnlineLanguageString_entry(dword_t id,
     return X_E_NOTFOUND;
   }
 
-  const auto value = std::u16string(str);
-  if (value.size() + 1 > buffer_length) {
-    return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
-  }
-
-  xe::store_and_swap<std::u16string>(buffer, value);
-  static_cast<char16_t*>(buffer)[value.size()] = 0;
-  return X_E_SUCCESS;
+  return GiveLocaleString(str, buffer_length, buffer);
 }
 DECLARE_XAM_EXPORT1(XamGetOnlineLanguageString, kLocale, kImplemented);
 
@@ -546,6 +515,9 @@ static size_t AppendNumber(char16_t* text, unsigned value, unsigned min_digits) 
 // title can ask about. The text is built in place.
 void XFormatDateString(uint64_t filetime, uint32_t buffer_address,
                        uint32_t buffer_size) {
+  if (!buffer_address) {
+    return;
+  }
   auto buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_address);
 
   xe_rtl_time_fields fields;
@@ -575,6 +547,9 @@ DECLARE_XAM_EXPORT1(XamFormatDateString, kNone, kImplemented);
 
 void XFormatTimeString(uint64_t filetime, uint32_t buffer_address,
                        uint32_t buffer_size) {
+  if (!buffer_address) {
+    return;
+  }
   auto buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_address);
 
   xe_rtl_time_fields fields;
@@ -691,7 +666,10 @@ DECLARE_XAM_EXPORT1(XamGetLanguageLocaleFallbackString, kNone, kImplemented);
 dword_result_t XamGetLanguageTypeface_entry(dword_t language,
                                             dword_t buffer_size,
                                             dword_t buffer) {
-  std::u16string path{};
+  if (!buffer) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  std::u16string_view path;
 
   if (language == static_cast<uint32_t>(XLanguage::kSChinese)) {
     path = u"file://media:/XenonSCLatin.xtt";

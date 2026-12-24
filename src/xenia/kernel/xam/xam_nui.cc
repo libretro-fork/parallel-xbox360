@@ -58,6 +58,9 @@ dword_result_t XamNuiGetDeviceStatus_entry(
      - lots of branching functions after
   */
 
+  if (!status_ptr) {
+    return X_E_INVALIDARG;
+  }
   status_ptr.Zero();
 
   const bool kinect_initialized =
@@ -84,6 +87,9 @@ dword_result_t XamUserNuiGetUserIndex_entry(unknown_t unk, lpdword_t index) {
 DECLARE_XAM_EXPORT1(XamUserNuiGetUserIndex, kNone, kStub);
 
 dword_result_t XamUserNuiGetUserIndexForSignin_entry(lpdword_t index) {
+  if (!index) {
+    return X_E_INVALIDARG;
+  }
   for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
     auto profile = kernel_state()->xam_state()->GetUserProfile(i);
     if (profile) {

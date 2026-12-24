@@ -48,7 +48,8 @@ dword_result_t XamProfileOpen_entry(
   /* Notes:
       - If xuid is not local then returns X_ERROR_INVALID_PARAMETER
   */
-  if (!kernel_state()->xam_state()->profile_manager()->MountProfile(
+  if (!mount_path ||
+      !kernel_state()->xam_state()->profile_manager()->MountProfile(
           xuid, mount_path.value())) {
     return X_ERROR_INVALID_PARAMETER;
   }
@@ -69,8 +70,14 @@ dword_result_t XamProfileCreate_entry(
     pointer_t<X_PASSPORT_SESSION_TOKEN> user_token,
     pointer_t<X_PASSPORT_SESSION_TOKEN> owner_token,
     lpdword_t profile_info_ptr) {
+  if (!profile_info_ptr || !account) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   *profile_info_ptr =
       kernel_memory()->SystemHeapAlloc(sizeof(X_PROFILE_CREATION_INFO));
+  if (!*profile_info_ptr) {
+    return X_ERROR_NOT_ENOUGH_MEMORY;
+  }
   kernel_memory()->Fill(*profile_info_ptr, sizeof(X_PROFILE_CREATION_INFO), 0);
 
   auto profile_info =
@@ -109,6 +116,9 @@ dword_result_t XamProfileCreate_entry(
 DECLARE_XAM_EXPORT1(XamProfileCreate, kNone, kSketchy);
 
 dword_result_t XamProfileClose_entry(lpstring_t mount_name) {
+  if (!mount_name) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   std::string guest_name = mount_name.value();
   const bool result =
       kernel_state()->file_system()->UnregisterDevice(guest_name + ':');
@@ -132,7 +142,9 @@ dword_result_t XamProfileGetCreationStatus_entry(
     return X_ERROR_SUCCESS;
   }
 
-  *offline_xuid = profile_info->offline_xuid;
+  if (offline_xuid) {
+    *offline_xuid = profile_info->offline_xuid;
+  }
 
   kernel_state()->memory()->SystemHeapFree(profile_info.guest_address());
   // XamTaskCloseHandle(profile_info->task_handle_ptr);

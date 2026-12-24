@@ -330,6 +330,12 @@ exports on the built core as `run_guest_file_tests` does the file ones, with lin
 loop, ranges that are none and null pointers, and load XEX images made in the test
 beside other allocations.
 
+`run_guest_xam_tests.sh` and `.cmd` do the same for XAM and for the thread and wait
+exports: streams and datagrams on the loopback, waits, tasks, threads that cannot be
+made and what they leave behind, texts, devices and null pointers. The three share
+`guest_export_harness.h`, which sets the kernel up, runs a test on a guest thread and
+calls an export by its name.
+
 `core_xma_scan_test.c` covers `core_xma_scan.h`: packet headers, frames found by
 offset (one bit early, cut by the packet's end, miscounted by an XMA2 header), the
 next frame of a sub-stream, 3,000 packets of noise read in a block of their own size,

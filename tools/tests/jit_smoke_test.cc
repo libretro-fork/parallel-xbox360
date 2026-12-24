@@ -359,7 +359,8 @@ size_t CRStoresKept(xe::cpu::compiler::Compiler* compiler, bool entry_reads,
 // The kernel's handle table with objects that are nothing but objects: the
 // handles it gives, and what it says to handles it never gave. One past the
 // last slot used to pass for a slot, so a retain or a close of such a handle
-// counted in the memory after the table.
+// counted in the memory after the table. The first slot is not given out: a
+// socket's handle there would be 0.
 bool HandleTableKeepsItsBounds() {
   using xe::X_HANDLE;
   using xe::X_STATUS;
@@ -371,7 +372,7 @@ bool HandleTableKeepsItsBounds() {
   for (int i = 0; i < 3; ++i) {
     guest[i] = new XObject(XObject::Type::Event);
     if (table.AddHandle(guest[i], &handles[i]) != X_STATUS_SUCCESS ||
-        handles[i] != XObject::kHandleBase + uint32_t(i) * 4 ||
+        handles[i] != XObject::kHandleBase + uint32_t(i + 1) * 4 ||
         guest[i]->handle() != handles[i] || !guest[i]->has_handle()) {
       std::printf("FAIL: guest handle %d is %08X\n", i, handles[i]);
       return false;
@@ -390,7 +391,7 @@ bool HandleTableKeepsItsBounds() {
   // A second handle for the same object goes on its list after the first.
   X_HANDLE second = 0;
   if (table.DuplicateHandle(handles[1], &second) != X_STATUS_SUCCESS ||
-      second != XObject::kHandleBase + 12 || guest[1]->handle() != handles[1] ||
+      second != XObject::kHandleBase + 16 || guest[1]->handle() != handles[1] ||
       guest[1]->handle_list()->count != 2) {
     std::printf("FAIL: duplicate handle is %08X\n", second);
     return false;
@@ -449,7 +450,7 @@ bool HandleTableKeepsItsBounds() {
   auto* again = new XObject(XObject::Type::Event);
   X_HANDLE again_handle = 0;
   if (table.AddHandle(again, &again_handle) != X_STATUS_SUCCESS ||
-      again_handle != second) {
+      again_handle != handles[0]) {
     std::printf("FAIL: the next handle is %08X\n", again_handle);
     return false;
   }

@@ -92,12 +92,17 @@ object_ref<T> LookupNamedObject(KernelState* kernel_state,
         obj->ReleaseHandle();
         return obj;
       }
+      // Another kind of object has the name.
+      kernel_state->object_table()->ReleaseHandle(handle);
     }
   }
   return nullptr;
 }
 
-inline const std::map<uint32_t, std::string> ex_thread_flag_map = {
+static constexpr struct {
+  uint32_t flag;
+  const char* name;
+} kThreadFlags[] = {
     {ThreadInitiallySuspended, "Thread Initially Suspended"},
     {SystemThread, "Guest Created System Thread"},
     {TLSStatic, "TLS Static"},
@@ -133,10 +138,10 @@ uint32_t ExCreateThread(xe::be<uint32_t>* handle_ptr, uint32_t stack_size,
     std::string summary = "ExCreateThread Active:";
     uint32_t unused_flag = creation_flags;
 
-    for (const auto& entry : ex_thread_flag_map) {
-      if (creation_flags & entry.first) {
-        summary += fmt::format(" {},", entry.second);
-        unused_flag &= ~entry.first;
+    for (const auto& entry : kThreadFlags) {
+      if (creation_flags & entry.flag) {
+        summary += fmt::format(" {},", entry.name);
+        unused_flag &= ~entry.flag;
       }
     }
     if (unused_flag) {
@@ -169,6 +174,7 @@ uint32_t ExCreateThread(xe::be<uint32_t>* handle_ptr, uint32_t stack_size,
   if (XFAILED(result)) {
     // Failed!
     XELOGE("Thread creation failed: {:08X}", result);
+    thread->ReleaseHandle();
     return result;
   }
 
@@ -1003,6 +1009,9 @@ dword_result_t NtSetTimerEx_entry(dword_t timer_handle, lpqword_t due_time_ptr,
     XELOGI("NtSetTimerEx: unk_zero is set!");
   }
 
+  if (!due_time_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
   uint64_t due_time = *due_time_ptr;
 
   X_STATUS result = X_STATUS_SUCCESS;
@@ -1203,7 +1212,7 @@ dword_result_t NtWaitForMultipleObjectsEx_entry(
     dword_t alertable, lpqword_t timeout_ptr) {
   SCOPE_profile_cpu_i("guestsync", "NtWaitForMultipleObjectsEx");
   uint64_t timeout = timeout_ptr ? static_cast<uint64_t>(*timeout_ptr) : 0u;
-  if (!count || count > 64 ||
+  if (!count || count > 64 || !handles ||
       (wait_type != X_KWAIT_REASON::WaitAny && wait_type)) {
     return X_STATUS_INVALID_PARAMETER;
   }
@@ -1843,6 +1852,11 @@ void xeRunDpc(PPCContext* ctx, uint32_t dpc_ptr, uint32_t arg1, uint32_t arg2) {
   kernel_state()->processor()->Execute(ctx->thread_state, dpc->routine, args,
                                        xe::countof(args));
   kpcr->prcb_data.current_cpu = own_cpu;
+}
+
+void xeForgetDeferredDpcs() {
+  auto global_lock = xe::global_critical_region::AcquireDirect();
+  deferred_dpcs.clear();
 }
 
 void xeRunDeferredDpcs(PPCContext* ctx) {

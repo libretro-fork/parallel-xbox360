@@ -19,7 +19,8 @@ namespace kernel {
 namespace util {
 
 ObjectTable::ObjectTable() {
-  xe_handle_table_init(&table_, 0);
+  // A socket's handle is its slot alone, and handle 0 is none.
+  xe_handle_table_init(&table_, 1);
   xe_handle_table_init(&host_table_, 1);
 }
 

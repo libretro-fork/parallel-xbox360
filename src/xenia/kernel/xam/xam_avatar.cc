@@ -128,6 +128,9 @@ DECLARE_XAM_EXPORT1(XamAvatarGetManifestsByXuid, kAvatars, kStub)
 dword_result_t XamAvatarGetAssetsResultSize_entry(
     dword_t avatar_component_mask, lpdword_t result_buffer_size_ptr,
     lpdword_t gpu_resource_buffer_size_ptr) {
+  if (!result_buffer_size_ptr || !gpu_resource_buffer_size_ptr) {
+    return X_E_INVALIDARG;
+  }
   *result_buffer_size_ptr = 0;
   *gpu_resource_buffer_size_ptr = 0;
 
@@ -176,10 +179,17 @@ dword_result_t XamAvatarSetManifest_entry(
       return X_ERROR_FUNCTION_FAILED;
     }
 
+    // All of it is read, wherever the title says it is.
+    if (kernel_memory()->QueryRangeAccess(avatar_info_ptr, kMaxUserDataSize) ==
+        memory::PageAccess::kNoAccess) {
+      extended_error = X_E_INVALIDARG;
+      return X_ERROR_INVALID_PARAMETER;
+    }
+
     const uint32_t avatar_info_id =
         static_cast<uint32_t>(UserSettingId::XPROFILE_GAMERCARD_AVATAR_INFO_1);
 
-    X_USER_PROFILE_SETTING setting_data;
+    X_USER_PROFILE_SETTING setting_data = {};
     setting_data.user_index = static_cast<uint32_t>(user_index);
     setting_data.setting_id = avatar_info_id;
     setting_data.data.type = X_USER_DATA_TYPE::BINARY;
@@ -295,6 +305,9 @@ void XamAvatarGetInstalledAssetPackageDescription_entry(
     pointer_t<XCONTENT_AGGREGATE_DATA>
         content_data_ptr  // pointer_t<XCONTENT_DATA_INTERNAL>
 ) {
+  if (!asset_id_ptr || !content_data_ptr) {
+    return;
+  }
   XCONTENT_AGGREGATE_DATA content_data;
   content_data.content_type = XContentType::kAvatarItem;
   content_data.xuid = 0;
@@ -315,7 +328,10 @@ void XamAvatarSetMocks_entry() {
 DECLARE_XAM_EXPORT1(XamAvatarSetMocks, kAvatars, kStub);
 
 // Animation
-const static std::map<uint64_t, std::string> XAnimationTypeMap = {
+static constexpr struct {
+  uint64_t id;
+  const char* name;
+} kAnimations[] = {
     // Animation Generic Stand
     {0x0040000000030003, "Animation Generic Stand 0"},
     {0x0040000000040003, "Animation Generic Stand 1"},
@@ -336,6 +352,15 @@ const static std::map<uint64_t, std::string> XAnimationTypeMap = {
     {0x00400000000C0002, "Animation Female Idle Fixes Shoe"},
 };
 
+static const char* AnimationName(uint64_t id) {
+  for (const auto& animation : kAnimations) {
+    if (animation.id == id) {
+      return animation.name;
+    }
+  }
+  return "unknown";
+}
+
 // https://github.com/xenia-canary/xenia-canary/commit/212c99eee2724de15f471148d10197d89794ff32
 dword_result_t XamAvatarLoadAnimation_entry(
     lpqword_t asset_id_ptr, dword_t flags, lpvoid_t output,
@@ -345,18 +370,11 @@ dword_result_t XamAvatarLoadAnimation_entry(
       - Calls XMsgStartIORequestEx(0xf3, 0x60000F, overlapped_ptr, stack1, 0x18,
      unknown) 0xf2 12611
   */
-  assert_true(asset_id_ptr);
-
-  std::string summary = "Request to load avatar animation: ";
-
-  if (XAnimationTypeMap.contains(*asset_id_ptr)) {
-    summary += XAnimationTypeMap.at(*asset_id_ptr);
-  } else {
-    summary += fmt::format("Unknown animation 0x{:016x}",
-                           static_cast<uint64_t>(*asset_id_ptr));
+  if (!asset_id_ptr) {
+    return X_E_INVALIDARG;
   }
-
-  XELOGD("{}", summary);
+  XELOGD("Request to load avatar animation {:016x} ({})",
+         asset_id_ptr.value(), AnimationName(asset_id_ptr.value()));
 
   if (overlapped_ptr) {
     kernel_state()->CompleteOverlappedImmediate(overlapped_ptr,

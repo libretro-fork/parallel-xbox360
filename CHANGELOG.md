@@ -4,6 +4,15 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A title's sockets report what went wrong. A failed `recv` or `accept` left the last error as it was, so a non-blocking socket with nothing to read showed an old error or none; calls on a socket that is closed, not connected or of a kind there is none of set theirs too. A peer that closed the connection is 0 bytes, where it was a failure with an error no title knows.
+- The flags of a send or a receive are given to the host as its own. Winsock's went through as they were, and its partial message flag is Linux's "more to come", which holds the data back. A look at a datagram (`MSG_PEEK`) leaves it there instead of taking it, and a `recvfrom` that failed no longer writes an address.
+- `NetDll_WSAWaitForMultipleEvents` waits as long as it is asked to, for any event or for all as asked, and says which one came or that none did. It took the milliseconds for a date long past and returned at once, had any and all the wrong way round, and returned 0 for everything.
+- The first handle a title's table gives out is never 0, which is no handle: a socket made in the first slot could not be used.
+- Sockets, their events, and threads and tasks that could not be made no longer stay in memory for the rest of the session, nor does an object whose name another kind of object asks for.
+- `XamTaskSchedule` gives the handle of the task, which can be waited for and closed. It gave the number 12345, and every task's thread was kept.
+- `XamGetOverlappedResult` with a wait returns the operation's result. It returned success whenever the wait went well.
+- `NetDll_XNetInAddrToString` writes the address and always ends it, instead of "666.666.666.666".
+- Null pointers, handles that are no event's and ranges that are not there no longer end the process in the network, locale, profile, avatar, Kinect, voice, message and device exports of XAM, `NtSetTimerEx` and `NtWaitForMultipleObjectsEx`. The locale strings, device names and animation names are copied from their tables with no string made in between.
 - Loading an XEX leaves the rest of its heap allocated. It forgot every allocation there, so pages of a module loaded before, or of the title, could be handed out again under it. What is where the image goes is still freed, as the image has no other place, and that is logged; an image that fails to load gives its pages back.
 - `WaitForSingleObject` and `WaitForSingleObjectEx` of XAM return how the wait ended. They returned failure for every wait, the finished ones too. `XapiFormatTimeOut` returns the guest's address of the timeout, where it gave the host's.
 - `DmGetThreadInfoEx` describes a thread in memory kept with the thread. It took a page of guest memory a call and never gave it back.

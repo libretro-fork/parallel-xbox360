@@ -25,7 +25,9 @@ dword_result_t XamVoiceCreate_entry(dword_t user_index,
                                     dword_t max_attached_packets,  // 0xF
                                     lpdword_t out_voice_ptr) {
   // Null out the ptr.
-  out_voice_ptr.Zero();
+  if (out_voice_ptr) {
+    out_voice_ptr.Zero();
+  }
   return X_ERROR_ACCESS_DENIED;
 }
 DECLARE_XAM_EXPORT1(XamVoiceCreate, kNone, kStub);

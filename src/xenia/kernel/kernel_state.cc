@@ -127,6 +127,7 @@ KernelState::~KernelState() {
 
   // Delete all objects.
   object_table_.Reset();
+  xboxkrnl::xeForgetDeferredDpcs();
 
   xam_state_.reset();
   socket_io_context_.reset();
