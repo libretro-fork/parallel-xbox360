@@ -30,7 +30,14 @@ void ShaderInterpreter::Execute() {
 
   bool exec_ended = false;
   uint32_t cf_index_next = 1;
+  // The program's words are the title's: it ends where they do, and one that
+  // jumps back for ever ends too.
+  constexpr uint32_t kMaxSteps = 1 << 18;
+  uint32_t steps = 0;
   for (uint32_t cf_index = 0; !exec_ended; cf_index = cf_index_next) {
+    if ((cf_index >> 1) >= instruction_bound_ || ++steps > kMaxSteps) {
+      break;
+    }
     cf_index_next = cf_index + 1;
 
     const uint32_t* cf_pair = &ucode_[3 * (cf_index >> 1)];
@@ -90,6 +97,9 @@ void ShaderInterpreter::Execute() {
 
         for (uint32_t exec_index = 0; exec_index < cf_exec.count();
              ++exec_index) {
+          if (cf_exec.address() + exec_index >= instruction_bound_) {
+            break;
+          }
           const uint32_t* exec_instruction =
               &ucode_[3 * (cf_exec.address() + exec_index)];
           if ((cf_exec.sequence() >> (exec_index << 1)) & 0b01) {

@@ -42,7 +42,7 @@ static int ForwardInterpret(bool constants,uint32_t bool_constant,const uint32_t
   std::memset(interpreter.temp_registers(),0,xe::gpu::xenos::kMaxShaderTempRegisters*16);
   std::memcpy(interpreter.temp_registers(),inputs,32);
   ForwardSink sink;sink.out=out;interpreter.SetExportSink(&sink);
-  interpreter.SetShader(pixel?xe::gpu::xenos::ShaderType::kPixel:xe::gpu::xenos::ShaderType::kVertex,code);
+  interpreter.SetShader(pixel?xe::gpu::xenos::ShaderType::kPixel:xe::gpu::xenos::ShaderType::kVertex,code,SIZE_MAX);
   interpreter.Execute();return sink.count==1;
 }
 

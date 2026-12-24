@@ -13,7 +13,7 @@ extern "C" unsigned xe_loop_accuracy_native(const uint32_t* code,
   ForwardSink sink;
   sink.out = out;
   interpreter.SetExportSink(&sink);
-  interpreter.SetShader(xe::gpu::xenos::ShaderType::kVertex, code);
+  interpreter.SetShader(xe::gpu::xenos::ShaderType::kVertex, code, SIZE_MAX);
   interpreter.Execute();
   return sink.count;
 }

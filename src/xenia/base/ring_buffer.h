@@ -77,6 +77,12 @@ class RingBuffer {
   }
   ring_size_t write_count() const { return xe_ring_write_count(&ring_); }
 
+  // Reads on after |count| bytes from |start|, whatever was read of them.
+  void set_read_after(ring_size_t start, size_t count) {
+    ring_.read_offset =
+        xe_ring_step(start, static_cast<ring_size_t>(count), ring_.capacity);
+  }
+
   void AdvanceRead(size_t count) { xe_ring_advance_read(&ring_, count); }
   void AdvanceWrite(size_t count) { xe_ring_advance_write(&ring_, count); }
 

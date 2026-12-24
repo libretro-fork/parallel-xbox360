@@ -176,6 +176,8 @@ Between Winsock and the host's sockets stand `libretro/core_net_options.h`, for 
 
 What a loaded module exports is read by `libretro/core_xex_exports.h`, by name from the PE directory and by ordinal from the XEX's own table, never outside the image. `XexModule::OpenNamedExports` gives the names to whoever wants to list them.
 
+The GPU's packets are bounded by `libretro/core_pm4.h`: the words each kind needs, the registers there are and the end of physical memory. The interpreter (`pm4_command_processor_implement.h`, compiled into each backend) goes on after a packet's own length whatever was read of it, so a bad packet costs that packet and no other. Backends' register writers are given only registers that exist. A shader in the ring is lent to `LoadShader` where it is, and copied only when the ring ends in the middle of it.
+
 The guest heaps' page tables are `libretro/core_page_heap.h`: one 64-bit word a page, 0 when free, and the runs of free pages in an array sized for the worst case when the heap is made, so allocating and freeing guest memory allocates no host memory. `BaseHeap` keeps the lock and the host mapping. `BaseHeap::PageRange` turns an address and a size into pages and is the only place that does; `RoundRequest` rounds a request up without wrapping.
 
 What a title tells the XMA decoder is data, not fact: its buffers are cut to physical memory, an output buffer with no room is left alone, and packet, frame and skip counts only ever move a decoder forward or end its pass. `libretro/core_xma_scan.h` reads the packets for every setting of XMA Decoder that decodes; `old` and `master` are one scheduler (`XmaContextOld`) with two sets of rules.

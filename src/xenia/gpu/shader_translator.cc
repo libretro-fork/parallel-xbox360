@@ -289,6 +289,12 @@ void Shader::AnalyzeUcode(StringBuffer* ucode_disasm_buffer) {
         while (!successor_stack.empty()) {
           uint32_t successor_cf_index = successor_stack.back();
           successor_stack.pop_back();
+          if (successor_cf_index >= cf_index_count) {
+            // Off the end of the program, by going on or by a jump.
+            memexport_eM_potentially_written_before_end_ |=
+                eM_written_by_cf_instr;
+            continue;
+          }
 
           ControlFlowMemExportInfo& successor_memexport_info =
               cf_memexport_info_[successor_cf_index];
@@ -296,8 +302,9 @@ void Shader::AnalyzeUcode(StringBuffer* ucode_disasm_buffer) {
                eM_written_by_cf_instr) == eM_written_by_cf_instr) {
             // Already marked as written before this instruction (and thus
             // before all its successors too). Possibly this instruction is in a
-            // loop, in this case an instruction may succeed itself.
-            break;
+            // loop, in this case an instruction may succeed itself. The other
+            // paths are still to be gone.
+            continue;
           }
           // The first instruction in the traversal is the writing instruction
           // itself, not its successor. However, if it has been visited by the
@@ -363,12 +370,7 @@ void Shader::AnalyzeUcode(StringBuffer* ucode_disasm_buffer) {
               break;
           }
           if (next_instr_is_new_successor) {
-            if (successor_cf_index < (cf_pair_index_bound_ << 1)) {
-              successor_stack.push_back(successor_cf_index + 1);
-            } else {
-              memexport_eM_potentially_written_before_end_ |=
-                  eM_written_by_cf_instr;
-            }
+            successor_stack.push_back(successor_cf_index + 1);
           }
         }
       }
@@ -410,9 +412,12 @@ void Shader::GatherExecInformation(
     uint32_t& unique_texture_bindings, StringBuffer* ucode_disasm_buffer) {
   if (ucode_disasm_buffer) instr.Disassemble(ucode_disasm_buffer);
   uint32_t sequence = instr.sequence;
+  // Instructions past the end of the shader are none.
+  const uint32_t instr_end = std::min(
+      instr.instruction_address + instr.instruction_count,
+      uint32_t(ucode_data_.size() / 3));
   for (uint32_t instr_offset = instr.instruction_address;
-       instr_offset < instr.instruction_address + instr.instruction_count;
-       ++instr_offset, sequence >>= 2) {
+       instr_offset < instr_end; ++instr_offset, sequence >>= 2) {
     if (ucode_disasm_buffer)
       ucode_disasm_buffer->AppendFormat("/* {:4d}   */ ", instr_offset);
     if (ucode_disasm_buffer && (sequence & 0b10)) {
@@ -1008,9 +1013,11 @@ void ShaderTranslator::TranslateExecInstructions(
 
   const uint32_t* ucode_dwords = current_shader().ucode_data().data();
   uint32_t sequence = instr.sequence;
+  const uint32_t instr_end = std::min(
+      instr.instruction_address + instr.instruction_count,
+      uint32_t(current_shader().ucode_data().size() / 3));
   for (uint32_t instr_offset = instr.instruction_address;
-       instr_offset < instr.instruction_address + instr.instruction_count;
-       ++instr_offset, sequence >>= 2) {
+       instr_offset < instr_end; ++instr_offset, sequence >>= 2) {
     const uint32_t* op_ptr = ucode_dwords + instr_offset * 3;
     if (sequence & 0b01) {
       auto& op = *reinterpret_cast<const FetchInstruction*>(op_ptr);

@@ -58,13 +58,16 @@ class ShaderInterpreter {
     }
     return true;
   }
-  void SetShader(xenos::ShaderType shader_type, const uint32_t* ucode) {
+  void SetShader(xenos::ShaderType shader_type, const uint32_t* ucode,
+                 size_t ucode_dword_count) {
     shader_type_ = shader_type;
     ucode_ = ucode;
+    instruction_bound_ = uint32_t(ucode_dword_count / 3);
   }
   void SetShader(const Shader& shader) {
     assert_true(CanInterpretShader(shader));
-    SetShader(shader.type(), shader.ucode_dwords());
+    SetShader(shader.type(), shader.ucode_dwords(),
+              shader.ucode_dword_count());
   }
 
   void Execute();
@@ -132,6 +135,8 @@ class ShaderInterpreter {
 
   xenos::ShaderType shader_type_ = xenos::ShaderType::kVertex;
   const uint32_t* ucode_ = nullptr;
+  // How many instructions of three words, or pairs of two, the shader has.
+  uint32_t instruction_bound_ = 0;
 
   // For both inputs and locals.
   float temp_registers_[xenos::kMaxShaderTempRegisters][4];

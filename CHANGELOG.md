@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The GPU's packets are read inside what they say they are (`libretro/core_pm4.h`, C89). One shorter than its kind needs took the rest from the packet after it, and could run past the end of the ring and execute what was there; now it does nothing and the next one is found. Lengths and register numbers were only checked by asserts, which a release does not have: a register there is none of was read from host memory, and on Direct3D 12 written there.
+- A shader sent in the ring can go over the ring's end. It was read straight on, into what follows the ring. One larger than its packet, of no known kind or not all in memory is not loaded.
+- A command buffer that calls itself no longer overflows the host's stack, and one that goes on past the end of physical memory ends there.
+- A GPU wait with a short interval ends when the core is closed. If what it waited for never came, closing hung.
+- A write pointer set before there is a ring no longer divides by zero, and one moved by a whole turn of the ring no longer runs the old commands again.
+- Shader instructions and jumps outside the shader are not read, in the analysis, the translation and the vertex interpreter, and a vertex program that never ends is given up.
+- A memory export inside a loop is known to be pending on every way out of the loop. The search stopped at the first place it had been before and forgot the other paths, so such an export could be lost.
 - `XamReadTile` keeps to the size of the title's buffer. It wrote the whole picture whatever the size said, over what comes after it. `XamReadTileToTexture` writes rows as long as the texture's, where it wrote the picture as one run, and nothing past the texture; a tile that is no picture no longer ends the process, and a missing one completes the overlapped request, which was left waiting (`libretro/core_tile_image.h`, C89).
 - A message box is answered with the title's own button. Buttons without a text were left out of the count, so the answer named one before the one that was meant.
 - The exports of a module are read inside its image (`libretro/core_xex_exports.h`, C89). The number of entries, the offsets of the tables and those of the names were used as the file gives them, in resolving an import, in `XexGetProcedureAddress` and in the log, as was a header text with no end.

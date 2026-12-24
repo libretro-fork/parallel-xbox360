@@ -21,6 +21,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "libretro/core_pm4.h"
 #include "libretro/core_pause_gate.h"
 #include "libretro/core_gpu_tasks.h"
 
@@ -655,6 +656,18 @@ class CommandProcessor {
 
   std::unique_ptr<xe_gpu_tasks,decltype(&xe_gpu_tasks_free)>
       pending_tasks_{nullptr,xe_gpu_tasks_free};
+
+  // A register the title names by any number. One there is none of is zero.
+  uint32_t ReadGuestRegister(uint32_t index) const {
+    return index < RegisterFile::kRegisterCount ? register_file_->values[index]
+                                                : 0;
+  }
+
+  // How deep in buffers called from buffers the reader is.
+  uint32_t indirect_depth_ = 0;
+  // A shader in the packet that goes over the end of the ring, in one piece.
+  // As many words as a packet has.
+  uint32_t wrapped_shader_[0x4000];
 
   // MicroEngine binary from PM4_ME_INIT
   std::vector<uint32_t> me_bin_;

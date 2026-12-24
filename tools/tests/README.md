@@ -336,6 +336,12 @@ exports on the built core as `run_guest_file_tests` does the file ones, with lin
 loop, ranges that are none and null pointers, and load XEX images made in the test
 beside other allocations.
 
+`run_guest_pm4_tests.sh` and `.cmd` compile the GPU packet interpreter for a
+processor that draws nothing and feed it a ring and buffers as a title would:
+packets cut short, registers and memory there are none of, a shader over the end of
+the ring, a buffer that calls itself, a wait that never ends, and shaders that point
+outside themselves. `core_pm4_test.c` covers the bounds in `core_pm4.h`.
+
 `run_guest_xam_tests.sh` and `.cmd` do the same for XAM and for the thread and wait
 exports: streams and datagrams on the loopback, waits, tasks, threads that cannot be
 made and what they leave behind, texts, devices and null pointers. The three share

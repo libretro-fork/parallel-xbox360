@@ -83,8 +83,17 @@ void COMMAND_PROCESSOR::ExecuteIndirectBuffer(uint32_t ptr,
                                               uint32_t count) XE_RESTRICT {
   SCOPE_profile_cpu_f("gpu");
 
+  // What is past the end of memory is no command.
+  count = xe_pm4_memory_words(ptr, count);
+  if (indirect_depth_ >= XE_PM4_MAX_DEPTH) {
+    XELOGE("Indirect buffer {:08X} is called from {} others", ptr,
+           indirect_depth_);
+    return;
+  }
+
   if (count != 0) {
     RingBuffer old_reader = reader_;
+    ++indirect_depth_;
 
     // Execute commands!
     new (&reader_)
@@ -106,6 +115,7 @@ void COMMAND_PROCESSOR::ExecuteIndirectBuffer(uint32_t ptr,
       }
     } while (reader_.read_count());
 
+    --indirect_depth_;
     reader_ = old_reader;
   } else {
     // rare, but i've seen it happen! (and then a division by 0 occurs)
@@ -408,12 +418,20 @@ bool COMMAND_PROCESSOR::ExecutePacketType0(uint32_t packet) XE_RESTRICT {
     uint32_t base_index = (packet & 0x7FFF);
     uint32_t write_one_reg = (packet >> 15) & 0x1;
 
-    if (!write_one_reg) {
-      COMMAND_PROCESSOR::WriteRegisterRangeFromRing(&reader_, base_index,
-                                                    count);
+    const uint32_t registers = xe_pm4_registers(
+        base_index, count, uint32_t(RegisterFile::kRegisterCount));
+    const auto data_start = reader_.read_offset();
 
-    } else {
+    if (!write_one_reg) {
+      XE_LIKELY_IF(registers) {
+        COMMAND_PROCESSOR::WriteRegisterRangeFromRing(&reader_, base_index,
+                                                      registers);
+      }
+    } else if (registers) {
       COMMAND_PROCESSOR::WriteOneRegisterFromRing(base_index, count);
+    }
+    XE_UNLIKELY_IF(registers != count) {
+      reader_.set_read_after(data_start, count * sizeof(uint32_t));
     }
 
     return true;
@@ -425,6 +443,9 @@ XE_NOINLINE
 bool COMMAND_PROCESSOR::ExecutePacketType1(uint32_t packet) XE_RESTRICT {
   // Type-1 packet.
   // Contains two registers of data. Type-0 should be more common.
+  if (reader_.read_count() < 2 * sizeof(uint32_t)) {
+    return COMMAND_PROCESSOR::ExecutePacketType0_CountOverflow(2);
+  }
   uint32_t reg_index_1 = packet & 0x7FF;
   uint32_t reg_index_2 = (packet >> 11) & 0x7FF;
   uint32_t reg_data_1 = reader_.ReadAndSwap<uint32_t>();
@@ -461,6 +482,13 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
 
   if (COMMAND_PROCESSOR::GetCurrentRingReadCount() >=
       count * sizeof(uint32_t)) {
+    // One too short for what it is does nothing.
+    XE_UNLIKELY_IF(count < xe_pm4_min_words(opcode)) {
+      XELOGE("Packet of opcode {:02X} with only {} words", opcode, count);
+      reader_.AdvanceRead(count * sizeof(uint32_t));
+      return true;
+    }
+
     // & 1 == predicate - when set, we do bin check to see if we should execute
     // the packet. Only type 3 packets are affected.
     // We also skip predicated swaps, as they are never valid (probably?).
@@ -654,9 +682,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
         return COMMAND_PROCESSOR::HitUnimplementedOpcode(opcode, count);
     }
 
-    assert_true(reader_.read_offset() ==
-                (data_start_offset + (count * sizeof(uint32_t))) %
-                    reader_.capacity());
+    // The next packet is after this one's words, however many it used.
+    reader_.set_read_after(data_start_offset, count * sizeof(uint32_t));
     return result;
   } else {
     return COMMAND_PROCESSOR::ExecutePacketType3_CountOverflow(count);
@@ -809,11 +836,13 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
         "PM4_WAIT_REG_MEM: %s 0x%08X ref=0x%08X mask=0x%08X",
         is_memory ? "mem" : "reg", poll_reg_addr, ref, mask);
   }
-  assert_true(is_memory || poll_reg_addr < RegisterFile::kRegisterCount);
+  static const uint32_t no_register = 0;
   const volatile uint32_t& value_ref =
-      is_memory ? *reinterpret_cast<uint32_t*>(memory_->TranslatePhysical(
-                      poll_reg_addr & ~uint32_t(0x3)))
-                : register_file_->values[poll_reg_addr];
+      is_memory ? *memory_->TranslatePhysical<const uint32_t*>(
+                      poll_reg_addr & ~uint32_t(0x3))
+      : poll_reg_addr < RegisterFile::kRegisterCount
+          ? register_file_->values[poll_reg_addr]
+          : no_register;
 
   bool matched = false;
 
@@ -857,11 +886,11 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
         // Unlimited vblank mode (guest_display_refresh_cap=false) - spin since
         // counter updates rapidly
         ReturnFromWait();
-
-        if (!retro_atomic_load_acquire_int(&worker_running_)) {
-          // Short-circuited exit.
-          return false;
-        }
+      }
+      // A wait with no time in it is one that can be stopped too.
+      if (!retro_atomic_load_acquire_int(&worker_running_)) {
+        // Short-circuited exit.
+        return false;
       }
     }
   } while (!matched);
@@ -915,10 +944,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_REG_TO_MEM(
         "PM4_REG_TO_MEM: reg[0x%04X] -> 0x%08X", reg_addr, mem_addr & ~0x3);
   }
 
-  uint32_t reg_val;
-
-  assert_true(reg_addr < RegisterFile::kRegisterCount);
-  reg_val = register_file_->values[reg_addr];
+  uint32_t reg_val = ReadGuestRegister(reg_addr);
 
   auto endianness = static_cast<xenos::Endian>(mem_addr & 0x3);
   mem_addr &= ~0x3;
@@ -978,8 +1004,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_COND_WRITE(
     value = GpuSwap(value, endianness);
   } else {
     // Register.
-    assert_true(poll_reg_addr < RegisterFile::kRegisterCount);
-    value = register_file_->values[poll_reg_addr];
+    value = ReadGuestRegister(poll_reg_addr);
   }
   bool matched = MatchValueAndRef(value & mask, ref, wait_info);
 
@@ -992,7 +1017,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_COND_WRITE(
       write_reg_addr &= ~0x3;
       write_data = GpuSwap(write_data, endianness);
       xe::store(memory_->TranslatePhysical(write_reg_addr), write_data);
-    } else {
+    } else if (write_reg_addr < RegisterFile::kRegisterCount) {
       // Register.
       COMMAND_PROCESSOR::WriteRegister(write_reg_addr, write_data);
     }
@@ -1066,7 +1091,9 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_SHD(
     uint32_t writeback_offset = address - writeback_base;
     // check whether the guest has written writeback base. if they haven't, skip
     // the offset check
-    if (writeback_base != 0 && writeback_offset < writeback_size) {
+    // The area it is in ends where the GPU's own registers start.
+    if (writeback_base != 0 && writeback_offset < writeback_size &&
+        writeback_offset < 0xC80000) {
       write_destination =
           memory_->TranslateVirtual(0x7F000000 + writeback_offset);
     }
@@ -1108,10 +1135,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_EXT(
   };
   assert_true(endianness == xenos::Endian::k8in16);
 
-  uint16_t* destination = (uint16_t*)memory_->TranslatePhysical(address);
-
-  for (unsigned i = 0; i < 6; ++i) {
-    destination[i] = extents[i];
+  for (uint32_t i = 0; i < 6; ++i) {
+    xe::store(memory_->TranslatePhysical(address + i * 2), extents[i]);
   }
 
   return true;
@@ -1340,6 +1365,14 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_DRAW_INDX_2(
   return COMMAND_PROCESSOR::ExecutePacketType3Draw(packet, "PM4_DRAW_INDX_2", 0,
                                                    count);
 }
+// How many of |count| constants of |type| from |index| on are registers.
+static uint32_t ClipConstants(uint32_t type, uint32_t index, uint32_t count) {
+  static constexpr uint16_t kBases[] = {0x4000, 0x4800, 0x4900, 0x4908, 0x2000};
+  return type < xe::countof(kBases)
+             ? xe_pm4_registers(kBases[type] + index, count,
+                                uint32_t(RegisterFile::kRegisterCount))
+             : 0;
+}
 XE_FORCEINLINE
 bool COMMAND_PROCESSOR::ExecutePacketType3_SET_CONSTANT(
     uint32_t packet, uint32_t count) XE_RESTRICT {
@@ -1349,12 +1382,15 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_SET_CONSTANT(
   uint32_t offset_type = reader_.ReadAndSwap<uint32_t>();
   uint32_t index = offset_type & 0x7FF;
   uint32_t type = (offset_type >> 16) & 0xFF;
-  uint32_t countm1 = count - 1;
+  uint32_t countm1 = ClipConstants(type, index, count - 1);
 
   if (COMMAND_PROCESSOR::debug_markers_enabled()) {
     COMMAND_PROCESSOR::InsertDebugMarker("PM4_SET_CONSTANT: %s[%u] x%u",
                                          GetConstantTypeName(type), index,
                                          countm1);
+  }
+  if (!countm1) {
+    return true;
   }
 
   switch (type) {
@@ -1395,14 +1431,17 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_SET_CONSTANT2(
     uint32_t packet, uint32_t count) XE_RESTRICT {
   uint32_t offset_type = reader_.ReadAndSwap<uint32_t>();
   uint32_t index = offset_type & 0xFFFF;
-  uint32_t countm1 = count - 1;
+  uint32_t countm1 = xe_pm4_registers(index, count - 1,
+                                      uint32_t(RegisterFile::kRegisterCount));
 
   if (COMMAND_PROCESSOR::debug_markers_enabled()) {
     COMMAND_PROCESSOR::InsertDebugMarker("PM4_SET_CONSTANT2: reg[0x%04X] x%u",
                                          index, countm1);
   }
 
-  COMMAND_PROCESSOR::WriteRegisterRangeFromRing(&reader_, index, countm1);
+  if (countm1) {
+    COMMAND_PROCESSOR::WriteRegisterRangeFromRing(&reader_, index, countm1);
+  }
 
   return true;
 }
@@ -1415,8 +1454,9 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_LOAD_ALU_CONSTANT(
   uint32_t offset_type = reader_.ReadAndSwap<uint32_t>();
   uint32_t index = offset_type & 0x7FF;
   uint32_t size_dwords = reader_.ReadAndSwap<uint32_t>();
-  size_dwords &= 0xFFF;
   uint32_t type = (offset_type >> 16) & 0xFF;
+  size_dwords = xe_pm4_memory_words(
+      address, ClipConstants(type, index, size_dwords & 0xFFF));
 
   if (COMMAND_PROCESSOR::debug_markers_enabled()) {
     COMMAND_PROCESSOR::InsertDebugMarker(
@@ -1424,6 +1464,9 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_LOAD_ALU_CONSTANT(
         index, size_dwords, address);
   }
 
+  if (!size_dwords) {
+    return true;
+  }
   auto xlat_address = (uint32_t*)memory_->TranslatePhysical(address);
 
   switch (type) {
@@ -1462,16 +1505,31 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_SET_SHADER_CONSTANTS(
     uint32_t packet, uint32_t count) XE_RESTRICT {
   uint32_t offset_type = reader_.ReadAndSwap<uint32_t>();
   uint32_t index = offset_type & 0xFFFF;
-  uint32_t countm1 = count - 1;
+  uint32_t countm1 = xe_pm4_registers(index, count - 1,
+                                      uint32_t(RegisterFile::kRegisterCount));
 
   if (COMMAND_PROCESSOR::debug_markers_enabled()) {
     COMMAND_PROCESSOR::InsertDebugMarker(
         "PM4_SET_SHADER_CONSTANTS: reg[0x%04X] x%u", index, countm1);
   }
 
-  COMMAND_PROCESSOR::WriteRegisterRangeFromRing(&reader_, index, countm1);
+  if (countm1) {
+    COMMAND_PROCESSOR::WriteRegisterRangeFromRing(&reader_, index, countm1);
+  }
 
   return true;
+}
+
+// Whether a title's shader is of a kind there is, and all there.
+static bool IsShader(xenos::ShaderType type, uint32_t words, uint32_t room) {
+  if ((type == xenos::ShaderType::kVertex ||
+       type == xenos::ShaderType::kPixel) &&
+      words && words <= room) {
+    return true;
+  }
+  XELOGE("No shader of type {} with {} words, of which {} are there",
+         uint32_t(type), words, room);
+  return false;
 }
 
 bool COMMAND_PROCESSOR::ExecutePacketType3_IM_LOAD(uint32_t packet,
@@ -1492,6 +1550,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_IM_LOAD(uint32_t packet,
         "PM4_IM_LOAD: %s @ 0x%08X (%u dwords)",
         shader_type == xenos::ShaderType::kVertex ? "VS" : "PS", addr,
         size_dwords);
+  }
+  if (!IsShader(shader_type, size_dwords,
+                xe_pm4_memory_words(addr, size_dwords))) {
+    return true;
   }
 
   auto shader = COMMAND_PROCESSOR::LoadShader(
@@ -1523,17 +1585,27 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_IM_LOAD_IMMEDIATE(
   uint32_t start = start_size >> 16;
   uint32_t size_dwords = start_size & 0xFFFF;  // dwords
   assert_true(start == 0);
-  assert_true(reader_.read_count() >= size_dwords * 4);
-  assert_true(count - 2 >= size_dwords);
 
   if (COMMAND_PROCESSOR::debug_markers_enabled()) {
     COMMAND_PROCESSOR::InsertDebugMarker(
         "PM4_IM_LOAD_IMMEDIATE: %s (%u dwords)",
         shader_type == xenos::ShaderType::kVertex ? "VS" : "PS", size_dwords);
   }
-  auto shader = COMMAND_PROCESSOR::LoadShader(
-      shader_type, reinterpret_cast<uint32_t*>(reader_.read_ptr()),
-      size_dwords);
+  if (!IsShader(shader_type, size_dwords, count - 2)) {
+    return true;
+  }
+  // Lent from where it is, unless the ring ends in the middle of it.
+  const RingBuffer::ReadRange ucode =
+      reader_.BeginRead(size_dwords * sizeof(uint32_t));
+  const uint32_t* ucode_words = reinterpret_cast<const uint32_t*>(ucode.first);
+  if (ucode.second_length) {
+    std::memcpy(wrapped_shader_, ucode.first, ucode.first_length);
+    std::memcpy(wrapped_shader_ + ucode.first_length / sizeof(uint32_t),
+                ucode.second, ucode.second_length);
+    ucode_words = wrapped_shader_;
+  }
+  auto shader =
+      COMMAND_PROCESSOR::LoadShader(shader_type, ucode_words, size_dwords);
   switch (shader_type) {
     case xenos::ShaderType::kVertex:
       active_vertex_shader_ = shader;
@@ -1625,6 +1697,12 @@ uint32_t COMMAND_PROCESSOR::ExecutePrimaryBuffer(uint32_t read_index,
   start_ptr = (primary_buffer_ptr_ & ~0x1FFFFFFF) | (start_ptr & 0x1FFFFFFF);
   uint32_t end_ptr = primary_buffer_ptr_ + write_index * sizeof(uint32_t);
   end_ptr = (primary_buffer_ptr_ & ~0x1FFFFFFF) | (end_ptr & 0x1FFFFFFF);
+
+  // A title can kick a ring it has not made, or by a whole turn of it.
+  if (!primary_buffer_size_ ||
+      !((write_index - read_index) * sizeof(uint32_t) % primary_buffer_size_)) {
+    return write_index;
+  }
 
   // Execute commands!
 

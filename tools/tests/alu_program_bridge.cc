@@ -25,7 +25,7 @@ static unsigned AluReference(const uint32_t *code,
     std::memcpy(&registers[xe::gpu::XE_GPU_REG_SHADER_CONSTANT_LOOP_00],context+8,32*4);
   }
   std::memset(output,0,7*4);AluProgramSink sink;sink.out=output;
-  interpreter.SetExportSink(&sink);interpreter.SetShader(xe::gpu::xenos::ShaderType::kVertex,code);
+  interpreter.SetExportSink(&sink);interpreter.SetShader(xe::gpu::xenos::ShaderType::kVertex,code,SIZE_MAX);
   interpreter.Execute();return output[6]==15?1:4;
 }
 extern "C" unsigned xe_alu_program_reference(const uint32_t *code,

@@ -19,7 +19,7 @@ extern "C" unsigned xe_loop_native(const uint32_t* code, const uint32_t* constan
     interpreter.temp_registers()[i*4+j]=float(i)+0.25f;
   LoopSink sink; sink.values=output; sink.capacity=capacity; sink.count=0;
   interpreter.SetExportSink(&sink);
-  interpreter.SetShader(xe::gpu::xenos::ShaderType::kVertex,code);
+  interpreter.SetShader(xe::gpu::xenos::ShaderType::kVertex,code,SIZE_MAX);
   while(repeats--) { sink.count=0; interpreter.Execute(); }
   return sink.count;
 }

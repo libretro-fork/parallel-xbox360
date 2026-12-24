@@ -42,6 +42,6 @@ extern "C" int xe_rtz_native_interpret(const uint32_t* code,const uint32_t* inpu
   xe::gpu::ShaderInterpreter interpreter(registers,memory);
   std::memcpy(interpreter.temp_registers(),inputs,32);
   RoundingSink sink;sink.out=out;interpreter.SetExportSink(&sink);
-  interpreter.SetShader(pixel?xe::gpu::xenos::ShaderType::kPixel:xe::gpu::xenos::ShaderType::kVertex,code);
+  interpreter.SetShader(pixel?xe::gpu::xenos::ShaderType::kPixel:xe::gpu::xenos::ShaderType::kVertex,code,SIZE_MAX);
   interpreter.Execute();return sink.count==1;
 }

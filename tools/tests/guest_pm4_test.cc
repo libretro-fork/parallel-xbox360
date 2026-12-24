@@ -1,0 +1,297 @@
+/* The GPU's command stream as a title writes it, through the packet
+ * interpreter of a processor that draws nothing: packets that are cut short,
+ * registers and memory there are none of, buffers that call themselves, and
+ * shaders that point outside themselves. */
+#include "guest_export_harness.h"
+#include "xenia/gpu/command_processor.h"
+#include "xenia/gpu/graphics_system.h"
+#include "xenia/gpu/gpu_flags.h"
+#include "xenia/gpu/packet_disassembler.h"
+#include "xenia/gpu/registers.h"
+#include "xenia/gpu/shader_interpreter.h"
+#include "xenia/gpu/spirv_shader.h"
+#include <vector>
+// The interpreter is made anew for each backend, and here for this one.
+namespace xe {
+namespace gpu {
+namespace test {
+
+struct Load { xenos::ShaderType type; uint32_t count, first, last; };
+static std::vector<Load> loads;
+static unsigned swaps;
+
+static bool past_registers;
+
+class TestProcessor final : public CommandProcessor {
+ protected:
+#define OVERRIDING_BASE_CMDPROCESSOR
+#include "xenia/gpu/pm4_command_processor_declare.h"
+#undef OVERRIDING_BASE_CMDPROCESSOR
+ public:
+  using CommandProcessor::CommandProcessor;
+  void RestoreEdramSnapshot(const void*) override {}
+ private:
+  bool SetupContext() override { return CommandProcessor::SetupContext(); }
+  void ShutdownContext() override { CommandProcessor::ShutdownContext(); }
+  void IssueSwap(uint32_t, uint32_t, uint32_t) override { ++swaps; }
+  Shader* LoadShader(xenos::ShaderType type, const uint32_t* words, uint32_t count) override {
+    loads.push_back({type, count, count ? xe::byte_swap(words[0]) : 0,
+                     count ? xe::byte_swap(words[count - 1]) : 0});
+    return nullptr;
+  }
+  // D3D12's writers of many registers look at none of their numbers.
+  static void Watch(uint32_t index, uint32_t count) {
+    if (index > RegisterFile::kRegisterCount || count > RegisterFile::kRegisterCount - index)
+      past_registers = true;
+  }
+  void WriteRegister(uint32_t index, uint32_t value) override {
+    Watch(index, 1);
+    CommandProcessor::WriteRegister(index, value);
+  }
+  void WriteRegistersFromMem(uint32_t index, uint32_t* words, uint32_t count) override {
+    Watch(index, count);
+    CommandProcessor::WriteRegistersFromMem(index, words, count);
+  }
+  void WriteRegisterRangeFromRing(xe::RingBuffer* from, uint32_t index, uint32_t count) override {
+    Watch(index, count);
+    CommandProcessor::WriteRegisterRangeFromRing(from, index, count);
+  }
+};
+using namespace xe::gpu::xenos;
+#define COMMAND_PROCESSOR TestProcessor
+#include "xenia/gpu/pm4_command_processor_implement.h"
+#undef COMMAND_PROCESSOR
+
+class TestGraphics final : public GraphicsSystem {
+ public:
+  std::string name() const override { return "test"; }
+  // CP_RB_WPTR, as the title's store to the GPU's registers does it.
+  void Kick(uint32_t words) { WriteRegister(0x01C5 * 4, words); }
+ private:
+  std::unique_ptr<CommandProcessor> CreateCommandProcessor() override {
+    return std::make_unique<TestProcessor>(this, kernel_state_);
+  }
+};
+
+}  // namespace test
+}  // namespace gpu
+}  // namespace xe
+using namespace xe::gpu;
+using namespace xe::gpu::test;
+
+static TestGraphics* gpu;
+static const uint32_t kRingWords = 256;
+static uint32_t ring, memory, position;  // physical
+
+static uint8_t* Physical(uint32_t address) { return emulator->memory()->TranslatePhysical(address); }
+static uint32_t Read(uint32_t address) { return xe::load_and_swap<uint32_t>(Physical(address)); }
+static void Write(uint32_t address, uint32_t value) { xe::store_and_swap<uint32_t>(Physical(address), value); }
+
+static uint32_t Packet3(uint32_t opcode, uint32_t count) { return 3u << 30 | (count - 1) << 16 | opcode << 8; }
+
+static bool Reaches(uint32_t to) {
+  for (unsigned i = 0; i < 5000; ++i) {
+    if (Read(memory) == to) return true;
+    xe::threading::Sleep(std::chrono::milliseconds(1));
+  }
+  return false;
+}
+// Writes the packets to the ring and waits for the GPU to be past them.
+static bool Run(std::initializer_list<uint32_t> words) {
+  for (uint32_t word : words) {
+    Write(ring + position * 4, word);
+    position = (position + 1) % kRingWords;
+  }
+  gpu->Kick(position);
+  return Reaches(position);
+}
+static uint32_t marker = 0x1000;
+// Packets, and one more that has to be found after them. MEM_WRITE's address
+// has the byte order in its low bits.
+static bool RunMarked(std::vector<uint32_t> words) {
+  ++marker;
+  words.insert(words.end(), {Packet3(0x3D, 2), (memory + 0x40) | 2, marker});
+  for (uint32_t word : words) {
+    Write(ring + position * 4, word);
+    position = (position + 1) % kRingWords;
+  }
+  gpu->Kick(position);
+  return Reaches(position) && Read(memory + 0x40) == marker;
+}
+
+static bool Group(const char* name) {
+  const char* only = std::getenv("GROUP");
+  return !only || !std::strcmp(only, name);
+}
+
+static void TestLengths() {
+  // Each packet that reads more than one word, with one word.
+  for (uint32_t opcode : {0x22u, 0x27u, 0x2Bu, 0x37u, 0x3Eu, 0x3Fu, 0x50u, 0x51u, 0x5Au, 0x21u, 0x2Fu,
+                          0x58u, 0x64u, 0x3Cu, 0x45u})
+    CHECK(RunMarked({Packet3(opcode, 1), 0}));
+  CHECK(!swaps && loads.empty());
+  // One with words to spare is still only as long as it says.
+  Write(memory + 0x44, 0);
+  CHECK(RunMarked({Packet3(0x3E, 4), 0x2000, (memory + 0x44) | 2, 0xFFFFFFFF, 0xFFFFFFFF}));
+  // The last packet of a burst without its last word.
+  CHECK(Run({1u << 30 | 0x578, 0}));
+  CHECK(RunMarked({}));
+}
+
+static void TestRegisters() {
+  // One there is none of is zero, and nothing is written past the last one.
+  Write(memory + 0x44, 1);
+  CHECK(RunMarked({Packet3(0x3E, 2), 0x40000000, (memory + 0x44) | 2}));
+  CHECK(!Read(memory + 0x44));
+  CHECK(RunMarked({Packet3(0x3C, 5), 3, 0x40000000, 0, 0xFFFFFFFF, 0}));
+  Write(memory + 0x44, 1);
+  CHECK(RunMarked({Packet3(0x45, 6), 3 | 0x100, 0x40000000, 0, 0xFFFFFFFF, (memory + 0x44) | 2, 7}));
+  CHECK(Read(memory + 0x44) == 7);
+  CHECK(RunMarked({Packet3(0x45, 6), 3, 0x40000000, 0, 0xFFFFFFFF, 0x40000000, 7}));
+  // The first of these are registers.
+  CHECK(RunMarked({Packet3(0x55, 5), 0x5001, 11, 12, 13, 14}));
+  CHECK(gpu->register_file()->values[0x5001] == 11 && gpu->register_file()->values[0x5002] == 12);
+  CHECK(RunMarked({Packet3(0x55, 3), 0xFFFF, 1, 2}));
+  CHECK(RunMarked({(2u << 16) | 0x7FF0, 1, 2, 3}));
+  CHECK(RunMarked({Packet3(0x2D, 3), 0xFFu << 16, 1, 2}));
+  CHECK(!past_registers);
+  // And one that is all there.
+  CHECK(RunMarked({Packet3(0x2D, 3), 0x10, 21, 22}));
+  CHECK(gpu->register_file()->values[0x4010] == 21 && gpu->register_file()->values[0x4011] == 22);
+}
+
+static void TestShaders() {
+  loads.clear();
+  CHECK(RunMarked({Packet3(0x2B, 5), 1, 3, 101, 102, 103}));
+  CHECK(loads.size() == 1 && loads[0].type == xenos::ShaderType::kPixel && loads[0].count == 3 &&
+        loads[0].first == 101 && loads[0].last == 103);
+  // Over the end of the ring.
+  while (position != kRingWords - 5) CHECK(Run({0x80000000}));
+  loads.clear();
+  CHECK(RunMarked({Packet3(0x2B, 8), 0, 6, 201, 202, 203, 204, 205, 206}));
+  CHECK(loads.size() == 1 && loads[0].count == 6 && loads[0].first == 201 && loads[0].last == 206);
+  loads.clear();
+  CHECK(RunMarked({Packet3(0x2B, 3), 0, 0xFFFF, 1}));     // longer than its packet
+  CHECK(RunMarked({Packet3(0x2B, 3), 2, 1, 1}));          // of no kind there is
+  CHECK(RunMarked({Packet3(0x2B, 3), 0, 0, 1}));          // of nothing
+  CHECK(RunMarked({Packet3(0x27, 2), 0x1FFFFFF0, 0x100}));  // past the end of memory
+  CHECK(loads.empty());
+}
+
+static void TestIndirect() {
+  // Eight deep and no more.
+  const uint32_t list = memory + 0x100;
+  Write(list, Packet3(0x21, 3)); Write(list + 4, 0x578); Write(list + 8, 0xFFFFFFFF); Write(list + 12, 0);
+  Write(list + 16, Packet3(0x3F, 2)); Write(list + 20, list); Write(list + 24, 7);
+  CHECK(RunMarked({Packet3(0x3F, 2), list, 7}));
+  // One that goes on past the end of memory.
+  CHECK(RunMarked({Packet3(0x3F, 2), 0x1FFFFFF0, 0xFFFFF}));
+}
+
+static void TestRing() {
+  // By a whole turn: what is there is old.
+  CHECK(RunMarked({}));
+  const uint32_t before = position;
+  Write(memory + 0x40, 0);
+  gpu->Kick(position + kRingWords);
+  CHECK(Reaches(before + kRingWords) && !Read(memory + 0x40));
+  gpu->Kick(position);
+  CHECK(Reaches(position) && RunMarked({}));
+}
+
+// A pair of control flow instructions in three words.
+static void Pair(std::vector<uint32_t>& code, uint64_t a, uint64_t b) {
+  code.push_back(uint32_t(a));
+  code.push_back(uint32_t(a >> 32 & 0xFFFF) | uint32_t(b << 16));
+  code.push_back(uint32_t(b >> 16));
+}
+static uint64_t Flow(uint32_t opcode, uint32_t low, uint32_t high = 0) {
+  return uint64_t(opcode << 12 | high) << 32 | low;
+}
+static void TestPrograms() {
+  xe::StringBuffer text;
+  {
+    // Instructions far past the end.
+    std::vector<uint32_t> code;
+    Pair(code, Flow(2, 0xFFF | 7 << 12), Flow(0, 0));
+    SpirvShader shader(xenos::ShaderType::kVertex, 1, code.data(), code.size(), std::endian::native);
+    shader.AnalyzeUcode(text);
+    CHECK(shader.is_ucode_analyzed());
+    ShaderInterpreter interpreter(*gpu->register_file(), *emulator->memory());
+    interpreter.SetShader(shader);
+    interpreter.Execute();
+  }
+  {
+    // No end, and one that never comes to it.
+    const uint32_t none[3] = {};
+    ShaderInterpreter interpreter(*gpu->register_file(), *emulator->memory());
+    interpreter.SetShader(xenos::ShaderType::kVertex, none, 3);
+    interpreter.Execute();
+    std::vector<uint32_t> code;
+    Pair(code, Flow(11, 0 | 1 << 13), Flow(0, 0));
+    interpreter.SetShader(xenos::ShaderType::kVertex, code.data(), code.size());
+    interpreter.Execute();
+  }
+  {
+    // Memory is exported in a loop, one way out of which is a jump:
+    //   0 alloc export   1 exec, writes eM0   2 if (b0) jump to 6
+    //   3 jump to 1      4, 5 nothing         6 exec   7 end, jumps out
+    std::vector<uint32_t> code;
+    Pair(code, Flow(12, 1, 3 << 9), Flow(1, 4 | 1 << 12));
+    Pair(code, Flow(11, 6), Flow(11, 1 | 1 << 13));
+    Pair(code, Flow(0, 0), Flow(0, 0));
+    Pair(code, Flow(1, 4), Flow(11, 0x1FFF | 1 << 13));
+    ucode::AluInstruction alu;
+    uint32_t words[3] = {33u | 1u << 15 | 15u << 16 | 50u << 26, 0, 7u << 29};
+    std::memcpy(&alu, words, sizeof(words));
+    CHECK(alu.is_export() && alu.vector_dest() == 33);
+    code.insert(code.end(), words, words + 3);
+    SpirvShader shader(xenos::ShaderType::kVertex, 2, code.data(), code.size(), std::endian::native);
+    shader.AnalyzeUcode(text);
+    const auto& info = shader.cf_memexport_info();
+    CHECK(info.size() == 8 && info[1].eM_potentially_written_by_exec == 1);
+    CHECK(info[2].eM_potentially_written_before == 1 && info[1].eM_potentially_written_before == 1);
+    CHECK(info[6].eM_potentially_written_before == 1);
+    CHECK(!info[4].eM_potentially_written_before);
+    CHECK(shader.memexport_eM_potentially_written_before_end() == 1);
+  }
+}
+
+static void Test(const fs::path&) {
+  TestGraphics graphics;
+  gpu = &graphics;
+  CHECK(graphics.Setup(emulator->processor(), emulator->kernel_state(), false) == X_STATUS_SUCCESS);
+  auto* guest = emulator->memory();
+  memory = guest->GetPhysicalAddress(guest->SystemHeapAlloc(0x1000, 0x1000, xe::kSystemHeapPhysical));
+  ring = guest->GetPhysicalAddress(guest->SystemHeapAlloc(kRingWords * 4, 0x1000, xe::kSystemHeapPhysical));
+  std::memset(Physical(memory), 0, 0x1000);
+  graphics.EnableReadPointerWriteBack(memory, 6);
+  if (Group("unmade")) {
+    // Kicked before it is made.
+    gpu->Kick(16);
+    CHECK(Reaches(16));
+    gpu->Kick(0);
+    CHECK(Reaches(0));
+  }
+  graphics.InitializeRingBuffer(ring, 7);  // 2^7 quadwords
+  if (Group("lengths")) TestLengths();
+  if (Group("registers")) TestRegisters();
+  if (Group("shaders")) TestShaders();
+  if (Group("indirect")) TestIndirect();
+  if (Group("ring")) TestRing();
+  if (Group("programs")) TestPrograms();
+  if (Group("wait")) {
+    // A wait for what never comes, with no time between its looks, ends when
+    // the GPU does.
+    Write(memory + 0x44, 0);
+    for (uint32_t word : {Packet3(0x3C, 5), 3u | 0x10, (memory + 0x44) | 2, 1u, 0xFFFFFFFFu, 0x10u}) {
+      Write(ring + position * 4, word);
+      position = (position + 1) % kRingWords;
+    }
+    gpu->Kick(position);
+    xe::threading::Sleep(std::chrono::milliseconds(20));
+  }
+  graphics.Shutdown();
+}
+
+int main() { return RunGuestTest("guest_pm4", "box:", "box", Test, "guest GPU packets: PASS"); }
