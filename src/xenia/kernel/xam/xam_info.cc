@@ -66,11 +66,9 @@ namespace xam {
 typedef enum _MODE { KernelMode, UserMode, MaximumMode } MODE;
 
 dword_result_t XamFeatureEnabled_entry(qword_t feature_bit) {
-  const std::bitset<36> feature(0x40ffffffff);
-  if (feature.test(feature_bit)) {
-    return 1;
-  }
-  return 0;
+  // The bit is the title's, and past the set one threw.
+  constexpr uint64_t kFeatures = 0x40FFFFFFFF;
+  return feature_bit < 64 && ((kFeatures >> uint64_t(feature_bit)) & 1);
 }
 DECLARE_XAM_EXPORT1(XamFeatureEnabled, kNone, kImplemented);
 
@@ -86,7 +84,8 @@ uint8_t schema_bin[] = {
 };
 
 dword_result_t XamGetOnlineSchema_entry() {
-  static uint32_t schema_guest = 0;
+  // Kept with the title's memory, which it is an address in.
+  uint32_t& schema_guest = kernel_state()->xam_state()->online_schema_address_;
 
   if (!schema_guest) {
     schema_guest =
@@ -202,6 +201,9 @@ dword_result_t keXamBuildResourceLocator(uint64_t module,
                                          const std::u16string& resource,
                                          lpvoid_t buffer_ptr,
                                          uint32_t buffer_count) {
+  if (!buffer_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   std::u16string path;
   if (!module) {
     path = fmt::format(u"file://media:/{}.xzp#{}", container, resource);
@@ -222,6 +224,9 @@ dword_result_t XamBuildResourceLocator_entry(qword_t module,
                                              lpu16string_t resource,
                                              lpvoid_t buffer_ptr,
                                              dword_t buffer_count) {
+  if (!container || !resource) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   return keXamBuildResourceLocator(module, container.value(), resource.value(),
                                    buffer_ptr, buffer_count);
 }
@@ -237,6 +242,9 @@ dword_result_t XamBuildGamercardResourceLocator_entry(lpu16string_t filename,
 
   // If you're running an app that'll need them, make sure to extract xam.xex
   // resources with xextool ("xextool -d . xam.xex") and add a .xzp extension.
+  if (!filename) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   const auto xam_module = kernel_state()->GetModule("xam", true);
 
   return keXamBuildResourceLocator(xam_module ? xam_module->hmodule_ptr() : 0,
@@ -248,6 +256,9 @@ DECLARE_XAM_EXPORT1(XamBuildGamercardResourceLocator, kNone, kImplemented);
 dword_result_t XamBuildSharedSystemResourceLocator_entry(lpu16string_t filename,
                                                          lpvoid_t buffer_ptr,
                                                          dword_t buffer_count) {
+  if (!filename) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   const auto xam_module = kernel_state()->GetModule("xam", true);
 
   // see notes inside XamBuildGamercardResourceLocator above
@@ -268,6 +279,9 @@ DECLARE_XAM_EXPORT1(XamBuildLegacySystemResourceLocator, kNone, kImplemented);
 dword_result_t XamBuildXamResourceLocator_entry(lpu16string_t filename,
                                                 lpvoid_t buffer_ptr,
                                                 dword_t buffer_count) {
+  if (!filename) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   return keXamBuildResourceLocator(0, u"xam", filename.value(), buffer_ptr,
                                    buffer_count);
 }
@@ -276,6 +290,9 @@ DECLARE_XAM_EXPORT1(XamBuildXamResourceLocator, kNone, kImplemented);
 dword_result_t XamGetCachedTitleName_entry(dword_t title_id,
                                            dword_t title_name_address,
                                            lpdword_t title_name_length_ptr) {
+  if (!title_name_address || !title_name_length_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   char16_t* title_name_ptr =
       kernel_state()->memory()->TranslateVirtual<char16_t*>(title_name_address);
 
@@ -383,7 +400,9 @@ DECLARE_XAM_EXPORT1(XamIsCurrentTitleDash, kNone, kImplemented);
 
 dword_result_t XamGetExecutionId_entry(lpdword_t info_ptr) {
   auto module = kernel_state()->GetExecutableModule();
-  assert_not_null(module);
+  if (!module || !info_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
 
   uint32_t guest_hdr_ptr;
   X_STATUS result =
@@ -487,6 +506,9 @@ DECLARE_XAM_EXPORT1(XamLoaderGetLaunchDataSize, kNone, kSketchy);
 
 dword_result_t XamLoaderGetLaunchData_entry(lpvoid_t buffer_ptr,
                                             dword_t buffer_size) {
+  if (!buffer_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
   auto& loader_data = xam->loader_data();
   if (!loader_data.launch_data_present) {
@@ -692,10 +714,13 @@ uint32_t XamAllocImpl(uint32_t flags, uint32_t size,
   // it keeps stuff in a separate heap?
   // chrispy: there is a set of different heaps it uses, an array of them. the
   // top 4 bits of the 32 bit flags seems to select the heap
+  if (!out_ptr) {
+    return X_E_INVALIDARG;
+  }
   uint32_t ptr = kernel_state()->memory()->SystemHeapAlloc(size);
   *out_ptr = ptr;
 
-  return X_ERROR_SUCCESS;
+  return ptr ? X_ERROR_SUCCESS : 0x8007000E;  // E_OUTOFMEMORY
 }
 
 dword_result_t XamAlloc_entry(dword_t flags, dword_t size, lpdword_t out_ptr) {
@@ -711,6 +736,9 @@ dword_result_t XamAllocEx_entry(dword_t phys_flags, dword_t flags, dword_t size,
                                 lpdword_t out_ptr, const ppc_context_t& ctx) {
   if ((flags & 0x40000000) == 0) {
     return XamAllocImpl(flags, size, out_ptr);
+  }
+  if (!out_ptr) {
+    return X_E_INVALIDARG;
   }
 
   uint32_t flags_remapped = phys_flags;
@@ -806,7 +834,7 @@ DECLARE_XAM_EXPORT1(GetLastError, kNone, kImplemented);
 dword_result_t GetModuleHandleA_entry(lpstring_t module_name) {
   xe::be<uint32_t> module_ptr = 0;
   const X_STATUS error_code = xe::kernel::xboxkrnl::XexGetModuleHandle(
-      module_name.value(), &module_ptr);
+      module_name ? module_name.value() : std::string(), &module_ptr);
 
   if (XFAILED(error_code)) {
     RtlSetLastNTError_entry(error_code);
@@ -825,6 +853,11 @@ dword_result_t XapipCreateThread_entry(
   uint32_t flags = (creation_flags >> 2) & 1;
 
   if (thread_processor != -1) {
+    // One of the six hardware threads.
+    if (thread_processor > 5) {
+      RtlSetLastNTError_entry(X_STATUS_INVALID_PARAMETER);
+      return 0;
+    }
     flags |= 1 << thread_processor << 24;
   }
 
@@ -893,22 +926,21 @@ DECLARE_XAM_EXPORT1(GetCurrentThreadId, kNone, kImplemented);
 
 qword_result_t XapiFormatTimeOut_entry(lpqword_t result,
                                        dword_t dwMilliseconds) {
-  if (dwMilliseconds == -1) {
+  if (dwMilliseconds == -1 || !result) {
     return 0;
   }
 
   *result = static_cast<int64_t>(-10000) * dwMilliseconds;
-  return result.host_address();
+  return result.guest_address();
 }
 DECLARE_XAM_EXPORT1(XapiFormatTimeOut, kNone, kImplemented);
 
 dword_result_t WaitForSingleObjectEx_entry(dword_t hHandle,
                                            dword_t dwMilliseconds,
                                            dword_t bAlertable) {
-  // TODO(Gliniak): Figure it out to be less janky.
-  uint64_t timeout;
-  uint64_t* timeout_ptr = reinterpret_cast<uint64_t*>(
-      static_cast<uint64_t>(XapiFormatTimeOut_entry(&timeout, dwMilliseconds)));
+  uint64_t timeout =
+      uint64_t(static_cast<int64_t>(-10000) * int64_t(uint32_t(dwMilliseconds)));
+  uint64_t* timeout_ptr = dwMilliseconds == -1 ? nullptr : &timeout;
 
   X_STATUS result =
       xboxkrnl::NtWaitForSingleObjectEx(hHandle, 1, bAlertable, timeout_ptr);
@@ -918,9 +950,11 @@ dword_result_t WaitForSingleObjectEx_entry(dword_t hHandle,
         xboxkrnl::NtWaitForSingleObjectEx(hHandle, 1, bAlertable, timeout_ptr);
   }
 
-  RtlSetLastNTError_entry(result);
-  result = -1;
-
+  // What ended the wait, unless it failed.
+  if (XFAILED(result)) {
+    RtlSetLastNTError_entry(result);
+    return -1;
+  }
   return result;
 }
 DECLARE_XAM_EXPORT1(WaitForSingleObjectEx, kNone, kImplemented);
@@ -986,6 +1020,9 @@ static int32_t XamRtlRandomTable[128] = {
         Follows xam exactly, the updates to the random table are probably racy.
 */
 dword_result_t RtlRandom_entry(lpdword_t seed_out) {
+  if (!seed_out) {
+    return 0;
+  }
   int32_t table_seed_new = (0x7FFFFFED * *seed_out + 0x7FFFFFC3) % 0x7FFFFFFF;
   *seed_out = table_seed_new;
   uint32_t param_seed_new =
@@ -1054,7 +1091,7 @@ dword_result_t XamGetDashBackstackData_entry(
     pointer_t<X_DASH_BACKSTACK_DATA> backstack_data, lpdword_t count) {
   auto xam_state_ = kernel_state()->xam_state();
   uint32_t total = xam_state_->dash_backstack_nodes_count_;
-  if (total) {
+  if (total && backstack_data && count) {
     if (*count <= total) {
       total = *count;
     }
@@ -1080,6 +1117,9 @@ dword_result_t XamFirstRunExperienceShouldRun_entry() { return 0; }
 DECLARE_XAM_EXPORT1(XamFirstRunExperienceShouldRun, kNone, kStub);
 
 dword_result_t QueryPerformanceFrequency_entry(lpqword_t query) {
+  if (!query) {
+    return 0;
+  }
   uint64_t result = Clock::guest_tick_frequency();
   *query = static_cast<uint32_t>(result);
   return 1;
@@ -1109,6 +1149,9 @@ dword_result_t XamIsIptvEnabled_entry() {
 DECLARE_XAM_EXPORT1(XamIsIptvEnabled, kNone, kImplemented);
 
 dword_result_t XamIptvGetServiceName_entry(lpdword_t service_name_ptr) {
+  if (!service_name_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   auto address = kernel_state()->xam_state()->GetIptvNameAddress();
   auto buffer = kernel_state()->memory()->TranslateVirtual(address);
   char16_t* data_ptr = reinterpret_cast<char16_t*>(buffer);
@@ -1127,8 +1170,12 @@ DECLARE_XAM_EXPORT1(XamIptvGetServiceName, kNone, kImplemented);
 dword_result_t XamGetDvrStorage_entry(lpdword_t dvr_storage,
                                       lpdword_t used_dvr_storage,
                                       lpdword_t hdd_unused_space) {
-  *dvr_storage = 0;
-  *used_dvr_storage = 0;
+  if (dvr_storage) {
+    *dvr_storage = 0;
+  }
+  if (used_dvr_storage) {
+    *used_dvr_storage = 0;
+  }
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamGetDvrStorage, kNone, kStub);

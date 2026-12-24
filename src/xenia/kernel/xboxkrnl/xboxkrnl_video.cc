@@ -18,6 +18,8 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 #include "xenia/xbox.h"
 
+#include "libretro/core_video_aspect.h"
+
 DEFINE_int32(
     video_standard, 1,
     "Enables switching between different video signals.\n   1=NTSC\n   "
@@ -68,34 +70,16 @@ static std::pair<uint32_t, uint32_t> CalculateScaledAspectRatio(uint32_t fb_x,
   // Calculate the game's final aspect ratio as it would appear on a physical
   // TV.
   auto dar = GetDisplayAspectRatio();
-  uint32_t display_x = dar.first;
-  uint32_t display_y = dar.second;
+  uint32_t display_x, display_y;
 
   auto res = xe::gpu::GraphicsSystem::GetInternalDisplayResolution();
-  uint32_t res_x = res.first;
-  uint32_t res_y = res.second;
-
-  uint32_t x_factor = std::gcd(fb_x, res_x);
-  res_x /= x_factor;
-  fb_x /= x_factor;
-  uint32_t y_factor = std::gcd(fb_y, res_y);
-  res_y /= y_factor;
-  fb_y /= y_factor;
-
-  display_x = display_x * res_x - display_x * (res_x - fb_x);
-  display_y *= res_x;
-
-  display_y = display_y * res_y - display_y * (res_y - fb_y);
-  display_x *= res_y;
-
-  uint32_t aspect_factor = std::gcd(display_x, display_y);
-  display_x /= aspect_factor;
-  display_y /= aspect_factor;
+  xe_video_aspect(fb_x, fb_y, res.first, res.second, dar.first, dar.second,
+                  &display_x, &display_y);
 
   XELOGI(
       "Hardware scaler: width ratio {}:{}, height ratio {}:{}, final aspect "
       "ratio {}:{}",
-      fb_x, res_x, fb_y, res_y, display_x, display_y);
+      fb_x, res.first, fb_y, res.second, display_x, display_y);
 
   return {display_x, display_y};
 }
@@ -123,8 +107,12 @@ void VdGetCurrentDisplayGamma_entry(lpdword_t type_ptr, lpfloat_t power_ptr) {
   // 3 - use the power written to *power_ptr.
   // Anything else - linear.
   // Used in D3D SetGammaRamp/SetPWLGamma to adjust the ramp for the display.
-  *type_ptr = cvars::kernel_display_gamma_type;
-  *power_ptr = float(cvars::kernel_display_gamma_power);
+  if (type_ptr) {
+    *type_ptr = cvars::kernel_display_gamma_type;
+  }
+  if (power_ptr) {
+    *power_ptr = float(cvars::kernel_display_gamma_power);
+  }
 }
 DECLARE_XBOXKRNL_EXPORT1(VdGetCurrentDisplayGamma, kVideo, kStub);
 
@@ -175,6 +163,9 @@ static_assert_size(X_DISPLAY_INFO, 0x58);
 
 void VdGetCurrentDisplayInformation_entry(
     pointer_t<X_DISPLAY_INFO> display_info) {
+  if (!display_info) {
+    return;
+  }
   X_VIDEO_MODE mode;
   VdQueryVideoMode(&mode, false);
 
@@ -220,12 +211,16 @@ void VdQueryVideoMode(X_VIDEO_MODE* video_mode,
 }
 
 void VdQueryRealVideoMode_entry(pointer_t<X_VIDEO_MODE> video_mode) {
-  VdQueryVideoMode(video_mode, true);
+  if (video_mode) {
+    VdQueryVideoMode(video_mode, true);
+  }
 }
 DECLARE_XBOXKRNL_EXPORT1(VdQueryRealVideoMode, kVideo, kStub);
 
 void VdQueryVideoMode_entry(pointer_t<X_VIDEO_MODE> video_mode) {
-  VdQueryVideoMode(video_mode, false);
+  if (video_mode) {
+    VdQueryVideoMode(video_mode, false);
+  }
 }
 DECLARE_XBOXKRNL_EXPORT1(VdQueryVideoMode, kVideo, kStub);
 
@@ -329,9 +324,13 @@ void VdEnableRingBufferRPtrWriteBack_entry(lpvoid_t ptr,
 DECLARE_XBOXKRNL_EXPORT1(VdEnableRingBufferRPtrWriteBack, kVideo, kImplemented);
 
 void VdGetSystemCommandBuffer_entry(lpunknown_t p0_ptr, lpunknown_t p1_ptr) {
-  p0_ptr.Zero(0x94);
-  xe::store_and_swap<uint32_t>(p0_ptr, 0xBEEF0000);
-  xe::store_and_swap<uint32_t>(p1_ptr, 0xBEEF0001);
+  if (p0_ptr) {
+    p0_ptr.Zero(0x94);
+    xe::store_and_swap<uint32_t>(p0_ptr, 0xBEEF0000);
+  }
+  if (p1_ptr) {
+    xe::store_and_swap<uint32_t>(p1_ptr, 0xBEEF0001);
+  }
 }
 DECLARE_XBOXKRNL_EXPORT1(VdGetSystemCommandBuffer, kVideo, kStub);
 
@@ -364,9 +363,18 @@ dword_result_t VdInitializeScalerCommandBuffer_entry(
   // We could fake the commands here, but I'm not sure the game checks for
   // anything but success (non-zero ret).
   // For now, we just fill it with NOPs.
-  auto dest = dest_ptr.as_array<uint32_t>();
-  for (size_t i = 0; i < dest_count; ++i) {
-    dest[i] = 0x80000000;
+  // The count is the title's: no buffer is written that is not all there.
+  if (dest_ptr && dest_count <= UINT32_MAX / sizeof(uint32_t) &&
+      kernel_memory()->QueryRangeAccess(dest_ptr.guest_address(),
+                                        dest_count * sizeof(uint32_t)) ==
+          memory::PageAccess::kReadWrite) {
+    auto dest = dest_ptr.as_array<uint32_t>();
+    for (size_t i = 0; i < dest_count; ++i) {
+      dest[i] = 0x80000000;
+    }
+  } else if (dest_count) {
+    XELOGE("VdInitializeScalerCommandBuffer: {:08X} has no room for {} words",
+           dest_ptr.guest_address(), uint32_t(dest_count));
   }
 
   uint32_t fb_x = (scaled_output_wh >> 16) & 0xFFFF;
@@ -388,6 +396,10 @@ struct BufferScaling {
   xe::be<uint16_t> bb_height;
 };
 void AppendParam(StringBuffer* string_buffer, pointer_t<BufferScaling> param) {
+  if (!param) {
+    string_buffer->Append("00000000");
+    return;
+  }
   string_buffer->AppendFormat(
       "{:08X}(scale {}x{} -> {}x{}))", param.guest_address(),
       uint16_t(param->bb_width), uint16_t(param->bb_height),
@@ -445,13 +457,14 @@ void VdSwap_entry(
     lpdword_t frontbuffer_ptr,  // ptr to frontbuffer address
     lpdword_t texture_format_ptr, lpdword_t color_space_ptr, lpdword_t width,
     lpdword_t height) {
-  // All of these parameters are REQUIRED.
-  assert(buffer_ptr);
-  assert(fetch_ptr);
+  // All of the parameters are required. The front buffer's address, format and
+  // color space only have to agree with the fetch constant.
   assert(frontbuffer_ptr);
   assert(texture_format_ptr);
-  assert(width);
-  assert(height);
+  if (!buffer_ptr || !fetch_ptr || !width || !height) {
+    XELOGE("VdSwap: a parameter is missing");
+    return;
+  }
 
   namespace xenos = xe::gpu::xenos;
 
@@ -479,8 +492,10 @@ void VdSwap_entry(
   }
   gpu_fetch.base_address = frontbuffer_physical_address >> 12;
   XE_MAYBE_UNUSED
-  auto texture_format = gpu::xenos::TextureFormat(texture_format_ptr.value());
-  auto color_space = *color_space_ptr;
+  auto texture_format = gpu::xenos::TextureFormat(
+      texture_format_ptr ? texture_format_ptr.value() : 0);
+  XE_MAYBE_UNUSED
+  const uint32_t color_space = color_space_ptr ? color_space_ptr.value() : 0;
   assert_true(texture_format == gpu::xenos::TextureFormat::k_8_8_8_8 ||
               texture_format ==
                   gpu::xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16);

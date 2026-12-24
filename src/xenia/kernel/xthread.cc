@@ -116,12 +116,21 @@ XThread::~XThread() {
   }
   kernel_state()->memory()->SystemHeapFree(tls_static_address_);
   kernel_state()->memory()->SystemHeapFree(pcr_address_);
+  kernel_state()->memory()->SystemHeapFree(debug_info_address_);
   FreeStack();
 
   if (thread_) {
     // TODO(benvanik): platform kill
     XELOGE("Thread disposed without exiting");
   }
+}
+
+uint32_t XThread::GetDebugInfoAddress() {
+  auto global_lock = global_critical_region::AcquireDirect();
+  if (!debug_info_address_) {
+    debug_info_address_ = memory()->SystemHeapAlloc(kDebugInfoSize);
+  }
+  return debug_info_address_;
 }
 
 thread_local XThread* current_xthread_tls_ = nullptr;

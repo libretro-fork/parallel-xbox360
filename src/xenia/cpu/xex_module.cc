@@ -358,13 +358,7 @@ int XexModule::ApplyPatch(XexModule* module) {
       size_delta = new_image_size - original_image_size;
     }
 
-    bool alloc_result =
-        memory()
-            ->LookupHeap(addr_new_mem)
-            ->AllocFixed(
-                addr_new_mem, size_delta, 4096,
-                xe::kMemoryAllocationReserve | xe::kMemoryAllocationCommit,
-                xe::kMemoryProtectRead | xe::kMemoryProtectWrite);
+    bool alloc_result = module->AllocImage(addr_new_mem, size_delta);
 
     if (!alloc_result) {
       XELOGE("Unable to allocate XEX memory at {:08X}-{:08X}.", addr_new_mem,
@@ -473,6 +467,39 @@ int XexModule::ApplyPatch(XexModule* module) {
   return result_code;
 }
 
+bool XexModule::AllocImage(uint32_t address, uint32_t size) {
+  BaseHeap* heap = memory()->LookupHeap(address);
+  if (!heap || !size || address < heap->heap_base() ||
+      address - heap->heap_base() >= heap->heap_size() ||
+      size > heap->heap_size() - (address - heap->heap_base())) {
+    return false;
+  }
+  for (uint32_t offset = 0; offset < size;) {
+    HeapAllocationInfo info;
+    if (!heap->QueryRegionInfo(address + offset, &info, size - offset)) {
+      return false;
+    }
+    if (info.state) {
+      XELOGW("Freeing {:08X} ({} bytes), where the image at {:08X} goes",
+             info.allocation_base, info.allocation_size, address);
+      if (!heap->Release(info.allocation_base)) {
+        return false;
+      }
+    }
+    // The region is counted from the start of the page it is asked for in.
+    const uint32_t page = (address + offset) & (heap->page_size() - 1);
+    if (info.region_size - page >= size - offset) {
+      break;
+    }
+    offset += info.region_size - page;
+  }
+  image_allocated_ =
+      heap->AllocFixed(address, size, 4096,
+                       kMemoryAllocationReserve | kMemoryAllocationCommit,
+                       kMemoryProtectRead | kMemoryProtectWrite);
+  return image_allocated_;
+}
+
 int XexModule::ReadImage(const void* xex_addr, size_t xex_length,
                          const uint8_t* key) {
   if (!opt_file_format_info()) {
@@ -497,13 +524,13 @@ int XexModule::ReadImage(const void* xex_addr, size_t xex_length,
       xe_xex_overlap(static_cast<const uint8_t*>(xex_addr) + header,
           xex_length - header, target_heap->TranslateRelative(0), target_heap->heap_size()))
     return 1;
-  target_heap->Reset();
 
   aes_decrypt_buffer(
       key, reinterpret_cast<const uint8_t*>(xex_security_info()->aes_key), 16,
       session_key_, 16);
 
   int result_code = 0;
+  image_allocated_ = false;
   switch (opt_file_format_info()->compression_type) {
     case XEX_COMPRESSION_NONE:
       result_code = ReadImageUncompressed(xex_addr, xex_length);
@@ -518,16 +545,14 @@ int XexModule::ReadImage(const void* xex_addr, size_t xex_length,
       return 2;
   }
 
-  if (result_code) {
-    return result_code;
+  // Not a patch, so an image without a proper PE header is none.
+  if (!result_code && !is_valid_executable()) {
+    result_code = 3;
   }
-
-  if (is_patch() || is_valid_executable()) {
-    return 0;
+  if (result_code && image_allocated_) {
+    target_heap->Release(base_address_);
   }
-
-  // Not a patch and image doesn't have proper PE header, return 3
-  return 3;
+  return result_code;
 }
 
 int XexModule::ReadImageUncompressed(const void* xex_addr, size_t xex_length) {
@@ -542,9 +567,7 @@ int XexModule::ReadImageUncompressed(const void* xex_addr, size_t xex_length) {
       length > heap->heap_size() - (base_address_ - heap->heap_base()) ||
       (encrypted && (length & 15)) ||
       (!encrypted && info->encryption_type != XEX_ENCRYPTION_NONE)) return 1;
-  if (!heap->AllocFixed(base_address_, length, 4096,
-          kMemoryAllocationReserve | kMemoryAllocationCommit,
-          kMemoryProtectRead | kMemoryProtectWrite)) return 2;
+  if (!AllocImage(base_address_, length)) return 2;
   uint8_t* output = memory()->TranslateVirtual(base_address_);
   const uint8_t* input = static_cast<const uint8_t*>(xex_addr) + header;
   if (!encrypted) { std::memcpy(output, input, length); return 0; }
@@ -559,9 +582,7 @@ int XexModule::ReadImageBasicCompressed(const void* xex_addr, size_t xex_length)
   const auto* info = opt_file_format_info();
   const uint32_t total = image_size();
   auto* heap = memory()->LookupHeap(base_address_);
-  if (!total || !heap || !heap->AllocFixed(base_address_, total, 4096,
-          kMemoryAllocationReserve | kMemoryAllocationCommit,
-          kMemoryProtectRead | kMemoryProtectWrite)) return 1;
+  if (!total || !heap || !AllocImage(base_address_, total)) return 1;
   XexCipher cipher{};
   if (info->encryption_type == XEX_ENCRYPTION_NORMAL)
     cipher.rounds = rijndaelKeySetupDec(cipher.key, session_key_, 128);
@@ -597,9 +618,7 @@ int XexModule::ReadImageCompressed(const void* xex_addr, size_t xex_length) {
   auto* heap = memory()->LookupHeap(base_address_);
   if (!output_size || !heap || base_address_ < heap->heap_base() ||
       output_size > heap->heap_size() - (base_address_ - heap->heap_base()) ||
-      !heap->AllocFixed(base_address_, output_size, 4096,
-          kMemoryAllocationReserve | kMemoryAllocationCommit,
-          kMemoryProtectRead | kMemoryProtectWrite)) return 3;
+      !AllocImage(base_address_, output_size)) return 3;
   uint8_t* output = memory()->TranslateVirtual(base_address_);
   // Keep decoder's existing zeroed-output contract until all LZX error/output
   // paths have their own complete-write proof. Compressed input is not zeroed.
@@ -751,6 +770,7 @@ bool XexModule::Load(const std::string_view name, const std::string_view path,
         result_code = ReadImage(xex_addr, xex_length, xe_xex1_devkit_key);
         if (result_code) {
           XELOGE("XEX load failed with code {}", result_code);
+          loaded_ = false;
           return false;
         }
       }

@@ -121,18 +121,11 @@ DECLARE_XBDM_EXPORT1(DmRegisterCommandProcessorEx, kDebug, kStub);
 
 dword_result_t DmCaptureStackBackTrace_entry(dword_t frames_to_capture,
                                              lpvoid_t backtrace_ptr) {
-  auto trace_ptr =
-      kernel_state()->memory()->TranslateVirtual<xe::be<uint32_t>*>(
-          backtrace_ptr);
-
-  if (frames_to_capture > MAX_FRAMES_TO_CAPTURE) {
+  if (!backtrace_ptr || frames_to_capture > MAX_FRAMES_TO_CAPTURE) {
     return X_E_INVALIDARG;
   }
 
-  std::fill_n(trace_ptr, frames_to_capture, 0);
-
-  std::vector stack_frames =
-      std::vector(trace_ptr, trace_ptr + frames_to_capture);
+  backtrace_ptr.Zero(frames_to_capture * sizeof(uint32_t));
 
   return XBDM_SUCCESSFUL;
 }
@@ -235,85 +228,46 @@ dword_result_t DmGetSystemInfo_entry(pointer_t<XBDM_SYSTEM_INFO> info) {
 }
 DECLARE_XBDM_EXPORT1(DmGetSystemInfo, kDebug, kStub);
 
-dword_result_t DmSetMemory_entry(lpvoid_t dest_ptr, dword_t buf_size,
-                                 lpvoid_t src_ptr, lpdword_t bytes_written) {
-  if (!dest_ptr || !src_ptr || !buf_size) {
+// Both ranges are the title's, which may name memory it does not have.
+static uint32_t CopyDebugMemory(uint32_t dest, uint32_t src, uint32_t size,
+                                xe::be<uint32_t>* bytes_copied) {
+  if (!dest || !src || !size) {
     return X_E_INVALIDARG;
   }
 
-  if (bytes_written) {
-    *bytes_written = 0;
+  if (bytes_copied) {
+    *bytes_copied = 0;
   }
 
-  const uint32_t dest_guest_address = dest_ptr.guest_address();
-  const uint32_t dest_guest_high_address = dest_guest_address + buf_size;
-
-  memory::PageAccess access = memory::PageAccess::kNoAccess;
-  BaseHeap* dest_heap_ptr =
-      kernel_state()->memory()->LookupHeap(dest_guest_address);
-
-  if (!dest_heap_ptr) {
+  auto memory = kernel_memory();
+  if (memory->QueryRangeAccess(dest, size) != memory::PageAccess::kReadWrite ||
+      memory->QueryRangeAccess(src, size) == memory::PageAccess::kNoAccess) {
+    XELOGE("DmSetMemory/DmGetMemory: can't copy {} bytes from {:08X} to {:08X}",
+           size, src, dest);
     return XBDM_UNSUCCESSFUL;
   }
 
-  access = dest_heap_ptr->QueryRangeAccess(dest_guest_address,
-                                           dest_guest_high_address);
+  std::memmove(memory->TranslateVirtual(dest), memory->TranslateVirtual(src),
+               size);
 
-  if (access == memory::PageAccess::kReadWrite) {
-    memcpy(dest_ptr, src_ptr, buf_size);
-
-    if (bytes_written) {
-      *bytes_written = static_cast<uint32_t>(buf_size);
-    }
-  } else {
-    XELOGE("DmSetMemory failed with page access {}",
-           static_cast<uint32_t>(access));
-
-    return XBDM_UNSUCCESSFUL;
+  if (bytes_copied) {
+    *bytes_copied = size;
   }
 
   return XBDM_SUCCESSFUL;
+}
+
+dword_result_t DmSetMemory_entry(lpvoid_t dest_ptr, dword_t buf_size,
+                                 lpvoid_t src_ptr, lpdword_t bytes_written) {
+  return CopyDebugMemory(dest_ptr.guest_address(), src_ptr.guest_address(),
+                         buf_size, bytes_written);
 }
 DECLARE_XBDM_EXPORT1(DmSetMemory, kDebug, kImplemented);
 
 dword_result_t DmGetMemory_entry(lpvoid_t src_ptr, dword_t buf_size,
                                  lpvoid_t dest_ptr, lpdword_t bytes_written) {
-  if (!dest_ptr || !src_ptr || !buf_size) {
-    return X_E_INVALIDARG;
-  }
-
-  if (bytes_written) {
-    *bytes_written = 0;
-  }
-
-  const uint32_t dest_guest_address = dest_ptr.guest_address();
-  const uint32_t dest_guest_high_address = dest_guest_address + buf_size;
-
-  memory::PageAccess access = memory::PageAccess::kNoAccess;
-  BaseHeap* dest_heap_ptr =
-      kernel_state()->memory()->LookupHeap(dest_guest_address);
-
-  if (!dest_heap_ptr) {
-    return XBDM_UNSUCCESSFUL;
-  }
-
-  access = dest_heap_ptr->QueryRangeAccess(dest_guest_address,
-                                           dest_guest_high_address);
-
-  if (access == memory::PageAccess::kReadWrite) {
-    memcpy(dest_ptr, src_ptr, buf_size);
-
-    if (bytes_written) {
-      *bytes_written = static_cast<uint32_t>(buf_size);
-    }
-  } else {
-    XELOGE("DmGetMemory failed with page access {}",
-           static_cast<uint32_t>(access));
-
-    return XBDM_UNSUCCESSFUL;
-  }
-
-  return XBDM_SUCCESSFUL;
+  return CopyDebugMemory(dest_ptr.guest_address(), src_ptr.guest_address(),
+                         buf_size, bytes_written);
 }
 DECLARE_XBDM_EXPORT1(DmGetMemory, kDebug, kImplemented);
 
@@ -331,33 +285,30 @@ dword_result_t DmGetThreadInfoEx_entry(
     return XBDM_UNSUCCESSFUL;
   }
 
-  const uint32_t page_size =
-      kernel_state()->memory()->GetPhysicalHeap()->page_size();
-  uint32_t thread_info_address =
-      kernel_state()->memory()->SystemHeapAlloc(page_size);
+  // Kept with the thread: a title that polls this used up a page a call.
+  const uint32_t thread_info_address = thread->GetDebugInfoAddress();
+  if (!thread_info_address) {
+    return XBDM_UNSUCCESSFUL;
+  }
 
+  // The four words, then the name.
+  auto words = kernel_state()->memory()->TranslateVirtual<xe::be<uint32_t>*>(
+      thread_info_address);
+  const uint32_t tls_base_address = thread_info_address;
+  const uint32_t start_address = thread_info_address + 4;
+  const uint32_t stack_base_address = thread_info_address + 8;
+  const uint32_t stack_limit_address = thread_info_address + 12;
+  words[0] = thread->pcr_ptr();
+  words[1] = thread->start_address();
+  words[2] = thread->stack_base();
+  words[3] = thread->stack_limit();
+
+  const std::string name = thread->name();
+  const uint32_t thread_name_address = thread_info_address + 16;
   const uint32_t thread_name_size = static_cast<uint32_t>(
-      xe::string_util::size_in_bytes(thread->name(), true));
-
-  char* thread_name_ptr =
-      kernel_state()->memory()->TranslateVirtual<char*>(thread_info_address);
-
-  xe::string_util::copy_truncating(thread_name_ptr, thread->name().data(),
+      std::min<size_t>(name.size() + 1, XThread::kDebugInfoSize - 16));
+  xe::string_util::copy_truncating(reinterpret_cast<char*>(words + 4), name,
                                    thread_name_size);
-
-  uint32_t tls_base_address = thread_info_address + thread_name_size;
-  uint32_t start_address = tls_base_address + sizeof(uint32_t);
-  uint32_t stack_base_address = start_address + sizeof(uint32_t);
-  uint32_t stack_limit_address = stack_base_address + sizeof(uint32_t);
-
-  *kernel_state()->memory()->TranslateVirtual<xe::be<uint32_t>*>(
-      tls_base_address) = thread->pcr_ptr();
-  *kernel_state()->memory()->TranslateVirtual<xe::be<uint32_t>*>(
-      start_address) = thread->start_address();
-  *kernel_state()->memory()->TranslateVirtual<xe::be<uint32_t>*>(
-      stack_base_address) = thread->stack_base();
-  *kernel_state()->memory()->TranslateVirtual<xe::be<uint32_t>*>(
-      stack_limit_address) = thread->stack_limit();
 
   thread_info->size = sizeof(DM_THREAD_INFO_EX);
   thread_info->suspend_count = thread->suspend_count();
@@ -368,7 +319,7 @@ dword_result_t DmGetThreadInfoEx_entry(
   thread_info->stack_limit_ptr = stack_limit_address;
   thread_info->create_time = thread->creation_time();
   thread_info->stack_slack_space = 0;
-  thread_info->thread_name_ptr = thread_info_address;
+  thread_info->thread_name_ptr = thread_name_address;
   thread_info->thread_name_length = thread_name_size;
   thread_info->current_processor = 0;
 
@@ -383,7 +334,6 @@ dword_result_t DmGetThreadList_entry(lpdword_t thread_ids_ptr,
   }
 
   const uint32_t array_entries = *thread_ids_size_ptr;
-  uint32_t array_size = sizeof(uint32_t) * array_entries;
 
   auto thread_ids = kernel_state()->GetAllThreadIDs();
   uint32_t thread_ids_count = static_cast<uint32_t>(thread_ids.size());
@@ -392,11 +342,15 @@ dword_result_t DmGetThreadList_entry(lpdword_t thread_ids_ptr,
     return XBDM_BUFFER_TOO_SMALL;
   }
 
-  if (thread_ids_count > MAX_FRAMES_TO_CAPTURE) {
-    return XBDM_UNSUCCESSFUL;
+  // The number is the title's: a list is cleared only where all of it is.
+  if (array_entries > UINT32_MAX / sizeof(uint32_t) ||
+      kernel_memory()->QueryRangeAccess(thread_ids_ptr.guest_address(),
+                                        array_entries * sizeof(uint32_t)) !=
+          memory::PageAccess::kReadWrite) {
+    return X_E_INVALIDARG;
   }
 
-  std::memset(thread_ids_ptr, 0, array_size);
+  std::memset(thread_ids_ptr, 0, array_entries * sizeof(uint32_t));
 
   for (uint32_t i = 0; const auto thread_id : thread_ids) {
     thread_ids_ptr[i] = thread_id;
@@ -508,14 +462,14 @@ static_assert_size(X_DM_QUERY_MEMORY_STATISTICS_RESULT, 48);
 
 dword_result_t DmQueryTitleMemoryStatistics_entry(
     pointer_t<X_DM_QUERY_MEMORY_STATISTICS_RESULT> stats_ptr) {
-  if (stats_ptr->size != sizeof(X_DM_QUERY_MEMORY_STATISTICS_RESULT)) {
+  if (!stats_ptr || stats_ptr->size != sizeof(X_DM_QUERY_MEMORY_STATISTICS_RESULT)) {
     return X_E_INVALIDARG;
   }
 
   xe::kernel::xboxkrnl::X_MM_QUERY_STATISTICS_RESULT stats;
   stats.size = sizeof(xe::kernel::xboxkrnl::X_MM_QUERY_STATISTICS_RESULT);
   dword_result_t result = xe::kernel::xboxkrnl::xeMmQueryStatistics(&stats);
-  if (result < 0) {
+  if (XFAILED(result)) {
     return X_HRESULT_FROM_NT(result);
   }
 

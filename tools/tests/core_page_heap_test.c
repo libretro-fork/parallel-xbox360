@@ -183,10 +183,6 @@ static void test_edges(void) {
   CHECK(xe_page_heap_release(&edge, 2) == 3 && edge.free_pages == 3);
   CHECK(xe_page_heap_release(&edge, 0) == 8 && edge.free_pages == 8);
   CHECK(edge.run_count == 1 && edge.runs[0].count == 8);
-  xe_page_heap_place(&edge, 1, 3, 3, 3);
-  xe_page_heap_reset(&edge);
-  CHECK(edge.free_pages == 8 && edge.run_count == 1 && !edge.pages[1]);
-  CHECK(!edge.runs[0].first && edge.runs[0].count == 8);
   xe_page_heap_free(&edge);
 
   CHECK(xe_page_round(0, 4096, 65536, &size) && size == 4096);

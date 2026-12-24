@@ -233,6 +233,9 @@ class XexModule : public xe::cpu::Module {
   friend struct XexInfoCache;
   void ReadSecurityInfo();
 
+  // Takes the pages for (a part of) an image. An image is always at its own
+  // address, so what else is there is freed.
+  bool AllocImage(uint32_t address, uint32_t size);
   int ReadImage(const void* xex_addr, size_t xex_length, const uint8_t* key);
   int ReadImageUncompressed(const void* xex_addr, size_t xex_length);
   int ReadImageBasicCompressed(const void* xex_addr, size_t xex_length);
@@ -266,6 +269,8 @@ class XexModule : public xe::cpu::Module {
   bool finished_load_ = false;  // PE/imports/symbols/etc all loaded?
 
   uint32_t base_address_ = 0;
+  // Whether the image being read has taken its pages.
+  bool image_allocated_ = false;
   uint32_t low_address_ = 0;
   uint32_t high_address_ = 0;
 

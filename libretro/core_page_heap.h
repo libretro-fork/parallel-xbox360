@@ -108,9 +108,6 @@ RETRO_BEGIN_DECLS
 int xe_page_heap_init(xe_page_heap *heap, uint32_t page_count);
 void xe_page_heap_free(xe_page_heap *heap);
 
-/* All pages free. */
-void xe_page_heap_reset(xe_page_heap *heap);
-
 /* Finds the free runs of a table that was filled in from outside. */
 void xe_page_heap_rebuild(xe_page_heap *heap);
 

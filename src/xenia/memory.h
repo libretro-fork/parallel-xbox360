@@ -238,9 +238,6 @@ class BaseHeap {
   bool Save(ByteStream* stream, bool contents = true);
   bool Restore(ByteStream* stream, bool contents = true);
 
-  // Forgets every allocation. The memory keeps its contents and protection.
-  void Reset();
-
  protected:
   friend class Memory;
   bool PrepareRestore(ByteStream* stream,bool contents,xe_heap_state* view);
@@ -771,6 +768,10 @@ class Memory {
   XE_NOALIAS
   const BaseHeap* LookupHeap(uint32_t address) const;
   XE_NOALIAS
+  // The access every page of a range of the title's allows: none for no range,
+  // or one that is not all in a heap.
+  xe::memory::PageAccess QueryRangeAccess(uint32_t address, uint32_t size);
+
   inline BaseHeap* LookupHeap(uint32_t address) {
     return const_cast<BaseHeap*>(
         const_cast<const Memory*>(this)->LookupHeap(address));

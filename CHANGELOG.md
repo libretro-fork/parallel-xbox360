@@ -4,6 +4,17 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Loading an XEX leaves the rest of its heap allocated. It forgot every allocation there, so pages of a module loaded before, or of the title, could be handed out again under it. What is where the image goes is still freed, as the image has no other place, and that is logged; an image that fails to load gives its pages back.
+- `WaitForSingleObject` and `WaitForSingleObjectEx` of XAM return how the wait ended. They returned failure for every wait, the finished ones too. `XapiFormatTimeOut` returns the guest's address of the timeout, where it gave the host's.
+- `DmGetThreadInfoEx` describes a thread in memory kept with the thread. It took a page of guest memory a call and never gave it back.
+- `DmGetMemory` and `DmSetMemory` check both ranges and copy the last bytes of a region. They asked for one byte more than they were to copy, and never whether the source could be read, which ended the process. `DmGetThreadList` checks the title's array before clearing it, and answers for more than 256 threads.
+- Symbolic links that lead back to themselves no longer hang the thread that opens a file on one, and a link of no name, which every path began with, is refused.
+- `NtDuplicateObject` closes the source handle also when the same access is asked for with it. Duplicating the name of the current thread never closes the thread's own handle.
+- `XexLoadImageHeaders` fails for a file that ends before its header does. It took a failed read for a finished one, and what the buffer held before for the header.
+- `XexUnloadImage` of a module the title never loaded no longer counts below zero, and `XexCheckExecutablePrivilege` of a number past the 32 there are is no. `XamFeatureEnabled` past its last bit threw and ended the process; so did null pointers to the module, video, info and debug exports.
+- `XamAlloc` reports that there is no memory. It returned success with a null address.
+- A scaled picture of no width or height has the display's shape instead of a ratio of 0:0 (`libretro/core_video_aspect.h`, C89). The scaler's command buffer is written only if all of it is there, and a ring buffer that does not lie in physical memory is refused.
+- The Linux CI runs `core_xma_scan_test` and `core_file_request_test`, which it only compiled.
 - A title can no longer rename a file out of its folder. The new path was put after the host folder's as it was, `..` and all, and its device was ignored: a file of an extracted game could be renamed on the host, and `game:\x` landed in the cache. `VirtualFileSystem::RenameEntry` finds the new directory as an open does, keeps to one device that can be written, and moves the entry with what is in it; it used to change its name only and stay where it was. Without the replace flag an existing file is a collision, and a failed rename is reported.
 - A request with an offset leaves the file position after what it moved, as one without does. A write added its length to the old position, and so did a read from offset 0. A write at offset -1 goes to the end of the file, and -2 is the position; a scattered read at offset 0 starts there.
 - `NtRemoveIoCompletion` waits as long as it is asked to. It took 32 bits of the timeout, so that 20 ms were 49 days, and read through a null port for a handle that is none. A port gives out every packet it was sent; those that found 1024 waiting were lost.

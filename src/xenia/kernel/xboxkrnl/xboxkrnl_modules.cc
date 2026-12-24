@@ -25,7 +25,10 @@ dword_result_t XexCheckExecutablePrivilege_entry(dword_t privilege) {
 
   // Privilege is bit position in xe_xex2_system_flags enum - so:
   // Privilege=6 -> 0x00000040 -> XEX_SYSTEM_INSECURE_SOCKETS
-  uint32_t mask = 1 << privilege;
+  if (privilege >= 32) {
+    return 0;
+  }
+  uint32_t mask = uint32_t(1) << privilege;
 
   auto module = kernel_state()->GetExecutableModule();
   if (!module) {
@@ -35,12 +38,15 @@ dword_result_t XexCheckExecutablePrivilege_entry(dword_t privilege) {
   uint32_t flags = 0;
   module->GetOptHeader<uint32_t>(XEX_HEADER_SYSTEM_FLAGS, &flags);
 
-  return (flags & mask) > 0;
+  return (flags & mask) != 0;
 }
 DECLARE_XBOXKRNL_EXPORT1(XexCheckExecutablePrivilege, kModules, kImplemented);
 
 dword_result_t XexGetModuleHandle(std::string module_name,
                                   xe::be<uint32_t>* hmodule_ptr) {
+  if (!hmodule_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   object_ref<XModule> module;
 
   if (module_name.empty()) {
@@ -71,8 +77,12 @@ dword_result_t XexGetModuleSection_entry(lpvoid_t hmodule, lpstring_t name,
                                          lpdword_t data_ptr,
                                          lpdword_t size_ptr) {
   X_STATUS result = X_STATUS_SUCCESS;
+  if (!name || !data_ptr || !size_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
 
-  auto module = XModule::GetFromHModule(kernel_state(), hmodule);
+  auto module = hmodule ? XModule::GetFromHModule(kernel_state(), hmodule)
+                        : object_ref<XModule>();
   if (module) {
     uint32_t section_data = 0;
     uint32_t section_size = 0;
@@ -89,16 +99,34 @@ dword_result_t XexGetModuleSection_entry(lpvoid_t hmodule, lpstring_t name,
 }
 DECLARE_XBOXKRNL_EXPORT1(XexGetModuleSection, kModules, kImplemented);
 
-inline const std::map<X_MODULE_FLAGS, std::string> xex_load_image_map = {
-    {TITLE_PROCESS, "Title Process"},
-    {TITLE_IMPORT, "Title Import"},
-    {DEBUGGER, "Debugger Loaded"},
-    {LOAD_DLL, "Load DLL"},
-    {LOAD_PATCH, "Load Patch"},
-    {LOAD_FULL_PATCH, "Load Full Patch"},
-    {LOAD_DELTA_PATCH, "Load Delta Patch"},
-    {BOUND_PATH, "Load By Bound Path"},
-    {SILENT_LOAD, "Load Silently"}};
+static void LogModuleFlags(uint32_t flags) {
+  static constexpr struct {
+    uint32_t flag;
+    const char* name;
+  } kNames[] = {{TITLE_PROCESS, "Title Process"},
+                {TITLE_IMPORT, "Title Import"},
+                {DEBUGGER, "Debugger Loaded"},
+                {LOAD_DLL, "Load DLL"},
+                {LOAD_PATCH, "Load Patch"},
+                {LOAD_FULL_PATCH, "Load Full Patch"},
+                {LOAD_DELTA_PATCH, "Load Delta Patch"},
+                {BOUND_PATH, "Load By Bound Path"},
+                {SILENT_LOAD, "Load Silently"}};
+  if (!logging::ShouldLog(LogLevel::Debug)) {
+    return;
+  }
+  std::string summary = "Loading Xex Image:";
+  for (const auto& entry : kNames) {
+    if (flags & entry.flag) {
+      summary += fmt::format(" {},", entry.name);
+      flags &= ~entry.flag;
+    }
+  }
+  if (flags) {
+    summary += fmt::format(" Unk flag: {:08X}", flags);
+  }
+  XELOGD("{}", summary);
+}
 
 dword_result_t xeXexLoadImage(
     lpstring_t module_name, dword_t module_flags, dword_t min_version,
@@ -107,21 +135,9 @@ dword_result_t xeXexLoadImage(
     bool isFromMemory) {
   X_STATUS result = X_STATUS_NO_SUCH_FILE;
 
-  std::string summary = "Loading Xex Image:";
-  uint32_t unused_flag = module_flags;
+  LogModuleFlags(module_flags);
 
-  for (const auto& entry : xex_load_image_map) {
-    if (module_flags & entry.first) {
-      summary += fmt::format(" {},", entry.second);
-      unused_flag &= ~entry.first;
-    }
-  }
-  if (unused_flag) {
-    summary += fmt::format(" Unk flag: {:08X}", unused_flag);
-  }
-  XELOGD("{}", summary);
-
-  if (!hmodule_ptr) {
+  if (!hmodule_ptr || !module_name) {
     return X_ERROR_INVALID_PARAMETER;
   }
 
@@ -197,6 +213,9 @@ dword_result_t XexLoadExecutable_entry(lpstring_t module_name,
 DECLARE_XBOXKRNL_EXPORT1(XexLoadExecutable, kModules, kSketchy);
 
 dword_result_t XexUnloadImage_entry(lpvoid_t hmodule) {
+  if (!hmodule) {
+    return X_STATUS_INVALID_HANDLE;
+  }
   auto module = XModule::GetFromHModule(kernel_state(), hmodule);
   if (!module) {
     return X_STATUS_INVALID_HANDLE;
@@ -205,7 +224,8 @@ dword_result_t XexUnloadImage_entry(lpvoid_t hmodule) {
   // Can't unload kernel modules from user code.
   if (module->module_type() != XModule::ModuleType::kKernelModule) {
     auto ldr_data = hmodule.as<X_LDR_DATA_TABLE_ENTRY*>();
-    if (--ldr_data->load_count == 0) {
+    // One the title never loaded itself, or unloads too often, stays.
+    if (ldr_data->load_count && --ldr_data->load_count == 0) {
       // No more references, free it.
       module->Release();
       kernel_state()->UnloadUserModule(object_ref<UserModule>(
@@ -221,6 +241,9 @@ dword_result_t XexGetProcedureAddress_entry(lpvoid_t hmodule, dword_t ordinal,
                                             lpdword_t out_function_ptr) {
   // May be entry point?
   assert_not_zero(ordinal);
+  if (!out_function_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
 
   bool is_string_name = (ordinal & 0xFFFF0000) != 0;
   auto string_name =
@@ -266,6 +289,9 @@ DECLARE_XBOXKRNL_EXPORT1(XexGetProcedureAddress, kModules, kImplemented);
 
 void ExRegisterTitleTerminateNotification_entry(
     pointer_t<X_EX_TITLE_TERMINATE_REGISTRATION> reg, dword_t create) {
+  if (!reg) {
+    return;
+  }
   if (create) {
     // Adding.
     kernel_state()->RegisterTitleTerminateNotification(
@@ -284,6 +310,9 @@ dword_result_t XexLoadImageHeaders_entry(pointer_t<X_ANSI_STRING> path,
                                          const ppc_context_t& ctx) {
   if (buffer_size < 0x800) {
     return X_STATUS_BUFFER_TOO_SMALL;
+  }
+  if (!path || !header) {
+    return X_STATUS_INVALID_PARAMETER;
   }
   auto current_kernel = ctx->kernel_state;
   auto target_path = util::TranslateAnsiPath(current_kernel->memory(), path);
@@ -304,9 +333,12 @@ dword_result_t XexLoadImageHeaders_entry(pointer_t<X_ANSI_STRING> path,
                          2048),
       0, &bytes_read);
 
-  if (result_status < 0) {
+  // A file shorter than a header's first sector is no image either: what the
+  // buffer held before would be taken for its header.
+  if (XFAILED(result_status) || bytes_read < 2048) {
     vfs_file->Destroy();
-    return result_status;
+    return XFAILED(result_status) ? result_status
+                                  : X_STATUS_INVALID_IMAGE_FORMAT;
   }
 
   // 'XEX2'
@@ -328,8 +360,10 @@ dword_result_t XexLoadImageHeaders_entry(pointer_t<X_ANSI_STRING> path,
               reinterpret_cast<uint8_t*>(header.host_address() + 2048),
               header_size - 2048),
           2048, &bytes_read);
-      if (result_status >= X_STATUS_SUCCESS) {
-        result_status = X_STATUS_SUCCESS;
+      if (XSUCCEEDED(result_status)) {
+        result_status = bytes_read == header_size - 2048
+                            ? X_STATUS_SUCCESS
+                            : X_STATUS_INVALID_IMAGE_FORMAT;
       }
     }
 

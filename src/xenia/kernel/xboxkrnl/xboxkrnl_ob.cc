@@ -136,6 +136,10 @@ uint32_t xeObCreateObject(X_OBJECT_TYPE* object_factory,
                           uint32_t* out_object, cpu::ppc::PPCContext* context) {
   unsigned int resulting_header_flags = 0;
   *out_object = 0;
+  // More than there is memory for, and the sums below have to fit.
+  if (object_size_without_headers > 0x10000000) {
+    return X_STATUS_INSUFFICIENT_RESOURCES;
+  }
   unsigned int poolarg = 0;
 
   auto get_flags_and_poolarg_for_process_type = [&resulting_header_flags,
@@ -553,7 +557,8 @@ dword_result_t NtDuplicateObject_entry(dword_t handle, lpdword_t new_handle_ptr,
     *new_handle_ptr = new_handle;
   }
 
-  if (options == 1 /* DUPLICATE_CLOSE_SOURCE */) {
+  // The names of the current thread and process are no handles to close.
+  if ((options & 1 /* DUPLICATE_CLOSE_SOURCE */) && handle < 0xFFFFFFFE) {
     // Always close the source object.
     kernel_state()->object_table()->RemoveHandle(handle);
   }

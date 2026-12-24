@@ -78,6 +78,8 @@ class XamState {
 
   X_DASH_APP_INFO dash_app_info_ = {};
   uint32_t dash_backstack_nodes_count_ = 0;
+  // Of the record XamGetOnlineSchema gives, once it is made.
+  uint32_t online_schema_address_ = 0;
   X_DASH_BACKSTACK_DATA dash_backstack_data_[2] = {};
   uint32_t content_register_callback = 0;
 

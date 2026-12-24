@@ -25,6 +25,7 @@ using xe::X_STATUS;
 
 static xe::Emulator* emulator;
 static uint32_t scratch;  // guest memory for arguments
+static bool finished;     // an exception ends the guest thread and no more
 
 static uint32_t Call(const char* name, std::initializer_list<uint32_t> args) {
   auto* context = xe::kernel::XThread::GetCurrentThread()->thread_state()->context();
@@ -187,6 +188,7 @@ static void Test(const fs::path& box) {
     CHECK(!Call("NtRemoveIoCompletion", {port, scratch + 0x60, scratch + 0x64, scratch + 0x48, scratch + 0x50}));
     CHECK(Get32(scratch + 0x60) == i);
   }
+  finished = true;
 }
 
 int main() {
@@ -209,6 +211,7 @@ int main() {
     CHECK(thread->Create() == X_STATUS_SUCCESS);
     xe::threading::Wait(thread->thread(), false);
   }
+  CHECK(finished);
   instance.Shutdown();
   std::puts("PASS: file positions, offsets, lengths, renames, completion waits and handles that are none");
   return 0;

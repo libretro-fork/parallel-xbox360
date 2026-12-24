@@ -429,6 +429,10 @@ class XThread : public XObject, public cpu::Thread {
   const CreationParams* creation_params() const { return &creation_params_; }
   uint32_t tls_ptr() const { return tls_static_address_; }
   uint32_t pcr_ptr() const { return pcr_address_; }
+  // Guest memory DmGetThreadInfoEx describes the thread in, made for the first
+  // call and freed with the thread. Zero if there is none.
+  uint32_t GetDebugInfoAddress();
+  static constexpr uint32_t kDebugInfoSize = 256;
   uint32_t stack_base() const { return stack_base_; }
   uint32_t stack_limit() const { return stack_limit_; }
   // True if the thread is created by the guest app.
@@ -809,6 +813,7 @@ class XThread : public XObject, public cpu::Thread {
   uint32_t tls_dynamic_address_ = 0;
   uint32_t tls_total_size_ = 0;
   uint32_t pcr_address_ = 0;
+  uint32_t debug_info_address_ = 0;
   uint32_t stack_alloc_base_ = 0;  // Stack alloc base
   uint32_t stack_alloc_size_ = 0;  // Stack alloc size
   uint32_t stack_base_ = 0;        // High address

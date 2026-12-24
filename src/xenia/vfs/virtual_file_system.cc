@@ -65,6 +65,10 @@ Device* VirtualFileSystem::GetDevice(const std::string_view path) {
 
 bool VirtualFileSystem::RegisterSymbolicLink(const std::string_view path,
                                              const std::string_view target) {
+  // A link of no name is at the start of every path.
+  if (path.empty()) {
+    return false;
+  }
   auto global_lock = global_critical_region_.Acquire();
   auto it = std::ranges::find_if(std::as_const(symlinks_), [&](const auto& s) {
     return xe::utf8::equal_case(path, s.first);
@@ -122,7 +126,9 @@ bool VirtualFileSystem::ResolveSymbolicLink(const std::string_view path,
   // @result is written only once a link is found: most paths have none.
   std::string_view current = path;
   bool was_resolved = false;
-  while (true) {
+  // A title makes links of its own, and one can lead back to itself.
+  constexpr int kMaxLinks = 32;
+  for (int links = 0;; ++links) {
     auto it =
         std::ranges::find_if(std::as_const(symlinks_), [&](const auto& s) {
           return xe::utf8::starts_with_case(current, s.first);
@@ -131,6 +137,11 @@ bool VirtualFileSystem::ResolveSymbolicLink(const std::string_view path,
       break;
     }
     // Found symlink!
+    if (links == kMaxLinks) {
+      XELOGE("Symbolic links of {} never end", path);
+      result = path;
+      return false;
+    }
     std::string joined = (*it).second;
     joined += current.substr((*it).first.size());
     result = xe::utf8::fix_guest_path_separators(joined);

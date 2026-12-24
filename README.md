@@ -170,6 +170,8 @@ A title need not carry an SPA: a module with no resource named by its title id h
 
 A title's file requests are resolved by `libretro/core_file_request.h`: where an offset of -1 or -2 is, what fits in a file, and the pages of a scattered read. `XFile` sets the position from it after every request. Renaming goes through `VirtualFileSystem::RenameEntry` alone; `xe_guest_path_is_name` says what a name can be, and nothing a title writes reaches a host path without it or a lookup in the entries.
 
+An XEX image has one address it can be at. `XexModule::AllocImage` frees what is in the way there, logs it, and leaves the rest of the heap alone. A range a title names is checked with `Memory::QueryRangeAccess` before the core writes to it for the title; it is no access for a range that wraps or leaves its heap.
+
 The guest heaps' page tables are `libretro/core_page_heap.h`: one 64-bit word a page, 0 when free, and the runs of free pages in an array sized for the worst case when the heap is made, so allocating and freeing guest memory allocates no host memory. `BaseHeap` keeps the lock and the host mapping. `BaseHeap::PageRange` turns an address and a size into pages and is the only place that does; `RoundRequest` rounds a request up without wrapping.
 
 What a title tells the XMA decoder is data, not fact: its buffers are cut to physical memory, an output buffer with no room is left alone, and packet, frame and skip counts only ever move a decoder forward or end its pass. `libretro/core_xma_scan.h` reads the packets for every setting of XMA Decoder that decodes; `old` and `master` are one scheduler (`XmaContextOld`) with two sets of rules.

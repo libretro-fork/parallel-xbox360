@@ -1794,11 +1794,6 @@ bool BaseHeap::RestorePrepared(const xe_heap_state& view) {
   return true;
 }
 
-void BaseHeap::Reset() {
-  auto global_lock = global_critical_region_.Acquire();
-  xe_page_heap_reset(&table_);
-}
-
 bool BaseHeap::Alloc(uint32_t size, uint32_t alignment,
                      uint32_t allocation_type, uint32_t protect, bool top_down,
                      uint32_t* out_address) {
@@ -2260,6 +2255,15 @@ xe::memory::PageAccess BaseHeap::QueryRangeAccess(uint32_t low_address,
   auto global_lock = global_critical_region_.Acquire();
   return xe::memory::PageAccess(
       xe_page_heap_least_access(&table_, first, last));
+}
+
+xe::memory::PageAccess Memory::QueryRangeAccess(uint32_t address,
+                                                uint32_t size) {
+  BaseHeap* heap = LookupHeap(address);
+  if (!heap || !size || size - 1 > UINT32_MAX - address) {
+    return xe::memory::PageAccess::kNoAccess;
+  }
+  return heap->QueryRangeAccess(address, address + (size - 1));
 }
 
 VirtualHeap::VirtualHeap() = default;

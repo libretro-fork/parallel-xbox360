@@ -323,6 +323,13 @@ the position, lengths past what a file or guest memory holds and scattered reads
 call the kernel's file exports themselves, with a guest thread's context, on a folder
 in the build directory: positions, renames, completion waits and bad handles.
 
+`core_video_aspect_test.c` covers `core_video_aspect.h`: the scaler's picture against
+the plain fraction, sizes of nothing and the largest a title can say.
+`run_guest_system_tests.sh` and `.cmd` call the module, object, video, info and debug
+exports on the built core as `run_guest_file_tests` does the file ones, with links that
+loop, ranges that are none and null pointers, and load XEX images made in the test
+beside other allocations.
+
 `core_xma_scan_test.c` covers `core_xma_scan.h`: packet headers, frames found by
 offset (one bit early, cut by the packet's end, miscounted by an XMA2 header), the
 next frame of a sub-stream, 3,000 packets of noise read in a block of their own size,

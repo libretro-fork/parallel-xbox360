@@ -3,13 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void all_free(xe_page_heap *heap) {
-  heap->free_pages = heap->page_count;
-  heap->run_count = 1;
-  heap->runs[0].first = 0;
-  heap->runs[0].count = heap->page_count;
-}
-
 int xe_page_heap_init(xe_page_heap *heap, uint32_t page_count) {
   memset(heap, 0, sizeof(*heap));
   if (!page_count || page_count > XE_PAGE_MAX) return 0;
@@ -22,14 +15,10 @@ int xe_page_heap_init(xe_page_heap *heap, uint32_t page_count) {
     return 0;
   }
   /* Left untouched, most of the two is never backed by memory. */
-  heap->page_count = page_count;
-  all_free(heap);
+  heap->page_count = heap->free_pages = page_count;
+  heap->run_count = 1;
+  heap->runs[0].count = page_count;
   return 1;
-}
-
-void xe_page_heap_reset(xe_page_heap *heap) {
-  memset(heap->pages, 0, heap->page_count * sizeof(*heap->pages));
-  all_free(heap);
 }
 
 void xe_page_heap_free(xe_page_heap *heap) {

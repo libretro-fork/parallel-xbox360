@@ -478,6 +478,13 @@ void CommandProcessor::ShutdownContext() {
   ResetZPDState();
 }
 void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
+  // The title's numbers: a ring that is not in physical memory is none.
+  const uint32_t physical = ptr & 0x1FFFFFFF;
+  if (size_log2 > 25 || (uint32_t(1) << (size_log2 + 3)) > 0x20000000 - physical) {
+    XELOGE("CommandProcessor: no ring buffer of 2^{} qwords at {:08X}",
+           size_log2, ptr);
+    return;
+  }
   read_ptr_index_ = 0;
   primary_buffer_ptr_ = ptr;
   primary_buffer_size_ = uint32_t(1) << (size_log2 + 3);
