@@ -1,7 +1,7 @@
 /* Native object/bitfield/decoder lifetime bridge; fixture algorithms are C89. */
 #include "xenia/memory.h"
 #include "xenia/apu/xma_context_new.h"
-#include "xenia/apu/xma_helpers.h"
+#include "libretro/core_xma_scan.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
 #include <new>
@@ -33,7 +33,7 @@ extern "C" void *xe_xma_owner_test_new(const void *input,unsigned bytes,unsigned
   xe::apu::XMA_CONTEXT_DATA state(context);
   state.input_buffer_0_ptr=physical_input;state.input_buffer_0_packet_count=bytes/2048;
   state.input_buffer_0_valid=1;
-  state.input_buffer_read_offset=xe::apu::xma::GetPacketFrameOffset(static_cast<const uint8_t*>(input));
+  state.input_buffer_read_offset=xe_xma_packet_first_frame(static_cast<const uint8_t*>(input));
   state.output_buffer_ptr=f->physical_output;state.output_buffer_block_count=blocks;
   state.subframe_decode_count=quantum;state.is_stereo=1;state.sample_rate=3;
   state.output_buffer_valid=1;state.Store(context);

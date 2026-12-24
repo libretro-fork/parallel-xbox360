@@ -60,6 +60,7 @@ int xe_xma_decoder_test_load(void *,const void *,unsigned);
 const void *xe_xma_decoder_test_guest(void *);
 int xe_xma_decoder_test_work(void *);
 void xe_xma_decoder_test_cursor(void *,unsigned,unsigned);
+int xe_xma_decoder_test_title(void *,const void *,unsigned,unsigned);
 void xe_xma_decoder_test_current(void *,unsigned);
 #ifdef XE_DECODER_CLOCK_TEST
 #include <features/features_cpu.h>
@@ -308,12 +309,19 @@ int main(void) {
   }
   xe_xma_decoder_test_free(f);
  }
+ for(mode=0;mode<=XE_XMA_MODE_RAW;++mode) for(c=0;c<7;++c) {
+  if(c>=5 && mode!=XE_XMA_MODE_RAW) continue;
+  f=xe_xma_decoder_test_new(mode);CHECK(f);CHECK(xe_xma_decoder_test_allocate(f));
+  make_packet(1);
+  if(!xe_xma_decoder_test_title(f,packet,c,mode)) {fprintf(stderr,"mode %u buffers %u\n",(unsigned)mode,c);CHECK(0);}
+  xe_xma_decoder_test_free(f);
+ }
 #ifdef XE_DECODER_CLOCK_TEST
  CHECK(clock_reads>0);
 #endif
 #ifdef XE_XMA_OPEN_FAIL_TEST
  puts("PASS: native context allocation-failure cleanup and allocation-free profile changes");
 #endif
- puts("PASS: native profiles, rejected imports, 320-owner transactional restore/reuse, late failure without prefix mutation, aliases, clock-free quiescence, PCM byte oracles, native legacy mono/stereo writes and unsupported checkpoint styles");
+ puts("PASS: native profiles, rejected imports, 320-owner transactional restore/reuse, late failure without prefix mutation, aliases, clock-free quiescence, PCM byte oracles, native legacy mono/stereo writes, a title's impossible buffers and unsupported checkpoint styles");
  return 0;
 }

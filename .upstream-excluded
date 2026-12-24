@@ -291,3 +291,6 @@ src/xenia/gpu/sampler_info.cc
 src/xenia/gpu/sampler_info.h
 src/xenia/hid/nop
 src/xenia/kernel/xboxkrnl/xecrypt_rsa.h
+src/xenia/apu/xma_context_master.cc
+src/xenia/apu/xma_context_master.h
+src/xenia/apu/xma_helpers.h

@@ -13,25 +13,11 @@
 #include "xenia/apu/xma_context.h"
 #include "libretro/core_xma_owner_state.h"
 #include "libretro/core_xma_native.h"
-#include "xenia/base/bit_stream.h"
-#include "xenia/base/ring_buffer.h"
 #include "xenia/memory.h"
 #include "xenia/xbox.h"
 
 namespace xe {
 namespace apu {
-
-struct kPacketInfo {
-  uint8_t frame_count_;
-  uint8_t current_frame_;
-  uint32_t current_frame_size_;
-  // First frame starting at or after the requested offset.
-  uint32_t current_frame_offset_;
-
-  const bool isLastFrameInPacket() const {
-    return frame_count_ == 0 || current_frame_ == frame_count_ - 1;
-  }
-};
 
 struct kPacketHandle {
   uint32_t buffer_index_ = 0;
@@ -76,13 +62,8 @@ class XmaContextNew : public XmaContext {
   static void SwapInputBuffer(XMA_CONTEXT_DATA* data);
   // Convert sampling rate from ID to frequency.
   static int GetSampleRate(int id);
-  // Get the containing packet number of the frame pointed to by the offset.
-  static int16_t GetPacketNumber(size_t size, size_t bit_offset);
-
-  const kPacketInfo GetPacketInfo(uint8_t* packet, uint32_t frame_offset);
-
-  const uint32_t GetAmountOfBitsToRead(const uint32_t remaining_stream_bits,
-                                       const uint32_t frame_size);
+  void FindFrame(xe_xma_frame_info* frame, const uint8_t* packet,
+                 uint32_t offset);
 
   kPacketHandle GetPacketHandle(XMA_CONTEXT_DATA* data, uint32_t buffer_index,
                                 uint32_t packet_index,
@@ -92,15 +73,6 @@ class XmaContextNew : public XmaContext {
                                uint32_t next_packet_index,
                                uint32_t current_input_packet_count);
 
-  // Single-buffer version of GetNextPacketReadOffset: scans `buffer`
-  // from start_packet_index for the first packet whose frame_offset
-  // header is valid (<= kMaxFrameSizeinBits).
-  // Returns the bit offset of that frame in the buffer,
-  // Or kBitsPerPacketHeader when no valid frame is found.
-  const uint32_t GetNextPacketReadOffset(uint8_t* buffer,
-                                         uint32_t next_packet_index,
-                                         uint32_t current_input_packet_count);
-
   const uint32_t GetNextPacketReadOffset(XMA_CONTEXT_DATA* data,
                                          uint32_t next_packet_index,
                                          uint32_t current_input_packet_count);
@@ -108,16 +80,14 @@ class XmaContextNew : public XmaContext {
   // Returns currently used buffer
   uint8_t* GetCurrentInputBuffer(XMA_CONTEXT_DATA* data);
 
-  static uint32_t GetCurrentInputBufferSize(XMA_CONTEXT_DATA* data);
+  // Whether it went back to the start of a loop first.
+  bool Decode(XMA_CONTEXT_DATA* data);
+  // The bytes it wrote.
+  uint32_t Consume(xe_ring_buffer* XE_RESTRICT output,
+                   const XMA_CONTEXT_DATA* const XE_RESTRICT data);
 
-  void Decode(XMA_CONTEXT_DATA* data);
-  void Consume(RingBuffer* XE_RESTRICT output_rb,
-               const XMA_CONTEXT_DATA* const XE_RESTRICT data);
-
-  void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
+  bool UpdateLoopStatus(XMA_CONTEXT_DATA* data);
   int PrepareDecoder(int sample_rate, bool is_two_channel);
-
-  RingBuffer PrepareOutputRingBuffer(XMA_CONTEXT_DATA* data);
 
   // Re-reads context from guest memory and merges only decoder-owned fields,
   // preserving any game modifications made during decoding.

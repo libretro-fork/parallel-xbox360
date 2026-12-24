@@ -8,7 +8,8 @@
  */
 
 #include "xenia/apu/xma_context_fake.h"
-#include "xenia/apu/xma_helpers.h"
+
+#include <algorithm>
 
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
@@ -16,8 +17,6 @@
 
 namespace xe {
 namespace apu {
-
-static constexpr int kIdToSampleRate[4] = {24000, 32000, 44100, 48000};
 
 XmaContextFake::XmaContextFake() = default;
 
@@ -35,35 +34,6 @@ int XmaContextFake::Setup(uint32_t id, Memory* memory, uint32_t guest_ptr) {
   return 0;
 }
 
-RingBuffer XmaContextFake::PrepareOutputRingBuffer(XMA_CONTEXT_DATA* data) {
-  const uint32_t output_capacity =
-      data->output_buffer_block_count * kOutputBytesPerBlock;
-  const uint32_t output_read_offset =
-      data->output_buffer_read_offset * kOutputBytesPerBlock;
-  const uint32_t output_write_offset =
-      data->output_buffer_write_offset * kOutputBytesPerBlock;
-
-  if (output_capacity > kOutputMaxSizeBytes) {
-    XELOGW(
-        "XmaContextFake {}: Output buffer uses more space than expected! "
-        "(Actual: {} Max: {})",
-        id(), output_capacity, kOutputMaxSizeBytes);
-  }
-
-  uint8_t* output_buffer = memory()->TranslatePhysical(data->output_buffer_ptr);
-
-  // Output buffers are in raw PCM samples, 256 bytes per block.
-  // Output buffer is a ring buffer. We need to write from the write offset
-  // to the read offset.
-  RingBuffer output_rb(output_buffer, output_capacity);
-  output_rb.set_read_offset(output_read_offset);
-  output_rb.set_write_offset(output_write_offset);
-  remaining_subframe_blocks_in_output_buffer_ =
-      (int32_t)output_rb.write_count() / kOutputBytesPerBlock;
-
-  return output_rb;
-}
-
 bool XmaContextFake::Work() {
   if (!is_enabled() || !is_allocated()) {
     return false;
@@ -79,10 +49,13 @@ bool XmaContextFake::Work() {
     return true;
   }
 
-  RingBuffer output_rb = PrepareOutputRingBuffer(&data);
+  xe_ring_buffer output;
+  if (!MapOutput(data, &output)) return true;
+  remaining_subframe_blocks_in_output_buffer_ =
+      (int32_t)(xe_ring_write_count(&output) / kOutputBytesPerBlock);
 
   const int32_t minimum_subframe_decode_count =
-      (data.subframe_decode_count * 2) - 1;
+      std::max(uint32_t(1), data.subframe_decode_count) * 2 - 1;
 
   // We don't have enough space to even make one pass
   if (minimum_subframe_decode_count >
@@ -101,15 +74,14 @@ bool XmaContextFake::Work() {
              data.GetCurrentInputBufferPacketCount() * kBitsPerPacket);
 
     ProcessPacket(&data);
-    Consume(&output_rb, &data);
+    Consume(&output, &data);
 
     if (!data.IsAnyInputBufferValid() || data.error_status == 4) {
       break;
     }
   }
 
-  data.output_buffer_write_offset =
-      output_rb.write_offset() / kOutputBytesPerBlock;
+  data.output_buffer_write_offset = output.write_offset / kOutputBytesPerBlock;
 
   XELOGAPU("XmaContextFake {}: Read Output: {} Write Output: {}", id(),
            data.output_buffer_read_offset, data.output_buffer_write_offset);
@@ -117,7 +89,7 @@ bool XmaContextFake::Work() {
   // That's a bit misleading due to nature of ringbuffer
   // when write and read offset matches it might mean that we wrote nothing
   // or we fully saturated allocated space.
-  if (output_rb.empty()) {
+  if (output.read_offset == output.write_offset) {
     data.output_buffer_valid = 0;
   }
 
@@ -175,10 +147,6 @@ void XmaContextFake::Release() {
   std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));  // Zero it.
 }
 
-int XmaContextFake::GetSampleRate(int id) {
-  return kIdToSampleRate[std::min(id, 3)];
-}
-
 void XmaContextFake::SwapInputBuffer(XMA_CONTEXT_DATA* data) {
   // No more frames.
   if (data->current_buffer == 0) {
@@ -190,21 +158,22 @@ void XmaContextFake::SwapInputBuffer(XMA_CONTEXT_DATA* data) {
   data->input_buffer_read_offset = kBitsPerPacketHeader;
 }
 
-void XmaContextFake::Consume(RingBuffer* output_rb, XMA_CONTEXT_DATA* data) {
+void XmaContextFake::Consume(xe_ring_buffer* output,
+                             XMA_CONTEXT_DATA* data) {
   if (!current_frame_remaining_subframes_) {
     return;
   }
 
   const int8_t subframes_to_write =
       std::min((int8_t)current_frame_remaining_subframes_,
-               (int8_t)data->subframe_decode_count);
+               (int8_t)std::max(uint32_t(1), data->subframe_decode_count));
 
   const int8_t raw_frame_read_offset =
       ((kBytesPerFrameChannel / kOutputBytesPerBlock) << data->is_stereo) -
       current_frame_remaining_subframes_;
 
-  output_rb->Write(
-      fake_frame_.data() + (kOutputBytesPerBlock * raw_frame_read_offset),
+  xe_ring_write(
+      output, fake_frame_.data() + (kOutputBytesPerBlock * raw_frame_read_offset),
       subframes_to_write * kOutputBytesPerBlock);
   remaining_subframe_blocks_in_output_buffer_ -= subframes_to_write;
   current_frame_remaining_subframes_ -= subframes_to_write;
@@ -212,7 +181,7 @@ void XmaContextFake::Consume(RingBuffer* output_rb, XMA_CONTEXT_DATA* data) {
   XELOGAPU("XmaContextFake {}: Consume: {} - {} - {} - {} - {}", id(),
            remaining_subframe_blocks_in_output_buffer_,
            data->output_buffer_write_offset, data->output_buffer_read_offset,
-           output_rb->write_offset(), current_frame_remaining_subframes_);
+           output->write_offset, current_frame_remaining_subframes_);
 }
 
 void XmaContextFake::ProcessPacket(XMA_CONTEXT_DATA* data) {
@@ -227,19 +196,19 @@ void XmaContextFake::ProcessPacket(XMA_CONTEXT_DATA* data) {
 
   UpdateLoopStatus(data);
 
-  const uint32_t current_input_size = GetCurrentInputBufferSize(data);
+  const uint32_t packet_count = data->GetCurrentInputBufferPacketCount();
   const uint32_t current_packet_index =
       data->input_buffer_read_offset / kBitsPerPacket;
 
   // if we've processed all packets in current buffer, switch to next
-  if (current_packet_index >= current_input_size / kBytesPerPacket) {
+  if (current_packet_index >= packet_count) {
     SwapInputBuffer(data);
     return;
   }
 
   // just move to next packet
   const uint32_t next_packet_index = current_packet_index + 1;
-  if (next_packet_index >= current_input_size / kBytesPerPacket) {
+  if (next_packet_index >= packet_count) {
     SwapInputBuffer(data);
   } else {
     // Advance to next packet in current buffer
@@ -277,14 +246,6 @@ void XmaContextFake::UpdateLoopStatus(XMA_CONTEXT_DATA* data) {
   if (data->loop_count != 255) {
     data->loop_count--;
   }
-}
-
-uint32_t XmaContextFake::GetCurrentInputBufferSize(XMA_CONTEXT_DATA* data) {
-  return data->GetCurrentInputBufferPacketCount() * kBytesPerPacket;
-}
-
-uint8_t* XmaContextFake::GetCurrentInputBuffer(XMA_CONTEXT_DATA* data) {
-  return memory()->TranslatePhysical(data->GetCurrentInputBufferAddress());
 }
 
 }  // namespace apu

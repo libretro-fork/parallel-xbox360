@@ -11,7 +11,6 @@
 #define XENIA_APU_XMA_CONTEXT_OLD_H_
 
 #include <array>
-#include <tuple>
 
 #include "xenia/apu/xma_context.h"
 #include "xenia/memory.h"
@@ -20,9 +19,11 @@
 namespace xe {
 namespace apu {
 
+// The two decoders before the default one, which schedule packets alike: @master
+// is the first of them, the other its later corrections.
 class XmaContextOld : public XmaContext {
  public:
-  explicit XmaContextOld();
+  explicit XmaContextOld(bool master = false);
   ~XmaContextOld();
 
   int Setup(uint32_t id, Memory* memory, uint32_t guest_ptr);
@@ -34,56 +35,33 @@ class XmaContextOld : public XmaContext {
   void Release();
 
  private:
-  static void SwapInputBuffer(XMA_CONTEXT_DATA* data);
+  void SwapInputBuffer(XMA_CONTEXT_DATA* data);
   static bool TrySetupNextLoop(XMA_CONTEXT_DATA* data,
                                bool ignore_input_buffer_offset);
-  static void NextPacket(XMA_CONTEXT_DATA* data);
+  // Past the last packet: goes back to the start of the loop, or is done with
+  // the buffer. Whether it moved to the other one.
+  bool EndInputBuffer(XMA_CONTEXT_DATA* data, bool looped);
   static int GetSampleRate(int id);
-  // Get the offset of the next frame. Does not traverse packets.
-  static size_t GetNextFrame(uint8_t* block, size_t size, size_t bit_offset);
-  // Get the containing packet number of the frame pointed to by the offset.
-  static int GetFramePacketNumber(uint8_t* block, size_t size,
-                                  size_t bit_offset);
-  // Get the packet number and the index of the frame inside that packet
-  static std::tuple<int, int> GetFrameNumber(uint8_t* block, size_t size,
-                                             size_t bit_offset);
-  // Get the number of frames contained in the packet (including truncated) and
-  // if the last frame is split.
-  static std::tuple<int, bool> GetPacketFrameCount(uint8_t* packet);
-
-  bool ValidFrameOffset(uint8_t* block, size_t size_bytes,
-                        size_t frame_offset_bits);
   void Decode(XMA_CONTEXT_DATA* data);
-  int PrepareDecoder(uint8_t* packet, int sample_rate, bool is_two_channel);
+  int PrepareDecoder(int sample_rate, bool is_two_channel);
 
   // This method should be used ONLY when we're at the last packet of the stream
   // and we want to find offset in next buffer
   uint32_t GetPacketFirstFrameOffset(const XMA_CONTEXT_DATA* data);
 
-  // uint32_t decoded_consumed_samples_ = 0; // TODO do this dynamically
-  // int decoded_idx_ = -1;
-
-  // bool partial_frame_saved_ = false;
-  // bool partial_frame_size_known_ = false;
-  // size_t partial_frame_total_size_bits_ = 0;
-  // size_t partial_frame_start_offset_bits_ = 0;
-  // size_t partial_frame_offset_bits_ = 0;  // blah internal don't use this
-  // std::vector<uint8_t> partial_frame_buffer_;
+  const bool master_;
   uint32_t packets_skip_ = 0;
 
   bool is_stream_done_ = false;
-  // bool split_frame_pending_ = false;
   uint32_t split_frame_len_ = 0;
   uint32_t split_frame_len_partial_ = 0;
   uint8_t split_frame_padding_start_ = 0;
 
-  // uint8_t* current_frame_ = nullptr;
   // conversion buffer for 2 channel frame
   std::array<uint8_t, kBytesPerFrameChannel * 2> raw_frame_;
-  // std::vector<uint8_t> current_frame_ = std::vector<uint8_t>(0);
 };
 
 }  // namespace apu
 }  // namespace xe
 
-#endif  // XENIA_APU_XMA_CONTEXT_H_
+#endif  // XENIA_APU_XMA_CONTEXT_OLD_H_

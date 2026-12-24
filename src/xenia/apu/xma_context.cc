@@ -12,11 +12,10 @@
 #include <cstring>
 
 #include "xenia/apu/xma_decoder.h"
-#include "xenia/base/bit_stream.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/profiling.h"
-#include "xenia/base/ring_buffer.h"
+#include "xenia/memory.h"
 
 #if XE_ARCH_ARM64
 #include <arm_neon.h>
@@ -39,6 +38,18 @@ bool XmaContext::AllocateFramePacket() {
   if (!xe_xma_native_init(&native_)) return false;
   xma_frame_ = native_.scratch;
   return true;
+}
+
+bool XmaContext::MapOutput(const XMA_CONTEXT_DATA& data, xe_ring_buffer* ring) {
+  if (xe_xma_output_ring(ring, memory()->TranslatePhysical(0),
+                         data.output_buffer_ptr, data.output_buffer_block_count,
+                         data.output_buffer_read_offset,
+                         data.output_buffer_write_offset)) {
+    return true;
+  }
+  XELOGE("XmaContext {}: no output buffer: {} blocks at {:08X}", id(),
+         uint32_t(data.output_buffer_block_count), data.output_buffer_ptr);
+  return false;
 }
 
 bool XmaContext::SetFramePacketSize(uint32_t size) {

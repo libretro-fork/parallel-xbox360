@@ -12,7 +12,6 @@
 
 #include "xenia/apu/xma_context.h"
 #include "xenia/apu/xma_context_fake.h"
-#include "xenia/apu/xma_context_master.h"
 #include "xenia/apu/xma_context_new.h"
 #include "xenia/apu/xma_context_old.h"
 
@@ -153,7 +152,7 @@ bool XmaDecoder::InitializeContexts(uint32_t mode) {
   for (i = 0; i < kContextCount; ++i) {
     switch (mode) {
       case XE_XMA_MODE_FAKE: contexts_[i] = new (std::nothrow) XmaContextFake(); break;
-      case XE_XMA_MODE_MASTER: contexts_[i] = new (std::nothrow) XmaContextMaster(); break;
+      case XE_XMA_MODE_MASTER: contexts_[i] = new (std::nothrow) XmaContextOld(true); break;
       case XE_XMA_MODE_OLD: contexts_[i] = new (std::nothrow) XmaContextOld(); break;
       default: contexts_[i] = new (std::nothrow) XmaContextNew(); break;
     }

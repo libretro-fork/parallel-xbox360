@@ -317,6 +317,13 @@ outside the data, a written file's size from its parts, and the cursor at
 the end of an entry, with record counts it cannot hold and a section end
 that would move it back.
 
+`core_xma_scan_test.c` covers `core_xma_scan.h`: packet headers, frames found by
+offset (one bit early, cut by the packet's end, miscounted by an XMA2 header), the
+next frame of a sub-stream, 3,000 packets of noise read in a block of their own size,
+buffers at the end of physical memory and a ring of no blocks. The buffers a title
+may describe go through the decoders themselves in `run_xma_decoder_state_tests`:
+each of its seven once crashed, hung or wrote where it should not in at least one.
+
 `core_account_test.c` covers `core_account.h` with stand-ins for the two
 primitives, so that the framing alone is under test: a file made and read
 back, every shorter file in a block of exactly its size, any byte changed,
@@ -1851,10 +1858,8 @@ input must remain immutable under exclusive quiescence. These do not enable the
 libretro serialization ABI or restore guest RAM/other subsystems.
 
 Use DECODER_STATE_OPEN_FAILURE_TEST=1 with a separate DECODER_STATE_OUT to test
-actual FFmpeg codec-open allocation failure after context creation. The runner
-recompiles only xma_context_new.cc with its open call redirected to a fixture
-adapter, then links it before the ordinary archive. The adapter calls real FFmpeg
-with its allocator exhausted for open only. No production test hook is compiled.
+native codec allocation failure while the contexts are created. No production test
+hook is compiled.
 For scoped ASan, pass DECODER_STATE_FLAGS and root/bitmap override objects as usual;
 do not also supply an ordinary raw-context override, since this mode builds it.
 

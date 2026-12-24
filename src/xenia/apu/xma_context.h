@@ -13,6 +13,7 @@
 #include <retro_atomic.h>
 #include <mutex>
 #include "libretro/core_xma_packet.h"
+#include "libretro/core_xma_scan.h"
 #include "libretro/core_xma_native.h"
 
 #include "xenia/memory.h"
@@ -138,9 +139,12 @@ struct XMA_CONTEXT_DATA {
     return GetInputBufferAddress(current_buffer);
   }
 
+  // Those that lie in physical memory.
   const uint32_t GetInputBufferPacketCount(uint8_t buffer_index) const {
-    return buffer_index == 0 ? input_buffer_0_packet_count
-                             : input_buffer_1_packet_count;
+    return xe_xma_input_packets(GetInputBufferAddress(buffer_index),
+                                buffer_index == 0
+                                    ? input_buffer_0_packet_count
+                                    : input_buffer_1_packet_count);
   }
   const uint32_t GetCurrentInputBufferPacketCount() const {
     return GetInputBufferPacketCount(current_buffer);
@@ -182,9 +186,6 @@ class XmaContext {
       kSamplesPerSubframe * kBytesPerSample;
 
   static constexpr uint32_t kOutputBytesPerBlock = 256;
-  static constexpr uint32_t kOutputMaxSizeBytes = 31 * kOutputBytesPerBlock;
-
-  static constexpr uint32_t kLastFrameMarker = 0x7FFF;
 
   explicit XmaContext();
   virtual ~XmaContext();
@@ -229,6 +230,8 @@ class XmaContext {
   bool AllocateFramePacket();
   bool SetFramePacketSize(uint32_t size);
   uint8_t* xma_frame_ = nullptr;
+  // The title's output ring. False, and said so, when it can take nothing.
+  bool MapOutput(const XMA_CONTEXT_DATA& data, xe_ring_buffer* ring);
   bool DecodeFramePacket(uint32_t size, rwma_frame* frame);
   // Convert sample format and swap bytes
   static void ConvertFrame(const uint8_t** samples, bool is_two_channel,

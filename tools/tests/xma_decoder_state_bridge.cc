@@ -27,6 +27,7 @@ using xe::X_STATUS;
 namespace xe {namespace apu {
 struct XmaContextStreamTest {
  static void *raw(XmaContextNew *context) {return context->raw_frame_;}
+ static unsigned left(XmaContextNew *context) {return context->current_frame_remaining_subframes_;}
  static const void *codec(XmaContextNew *context) {return context->native_.codec;}
  static int configure(XmaContextNew *context,unsigned rate,unsigned channels) {
   return context->PrepareDecoder(rate,channels==2);
@@ -115,10 +116,79 @@ class ColdDecoder : public xe::apu::XmaDecoder {
     xe::apu::XMA_CONTEXT_DATA data(context);data.current_buffer=buffer;data.Store(context);
   }
 };
+/* Buffers a title may describe, whatever is in them. Each once ended the
+ * process or never came back in one of the decoders. */
+struct TitleBuffers : ColdDecoder {
+  using ColdDecoder::ColdDecoder;
+  bool kick(const void *packet,unsigned kind,uint32_t mode) {
+    const uint32_t end=0x1FFFF800; /* of physical memory, a packet before */
+    if(!stream(packet,1,false)) return false;
+    void *context=memory()->TranslateVirtual(context_data_first_ptr_);
+    xe::apu::XMA_CONTEXT_DATA data(context);
+    uint8_t *output=memory()->TranslatePhysical(data.output_buffer_ptr);
+    unsigned i;
+    if(kind==0) data.output_buffer_block_count=0;
+    if(kind==1) {data.output_buffer_ptr=end;data.output_buffer_block_count=16;}
+    if(kind==2) { /* 4095 packets, and memory for one */
+      memcpy(memory()->TranslatePhysical(end),packet,2048);
+      data.input_buffer_0_ptr=end;data.input_buffer_0_packet_count=4095;
+      data.output_buffer_block_count=16;
+    }
+    if(kind==3) {data.current_buffer=1;data.input_buffer_1_packet_count=4;data.output_buffer_block_count=16;}
+    if(kind==4) {data.subframe_decode_count=0;data.input_buffer_0_packet_count=2;}
+    if(kind==5) { /* an endless loop of three frames cut short */
+      uint8_t *frames=memory()->TranslatePhysical(data.input_buffer_0_ptr);
+      memset(frames,0,16);frames[0]=3<<2;frames[2]=1;
+      for(i=32;i<92;i+=20) {
+        frames[(i+10)/8]|=(uint8_t)(0x80>>((i+10)%8)); /* 20 bits */
+        frames[(i+12)/8]|=(uint8_t)(0x80>>((i+12)%8));
+        if(i<72) frames[(i+19)/8]|=(uint8_t)(0x80>>((i+19)%8));
+      }
+      data.loop_count=255;data.loop_start=32;data.loop_end=72;
+      data.output_buffer_block_count=16;
+    }
+    data.Store(context);
+    if(kind==6) { /* one free block, and four of a frame left to drain */
+      data.output_buffer_block_count=16;data.subframe_decode_count=1;data.Store(context);
+      contexts_[0]->Enable();contexts_[0]->Work();
+      if(xe::apu::XmaContextStreamTest::left(static_cast<xe::apu::XmaContextNew*>(contexts_[0]))) return false;
+      data.input_buffer_0_valid=1;data.input_buffer_0_packet_count=1;data.input_buffer_read_offset=32;
+      data.output_buffer_block_count=2;data.output_buffer_read_offset=0;data.output_buffer_write_offset=1;
+      data.current_buffer=0;data.output_buffer_valid=1;data.Store(context);
+      contexts_[0]->Enable();contexts_[0]->Work();
+      data=xe::apu::XMA_CONTEXT_DATA(context);
+      data.input_buffer_0_packet_count=data.input_buffer_1_packet_count=0;
+      data.subframe_decode_count=8;data.output_buffer_block_count=3;
+      data.output_buffer_read_offset=0;data.output_buffer_write_offset=2;
+      data.output_buffer_valid=1;data.Store(context);
+      memset(output,0x5A,4096);
+    }
+    xe::apu::XMA_CONTEXT_DATA before(context);
+    contexts_[0]->Enable();
+    if(!contexts_[0]->Work()) return false;
+    xe::apu::XMA_CONTEXT_DATA after(context);
+    if(kind<2) return !memcmp(&before,&after,sizeof(before));
+    if(kind==3 && mode==XE_XMA_MODE_OLD) return !after.input_buffer_1_valid;
+    if(kind==3) {
+      for(i=0;i<4 && after.input_buffer_0_valid;++i) {
+        after.output_buffer_valid=1;after.Store(context);
+        contexts_[0]->Enable();contexts_[0]->Work();
+        after=xe::apu::XMA_CONTEXT_DATA(context);
+      }
+      return !after.input_buffer_0_valid;
+    }
+    if(kind==6) {
+      for(i=0;i<512;++i) if(output[i]!=0x5A) return false;
+      for(;i<768;++i) if(output[i]) return false;
+      return !after.output_buffer_write_offset && !after.output_buffer_valid;
+    }
+    return true;
+  }
+};
 struct DecoderFixture {
  xe::Memory memory;
  xe::cpu::Processor processor;
- ColdDecoder decoder;
+ TitleBuffers decoder;
  DecoderFixture():processor(&memory,nullptr),decoder(&processor) {}
 };
 extern "C" void *xe_xma_decoder_test_new(unsigned mode) {
@@ -188,4 +258,7 @@ extern "C" void xe_xma_decoder_test_current(void *p,unsigned b) {static_cast<Dec
 
 extern "C" unsigned xe_xma_decoder_test_legacy(void *p,const void *packet,unsigned channels,const void **pcm) {
  return static_cast<DecoderFixture*>(p)->decoder.legacy(packet,channels,pcm);
+}
+extern "C" int xe_xma_decoder_test_title(void *p,const void *packet,unsigned kind,unsigned mode) {
+ return static_cast<DecoderFixture*>(p)->decoder.kick(packet,kind,mode);
 }

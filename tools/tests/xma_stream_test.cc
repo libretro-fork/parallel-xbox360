@@ -1,7 +1,7 @@
 /* Offline native XMA ring publication and consumer cadence. No renderer/game. */
 #include "xenia/memory.h"
 #include "xenia/apu/xma_context_new.h"
-#include "xenia/apu/xma_helpers.h"
+#include "libretro/core_xma_scan.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
 #include <stdio.h>
@@ -43,7 +43,7 @@ static int run(xe::Memory *memory,unsigned input_bytes,unsigned blocks,unsigned 
     next_packet=chunk && chunk<packet_count?chunk:packet_count;
     state.input_buffer_0_packet_count=next_packet;
     state.input_buffer_0_valid=1;
-    state.input_buffer_read_offset=xe::apu::xma::GetPacketFrameOffset(input);
+    state.input_buffer_read_offset=xe_xma_packet_first_frame(input);
     state.output_buffer_ptr=physical_output;
     state.output_buffer_block_count=blocks;
     state.subframe_decode_count=sdc;
