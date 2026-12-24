@@ -57,6 +57,37 @@ static void WriteIoStatus(X_IO_STATUS_BLOCK* status_block, X_STATUS status,
   status_block->status = status;
 }
 
+// Reports a completed request: its status block, then what a wait on the file or
+// the event sees. One step with BeginRequest, as on the console, where a title
+// that polls the status block cannot issue its next request in between and have
+// that one's wait ended by this one's signals.
+static void SignalCompletion(XFile* file, XEvent* ev,
+                             X_IO_STATUS_BLOCK* status_block, X_STATUS status,
+                             uint32_t information, uint32_t apc_context) {
+  auto global_lock = global_critical_region::AcquireDirect();
+  if (status_block) {
+    WriteIoStatus(status_block, status, information);
+  }
+  file->NotifyCompletion(status, information, apc_context);
+  if (ev) {
+    ev->Set(KernelState::kIoDiskIncrement, false);
+  }
+}
+
+// Clears what an earlier request signaled and marks the new one pending.
+static void BeginRequest(XFile* file, XEvent* ev,
+                         X_IO_STATUS_BLOCK* status_block) {
+  auto global_lock = global_critical_region::AcquireDirect();
+  if (ev) {
+    ev->Reset();
+  }
+  file->ResetWaitState();
+  if (status_block) {
+    status_block->status = X_STATUS_PENDING;
+    status_block->information = 0;
+  }
+}
+
 // File-pointer reads (offset -1 or -2), reads at or past EOF and reads issued with an
 // APC from a user APC routine complete inline.
 static bool CompletesAsync(XFile* file, uint64_t byte_offset, XThread* thread,
@@ -308,9 +339,8 @@ dword_result_t NtReadFile_entry(dword_t file_handle, dword_t event_handle,
                             buffer_address);
         }
       }
-      if (status_block) {
-        WriteIoStatus(status_block, status, bytes_read);
-      }
+      SignalCompletion(file.get(), ev.get(), status_block, status, bytes_read,
+                       apc_context_address);
       // A caller told PENDING always gets its APC, as on NT.
       bool pending =
           posted || (!file->is_synchronous() && status != X_STATUS_END_OF_FILE);
@@ -319,23 +349,15 @@ dword_result_t NtReadFile_entry(dword_t file_handle, dword_t event_handle,
         QueueIoApc(thread.get(), apc_routine, apc_context_address,
                    status_block_address);
       }
-      file->NotifyCompletion(status, bytes_read, apc_context_address);
-      if (ev) {
-        ev->Set(KernelState::kIoDiskIncrement, false);
-      }
       return status;
     };
 
     if (CompletesAsync(file.get(), byte_offset, thread.get(),
                        QueuesApc(apc_routine, apc_context_address))) {
-      if (ev) {
-        ev->Reset();
-      }
-      if (status_block) {
-        status_block->status = X_STATUS_PENDING;
-        status_block->information = 0;
-      }
-      file->PostIo([complete = std::move(complete)]() { complete(true); });
+      BeginRequest(file.get(), ev.get(), status_block);
+      file->PostIo(thread.get(), [complete = std::move(complete)]() {
+        complete(true);
+      });
       result = X_STATUS_PENDING;
     } else {
       result = complete(false);
@@ -394,32 +416,21 @@ dword_result_t NtReadFileScatter_entry(
       X_STATUS status =
           file->ReadScatter(segments_address, read_length, byte_offset,
                             &bytes_read, apc_context_address, false);
-      if (status_block) {
-        WriteIoStatus(status_block, status, bytes_read);
-      }
+      SignalCompletion(file.get(), ev.get(), status_block, status, bytes_read,
+                       apc_context_address);
       // An async handle is always told PENDING, and then always gets its APC.
       if (QueuesApc(apc_routine, apc_context_address) &&
           (!file->is_synchronous() || status == X_STATUS_SUCCESS)) {
         QueueIoApc(thread.get(), apc_routine, apc_context_address,
                    status_block_address);
       }
-      file->NotifyCompletion(status, bytes_read, apc_context_address);
-      if (ev) {
-        ev->Set(KernelState::kIoDiskIncrement, false);
-      }
       return status;
     };
 
     if (CompletesAsync(file.get(), byte_offset, thread.get(),
                        QueuesApc(apc_routine, apc_context_address))) {
-      if (ev) {
-        ev->Reset();
-      }
-      if (status_block) {
-        status_block->status = X_STATUS_PENDING;
-        status_block->information = 0;
-      }
-      file->PostIo(std::move(complete));
+      BeginRequest(file.get(), ev.get(), status_block);
+      file->PostIo(thread.get(), std::move(complete));
       result = X_STATUS_PENDING;
     } else {
       result = complete();
@@ -449,7 +460,6 @@ dword_result_t NtWriteFile_entry(dword_t file_handle, dword_t event_handle,
   XThread* const thread = XThread::GetCurrentThread();
 
   // Grab event to signal.
-  bool signal_event = false;
   auto ev = kernel_state()->object_table()->LookupObject<XEvent>(event_handle);
   if (event_handle && !ev) {
     result = X_STATUS_INVALID_HANDLE;
@@ -475,12 +485,10 @@ dword_result_t NtWriteFile_entry(dword_t file_handle, dword_t event_handle,
           buffer.guest_address(), buffer_length,
           byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr)
                           : XE_FILE_AT_POSITION,
-          &bytes_written, apc_context);
+          &bytes_written);
 
-      if (io_status_block) {
-        io_status_block->status = result;
-        io_status_block->information = static_cast<uint32_t>(bytes_written);
-      }
+      SignalCompletion(file.get(), ev.get(), io_status_block, result,
+                       bytes_written, apc_context.guest_address());
 
       // Queue the APC callback. It must be delivered via the APC mechanism even
       // though were are completing immediately.
@@ -488,10 +496,6 @@ dword_result_t NtWriteFile_entry(dword_t file_handle, dword_t event_handle,
         QueueIoApc(thread, apc_routine, apc_context.guest_address(),
                    io_status_block.guest_address());
       }
-
-      // Mark that we should signal the event now. We do this after
-      // we have written the info out.
-      signal_event = true;
 
       if (XSUCCEEDED(result)) {
         if (auto patch = kernel_state()->xmp_volume_patch()) {
@@ -514,9 +518,6 @@ dword_result_t NtWriteFile_entry(dword_t file_handle, dword_t event_handle,
     io_status_block->information = 0;
   }
 
-  if (ev && signal_event) {
-    ev->Set(KernelState::kIoDiskIncrement, false);
-  }
   // A kernel APC the write queued runs before the service returns.
   xeProcessKernelApcs(thread->thread_state()->context());
 
@@ -854,6 +855,38 @@ dword_result_t NtDeviceIoControlFile_entry(
   return X_STATUS_SUCCESS;
 }
 DECLARE_XBOXKRNL_EXPORT1(NtDeviceIoControlFile, kFileSystem, kStub);
+
+// A title makes an STFS volume over its cache partition, asks things of it for
+// every file it copies there and dismounts it. cache: is a host folder mounted
+// for every title, so these check their arguments and there is nothing to do.
+dword_result_t StfsCreateDevice_entry(lpvoid_t params, dword_t params_size) {
+  if (params_size != 0x58) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(StfsCreateDevice, kFileSystem, kStub);
+
+dword_result_t StfsControlDevice_entry(lpvoid_t device, dword_t control_code,
+                                       lpvoid_t buffer) {
+  if (control_code > 4) {
+    return X_STATUS_INVALID_DEVICE_REQUEST;
+  }
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(StfsControlDevice, kFileSystem, kStub);
+
+dword_result_t IoDismountVolume_entry(lpvoid_t device_object) {
+  return device_object ? X_STATUS_SUCCESS : X_STATUS_INVALID_PARAMETER;
+}
+DECLARE_XBOXKRNL_EXPORT1(IoDismountVolume, kFileSystem, kStub);
+
+dword_result_t IoDismountVolumeByFileHandle_entry(dword_t file_handle) {
+  auto file = kernel_state()->object_table()->LookupObject<XFile>(file_handle);
+  return file ? X_STATUS_SUCCESS : X_STATUS_INVALID_HANDLE;
+}
+DECLARE_XBOXKRNL_EXPORT1(IoDismountVolumeByFileHandle, kFileSystem, kStub);
+
 // device_extension_size = additional bytes of data (aligned up to 8 byte
 // granularity) that will be allocated at the tail of the resulting device
 // object. although it is allocated at the tail, it is accessed through a

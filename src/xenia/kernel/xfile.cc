@@ -249,12 +249,15 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
   return result;
 }
 
-void XFile::PostIo(std::function<void()> fn) {
-  // Cleared at issue, as NT clears the file object event, so a wait on the
-  // handle cannot return on an earlier request's completion.
-  async_event_->Reset();
-  kernel_state()->guest_scheduler()->PostHostCall(std::move(fn),
-                                                  io_call_class());
+void XFile::PostIo(XThread* thread, std::function<void()> fn) {
+  // |fn| holds the thread, so the count is there to take back.
+  thread->AddPostedIo();
+  kernel_state()->guest_scheduler()->PostHostCall(
+      [thread, fn = std::move(fn)]() {
+        fn();
+        thread->RemovePostedIo();
+      },
+      io_call_class());
 }
 
 uint64_t XFile::ReserveDriveTime(uint64_t byte_offset, uint32_t length) {
@@ -368,20 +371,18 @@ X_STATUS XFile::ReadScatterInternal(uint32_t segments_guest_address,
 }
 
 X_STATUS XFile::Write(uint32_t buffer_guest_address, uint32_t buffer_length,
-                      uint64_t byte_offset, uint32_t* out_bytes_written,
-                      uint32_t apc_context) {
+                      uint64_t byte_offset, uint32_t* out_bytes_written) {
   X_STATUS result = X_STATUS_SUCCESS;
   RunSynchronousIo([&]() {
     result = WriteInternal(buffer_guest_address, buffer_length, byte_offset,
-                           out_bytes_written, apc_context);
+                           out_bytes_written);
   });
   return result;
 }
 
 X_STATUS XFile::WriteInternal(uint32_t buffer_guest_address,
                               uint32_t buffer_length, uint64_t byte_offset,
-                              uint32_t* out_bytes_written,
-                              uint32_t apc_context) {
+                              uint32_t* out_bytes_written) {
   // Physical memory is read through the unprotected physical view, as a host
   // write from a watched page would fail rather than fault into its callbacks.
   // Those are triggered first as for a guest read, which brings in resolve
@@ -392,7 +393,6 @@ X_STATUS XFile::WriteInternal(uint32_t buffer_guest_address,
     if (out_bytes_written) {
       *out_bytes_written = 0;
     }
-    NotifyCompletion(X_STATUS_ACCESS_VIOLATION, 0, apc_context);
     return X_STATUS_ACCESS_VIOLATION;
   }
   uint8_t* buffer = memory()->TranslateVirtual(buffer_guest_address);
@@ -431,7 +431,6 @@ X_STATUS XFile::WriteInternal(uint32_t buffer_guest_address,
     *out_bytes_written = uint32_t(bytes_written);
   }
 
-  NotifyCompletion(result, uint32_t(bytes_written), apc_context);
   return result;
 }
 

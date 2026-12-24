@@ -303,6 +303,8 @@ static struct retro_hw_upscaler_inputs s_upscaler_inputs;
 // The draw resolution scale chosen for it when the game was started, 0 when
 // the Resolution Scale option decides
 static unsigned s_upscaler_factor = 0;
+// The start of the game, held back until the upscaler has said what it asks for
+static xe_upscaler_hold s_upscaler_hold = {};
 // The last picture handed over with inputs, and the retro_runs since
 static xe_upscaler_shown s_upscaler_shown = {};
 static unsigned s_upscaler_runs = 0;
@@ -321,10 +323,11 @@ extern "C" {
 static void launch_game(void);
 }
 static void xenia_stop_emulator(void);
+static int64_t steady_ms(void);
 static void xenia_log_impl(enum retro_log_level level, const char *fmt, ...);
-/* Skip routine messages and their arguments before entering varargs code. */
+/* Skip debug messages and their arguments before entering varargs code. */
 #define xenia_log(level, ...) do { \
-    if ((level) <= RETRO_LOG_WARN && core_state.log_cb) \
+    if ((level) >= RETRO_LOG_INFO && core_state.log_cb) \
         xenia_log_impl((level), __VA_ARGS__); \
 } while (0)
 
@@ -444,7 +447,7 @@ static bool d3d12_hw_render_active = false;
 /*  Logging                                                            */
 /* ================================================================== */
 static void xenia_log_impl(enum retro_log_level level, const char *fmt, ...) {
-    if (!core_state.log_cb || level > RETRO_LOG_WARN) return;
+    if (!core_state.log_cb || level < RETRO_LOG_INFO) return;
     va_list va;
     va_start(va, fmt);
     char buf[4096];
@@ -710,7 +713,7 @@ static bool upscaler_context(void) {
 // until the game is started again (a new context starts it again).
 static void upscaler_bind(void) {
     const struct retro_hw_render_upscaler_interface *iface = nullptr;
-    struct retro_hw_upscaler_request request;
+    s_upscaler_hold = {};
     if (s_launch_on_context_reset)
         upscaler_unbind();
     else
@@ -729,32 +732,59 @@ static void upscaler_bind(void) {
         return;
     s_upscaler = iface;
     s_upscaler_said_width = 0;
+}
+
+// The draw resolution scale for what the upscaler asks for, before the game is
+// started. False when it has not answered: RetroArch loads DLSS on a thread,
+// from the first frame it shows on
+static bool upscaler_choose_scale(void) {
+    struct retro_hw_upscaler_request request;
     memset(&request, 0, sizeof(request));
-    if (s_launch_on_context_reset && iface->get_request(iface->handle, &request)) {
-        const auto native = xe::gpu::GraphicsSystem::GetInternalDisplayResolution();
-        xe_upscaler_range range;
-        range.want_width = request.render_width;
-        range.min_width = request.min_render_width;
-        range.min_height = request.min_render_height;
-        range.max_width = request.max_render_width;
-        range.max_height = request.max_render_height;
-        s_upscaler_factor = xe_upscaler_factor(&range, native.first, native.second,
-                                               XE_UPSCALER_MAX_FACTOR);
-        if (s_upscaler_factor) {
-            cvars::draw_resolution_scale_x = int32_t(s_upscaler_factor);
-            cvars::draw_resolution_scale_y = int32_t(s_upscaler_factor);
-            upscaler_show_options();
-        }
-        xenia_log(RETRO_LOG_INFO,
-                  "upscaler: asks for %ux%u (takes %ux%u to %ux%u) for %ux%u; %ux%u drawn at %ux\n",
-                  request.render_width, request.render_height,
-                  request.min_render_width, request.min_render_height,
-                  request.max_render_width, request.max_render_height,
-                  request.output_width, request.output_height,
-                  unsigned(native.first), unsigned(native.second),
-                  s_upscaler_factor ? s_upscaler_factor
-                                    : unsigned(cvars::draw_resolution_scale_x));
+    if (!s_upscaler->get_request(s_upscaler->handle, &request))
+        return false;
+    const auto native = xe::gpu::GraphicsSystem::GetInternalDisplayResolution();
+    xe_upscaler_range range;
+    range.want_width = request.render_width;
+    range.min_width = request.min_render_width;
+    range.min_height = request.min_render_height;
+    range.max_width = request.max_render_width;
+    range.max_height = request.max_render_height;
+    s_upscaler_factor = xe_upscaler_factor(&range, native.first, native.second,
+                                           XE_UPSCALER_MAX_FACTOR);
+    if (s_upscaler_factor) {
+        cvars::draw_resolution_scale_x = int32_t(s_upscaler_factor);
+        cvars::draw_resolution_scale_y = int32_t(s_upscaler_factor);
+        upscaler_show_options();
     }
+    xenia_log(RETRO_LOG_INFO,
+              "upscaler: asks for %ux%u (takes %ux%u to %ux%u) for %ux%u; %ux%u drawn at %ux\n",
+              request.render_width, request.render_height,
+              request.min_render_width, request.min_render_height,
+              request.max_render_width, request.max_render_height,
+              request.output_width, request.output_height,
+              unsigned(native.first), unsigned(native.second),
+              s_upscaler_factor ? s_upscaler_factor
+                                : unsigned(cvars::draw_resolution_scale_x));
+    return true;
+}
+
+// Starts the game waiting for its context, at context_reset or in a retro_run
+// after it (@running)
+static void launch_pending(bool running) {
+    if (!s_launch_on_context_reset)
+        return;
+    if (s_upscaler) {
+        const bool answered = upscaler_choose_scale();
+        if (xe_upscaler_hold_on(&s_upscaler_hold, answered, running,
+                                uint64_t(steady_ms())))
+            return;
+        if (!answered)
+            xenia_log(RETRO_LOG_WARN,
+                      "upscaler: no answer from the frontend in %u ms, the game starts at %ux\n",
+                      XE_UPSCALER_HOLD_MS, unsigned(cvars::draw_resolution_scale_x));
+    }
+    s_launch_on_context_reset = false;
+    launch_game();
 }
 
 // Once a retro_run, before the picture is handed over: whether the upscaler
@@ -877,10 +907,7 @@ static void vulkan_context_reset(void) {
               libretro_vk_shared_device_active() ? "shared with Xenia"
                                                  : "RetroArch's own");
     upscaler_bind();
-    if (s_launch_on_context_reset) {
-        s_launch_on_context_reset = false;
-        launch_game();
-    }
+    launch_pending(false);
 }
 
 static void vulkan_context_destroy(void) {
@@ -908,15 +935,8 @@ static void vulkan_context_destroy(void) {
 /* ================================================================== */
 /*  D3D12 HW render helpers                                            */
 /* ================================================================== */
-// The game starts at the first context_reset, when what the frontend's
-// upscaler asks for is known; later contexts find it running
-static void d3d12_launch_pending(void) {
-    if (s_launch_on_context_reset) {
-        s_launch_on_context_reset = false;
-        launch_game();
-    }
-}
-
+// The game starts at the first context_reset or soon after it, when what the
+// frontend's upscaler asks for is known; later contexts find it running
 static void d3d12_context_reset(void) {
     const struct retro_hw_render_interface *iface = NULL;
     d3d12_hw_render_active = false;
@@ -926,7 +946,7 @@ static void d3d12_context_reset(void) {
         xe_d3d12_video_bind(&d3d12_video, NULL);
         xenia_log(RETRO_LOG_ERROR, "Failed to get a usable D3D12 HW render interface\n");
         upscaler_detach();
-        d3d12_launch_pending();
+        launch_pending(false);
         return;
     }
     d3d12_hw_render_active = true;
@@ -938,7 +958,7 @@ static void d3d12_context_reset(void) {
     d3d12_share_said = false;
     if (s_launch_on_context_reset)
         libretro_d3d12_prefer_adapter(d3d12_video.frontend->device);
-    d3d12_launch_pending();
+    launch_pending(false);
 }
 
 static void d3d12_context_destroy(void) {
@@ -2473,12 +2493,11 @@ RETRO_API void retro_run(void) {
             xe_libretro_notice_release(&notice);
         }
     }
-#ifdef _WIN32
-    // With D3D12 the game starts at context_reset; a frontend that runs
+    // A game its context_reset held back. With D3D12 a frontend that runs
     // without having called it still gets its game
-    if (s_launch_on_context_reset && hw_render_cb.context_type == RETRO_HW_CONTEXT_D3D12)
-        d3d12_launch_pending();
-#endif
+    if (s_launch_on_context_reset &&
+        (vulkan_hw_render_active || hw_render_cb.context_type == RETRO_HW_CONTEXT_D3D12))
+        launch_pending(true);
     const auto run_start = std::chrono::steady_clock::now();
     if (s_run_stats.window_start == std::chrono::steady_clock::time_point{})
         s_run_stats.window_start = run_start;

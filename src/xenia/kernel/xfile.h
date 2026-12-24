@@ -170,14 +170,17 @@ class XFile : public XObject {
 
   // Clears the handle's wait state and runs |fn| on an I/O worker without
   // waiting.
-  void PostIo(std::function<void()> fn);
+  // Runs |fn| on an I/O worker for |thread|, whose exit waits for it.
+  void PostIo(XThread* thread, std::function<void()> fn);
+  // Cleared at issue, as NT clears the file object event, so a wait on the
+  // handle cannot return on an earlier request's completion.
+  void ResetWaitState() { async_event_->Reset(); }
   // Signals the completion ports and this file's wait handle.
   void NotifyCompletion(X_STATUS status, uint32_t num_bytes,
                         uint32_t apc_context);
 
   X_STATUS Write(uint32_t buffer_guess_address, uint32_t buffer_length,
-                 uint64_t byte_offset, uint32_t* out_bytes_written,
-                 uint32_t apc_context);
+                 uint64_t byte_offset, uint32_t* out_bytes_written);
 
   X_STATUS SetLength(uint64_t length);
   // The file grows with what is written: an allocation only ever cuts it.
@@ -235,8 +238,7 @@ class XFile : public XObject {
                                uint64_t byte_offset, uint32_t* out_bytes_read,
                                uint32_t apc_context, bool notify_completion);
   X_STATUS WriteInternal(uint32_t buffer_guest_address, uint32_t buffer_length,
-                         uint64_t byte_offset, uint32_t* out_bytes_written,
-                         uint32_t apc_context);
+                         uint64_t byte_offset, uint32_t* out_bytes_written);
 
   vfs::File* file_ = nullptr;
   // The handle's wait state. Manual reset like NT's file object event, so every

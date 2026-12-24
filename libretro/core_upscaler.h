@@ -46,6 +46,21 @@ typedef struct xe_upscaler_range {
 unsigned xe_upscaler_factor(const xe_upscaler_range *range, unsigned native_w,
     unsigned native_h, unsigned max_factor);
 
+/* ---- The start of a game -------------------------------------------------- */
+/* The factor stands for as long as a game runs, and a frontend that loads
+ * its upscaler on a thread has no request to give before it has shown a
+ * frame and the library is there. The game is held back for the answer,
+ * a retro_run at a time. */
+#define XE_UPSCALER_HOLD_MS 5000u
+typedef struct xe_upscaler_hold {
+  uint64_t since;
+  int counting;
+} xe_upscaler_hold;
+/* Whether to go on holding at @now_ms. @answered: the request is known.
+ * @running: called from a retro_run, which the time is counted from. */
+int xe_upscaler_hold_on(xe_upscaler_hold *hold, int answered, int running,
+    uint64_t now_ms);
+
 /* ---- Jitter -------------------------------------------------------------- */
 /* Frames of the Halton (2, 3) sequence for this ratio: 8 to 64. */
 unsigned xe_upscaler_jitter_phase(unsigned output_width, unsigned render_width);

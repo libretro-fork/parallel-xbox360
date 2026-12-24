@@ -139,6 +139,15 @@ static void Test(const fs::path& box) {
     CHECK(!Call("NtRemoveIoCompletion", {port, scratch + 0x60, scratch + 0x64, scratch + 0x48, scratch + 0x50}));
     CHECK(Get32(scratch + 0x60) == i);
   }
+
+  // The volume on the cache partition, which is a folder here.
+  CHECK(!Call("StfsCreateDevice", {scratch, 0x58}) && Call("StfsCreateDevice", {scratch, 0x54}));
+  for (uint32_t code = 0; code < 5; ++code) CHECK(!Call("StfsControlDevice", {scratch, code, scratch + 0x100}));
+  CHECK(Call("StfsControlDevice", {scratch, 5, scratch + 0x100}) == 0xC0000010);
+  file = Open("cache:\\volume");
+  CHECK(!Call("IoDismountVolumeByFileHandle", {file}) && Call("IoDismountVolumeByFileHandle", {0x1234}));
+  CHECK(!Call("IoDismountVolume", {scratch}) && Call("IoDismountVolume", {0}));
+  CHECK(!Call("NtClose", {file}));
 }
 
 int main() {

@@ -336,6 +336,12 @@ exports on the built core as `run_guest_file_tests` does the file ones, with lin
 loop, ranges that are none and null pointers, and load XEX images made in the test
 beside other allocations.
 
+`run_guest_wait_tests.sh` and `.cmd` run guest threads that wait: two sets and a
+pulse with nobody run in between, a set and a reset at once, headers the title
+writes itself, a semaphore where an event was, a thread that ends with a read
+still pending, and requests issued as soon as the last one's status is there. A
+number after the test's name runs one group.
+
 `run_guest_music_tests.sh` and `.cmd` send the music player's messages as a title
 does, with silent songs and a sound device that takes blocks when it is let: lists,
 texts, songs that are none, stops while the device is full, pauses in the last block

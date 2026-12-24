@@ -1,0 +1,194 @@
+/* What ends a guest thread's wait: every signal an event gives, a header the
+ * title writes itself, memory that held another object, and a request that is
+ * done. The guest threads share one CPU, so each runs until it waits. */
+#include "guest_export_harness.h"
+#include "xenia/kernel/guest_scheduler.h"
+#include "xenia/kernel/xevent.h"
+#include "xenia/kernel/xobject.h"
+#include <atomic>
+#include <chrono>
+#include <thread>
+#include <vector>
+using namespace xe::kernel;
+
+static constexpr uint32_t kTimeout = 0x102, kPending = 0x103;
+static unsigned group;  // all of them, or the one a caller picks
+
+// A guest thread on CPU 0 which has started, and its handle.
+struct Guest {
+  explicit Guest(std::function<void()> work) {
+    auto* made = new XHostThread(kernel_state(), 64 * 1024, 1u << 24,
+        [work = std::move(work)]() { work(); return 0; },
+        kernel_state()->GetSystemProcess(), true);
+    thread = object_ref<XHostThread>(made);
+    CHECK(!thread->Create());
+  }
+  static KernelState* kernel_state() { return emulator->kernel_state(); }
+  object_ref<XHostThread> thread;
+};
+static int64_t Ms(int64_t ms) { return -ms * 10000; }
+// Waits up to @ms, with the timeout at @at.
+static uint32_t WaitObject(uint32_t object, uint32_t at, int64_t ms) {
+  Put64(at, uint64_t(Ms(ms)));
+  return Call("KeWaitForSingleObject", {object, 3, 0, 0, at});
+}
+static uint32_t WaitHandle(uint32_t handle, uint32_t at, int64_t ms) {
+  Put64(at, uint64_t(Ms(ms)));
+  return Call("NtWaitForSingleObjectEx", {handle, 0, 0, at});
+}
+static void Sleep(uint32_t at, int64_t ms) {
+  Put64(at, uint64_t(Ms(ms)));
+  Call("KeDelayExecutionThread", {0, 0, at});
+}
+static void Finish(Guest& guest) { CHECK(!WaitHandle(guest.thread->handle(), scratch + 0x3F0, 20000)); }
+
+// @sets signals from one thread, with none of @count waiters run in between.
+static unsigned Woken(uint32_t manual, unsigned count, const std::function<void(uint32_t)>& signal, bool any = false) {
+  const uint32_t event = scratch + 0x200, other = scratch + 0x240;
+  std::atomic<unsigned> woken{0}, waiting{0};
+  std::vector<std::unique_ptr<Guest>> guests;
+  Call("KeInitializeEvent", {event, manual ? 0u : 1u, 0});
+  Call("KeInitializeEvent", {other, 1, 0});
+  for (unsigned i = 0; i < count; ++i)
+    guests.push_back(std::make_unique<Guest>([&, i]() {
+      const uint32_t at = scratch + 0x400 + i * 0x20;
+      uint32_t result;
+      ++waiting;
+      if (any) {
+        Put64(at, uint64_t(Ms(400))); Put32(at + 8, other); Put32(at + 12, event);
+        result = Call("KeWaitForMultipleObjects", {2, at + 8, 1, 3, 0, 0, at, 0});
+        woken += result == 1;
+      } else {
+        woken += WaitObject(event, at, 400) == 0;
+      }
+    }));
+  Guest setter([&]() {
+    while (waiting != count) Sleep(scratch + 0x3E0, 5);
+    Sleep(scratch + 0x3E0, 30);
+    signal(event);
+  });
+  Finish(setter);
+  for (auto& guest : guests) Finish(*guest);
+  return woken;
+}
+
+static void Signals() {
+  auto set = [](uint32_t event) { CHECK(!Call("KeSetEvent", {event, 0, 0})); };
+  // One waiter for each set, whether or not the first has run by the second.
+  CHECK(Woken(0, 2, [&](uint32_t e) { set(e); set(e); }) == 2);
+  CHECK(Woken(0, 3, [&](uint32_t e) { set(e); Call("KePulseEvent", {e, 0, 0}); }) == 2);
+  CHECK(Woken(0, 2, [&](uint32_t e) { set(e); set(e); }, true) == 2);
+  // A set the waiters used up leaves the event as it was; one more is kept.
+  CHECK(Woken(0, 1, [&](uint32_t e) { set(e); CHECK(!Get32(e + 4)); set(e); CHECK(Get32(e + 4) == 1);
+                                     CHECK(Call("KeResetEvent", {e}) == 1); }) == 1);
+  // Everyone who waited, though it is reset before they run.
+  CHECK(Woken(1, 3, [&](uint32_t e) { set(e); CHECK(Call("KeResetEvent", {e}) == 1); }) == 3);
+  CHECK(Woken(1, 3, [&](uint32_t e) { Call("KePulseEvent", {e, 0, 0}); CHECK(!Get32(e + 4)); }) == 3);
+  CHECK(Woken(1, 2, [&](uint32_t e) { set(e); Call("KeResetEvent", {e}); }, true) == 2);
+}
+
+static void States() {
+  const uint32_t event = scratch + 0x200, out = scratch + 0x300, at = scratch + 0x310;
+  // What the state was, from both kinds of call.
+  Call("KeInitializeEvent", {event, 0, 0});
+  CHECK(!Call("KeSetEvent", {event, 0, 0}) && Call("KeSetEvent", {event, 0, 0}) == 1);
+  CHECK(Call("KeResetEvent", {event}) == 1 && !Call("KeResetEvent", {event}));
+  CHECK(!Call("NtCreateEvent", {out, 0, 0, 0}));
+  const uint32_t handle = Get32(out);
+  CHECK(!Call("NtSetEvent", {handle, out}) && !Get32(out));
+  CHECK(!Call("NtSetEvent", {handle, out}) && Get32(out) == 1);
+  // KeResetEvent as the XDK inlines it, on an event waited for by handle.
+  auto object = Guest::kernel_state()->object_table()->LookupObject<XEvent>(handle);
+  Put32(object->guest_object() + 4, 0);
+  CHECK(WaitHandle(handle, at, 0) == kTimeout);
+  Put32(object->guest_object() + 4, 1);
+  CHECK(!WaitHandle(handle, at, 0));
+  CHECK(!Call("NtQueryEvent", {handle, out}) && Get32(out + 4) == 1);
+  Put32(object->guest_object() + 4, 0);
+  CHECK(!Call("NtQueryEvent", {handle, out}) && !Get32(out + 4));
+  Call("NtClose", {handle});
+}
+
+static void Reused() {
+  const uint32_t object = scratch + 0x200, at = scratch + 0x310;
+  // A semaphore where an event was, and the other way round.
+  for (unsigned round = 0; round < 3; ++round) {
+    Call("KeInitializeEvent", {object, 1, 0});
+    CHECK(!Call("KeSetEvent", {object, 0, 0}));
+    Call("KeInitializeSemaphore", {object, 1, 4 + round});
+    CHECK(!WaitObject(object, at, 0) && WaitObject(object, at, 0) == kTimeout);
+    CHECK(!Call("KeReleaseSemaphore", {object, 0, 3 + round, 0}));
+    CHECK(Call("KeReleaseSemaphore", {object, 0, 1, 0}) == 3 + round);
+    for (unsigned i = 0; i < 4 + round; ++i) CHECK(!WaitObject(object, at, 0));
+    CHECK(WaitObject(object, at, 0) == kTimeout);
+  }
+}
+
+static uint32_t Open(uint32_t at, const char* path, uint32_t options) {
+  const uint32_t length = uint32_t(std::strlen(path));
+  std::memcpy(At(at + 0x40), path, length + 1);
+  Put32(at, 0); Put32(at + 4, at + 0x10); Put32(at + 8, 64);
+  Put32(at + 0x10, length << 16 | (length + 1)); Put32(at + 0x14, at + 0x40);
+  CHECK(!Call("NtCreateFile", {at + 0x20, 0xC0100080, at, at + 0x28, 0, 0x80, 0, 3, options}));
+  return Get32(at + 0x20);
+}
+
+// Keeps the I/O workers busy, so what is asked of them next stays pending.
+static void Occupy(int ms) {
+  using Class = GuestScheduler::BlockingCallClass;
+  auto nap = [ms]() { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+  Guest::kernel_state()->guest_scheduler()->PostHostCall(nap, Class::kSerial);
+  for (unsigned i = 0; i < 4; ++i) Guest::kernel_state()->guest_scheduler()->PostHostCall(nap, Class::kConcurrent);
+}
+
+static void Exits() {
+  const uint32_t at = scratch + 0x500, block = scratch + 0x600, buffer = scratch + 0x1000;
+  const uint32_t file = Open(at, "box:\\data", 0x40);
+  // A save library's thread: it asks and is gone, and who waited for it takes
+  // the request for done.
+  for (unsigned round = 0; round < 3; ++round) {
+    std::memset(At(buffer), 0xCC, 16);
+    Occupy(250);
+    Guest saver([&]() {
+      Put64(at + 0x80, 0);
+      CHECK(Call("NtReadFile", {file, 0, 0, 0, block, buffer, 1, at + 0x80}) == kPending);
+      CHECK(Get32(block) == kPending);
+    });
+    Finish(saver);
+    CHECK(!Get32(block) && Get32(block + 4) == 1 && *At(buffer) == 'x');
+  }
+  Call("NtClose", {file});
+}
+
+static void Requests() {
+  const uint32_t at = scratch + 0x500, block = scratch + 0x600, buffer = scratch + 0x1000;
+  const uint32_t file = Open(at, "box:\\data", 0x40);
+  CHECK(!Call("NtCreateEvent", {at + 0x90, 0, 1, 0}));
+  const uint32_t event = Get32(at + 0x90);
+  auto status = [&]() { return reinterpret_cast<std::atomic<uint32_t>*>(At(block))->load(); };
+  // A title that looks at the status block, then asks again with the same event
+  // and this time waits: only the request it asked for ends that wait.
+  for (unsigned round = 0; round < 4000; ++round) {
+    Put64(at + 0x80, 0);
+    CHECK(Call("NtReadFile", {file, round & 1 ? 0 : event, 0, 0, block, buffer, 1, at + 0x80}) == kPending);
+    while (status()) std::this_thread::yield();
+    CHECK(Call("NtReadFile", {file, round & 1 ? 0 : event, 0, 0, block, buffer, 1, at + 0x80}) == kPending);
+    CHECK(!WaitHandle(round & 1 ? file : event, at + 0x98, 20000));
+    CHECK(!Get32(block) && Get32(block + 4) == 1);
+  }
+  Call("NtClose", {event});
+  Call("NtClose", {file});
+}
+
+static void Test(const fs::path&) {
+  if (!group || group == 1) Signals();
+  if (!group || group == 2) States();
+  if (!group || group == 3) Reused();
+  if (!group || group == 4) Exits();
+  if (!group || group == 5) Requests();
+}
+
+int main(int argc, char** argv) {
+  if (argc > 1) group = unsigned(std::atoi(argv[1]));
+  return RunGuestTest("guest_wait_test", "box:", "box", Test, "guest waits PASS", {"data"});
+}

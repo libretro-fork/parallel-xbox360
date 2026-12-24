@@ -10,8 +10,7 @@
 #ifndef XENIA_KERNEL_XSEMAPHORE_H_
 #define XENIA_KERNEL_XSEMAPHORE_H_
 
-#include <mutex>
-
+#include "xenia/base/mutex.h"
 #include "xenia/base/threading.h"
 #include "xenia/kernel/xobject.h"
 #include "xenia/kernel/xthread.h"
@@ -38,24 +37,26 @@ class XSemaphore : public XObject {
   static object_ref<XSemaphore> Restore(KernelState* kernel_state,
                                         ByteStream* stream);
 
+  void SyncFromGuest() override;
+
  protected:
   xe::threading::WaitHandle* GetWaitHandle() override {
     return semaphore_.get();
   }
   void WaitCallback() override;
-  void SyncFromGuest() override;
 
   void CooperativeWaitBegin(XThread* thread) override;
-  void CooperativeWaitEnd(XThread* thread) override;
+  bool CooperativeWaitEnd(XThread* thread) override;
   bool CooperativeMayAcquire(XThread* thread) override;
 
  private:
   std::unique_ptr<xe::threading::Semaphore> semaphore_;
   // Guards the count, the guest header it mirrors into and the host semaphore
-  // together, so a reconcile never samples a kernel write half done.
-  std::mutex count_lock_;
+  // together, so a reconcile never samples a kernel write half done, as in
+  // XEvent.
+  xe::global_critical_region global_critical_region_;
   // Last count this kernel wrote, so SyncFromGuest can tell a guest write from
-  // one of ours. Guarded by count_lock_.
+  // one of ours. Guarded by the region.
   int32_t host_count_ = 0;
   // Fibers waiting cooperatively, in order, for fair permit handout.
   CooperativeWaiterFifo waiters_;

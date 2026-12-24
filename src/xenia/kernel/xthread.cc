@@ -584,6 +584,12 @@ X_STATUS XThread::Create() {
 X_STATUS XThread::Exit(int exit_code) {
   // This may only be called on the thread itself.
   assert_true(XThread::GetCurrentThread() == this);
+  // Its pending requests complete before it is gone, looked at every 100 ms as
+  // the console does. Shutdown drops requests that are still queued.
+  while (retro_atomic_load_acquire_int(&posted_io_) > 0 &&
+         !kernel_state()->guest_scheduler()->shutting_down()) {
+    Delay(0, 0, static_cast<uint64_t>(-1000000));
+  }
   // TODO(chrispy): not sure if this order is correct, should it come after
   // apcs?
   auto kthread = guest_object<X_KTHREAD>();

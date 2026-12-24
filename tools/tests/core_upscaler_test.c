@@ -157,6 +157,53 @@ static double map_error(const double *map, const double *now, const double *then
    return worst;
 }
 
+/* A frontend as RetroArch is with DLSS: no request before it has shown a
+ * frame and its loader thread is done, @loads_in frames later. */
+typedef struct frontend { unsigned shown, loads_in; uint64_t now; } frontend;
+static unsigned start_game(frontend *f, unsigned frame_ms, unsigned *runs)
+{
+   xe_upscaler_hold hold;
+   xe_upscaler_range range;
+   unsigned factor = 0;
+   int running = 0, answered;
+   memset(&hold, 0, sizeof(hold));
+   memset(&range, 0, sizeof(range));
+   *runs = 0;
+   for (;;)
+   {
+      answered = f->shown && f->shown >= f->loads_in;
+      if (answered)
+      {
+         range.want_width = 2970; range.min_width = 1707; range.min_height = 960;
+         range.max_width = 5120; range.max_height = 2880;
+         factor = xe_upscaler_factor(&range, 1280, 720, 4);
+      }
+      if (!xe_upscaler_hold_on(&hold, answered, running, f->now)) return factor;
+      running = 1;
+      (*runs)++;
+      f->shown++;
+      f->now += frame_ms;
+   }
+}
+
+static void test_start(void)
+{
+   frontend f;
+   unsigned runs;
+   /* 1280 wide is under what DLSS takes for 5120: the game that starts
+    * before the answer is never upscaled. */
+   f.shown = 0; f.loads_in = 1; f.now = 0;
+   CHECK(start_game(&f, 16, &runs) == 2 && runs == 1);
+   f.shown = 0; f.loads_in = 90; f.now = (uint64_t)-300; /* (the clock wraps) */
+   CHECK(start_game(&f, 16, &runs) == 2 && runs == 90);
+   /* One that has it at once holds nothing back. */
+   f.shown = 5; f.loads_in = 1; f.now = 7;
+   CHECK(start_game(&f, 16, &runs) == 2 && runs == 0);
+   /* One that never answers gets its game all the same. */
+   f.shown = 0; f.loads_in = 1000000; f.now = 1;
+   CHECK(start_game(&f, 100, &runs) == 0 && runs == XE_UPSCALER_HOLD_MS / 100 + 1);
+}
+
 static void test_factor(void)
 {
    xe_upscaler_range range;
@@ -607,6 +654,7 @@ int main(void)
    viewport.width = 2560.f; viewport.height = 1440.f;
    viewport.z_min = 0.f; viewport.z_max = 1.f;
    test_factor();
+   test_start();
    test_jitter();
    test_probe();
    test_map();

@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A guest thread that ends waits for the file requests it has made, as on the console. Dead or Alive 4 reads and writes its save from a thread of its own, waits for that thread and then looks at how the request went: when the read was slower than the thread, the save never finished ("NOW SAVING" for good) or the core crashed. Found by upstream Xenia Edge in Dead or Alive Xtreme 2 (896b7115).
+- Every signal of an event ends a wait. It was only noted, and found by the waiting thread when that ran: of two sets in a row the second was lost, as was the set of a manual-reset event that was reset at once (after upstream's 921c5d30 and 7d4e0048).
+- A finished file request writes its status and gives its signals in one step. A title that polls the status and asks again with the same event could have the new request's wait ended by the old one. A write's status is there before the file is signaled.
+- What a title writes into an event, a semaphore or a mutant itself is seen by a wait on its handle, as it was for a wait on its address (after upstream's 271da695). `KeSetEvent`, `KeResetEvent` and `NtSetEvent` return the state from before, which was always 1.
+- A semaphore made where an event was works. Every release of it and wait for it did nothing.
+- The volume a title makes on its cache partition: `StfsCreateDevice`, `StfsControlDevice`, `IoDismountVolume` and `IoDismountVolumeByFileHandle` were not there. Dead or Alive 4 called them for every piece it copied to the cache.
+- The temporal upscaler gets frames of a size it takes with DLSS. RetroArch loads DLSS from the first frame it shows on, and said nothing yet when the core asked for the size, before the game: the game was drawn at the Resolution Scale option's 1x, which is too small for DLSS on a screen of more than 3840 pixels, and never upscaled. The game's start now waits for the answer, up to 5 seconds, while `retro_run` goes on. On Direct3D 12 and Vulkan.
+- Errors are in the frontend's log. They were the only messages left out.
 - The title's background music has a new player (`libretro/core_xmp_player.h`, C89, no locks). The title's threads and the player's worker shared songs, playlists and the sound driver with nothing between them, so deleting a playlist, or skipping while a song was opened, could use memory that was freed.
 - Starting, skipping and pausing music no longer waits for the song before it to be closed. Only a stop does, as the title may take the file away after it.
 - Paused music stays where it is. The rest of the song was decoded and thrown away, and the next one played after it. A pause just before a song starts, or between two songs, holds.

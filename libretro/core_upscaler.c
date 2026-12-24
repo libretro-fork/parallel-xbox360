@@ -60,6 +60,19 @@ unsigned xe_upscaler_factor(const xe_upscaler_range *range, unsigned native_w,
    return best;
 }
 
+int xe_upscaler_hold_on(xe_upscaler_hold *hold, int answered, int running,
+    uint64_t now_ms)
+{
+   if (answered) return 0;
+   if (!running) return 1;
+   if (!hold->counting)
+   {
+      hold->counting = 1;
+      hold->since = now_ms;
+   }
+   return now_ms - hold->since < XE_UPSCALER_HOLD_MS;
+}
+
 unsigned xe_upscaler_jitter_phase(unsigned output_width, unsigned render_width)
 {
    double ratio;
