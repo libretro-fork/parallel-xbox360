@@ -44,7 +44,6 @@ DEFINE_bool(
 
 DEFINE_bool(use_50Hz_mode, false, "Enables usage of PAL-50 mode.", "Console");
 
-
 DEFINE_path(
     dump_shaders, "",
     "For shader debugging, path to dump GPU shaders to as they are compiled.",
@@ -57,11 +56,6 @@ DEFINE_bool(guest_display_refresh_cap, true,
             "  false: Unlimited vblanks, allows the guest to run as fast as "
             "possible.",
             "GPU");
-
-void SetGuestDisplayRefreshCap(bool value) {
-  OVERRIDE_bool(guest_display_refresh_cap, value);
-}
-
 DEFINE_bool(
     gpu_allow_invalid_fetch_constants, true,
     "Allow texture and vertex fetch constants with invalid type - generally "

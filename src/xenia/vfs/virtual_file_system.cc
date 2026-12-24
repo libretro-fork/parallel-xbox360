@@ -243,20 +243,6 @@ Entry* VirtualFileSystem::CreatePath(const std::string_view path,
   }
   return parent_entry;
 }
-
-bool VirtualFileSystem::DeletePath(const std::string_view path) {
-  auto entry = ResolvePath(path);
-  if (!entry) {
-    return false;
-  }
-  auto parent = entry->parent();
-  if (!parent) {
-    // Can't delete root.
-    return false;
-  }
-  return parent->Delete(entry);
-}
-
 X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
                                      const std::string_view path,
                                      FileDisposition creation_disposition,

@@ -992,13 +992,6 @@ void XThread::DeliverAPCs() {
 void XThread::RundownAPCs() {
   xboxkrnl::xeRundownApcs(thread_state_->context());
 }
-
-int32_t XThread::QueryPriority() {
-  // Fiber-backed guest threads have no host thread, so report the guest
-  // priority.
-  return thread_ ? thread_->priority() : priority_;
-}
-
 int32_t XThread::QueryBasePriority() {
   // KiQueryBasePriorityThread, the increment being base minus class base, or
   // +/-16 when the base is saturated.

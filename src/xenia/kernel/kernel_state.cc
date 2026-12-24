@@ -257,11 +257,6 @@ uint32_t KernelState::title_id() const {
 }
 
 bool KernelState::is_title_open() const { return emulator_->is_title_open(); }
-
-const std::unique_ptr<xam::SpaInfo> KernelState::title_xdbf() const {
-  return module_xdbf(executable_module_);
-}
-
 const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
     object_ref<UserModule> exec_module) const {
   assert_not_null(exec_module);
@@ -442,18 +437,6 @@ bool KernelState::RegisterUserModule(object_ref<UserModule> module) {
   user_modules_.push_back(module);
   return true;
 }
-
-void KernelState::UnregisterUserModule(UserModule* module) {
-  auto lock = global_critical_region_.Acquire();
-
-  for (auto it = user_modules_.begin(); it != user_modules_.end(); it++) {
-    if ((*it)->path() == module->path()) {
-      user_modules_.erase(it);
-      return;
-    }
-  }
-}
-
 bool KernelState::IsKernelModule(const std::string_view name) {
   if (name.empty()) {
     // Executing module isn't a kernel module.
@@ -1140,29 +1123,12 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
         emulator()->audio_media_player()->IsTitleInPlaybackControl());
   }
 }
-
-void KernelState::UnregisterNotifyListener(XNotifyListener* listener) {
-  auto global_lock = global_critical_region_.Acquire();
-  for (auto it = notify_listeners_.begin(); it != notify_listeners_.end();
-       ++it) {
-    if ((*it).get() == listener) {
-      notify_listeners_.erase(it);
-      break;
-    }
-  }
-}
-
 void KernelState::BroadcastNotification(XNotificationID id, uint32_t data) {
   auto global_lock = global_critical_region_.Acquire();
   for (const auto& notify_listener : notify_listeners_) {
     notify_listener->EnqueueNotification(id, data);
   }
 }
-
-void KernelState::CompleteOverlapped(uint32_t overlapped_ptr, X_RESULT result) {
-  CompleteOverlappedEx(overlapped_ptr, result, result, 0);
-}
-
 void KernelState::CompleteOverlappedEx(uint32_t overlapped_ptr, X_RESULT result,
                                        uint32_t extended_error,
                                        uint32_t length) {
@@ -1410,14 +1376,6 @@ bool KernelState::Restore(ByteStream* stream) {
   }
 
   return true;
-}
-
-std::bitset<4> KernelState::GetConnectedUsers() const {
-  auto input_sys = emulator_->input_system();
-
-  auto lock = input_sys->lock();
-
-  return input_sys->GetConnectedSlots();
 }
 // todo: definitely need to do more to pretend to be in a dpc
 void KernelState::BeginDPCImpersonation(cpu::ppc::PPCContext* context,

@@ -458,19 +458,6 @@ void XFile::RegisterIOCompletionPort(uint32_t key,
 
   completion_ports_.push_back({key, port});
 }
-
-void XFile::RemoveIOCompletionPort(uint32_t key) {
-  std::lock_guard<std::mutex> lock(completion_port_lock_);
-
-  for (auto it = completion_ports_.begin(); it != completion_ports_.end();
-       it++) {
-    if (it->first == key) {
-      completion_ports_.erase(it);
-      break;
-    }
-  }
-}
-
 bool XFile::Save(ByteStream* stream) {
   // XELOGD("XFile {:08X} ({})", handle(),
   //        file_->entry()->absolute_path().c_str());

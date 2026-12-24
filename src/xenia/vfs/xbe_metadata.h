@@ -22,16 +22,13 @@ namespace xe {
 namespace vfs {
 
 // What an original Xbox game's executable says about itself, from its
-// certificate and the title image the dashboard shows.
+// certificate.
 struct XbeMetadata {
   uint32_t title_id = 0;
   // Raised by each revision of a release.
   uint32_t version = 0;
   uint32_t disc_number = 0;
   std::string title_name;
-  // The title image as PNG. Empty when the executable has none in a format
-  // this decodes. For a package without one, the package's thumbnail.
-  std::vector<uint8_t> icon_png;
 };
 
 // An .xbe file, an original Xbox disc image or an Xbox Original package.

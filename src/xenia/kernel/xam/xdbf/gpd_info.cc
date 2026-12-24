@@ -321,16 +321,6 @@ std::vector<const Entry*> GpdInfo::GetSortedEntries() const {
 
   return sorted_entries;
 }
-
-void GpdInfo::ReallocateEntry(Entry* entry, uint32_t required_size) {
-  MarkSpaceAsFree(entry->info.offset, entry->info.size);
-
-  // Now find new location for out entry
-  entry->info.size = required_size;
-  entry->info.offset = FindFreeLocation(required_size);
-  SyncCounts();
-}
-
 void GpdInfo::MarkSpaceAsFree(uint32_t offset, uint32_t size) {
   if (!size) {
     return;

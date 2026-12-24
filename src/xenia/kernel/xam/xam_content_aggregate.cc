@@ -22,60 +22,6 @@
 namespace xe {
 namespace kernel {
 namespace xam {
-
-void AddODDContentTest(object_ref<XStaticEnumerator<XCONTENT_AGGREGATE_DATA>> e,
-                       XContentType content_type) {
-  auto root_entry = kernel_state()->file_system()->ResolvePath(
-      kernel_state()->title_mount_path_ + "\\Content\\0000000000000000");
-  if (!root_entry) {
-    return;
-  }
-
-  auto content_type_path = fmt::format("{:08X}", uint32_t(content_type));
-
-  xe::filesystem::WildcardEngine title_find_engine;
-  title_find_engine.SetRule("????????");
-
-  xe::filesystem::WildcardEngine content_find_engine;
-  content_find_engine.SetRule("????????????????");
-
-  size_t title_find_index = 0;
-  vfs::Entry* title_entry;
-  for (;;) {
-    title_entry =
-        root_entry->IterateChildren(title_find_engine, &title_find_index);
-    if (!title_entry) {
-      break;
-    }
-
-    auto title_id =
-        string_util::from_string<uint32_t>(title_entry->name(), true);
-
-    auto content_root_entry = title_entry->ResolvePath(content_type_path);
-    if (content_root_entry) {
-      size_t content_find_index = 0;
-      vfs::Entry* content_entry;
-      for (;;) {
-        content_entry = content_root_entry->IterateChildren(
-            content_find_engine, &content_find_index);
-        if (!content_entry) {
-          break;
-        }
-
-        auto item = e->AppendItem();
-        assert_not_null(item);
-        if (item) {
-          item->device_id = static_cast<uint32_t>(DummyDeviceId::ODD);
-          item->content_type = content_type;
-          item->set_display_name(to_utf16(content_entry->name()));
-          item->set_file_name(content_entry->name());
-          item->title_id = title_id;
-        }
-      }
-    }
-  }
-}
-
 // Alias XContentCreateCrossTitleEnumerator
 dword_result_t XamContentAggregateCreateEnumerator_entry(qword_t xuid,
                                                          dword_t device_id,

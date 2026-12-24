@@ -24,14 +24,11 @@ namespace config {
 extern std::filesystem::path config_folder;
 extern std::string game_config_suffix;
 
-void SetupConfig(const std::filesystem::path& config_folder);
 toml::table LoadGameConfig(uint32_t title_id);
-std::filesystem::path GetBundledDataPath(const std::string& subdirectory);
 
 // Extract title_id from a game file and load its config overrides.
 // Returns the title_id if successful, 0 otherwise.
 uint32_t LoadGameConfigForFile(const std::filesystem::path& game_path);
-void SaveConfig();
 void SaveGameConfig(uint32_t title_id, const toml::table& config_table);
 // Resolves a possibly dotted category ("GPU.Debug") to a nested table.
 toml::table* ResolveSectionTable(toml::table& root, std::string_view section);
@@ -45,7 +42,6 @@ void SaveGameConfigSetting(xe::Emulator* emulator, const char* section,
                            const char* cvar_name, uint32_t value);
 void SaveGameConfigSetting(xe::Emulator* emulator, const char* section,
                            const char* cvar_name, double value);
-void ReloadConfig();
 }  // namespace config
 
 #endif  // XENIA_CONFIG_H_

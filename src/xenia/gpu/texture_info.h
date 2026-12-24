@@ -283,28 +283,12 @@ struct TextureInfo {
 
   uint32_t mip_levels() const { return 1 + (mip_max_level - mip_min_level); }
 
-  static bool Prepare(const xenos::xe_gpu_texture_fetch_t& fetch,
-                      TextureInfo* out_info);
-
-  static bool PrepareResolve(uint32_t physical_address,
-                             xenos::TextureFormat texture_format,
-                             xenos::Endian endian, uint32_t pitch,
-                             uint32_t width, uint32_t height, uint32_t depth,
-                             TextureInfo* out_info);
-
-  uint32_t GetMaxMipLevels() const;
-
-  const TextureExtent GetMipExtent(uint32_t mip, bool is_guest) const;
-
-  void GetMipSize(uint32_t mip, uint32_t* width, uint32_t* height) const;
-
   uint64_t hash() const;
   bool operator==(const TextureInfo& other) const {
     return std::memcmp(this, &other, sizeof(TextureInfo)) == 0;
   }
 
  private:
-  void SetupMemoryInfo(uint32_t base_address, uint32_t mip_address);
 };
 
 }  // namespace gpu

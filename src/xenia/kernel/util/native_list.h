@@ -36,7 +36,6 @@ class NativeList {
   bool IsQueued(uint32_t list_entry_ptr);
   void Remove(uint32_t list_entry_ptr);
   uint32_t Shift();
-  bool HasPending();
 
   uint32_t head() const { return head_; }
   void set_head(uint32_t head) { head_ = head; }

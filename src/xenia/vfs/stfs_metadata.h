@@ -39,9 +39,6 @@ struct StfsMetadata {
   uint8_t disc_number = 0;
   uint8_t disc_count = 0;
 
-  // Raw bytes of the embedded title_thumbnail (PNG). Empty if absent.
-  std::vector<uint8_t> icon_data;
-
   toml::table ToToml() const;
 };
 

@@ -79,7 +79,6 @@ class StfsContainerDevice : public XContentContainerDevice {
   bool UpdateCachedHashTables(uint32_t block_index,
                               uint8_t highest_hash_level_to_update,
                               uint32_t& secondary_table_offset);
-  const uint8_t GetBlocksPerHashTableFromContainerHeader() const;
 
   uint8_t blocks_per_hash_table_;
   uint32_t block_step_[2];

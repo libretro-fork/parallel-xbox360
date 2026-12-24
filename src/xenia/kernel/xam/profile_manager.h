@@ -39,14 +39,6 @@ namespace xe {
 namespace kernel {
 namespace xam {
 
-struct ScannedTitleInfo {
-  uint32_t title_id;
-  std::string title_name;
-  std::filesystem::path path_to_file;
-  std::vector<GpdInfoProfile::DiscInfo> all_discs;
-  time_t last_run_time;
-};
-
 inline const std::string kDashboardStringID =
     fmt::format("{:08X}", kDashboardID);
 
@@ -83,22 +75,14 @@ class ProfileManager {
                      bool default_xuid = false);
   bool CreateProfile(const X_XAMACCOUNTINFO* account_info, uint64_t xuid);
 
-  bool DeleteProfile(const uint64_t xuid);
-
   bool MountProfile(const uint64_t xuid, std::string mount_path = "");
   bool DismountProfile(const uint64_t xuid);
 
   void Login(const uint64_t xuid, const uint8_t user_index = XUserIndexAny,
              bool notify = true);
   void Logout(const uint8_t user_index, bool notify = true);
-  void LoginMultiple(const std::map<uint8_t, uint64_t>& profiles);
 
   bool LoadAccount(const uint64_t xuid);
-
-  void ReloadProfiles();
-  void ReloadProfile(const uint64_t xuid);
-  void ReloadProfileGpds();
-  void SyncProfilesWithConfig();
 
   UserProfile* GetProfile(const uint64_t xuid) const;
   UserProfile* GetProfile(const uint8_t user_index) const;
@@ -116,13 +100,7 @@ class ProfileManager {
   }
   bool IsAnyProfileSignedIn() const { return !logged_profiles_.empty(); }
 
-  std::filesystem::path GetProfileContentPath(
-      const uint64_t xuid, const uint32_t title_id = -1,
-      const XContentType content_type = XContentType::kInvalid) const;
-
   bool UpdateAccount(const uint64_t xuid, const X_XAMACCOUNTINFO* account);
-
-  std::vector<ScannedTitleInfo> ScanAllProfilesForTitles() const;
 
   static bool IsGamertagValid(const std::string gamertag);
 

@@ -43,7 +43,6 @@ class Module {
     return memory_->TranslateVirtual<const uint8_t*>(address);
   }
 
-  Symbol* LookupSymbol(uint32_t address, bool wait = true);
   // Borrow existing metadata without locking, waiting or declaring symbols.
   // All symbol producers must remain quiescent throughout the borrowed use.
   Symbol* LookupSymbolQuiescent(uint32_t address) const;
@@ -60,9 +59,6 @@ class Module {
   void ForgetSymbol(uint32_t address);
 
   const std::vector<uint32_t> GetAddressedFunctions();
-  void ForEachFunction(std::function<void(Function*)> callback);
-  void ForEachSymbol(size_t start_index, size_t end_index,
-                     std::function<void(Symbol*)> callback);
   size_t QuerySymbolCount();
 
   bool ReadMap(const char* file_name);

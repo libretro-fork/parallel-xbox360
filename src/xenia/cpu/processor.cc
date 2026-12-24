@@ -1183,17 +1183,6 @@ void Processor::RecordSequenceSamples(
     }
   }
 }
-
-void Processor::ResetTraceCounts() {
-  std::lock_guard<std::mutex> lock(trace_counts_mutex_);
-  for (auto& arena : trace_counts_arenas_) {
-    std::memset(arena.base, 0, trace_counts_committed_);
-  }
-  for (auto& region : trace_counts_regions_) {
-    std::memset(region.retired.get(), 0, region.count * sizeof(uint64_t));
-  }
-}
-
 void Processor::ReleaseTraceCounts(uint8_t* arena) {
   if (!arena) {
     return;
@@ -1255,34 +1244,6 @@ void Processor::OnThreadDestroyed(uint32_t thread_id) {
   it->second->thread_handle = 0;
   thread_debug_infos_.erase(it);
 }
-
-void Processor::OnThreadEnteringWait(uint32_t thread_id) {
-  auto global_lock = global_critical_region_.Acquire();
-  auto it = thread_debug_infos_.find(thread_id);
-  assert_true(it != thread_debug_infos_.end());
-  auto thread_info = it->second.get();
-  thread_info->state = ThreadDebugInfo::State::kWaiting;
-}
-
-void Processor::OnThreadLeavingWait(uint32_t thread_id) {
-  auto global_lock = global_critical_region_.Acquire();
-  auto it = thread_debug_infos_.find(thread_id);
-  assert_true(it != thread_debug_infos_.end());
-  auto thread_info = it->second.get();
-  if (thread_info->state == ThreadDebugInfo::State::kWaiting) {
-    thread_info->state = ThreadDebugInfo::State::kAlive;
-  }
-}
-
-std::vector<ThreadDebugInfo*> Processor::QueryThreadDebugInfos() {
-  auto global_lock = global_critical_region_.Acquire();
-  std::vector<ThreadDebugInfo*> result;
-  for (auto& it : thread_debug_infos_) {
-    result.push_back(it.second.get());
-  }
-  return result;
-}
-
 ThreadDebugInfo* Processor::QueryThreadDebugInfo(uint32_t thread_id) {
   auto global_lock = global_critical_region_.Acquire();
   const auto& it = thread_debug_infos_.find(thread_id);
@@ -1291,41 +1252,6 @@ ThreadDebugInfo* Processor::QueryThreadDebugInfo(uint32_t thread_id) {
   }
   return it->second.get();
 }
-
-void Processor::AddBreakpoint(Breakpoint* breakpoint) {
-  auto global_lock = global_critical_region_.Acquire();
-
-  // Add to breakpoints map.
-  breakpoints_.push_back(breakpoint);
-
-  if (execution_state_ == ExecutionState::kRunning) {
-    breakpoint->Resume();
-  }
-}
-
-void Processor::RemoveBreakpoint(Breakpoint* breakpoint) {
-  auto global_lock = global_critical_region_.Acquire();
-
-  // Uninstall (if needed).
-  if (execution_state_ == ExecutionState::kRunning) {
-    breakpoint->Suspend();
-  }
-
-  // Remove from breakpoint map.
-  auto it = std::ranges::find(breakpoints_, breakpoint);
-  breakpoints_.erase(it);
-}
-
-Breakpoint* Processor::FindBreakpoint(uint32_t address) {
-  auto global_lock = global_critical_region_.Acquire();
-  for (auto breakpoint : breakpoints_) {
-    if (breakpoint->address() == address) {
-      return breakpoint;
-    }
-  }
-  return nullptr;
-}
-
 void Processor::set_debug_listener(DebugListener* debug_listener) {
   if (debug_listener == debug_listener_) {
     return;
@@ -1494,15 +1420,6 @@ bool Processor::OnUnhandledException(Exception* ex) {
 
   return true;
 }
-
-void Processor::ShowDebugger() {
-  if (debug_listener_) {
-    debug_listener_->OnFocus();
-  } else {
-    DemandDebugListener();
-  }
-}
-
 bool Processor::SuspendAllThreads() {
   auto global_lock = global_critical_region_.Acquire();
   for (auto& it : thread_debug_infos_) {
@@ -1674,78 +1591,6 @@ void Processor::Continue() {
     debug_listener_->OnExecutionContinued();
   }
 }
-
-void Processor::StepHostInstruction(uint32_t thread_id) {
-  auto global_lock = global_critical_region_.Acquire();
-  assert_true(execution_state_ == ExecutionState::kPaused);
-  execution_state_ = ExecutionState::kStepping;
-
-  auto thread_info = QueryThreadDebugInfo(thread_id);
-  uint64_t new_host_pc = backend_->CalculateNextHostInstruction(
-      thread_info, thread_info->frames[0].host_pc);
-
-  assert_null(thread_info->step_breakpoint.get());
-  thread_info->step_breakpoint.reset(
-      new Breakpoint(this, Breakpoint::AddressType::kHost, new_host_pc,
-                     [this, thread_info](Breakpoint* breakpoint,
-                                         ThreadDebugInfo* breaking_thread_info,
-                                         uint64_t host_address) {
-                       if (thread_info != breaking_thread_info) {
-                         assert_always("Step in another thread?");
-                       }
-                       // Our step request has completed. Remove the breakpoint
-                       // and fire event.
-                       breakpoint->Suspend();
-                       RemoveBreakpoint(breakpoint);
-                       thread_info->step_breakpoint.reset();
-                       OnStepCompleted(thread_info);
-                     }));
-
-  // Add to front of breakpoints map, so this should get evaluated first
-  breakpoints_.insert(breakpoints_.begin(), thread_info->step_breakpoint.get());
-
-  thread_info->step_breakpoint->Resume();
-
-  // ResumeAllBreakpoints();
-  ResumeThread(thread_id);
-}
-
-void Processor::StepGuestInstruction(uint32_t thread_id) {
-  auto global_lock = global_critical_region_.Acquire();
-  assert_true(execution_state_ == ExecutionState::kPaused);
-  execution_state_ = ExecutionState::kStepping;
-
-  auto thread_info = QueryThreadDebugInfo(thread_id);
-
-  uint32_t next_pc = CalculateNextGuestInstruction(
-      thread_info, thread_info->frames[0].guest_pc);
-
-  assert_null(thread_info->step_breakpoint.get());
-  thread_info->step_breakpoint.reset(
-      new Breakpoint(this, Breakpoint::AddressType::kGuest, next_pc,
-                     [this, thread_info](Breakpoint* breakpoint,
-                                         ThreadDebugInfo* breaking_thread_info,
-                                         uint64_t host_address) {
-                       if (thread_info != breaking_thread_info) {
-                         assert_always("Step in another thread?");
-                       }
-                       // Our step request has completed. Remove the breakpoint
-                       // and fire event.
-                       breakpoint->Suspend();
-                       RemoveBreakpoint(breakpoint);
-                       thread_info->step_breakpoint.reset();
-                       OnStepCompleted(thread_info);
-                     }));
-
-  // Add to front of breakpoints map, so this should get evaluated first
-  breakpoints_.insert(breakpoints_.begin(), thread_info->step_breakpoint.get());
-
-  thread_info->step_breakpoint->Resume();
-
-  // ResumeAllBreakpoints();
-  ResumeThread(thread_id);
-}
-
 bool Processor::StepToGuestAddress(uint32_t thread_id, uint32_t pc) {
   auto functions = FindFunctionsWithAddress(pc);
   if (functions.empty()) {
@@ -1992,124 +1837,6 @@ uint32_t Processor::StepToGuestSafePoint(uint32_t thread_id, bool ignore_host) {
 
   return pc;
 }
-
-bool TestPpcCondition(const xe::cpu::ppc::PPCContext* context, uint32_t bo,
-                      uint32_t bi, bool check_ctr, bool check_cond) {
-  bool ctr_ok = true;
-  if (check_ctr) {
-    if (select_bits(bo, 2, 2)) {
-      ctr_ok = true;
-    } else {
-      uint32_t new_ctr_value = static_cast<uint32_t>(context->ctr - 1);
-      if (select_bits(bo, 1, 1)) {
-        ctr_ok = new_ctr_value == 0;
-      } else {
-        ctr_ok = new_ctr_value != 0;
-      }
-    }
-  }
-  bool cond_ok = true;
-  if (check_cond) {
-    if (select_bits(bo, 4, 4)) {
-      cond_ok = true;
-    } else {
-      uint8_t cr = *(reinterpret_cast<const uint8_t*>(&context->cr0) +
-                     (4 * (bi >> 2)) + (bi & 3));
-      if (select_bits(bo, 3, 3)) {
-        cond_ok = cr != 0;
-      } else {
-        cond_ok = cr == 0;
-      }
-    }
-  }
-  return ctr_ok && cond_ok;
-}
-
-uint32_t Processor::CalculateNextGuestInstruction(ThreadDebugInfo* thread_info,
-                                                  uint32_t current_pc) {
-  xe::cpu::ppc::PPCDecodeData d;
-  d.address = current_pc;
-  d.code = xe::load_and_swap<uint32_t>(memory_->TranslateVirtual(d.address));
-  auto opcode = xe::cpu::ppc::LookupOpcode(d.code);
-  if (d.code == 0x4E800020) {
-    // blr -- unconditional branch to LR.
-    uint32_t target_pc = static_cast<uint32_t>(thread_info->guest_context.lr);
-    return target_pc;
-  } else if (d.code == 0x4E800420) {
-    // bctr -- unconditional branch to CTR.
-    uint32_t target_pc = static_cast<uint32_t>(thread_info->guest_context.ctr);
-    return target_pc;
-  } else if (opcode == PPCOpcode::bx) {
-    // b/ba/bl/bla
-    uint32_t target_pc = d.I.ADDR();
-    return target_pc;
-  } else if (opcode == PPCOpcode::bcx) {
-    // bc/bca/bcl/bcla
-    uint32_t target_pc = d.B.ADDR();
-    bool test_passed = TestPpcCondition(&thread_info->guest_context, d.B.BO(),
-                                        d.B.BI(), true, true);
-    return test_passed ? target_pc : current_pc + 4;
-  } else if (opcode == PPCOpcode::bclrx) {
-    // bclr/bclrl
-    uint32_t target_pc = static_cast<uint32_t>(thread_info->guest_context.lr);
-    bool test_passed = TestPpcCondition(&thread_info->guest_context, d.XL.BO(),
-                                        d.XL.BI(), true, true);
-    return test_passed ? target_pc : current_pc + 4;
-  } else if (opcode == PPCOpcode::bcctrx) {
-    // bcctr/bcctrl
-    uint32_t target_pc = static_cast<uint32_t>(thread_info->guest_context.ctr);
-    bool test_passed = TestPpcCondition(&thread_info->guest_context, d.XL.BO(),
-                                        d.XL.BI(), false, true);
-    return test_passed ? target_pc : current_pc + 4;
-  } else {
-    return current_pc + 4;
-  }
-}
-// These run a real lwarx/stwcx. loop, so they cancel any guest thread's
-// reservation on the same granule. Each returns the pre-update value.
-// context must be the calling thread's, it holds the reservation.
-uint32_t Processor::GuestAtomicIncrement32(ppc::PPCContext* context,
-                                           uint32_t guest_address) {
-  uint32_t result;
-  do {
-    result = backend()->ReservedLoad32(context, guest_address);
-  } while (!backend()->ReservedStore32(context, guest_address, result + 1));
-  return result;
-}
-uint32_t Processor::GuestAtomicDecrement32(ppc::PPCContext* context,
-                                           uint32_t guest_address) {
-  uint32_t result;
-  do {
-    result = backend()->ReservedLoad32(context, guest_address);
-  } while (!backend()->ReservedStore32(context, guest_address, result - 1));
-  return result;
-}
-
-uint32_t Processor::GuestAtomicOr32(ppc::PPCContext* context,
-                                    uint32_t guest_address, uint32_t mask) {
-  uint32_t result;
-  do {
-    result = backend()->ReservedLoad32(context, guest_address);
-  } while (!backend()->ReservedStore32(context, guest_address, result | mask));
-  return result;
-}
-uint32_t Processor::GuestAtomicXor32(ppc::PPCContext* context,
-                                     uint32_t guest_address, uint32_t mask) {
-  uint32_t result;
-  do {
-    result = backend()->ReservedLoad32(context, guest_address);
-  } while (!backend()->ReservedStore32(context, guest_address, result ^ mask));
-  return result;
-}
-uint32_t Processor::GuestAtomicAnd32(ppc::PPCContext* context,
-                                     uint32_t guest_address, uint32_t mask) {
-  uint32_t result;
-  do {
-    result = backend()->ReservedLoad32(context, guest_address);
-  } while (!backend()->ReservedStore32(context, guest_address, result & mask));
-  return result;
-}
-
 // Does not retry. A lost reservation reports a failed exchange, which is what
 // a guest compare-exchange loop sees.
 bool Processor::GuestAtomicCAS32(ppc::PPCContext* context, uint32_t old_value,

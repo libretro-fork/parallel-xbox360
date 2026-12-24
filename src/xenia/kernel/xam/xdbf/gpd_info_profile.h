@@ -37,7 +37,6 @@ class GpdInfoProfile : public GpdInfo {
   void AddNewTitle(uint32_t title_id, const std::u16string& title_name,
                    uint32_t achievement_count = 0,
                    uint32_t total_gamerscore = 0);
-  bool RemoveTitle(const uint32_t title_id);
   void UpdateTitleInfo(const uint32_t title_id,
                        X_XDBF_GPD_TITLE_PLAYED* title_data);
 
@@ -45,14 +44,6 @@ class GpdInfoProfile : public GpdInfo {
   X_XDBF_GPD_TITLE_PLAYED* GetTitleInfo(const uint32_t title_id);
 
   std::u16string GetTitleName(const uint32_t title_id) const;
-
-  // Xenia-specific: title launch path(s), read by the GPD->library migration.
-  std::optional<std::filesystem::path> GetTitlePath(uint32_t title_id) const;
-
-  struct DiscInfo {
-    std::filesystem::path path;
-  };
-  std::vector<DiscInfo> GetTitleDiscs(uint32_t title_id) const;
 };
 
 }  // namespace xam

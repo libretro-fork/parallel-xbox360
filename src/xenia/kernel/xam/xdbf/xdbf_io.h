@@ -182,7 +182,6 @@ class XdbfFile {
   // Gets an entry in the given section.
   // If the entry is not found the returned block will be nullptr.
   Entry* GetEntry(uint16_t section, uint64_t id);
-  uint32_t CalculateDataStartOffset() const;
   uint32_t CalculateEntriesSize() const;
 
   // Adds the free entry that marks the end of the data.

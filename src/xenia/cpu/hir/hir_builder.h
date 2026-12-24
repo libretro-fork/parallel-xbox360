@@ -76,7 +76,6 @@ class HIRBuilder {
   Label* NewLabel();
   void MarkLabel(Label* label, Block* block = 0);
   void InsertLabel(Label* label, Instr* prev_instr);
-  void ResetLabelTags();
 
   void AddEdge(Block* src, Block* dest, uint32_t flags);
   void RemoveEdge(Block* src, Block* dest);
@@ -169,7 +168,6 @@ class HIRBuilder {
   Value* LoadConstantInt8(int8_t value);
   Value* LoadConstantUint8(uint8_t value);
   Value* LoadConstantInt16(int16_t value);
-  Value* LoadConstantUint16(uint16_t value);
   Value* LoadConstantInt32(int32_t value);
   Value* LoadConstantUint32(uint32_t value);
   Value* LoadConstantInt64(int64_t value);
@@ -195,9 +193,6 @@ class HIRBuilder {
   Value* LoadContext(size_t offset, TypeName type);
   void StoreContext(size_t offset, Value* value);
   void ContextBarrier();
-
-  Value* LoadMmio(cpu::MMIORange* mmio_range, uint32_t address, TypeName type);
-  void StoreMmio(cpu::MMIORange* mmio_range, uint32_t address, Value* value);
 
   Value* LoadOffset(Value* address, Value* offset, TypeName type,
                     uint32_t load_flags = 0);
@@ -251,7 +246,6 @@ class HIRBuilder {
   Value* VectorCompareSGE(Value* value1, Value* value2, TypeName part_type);
   Value* VectorCompareUGT(Value* value1, Value* value2, TypeName part_type);
   Value* VectorCompareUGE(Value* value1, Value* value2, TypeName part_type);
-  Value* VectorDenormFlush(Value* value1);
   Value* ToSingle(Value* value);
   Value* UnpackSingle(Value* single_bits);
   Value* PackSingle(Value* value);
@@ -318,8 +312,6 @@ class HIRBuilder {
   Value* Pack(Value* value1, Value* value2, uint32_t pack_flags = 0);
   Value* Unpack(Value* value, uint32_t pack_flags = 0);
 
-  Value* AtomicCompareExchange(Value* address, Value* old_value,
-                               Value* new_value);
   Value* AtomicAdd(Value* address, Value* value);
   Value* AtomicSub(Value* address, Value* value);
 

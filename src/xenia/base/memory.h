@@ -187,8 +187,6 @@ inline void* low_address(void* address) {
   return reinterpret_cast<void*>(uint64_t(address) & 0xFFFFFFFF);
 }
 
-void copy_128_aligned(void* dest, const void* src, size_t count);
-
 void copy_and_swap_16_aligned(void* dest, const void* src, size_t count);
 void copy_and_swap_16_unaligned(void* dest, const void* src, size_t count);
 void copy_and_swap_32_aligned(void* dest, const void* src, size_t count);
@@ -512,7 +510,6 @@ namespace swcache {
    supports it, for msvc however it will unconditionally compile to prefetchw!
         so prefetchw support is still in process
 
-
         only use these if you're absolutely certain you know what you're doing;
    you can easily tank performance through misuse CPUS have excellent automatic
    prefetchers that can predict patterns, but in situations where memory
@@ -537,7 +534,6 @@ namespace swcache {
    buffer and doing prefetchnta on them, likely evicting some of the data they
    just prefetched by the end of the buffer, and probably messing up data that
    was already in the cache
-
 
         another warning for these: this bypasses what i think is called
    "critical word load", the data will always become available starting from the
@@ -656,8 +652,6 @@ XE_MAYBE_UNUSED void Prefetch<PrefetchTag::Level1>(const void* addr) {
    not use any barriers that generate actual code) if on msvc to prevent it from
    moving the load of the data to just before the use of the data (immediately
    requiring the memory to be available = big stall)
-
-
 
 */
 

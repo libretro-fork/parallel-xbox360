@@ -148,45 +148,6 @@ DEFINE_bool(
 namespace xe {
 namespace gpu {
 
-// This should be written completely differently with support for different
-// types.
-void SaveGPUSetting(GPUSetting setting, uint64_t value) {
-  switch (setting) {
-    case GPUSetting::ClearMemoryPageState:
-      OVERRIDE_bool(clear_memory_page_state, static_cast<bool>(value));
-      break;
-    case GPUSetting::MemexportEnable:
-      OVERRIDE_bool(memexport_enable, static_cast<bool>(value));
-      break;
-    case GPUSetting::MemexportAwaitPixelExports:
-      OVERRIDE_bool(memexport_await_pixel_exports, static_cast<bool>(value));
-      break;
-    case GPUSetting::MemexportAwaitVertexExports:
-      OVERRIDE_bool(memexport_await_vertex_exports, static_cast<bool>(value));
-      break;
-    case GPUSetting::OcclusionQueryVIZ:
-      OVERRIDE_bool(occlusion_query_viz, static_cast<bool>(value));
-      break;
-  }
-}
-
-bool GetGPUSetting(GPUSetting setting) {
-  switch (setting) {
-    case GPUSetting::ClearMemoryPageState:
-      return cvars::clear_memory_page_state;
-    case GPUSetting::MemexportEnable:
-      return cvars::memexport_enable;
-    case GPUSetting::MemexportAwaitPixelExports:
-      return cvars::memexport_await_pixel_exports;
-    case GPUSetting::MemexportAwaitVertexExports:
-      return cvars::memexport_await_vertex_exports;
-    case GPUSetting::OcclusionQueryVIZ:
-      return cvars::occlusion_query_viz;
-    default:
-      return false;
-  }
-}
-
 bool IsMemexportAwaited(bool used_vertex, bool used_pixel) {
   return (used_pixel && cvars::memexport_await_pixel_exports) ||
          (used_vertex && cvars::memexport_await_vertex_exports);
@@ -205,11 +166,6 @@ static ZPDMode ParseZPDMode() {
     return ZPDMode::kFake;
   }
 }
-
-static void SetZPDModeCvar(const std::string& mode) {
-  OVERRIDE_string(occlusion_query, mode);
-}
-
 using namespace xe::gpu::xenos;
 
 CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
@@ -328,20 +284,6 @@ void CommandProcessor::RestoreRegisters(uint32_t first_register,
                 sizeof(uint32_t) * register_count);
   }
 }
-
-void CommandProcessor::RestoreGammaRamp(
-    const reg::DC_LUT_30_COLOR* new_gamma_ramp_256_entry_table,
-    const reg::DC_LUT_PWL_DATA* new_gamma_ramp_pwl_rgb,
-    uint32_t new_gamma_ramp_rw_component) {
-  std::memcpy(gamma_ramp_256_entry_table_, new_gamma_ramp_256_entry_table,
-              sizeof(reg::DC_LUT_30_COLOR) * 256);
-  std::memcpy(gamma_ramp_pwl_rgb_, new_gamma_ramp_pwl_rgb,
-              sizeof(reg::DC_LUT_PWL_DATA) * 3 * 128);
-  gamma_ramp_rw_component_ = new_gamma_ramp_rw_component;
-  OnGammaRamp256EntryTableValueWritten();
-  OnGammaRampPWLValueWritten();
-}
-
 // Cold ABI glue: native exceptions must unwind a C++ frame, not C code.
 #if defined(_MSC_VER)
 __declspec(noinline)
@@ -386,55 +328,6 @@ void CommandProcessor::ClearReadbackBuffers() {}
 bool CommandProcessor::IsReadbackResolveEnabled() const {
   return cvars::readback_resolve;
 }
-
-void CommandProcessor::SetZPDMode(ZPDMode mode) {
-  if (cached_zpd_mode_ == mode) {
-    return;
-  }
-  // Close any active query segment before the mode changes so that a
-  // BeginQuery recorded under the old mode gets a matching EndQuery.
-  // Without this, switching to kFake mid-frame would cause EndRenderPass
-  // to skip CloseQuerySegment, leaving the query dangling.
-  if (active_segment_.segment_active) {
-    CloseQuerySegment();
-  }
-  cached_zpd_mode_ = mode;
-  zpd_mode_ = mode;
-  const char* mode_str = "fake";
-  switch (mode) {
-    case ZPDMode::kFast:
-      mode_str = "fast";
-      break;
-    case ZPDMode::kFastAlt:
-      mode_str = "fast-alt";
-      break;
-    case ZPDMode::kStrict:
-      mode_str = "strict";
-      break;
-    default:
-      break;
-  }
-  SetZPDModeCvar(mode_str);
-
-  // Save to per-game config if a title is loaded.
-  config::SaveGameConfigSetting(
-      kernel_state_ ? kernel_state_->emulator() : nullptr, "GPU",
-      "occlusion_query", std::string(mode_str));
-}
-
-void CommandProcessor::SetDesiredSwapPostEffect(
-    SwapPostEffect swap_post_effect) {
-  if (swap_post_effect_desired_ == swap_post_effect) {
-    return;
-  }
-  CallInThread([](void* context,const void* data,size_t) {
-    SwapPostEffect effect;
-    std::memcpy(&effect,data,sizeof(effect));
-    static_cast<CommandProcessor*>(context)->swap_post_effect_actual_ = effect;
-  },this,&swap_post_effect,sizeof(swap_post_effect));
-  swap_post_effect_desired_ = swap_post_effect;
-}
-
 // Guest swaps and vblanks, counted for the libretro core's run stats
 static_assert(sizeof(size_t) == sizeof(uint64_t));
 retro_atomic_size_t g_guest_swaps{0}, g_guest_vblanks{0};
@@ -584,13 +477,6 @@ void CommandProcessor::ShutdownContext() {
   ResetVIZState();
   ResetZPDState();
 }
-
-uint32_t CommandProcessor::GuestReadPtrOffset(int32_t offset) const {
-  return uint32_t(reader_.read_ptr() -
-                  reinterpret_cast<uintptr_t>(memory_->physical_membase()) +
-                  offset);
-}
-
 void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
   read_ptr_index_ = 0;
   primary_buffer_ptr_ = ptr;

@@ -177,38 +177,6 @@ X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
 
   return X_STATUS_SUCCESS;
 }
-
-std::vector<object_ref<XObject>> ObjectTable::GetAllObjects() {
-  auto lock = global_critical_region_.Acquire();
-  std::vector<object_ref<XObject>> results;
-
-  for (const xe_handle_table* table : {&host_table_, &table_}) {
-    for (uint32_t slot = 0; slot < table->capacity; slot++) {
-      auto object = static_cast<XObject*>(table->slots[slot].object);
-      if (object &&
-          std::find(results.begin(), results.end(), object) == results.end()) {
-        object->Retain();
-        results.push_back(object_ref<XObject>(object));
-      }
-    }
-  }
-
-  return results;
-}
-
-void ObjectTable::PurgeAllObjects() {
-  auto lock = global_critical_region_.Acquire();
-  for (uint32_t slot = 0; slot < table_.capacity; slot++) {
-    auto object = static_cast<XObject*>(table_.slots[slot].object);
-    if (object) {
-      table_.slots[slot].ref_count = 0;
-      object->ReleaseHandle();
-
-      xe_handle_table_set(&table_, slot, nullptr);
-    }
-  }
-}
-
 xe_handle_slot* ObjectTable::LookupTableInLock(X_HANDLE handle) {
   handle = TranslateHandle(handle);
   if (!handle) {

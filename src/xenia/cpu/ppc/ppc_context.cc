@@ -63,13 +63,6 @@ uint32_t PPCContext::xer() const {
   return (uint32_t(xer_so) & 0x1) << 31 | (uint32_t(xer_ov) & 0x1) << 30 |
          (uint32_t(xer_ca) & 0x1) << 29;
 }
-
-void PPCContext::set_xer(uint32_t value) {
-  xer_so = (value >> 31) & 0x1;
-  xer_ov = (value >> 30) & 0x1;
-  xer_ca = (value >> 29) & 0x1;
-}
-
 std::string PPCContext::GetRegisterName(PPCRegister reg) {
   switch (reg) {
     case PPCRegister::kLR:
@@ -148,89 +141,6 @@ std::string PPCContext::GetStringFromValue(PPCRegister reg) const {
       }
   }
 }
-
-void PPCContext::SetValueFromString(PPCRegister reg, std::string value) {
-  // TODO(benvanik): set value from string to replace SetRegFromString?
-  assert_always(false);
-}
-
-void PPCContext::SetRegFromString(const char* name, const char* value) {
-  int n;
-  if (sscanf(name, "r%d", &n) == 1) {
-    this->r[n] = string_util::from_string<uint64_t>(value);
-  } else if (sscanf(name, "f%d", &n) == 1) {
-    this->f[n] = string_util::from_string<double>(value);
-  } else if (sscanf(name, "v%d", &n) == 1) {
-    this->v[n] = string_util::from_string<vec128_t>(value);
-  } else if (std::strcmp(name, "cr") == 0) {
-    this->set_cr(string_util::from_string<uint64_t>(value));
-  } else if (std::strcmp(name, "xer") == 0) {
-    this->set_xer(string_util::from_string<uint32_t>(value));
-  } else {
-    XELOGE("Unrecognized register name: {}", name);
-  }
-}
-
-bool PPCContext::CompareRegWithString(const char* name, const char* value,
-                                      std::string& result) const {
-  int n;
-  if (sscanf(name, "r%d", &n) == 1) {
-    uint64_t expected = string_util::from_string<uint64_t>(value);
-    if (this->r[n] != expected) {
-      result = fmt::format("{:016X}", this->r[n]);
-      return false;
-    }
-    return true;
-  } else if (sscanf(name, "f%d", &n) == 1) {
-    if (std::strstr(value, "0x")) {
-      // Special case: Treat float as integer.
-      uint64_t expected = string_util::from_string<uint64_t>(value, true);
-      uint64_t pun;
-      std::memcpy(&pun, &this->f[n], sizeof(pun));
-      if (pun != expected) {
-        result = fmt::format("{:016X}", pun);
-        return false;
-      }
-    } else {
-      double expected = string_util::from_string<double>(value);
-      // TODO(benvanik): epsilon
-      if (this->f[n] != expected) {
-        result = fmt::format("{:.17f}", this->f[n]);
-        return false;
-      }
-    }
-    return true;
-  } else if (sscanf(name, "v%d", &n) == 1) {
-    vec128_t expected = string_util::from_string<vec128_t>(value);
-    if (this->v[n] != expected) {
-      result =
-          fmt::format("[{:08X}, {:08X}, {:08X}, {:08X}]", this->v[n].u32[0],
-                      this->v[n].u32[1], this->v[n].u32[2], this->v[n].u32[3]);
-      return false;
-    }
-    return true;
-  } else if (std::strcmp(name, "cr") == 0) {
-    uint64_t actual = this->cr();
-    uint64_t expected = string_util::from_string<uint64_t>(value);
-    if (actual != expected) {
-      result = fmt::format("{:016X}", actual);
-      return false;
-    }
-    return true;
-  } else if (std::strcmp(name, "xer") == 0) {
-    uint32_t actual = this->xer();
-    uint32_t expected = string_util::from_string<uint32_t>(value);
-    if (actual != expected) {
-      result = fmt::format("{:08X}", actual);
-      return false;
-    }
-    return true;
-  } else {
-    assert_always("Unrecognized register name: %s\n", name);
-    return false;
-  }
-}
-
 }  // namespace ppc
 }  // namespace cpu
 }  // namespace xe

@@ -39,40 +39,6 @@ XexVersion XexVersion::FromValue(uint32_t value) {
   v.qfe = value & 0xFF;
   return v;
 }
-
-std::optional<XexVersion> XexVersion::FromString(std::string_view text) {
-  uint32_t parts[4] = {};
-  size_t at = 0;
-  for (size_t i = 0; i < 4; ++i) {
-    const size_t start = at;
-    while (at < text.size() && text[at] >= '0' && text[at] <= '9' &&
-           at - start < 5) {
-      parts[i] = parts[i] * 10 + uint32_t(text[at] - '0');
-      ++at;
-    }
-    // No digits, or a leading zero, which would spell one number two ways.
-    if (at == start || (text[start] == '0' && at - start > 1)) {
-      return std::nullopt;
-    }
-    if (i < 3) {
-      if (at >= text.size() || text[at] != '.') {
-        return std::nullopt;
-      }
-      ++at;
-    }
-  }
-  if (at != text.size() || parts[0] > 0xF || parts[1] > 0xF ||
-      parts[2] > 0xFFFF || parts[3] > 0xFF) {
-    return std::nullopt;
-  }
-  XexVersion v;
-  v.major = uint8_t(parts[0]);
-  v.minor = uint8_t(parts[1]);
-  v.build = uint16_t(parts[2]);
-  v.qfe = uint8_t(parts[3]);
-  return v;
-}
-
 toml::table XexMetadata::ToToml() const {
   toml::table root;
 

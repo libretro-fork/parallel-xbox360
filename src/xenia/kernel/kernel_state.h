@@ -190,7 +190,6 @@ class KernelState {
 
   uint32_t title_id() const;
   bool is_title_open() const;
-  const std::unique_ptr<xam::SpaInfo> title_xdbf() const;
   const std::unique_ptr<xam::SpaInfo> module_xdbf(
       object_ref<UserModule> exec_module) const;
 
@@ -230,8 +229,6 @@ class KernelState {
 
   XConfig* xconfig() const { return xconfig_.get(); }
 
-  std::bitset<4> GetConnectedUsers() const;
-
   // Access must be guarded by the global critical region.
   util::ObjectTable* object_table() { return &object_table_; }
 
@@ -258,7 +255,6 @@ class KernelState {
   void RegisterModule(XModule* module);
   void UnregisterModule(XModule* module);
   bool RegisterUserModule(object_ref<UserModule> module);
-  void UnregisterUserModule(UserModule* module);
   bool IsKernelModule(const std::string_view name);
   bool IsModuleLoaded(const std::string_view name);
   object_ref<XModule> GetModule(const std::string_view name,
@@ -312,12 +308,10 @@ class KernelState {
   std::vector<uint32_t> GetAllThreadIDs();
 
   void RegisterNotifyListener(XNotifyListener* listener);
-  void UnregisterNotifyListener(XNotifyListener* listener);
   void BroadcastNotification(XNotificationID id, uint32_t data);
 
   util::NativeList* dpc_list() { return &dpc_list_; }
 
-  void CompleteOverlapped(uint32_t overlapped_ptr, X_RESULT result);
   void CompleteOverlappedEx(uint32_t overlapped_ptr, X_RESULT result,
                             uint32_t extended_error, uint32_t length);
 

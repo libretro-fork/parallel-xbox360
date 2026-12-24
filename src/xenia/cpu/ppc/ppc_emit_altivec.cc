@@ -64,12 +64,6 @@ Value* CalculateEA_0(PPCHIRBuilder& f, uint32_t ra, uint32_t rb);
 #define VX128_R_VA128 \
   (i.VX128_R.VA128l | (i.VX128_R.VA128h << 5) | (i.VX128_R.VA128H << 6))
 #define VX128_R_VB128 (i.VX128_R.VB128l | (i.VX128_R.VB128h << 5))
-
-unsigned int xerotl(unsigned int value, unsigned int shift) {
-  assert_true(shift < 32);
-  return shift == 0 ? value : ((value << shift) | (value >> (32 - shift)));
-}
-
 int InstrEmit_lvebx(PPCHIRBuilder& f, const InstrData& i) {
   // Same as lvx.
   Value* ea =

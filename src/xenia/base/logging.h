@@ -83,7 +83,6 @@ void IncrementFrameNumber();
 uint32_t GetFrameNumber();
 namespace internal {
 
-uint32_t GetLogLevel();
 std::pair<char*, size_t> GetThreadBuffer();
 
 XE_NOALIAS

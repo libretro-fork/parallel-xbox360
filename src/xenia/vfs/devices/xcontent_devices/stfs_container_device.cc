@@ -336,24 +336,5 @@ const StfsHashEntry* StfsContainerDevice::GetBlockHash(uint32_t block_index) {
   return found == cached_hash_tables_.end() ? nullptr
                                            : &found->second->entries[record];
 }
-
-const uint8_t StfsContainerDevice::GetBlocksPerHashTableFromContainerHeader()
-    const {
-  const XContentContainerHeader* header = GetContainerHeader();
-  if (!header) {
-    XELOGE(
-        "VFS: SetBlocksPerHashTableBasedOnContainerHeader - Missing "
-        "Container "
-        "Header!");
-    return 0;
-  }
-
-  if (header->is_package_readonly()) {
-    return 1;
-  }
-
-  return 2;
-}
-
 }  // namespace vfs
 }  // namespace xe

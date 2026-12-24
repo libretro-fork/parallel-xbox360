@@ -104,33 +104,6 @@ void GpdInfoProfile::AddNewTitle(uint32_t title_id,
 
   UpsertEntry(&entry);
 }
-
-bool GpdInfoProfile::RemoveTitle(const uint32_t title_id) {
-  // Find the entry by searching through all title entries and matching the
-  // title_id in the data (not the entry ID, which is different!)
-  const Entry* entry_to_delete = nullptr;
-
-  for (const auto& e : entries_) {
-    if (e.info.section.get() == static_cast<uint16_t>(GpdSection::kTitle)) {
-      if (e.data.size() >= sizeof(X_XDBF_GPD_TITLE_PLAYED)) {
-        auto* title_data =
-            reinterpret_cast<const X_XDBF_GPD_TITLE_PLAYED*>(e.data.data());
-        if (title_data->title_id.get() == title_id) {
-          entry_to_delete = &e;
-          break;
-        }
-      }
-    }
-  }
-
-  if (!entry_to_delete) {
-    return false;
-  }
-
-  DeleteEntry(entry_to_delete);
-  return true;
-}
-
 void GpdInfoProfile::UpdateTitleInfo(const uint32_t title_id,
                                      X_XDBF_GPD_TITLE_PLAYED* title_data) {
   X_XDBF_GPD_TITLE_PLAYED* current_info = GetTitleInfo(title_id);
@@ -139,86 +112,6 @@ void GpdInfoProfile::UpdateTitleInfo(const uint32_t title_id,
   }
 
   memcpy(current_info, title_data, sizeof(X_XDBF_GPD_TITLE_PLAYED));
-}
-
-// Xenia-specific: Use custom string IDs to store file paths
-// String IDs 0xFFFE0000 - 0xFFFEFFFF are reserved for Xenia extensions
-// For multi-disc titles, we store paths separated by newline
-// Format: "label1::path1\npath2\nlabel3::path3"
-// Only legacy data carries the "label::" prefix; it is stripped and dropped,
-// the library names a disc from its own disc number.
-constexpr uint32_t kXeniaPathStringBase = 0xFFFE0000;
-constexpr char kPathDelimiter = '\n';
-constexpr std::string_view kLabelDelimiter = "::";
-
-// Helper to strip label from path string (format: "label::path" -> "path")
-static std::string StripLabel(const std::string& path_with_label) {
-  size_t delim_pos = path_with_label.find(kLabelDelimiter);
-  if (delim_pos != std::string::npos) {
-    return path_with_label.substr(delim_pos + kLabelDelimiter.size());
-  }
-  return path_with_label;
-}
-
-std::optional<std::filesystem::path> GpdInfoProfile::GetTitlePath(
-    uint32_t title_id) const {
-  const uint32_t string_id = kXeniaPathStringBase + title_id;
-  const std::u16string path_u16 = GetString(string_id);
-
-  if (path_u16.empty()) {
-    return std::nullopt;
-  }
-
-  // Get the first path (before any newline)
-  std::string paths_utf8 = xe::to_utf8(path_u16);
-  size_t delimiter_pos = paths_utf8.find(kPathDelimiter);
-  if (delimiter_pos != std::string::npos) {
-    paths_utf8 = paths_utf8.substr(0, delimiter_pos);
-  }
-
-  // Strip label if present (format: "label::path")
-  paths_utf8 = StripLabel(paths_utf8);
-
-  return xe::to_path(paths_utf8);
-}
-
-std::vector<GpdInfoProfile::DiscInfo> GpdInfoProfile::GetTitleDiscs(
-    uint32_t title_id) const {
-  std::vector<DiscInfo> discs;
-
-  const uint32_t string_id = kXeniaPathStringBase + title_id;
-  const std::u16string data_u16 = GetString(string_id);
-
-  if (data_u16.empty()) {
-    return discs;
-  }
-
-  // Split by newline delimiter
-  std::string data_utf8 = xe::to_utf8(data_u16);
-  size_t start = 0;
-  size_t end = 0;
-
-  while ((end = data_utf8.find(kPathDelimiter, start)) != std::string::npos) {
-    std::string line = data_utf8.substr(start, end - start);
-    if (!line.empty()) {
-      DiscInfo disc;
-      disc.path = xe::to_path(StripLabel(line));
-      discs.push_back(disc);
-    }
-    start = end + 1;
-  }
-
-  // Add the last entry (or only entry if no delimiter)
-  if (start < data_utf8.length()) {
-    std::string line = data_utf8.substr(start);
-    if (!line.empty()) {
-      DiscInfo disc;
-      disc.path = xe::to_path(StripLabel(line));
-      discs.push_back(disc);
-    }
-  }
-
-  return discs;
 }
 
 }  // namespace xam

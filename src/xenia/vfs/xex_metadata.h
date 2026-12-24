@@ -40,9 +40,6 @@ struct XexVersion {
   // Packed as it appears in the XEX execution info.
   uint32_t value() const;
   static XexVersion FromValue(uint32_t value);
-  // Parses what ToString() produces. Empty unless the text is exactly that,
-  // so a version can never be spelled two ways.
-  static std::optional<XexVersion> FromString(std::string_view text);
 
   bool operator==(const XexVersion& other) const = default;
 };

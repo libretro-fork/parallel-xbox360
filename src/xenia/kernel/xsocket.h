@@ -175,10 +175,6 @@ class XSocket : public XObject {
     uint8_t data[1];
   };
 
-  // Queue a packet into our internal buffer.
-  bool QueuePacket(uint32_t src_ip, uint16_t src_port, const uint8_t* buf,
-                   size_t len);
-
  private:
   // Private constructor for accepted sockets
   XSocket(KernelState* kernel_state, asio::ip::tcp::socket socket);

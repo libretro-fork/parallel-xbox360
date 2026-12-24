@@ -144,10 +144,6 @@ struct PatchSourceFile {
 
 std::vector<PatchSourceFile> EnumerateBundledPatchesForTitle(uint32_t title_id);
 
-// Patch files in patches_dir, applied at launch whether bundled or not.
-std::vector<PatchSourceFile> EnumerateLocalPatchesForTitle(
-    const std::filesystem::path& patches_dir, uint32_t title_id);
-
 // Filename with the "<title id> - " prefix and ".patch.toml" suffix trimmed.
 std::string PatchDisplayName(const PatchSourceFile& file);
 

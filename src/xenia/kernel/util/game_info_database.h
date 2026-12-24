@@ -67,20 +67,6 @@ class GameInfoDatabase {
     std::vector<PresenceMode> presence_modes;
   };
 
-  struct Query {
-    uint32_t id;
-    std::string name;
-    std::vector<uint32_t> input_parameters;
-    std::vector<uint32_t> filters;
-    std::vector<uint32_t> expected_return;
-  };
-
-  struct Filter {
-    uint32_t left_id;
-    uint32_t right_id;
-    std::string comparation_operator;
-  };
-
   struct Field {
     uint32_t property_id;
     uint32_t flags;
@@ -115,17 +101,6 @@ class GameInfoDatabase {
     SharedView shared_view;
   };
 
-  struct ProductInformation {
-    uint32_t max_offline_players_count;
-    uint32_t max_systemlink_players_count;
-    uint32_t max_live_players_count;
-    std::string publisher_name;
-    std::string developer_name;
-    std::string marketing_info;
-    std::string genre_description;
-    std::vector<std::string> features;
-  };
-
   // Normally titles have at least XDBF file embedded into xex. There are
   // certain exceptions and that's why we need to check if it is even valid.
   GameInfoDatabase(const xam::SpaInfo* data);
@@ -138,7 +113,6 @@ class GameInfoDatabase {
   std::string GetTitleName(
       const XLanguage language = XLanguage::kInvalid) const;
 
-  XLanguage GetDefaultLanguage() const;
   std::string GetLocalizedString(
       const uint32_t id, XLanguage language = XLanguage::kInvalid) const;
 
@@ -159,13 +133,7 @@ class GameInfoDatabase {
   std::vector<PresenceMode> GetPresenceModes(
       const std::vector<xam::PropertyBag> property_bags) const;
 
-  // TODO: Implement it in the future.
-  std::vector<uint32_t> GetMatchmakingAttributes(const uint32_t id) const;
-
-  // This is extracted from XLast.
-  Query GetQueryData(const uint32_t id) const;
   std::vector<XLanguage> GetSupportedLanguages() const;
-  ProductInformation GetProductInformation() const;
   PropertyBag GetMatchmakingCollection() const;
 
   // Aggregators for specific usecases

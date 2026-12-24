@@ -196,8 +196,6 @@ class AchievementManager {
  public:
   AchievementManager();
 
-  void LoadTitleAchievements(const uint64_t xuid) const;
-
   void EarnAchievement(const uint32_t user_index, const uint32_t title_id,
                        const uint32_t achievement_id) const;
   void EarnAchievement(const uint64_t xuid, const uint32_t title_id,
@@ -206,8 +204,6 @@ class AchievementManager {
       const uint64_t xuid, const uint32_t title_id,
       const uint32_t achievement_id) const;
   const std::vector<Achievement> GetTitleAchievements(
-      const uint64_t xuid, const uint32_t title_id) const;
-  const std::optional<TitleAchievementsProfileInfo> GetTitleAchievementsInfo(
       const uint64_t xuid, const uint32_t title_id) const;
   const std::span<const uint8_t> GetAchievementIcon(
       const uint64_t xuid, const uint32_t title_id,

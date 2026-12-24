@@ -11,13 +11,9 @@
 #define XENIA_GPU_GPU_FLAGS_H_
 #include "xenia/base/cvar.h"
 
-
 DECLARE_path(dump_shaders);
 
 DECLARE_bool(guest_display_refresh_cap);
-
-
-void SetGuestDisplayRefreshCap(bool value);
 
 DECLARE_bool(gpu_allow_invalid_fetch_constants);
 

@@ -138,10 +138,6 @@ class TextureCache {
   }
 
   virtual void RequestTextures(uint32_t used_texture_mask);
-  // Returns whether RequestTextures(used_texture_mask) may need to process
-  // bindings or reload texture data from guest memory. Used as a cheap
-  // pre-check to skip the full RequestTextures call when nothing changed.
-  bool AnyUsedTextureRequestWorkPending(uint32_t used_texture_mask) const;
 
   // "ActiveTexture" means as of the latest RequestTextures call.
 
@@ -790,7 +786,6 @@ class TextureCache {
 
   Texture* texture_used_first_ = nullptr;
   Texture* texture_used_last_ = nullptr;
-
 
   std::array<TextureBinding, xenos::kTextureFetchConstantCount>
       texture_bindings_;

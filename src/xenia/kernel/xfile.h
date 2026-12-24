@@ -183,7 +183,6 @@ class XFile : public XObject {
   X_STATUS Rename(const std::filesystem::path file_path);
 
   void RegisterIOCompletionPort(uint32_t key, object_ref<XIOCompletion> port);
-  void RemoveIOCompletionPort(uint32_t key);
 
   bool Save(ByteStream* stream) override;
   static object_ref<XFile> Restore(KernelState* kernel_state,

@@ -58,19 +58,16 @@ class UserTracker {
 
   // User related methods
   bool UnlockAchievement(uint64_t xuid, uint32_t achievement_id);
-  void RefreshTitleSummary(uint64_t xuid, uint32_t title_id);
 
   // Context
   void UpdateContext(uint64_t xuid, uint32_t id, uint32_t value);
   std::optional<uint32_t> GetUserContext(uint64_t xuid, uint32_t id) const;
-  std::vector<AttributeKey> GetUserContextIds(uint64_t xuid) const;
 
   // Property
   void AddProperty(const uint64_t xuid, const Property* property);
   X_STATUS GetProperty(const uint64_t xuid, uint32_t* property_size,
                        XUSER_PROPERTY* property);
   const Property* GetProperty(const uint64_t xuid, const uint32_t id) const;
-  std::vector<AttributeKey> GetUserPropertyIds(uint64_t xuid) const;
 
   // Settings
   void UpsertSetting(uint64_t xuid, uint32_t title_id,
@@ -88,7 +85,6 @@ class UserTracker {
   // Titles
   void AddTitleToPlayedList();
   void AddTitleToPlayedList(uint64_t xuid);
-  void RemoveTitleFromPlayedList(uint64_t xuid, uint32_t title_id);
   std::vector<TitleInfo> GetPlayedTitles(uint64_t xuid) const;
   std::optional<TitleInfo> GetUserTitleInfo(uint64_t xuid,
                                             uint32_t title_id) const;
@@ -98,9 +94,6 @@ class UserTracker {
                                                     uint32_t title_id) const;
   std::span<const uint8_t> GetAchievementIcon(uint64_t xuid, uint32_t title_id,
                                               uint32_t achievement_id) const;
-
-  // Images
-  bool UpdateUserIcon(uint64_t xuid, std::span<const uint8_t> icon_data);
 
   std::span<const uint8_t> GetIcon(uint64_t xuid, uint32_t title_id,
                                    XTileType tile_type, uint64_t tile_id) const;

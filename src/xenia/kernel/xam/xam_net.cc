@@ -136,42 +136,6 @@ struct XWSAOVERLAPPED {
   };
   xe::be<uint32_t> event_handle;
 };
-
-void LoadSockaddr(const uint8_t* ptr, sockaddr* out_addr) {
-  out_addr->sa_family = xe::load_and_swap<uint16_t>(ptr + 0);
-  switch (out_addr->sa_family) {
-    case AF_INET: {
-      auto in_addr = reinterpret_cast<sockaddr_in*>(out_addr);
-      in_addr->sin_port = xe::load_and_swap<uint16_t>(ptr + 2);
-      // Maybe? Depends on type.
-      in_addr->sin_addr.s_addr = *(uint32_t*)(ptr + 4);
-      break;
-    }
-    default:
-      assert_unhandled_case(out_addr->sa_family);
-      break;
-  }
-}
-
-void StoreSockaddr(const sockaddr& addr, uint8_t* ptr) {
-  switch (addr.sa_family) {
-    case AF_UNSPEC:
-      std::memset(ptr, 0, sizeof(addr));
-      break;
-    case AF_INET: {
-      auto& in_addr = reinterpret_cast<const sockaddr_in&>(addr);
-      xe::store_and_swap<uint16_t>(ptr + 0, in_addr.sin_family);
-      xe::store_and_swap<uint16_t>(ptr + 2, in_addr.sin_port);
-      // Maybe? Depends on type.
-      xe::store_and_swap<uint32_t>(ptr + 4, in_addr.sin_addr.s_addr);
-      break;
-    }
-    default:
-      assert_unhandled_case(addr.sa_family);
-      break;
-  }
-}
-
 // https://github.com/joolswills/mameox/blob/master/MAMEoX/Sources/xbox_Network.cpp#L136
 struct XNetStartupParams {
   uint8_t cfgSizeOfStruct;

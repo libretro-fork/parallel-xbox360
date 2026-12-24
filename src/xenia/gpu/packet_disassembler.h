@@ -246,7 +246,6 @@ struct PacketInfo {
 
 class PacketDisassembler {
  public:
-  static PacketCategory GetPacketCategory(const uint8_t* base_ptr);
 
   static bool DisasmPacketType0(const uint8_t* base_ptr, uint32_t packet,
                                 PacketInfo* out_info);

@@ -130,21 +130,6 @@ void xeObSplitName(X_ANSI_STRING input_string,
   remaining_path_components->length = uint16_t(length - rest);
   remaining_path_components->maximum_length = uint16_t(length - rest);
 }
-
-uint32_t xeObHashObjectName(X_ANSI_STRING* ElementName, PPCContext* context) {
-  uint8_t* current_character_ptr =
-      context->TranslateVirtual(ElementName->pointer);
-  uint32_t result = 0;
-  uint8_t* name_span_end = &current_character_ptr[ElementName->length];
-  while (current_character_ptr < name_span_end) {
-    uint32_t current_character = *current_character_ptr++;
-    if (current_character < 0x80) {
-      result = (current_character | 0x20) + (result >> 1) + 3 * result;
-    }
-  }
-  return result % 0xD;
-}
-
 uint32_t xeObCreateObject(X_OBJECT_TYPE* object_factory,
                           X_OBJECT_ATTRIBUTES* optional_attributes,
                           uint32_t object_size_without_headers,

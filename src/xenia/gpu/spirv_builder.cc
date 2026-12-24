@@ -243,20 +243,6 @@ SpirvBuilder::SwitchBuilder::SwitchBuilder(
       default_phi_parent_(builder.getBuildPoint()->getId()) {
   merge_block_ = spv::Block::create(builder_.getUniqueId(), function_);
 }
-
-void SpirvBuilder::SwitchBuilder::makeBeginDefault() {
-  assert_null(default_block_);
-
-  endSegment();
-
-  default_block_ = spv::Block::create(builder_.getUniqueId(), function_);
-  function_.addBlock(default_block_);
-  default_block_->addPredecessor(header_block_);
-  builder_.setBuildPoint(default_block_);
-
-  current_branch_ = Branch::kDefault;
-}
-
 void SpirvBuilder::SwitchBuilder::makeBeginCase(unsigned int literal) {
   endSegment();
 

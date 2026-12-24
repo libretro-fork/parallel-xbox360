@@ -11,8 +11,6 @@
 
 #include <retro_atomic.h>
 
-
-
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/logging.h"
@@ -122,7 +120,6 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
                             internal_display_resolution_entries[8].first);
     OVERRIDE_PERSIST_uint32(internal_display_resolution_y,
                             internal_display_resolution_entries[8].second);
-    config::SaveConfig();
     // Carried on with the resolution just set in its place.
     XELOGE(
         "Invalid custom resolution specified: {}x{}. Width must be between "
@@ -200,8 +197,6 @@ void GraphicsSystem::OnHostGpuLossFromAnyThread(
   if (retro_atomic_exchange_int(&host_gpu_loss_reported_,1)) {
     return;
   }
-
-  config::SaveConfig();
 
   xe::FatalError("Graphics device lost (probably due to an internal error)");
 }

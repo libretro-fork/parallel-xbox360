@@ -149,7 +149,6 @@ const PPCOpcodeInfo& GetOpcodeInfo(PPCOpcode opcode);
 const PPCOpcodeDisasmInfo& GetOpcodeDisasmInfo(PPCOpcode opcode);
 
 void RegisterOpcodeEmitter(PPCOpcode opcode, InstrEmitFn fn);
-void RegisterOpcodeDisasm(PPCOpcode opcode, InstrDisasmFn fn);
 
 inline const PPCOpcodeInfo& LookupOpcodeInfo(uint32_t code) {
   return GetOpcodeInfo(LookupOpcode(code));

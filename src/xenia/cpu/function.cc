@@ -98,18 +98,6 @@ const SourceMapEntry* GuestFunction::LookupGuestAddress(
   }
   return nullptr;
 }
-
-const SourceMapEntry* GuestFunction::LookupHIROffset(uint32_t offset) const {
-  // TODO(benvanik): binary search? We know the list is sorted by code order.
-  for (size_t i = 0; i < source_map_.size(); ++i) {
-    const auto& entry = source_map_[i];
-    if (entry.hir_offset >= offset) {
-      return &entry;
-    }
-  }
-  return nullptr;
-}
-
 const SourceMapEntry* GuestFunction::LookupMachineCodeOffset(
     uint32_t offset) const {
   // TODO(benvanik): binary search? We know the list is sorted by code order.
@@ -121,13 +109,6 @@ const SourceMapEntry* GuestFunction::LookupMachineCodeOffset(
   }
   return source_map_.empty() ? nullptr : &source_map_[0];
 }
-
-uint32_t GuestFunction::MapGuestAddressToMachineCodeOffset(
-    uint32_t guest_address) const {
-  auto entry = LookupGuestAddress(guest_address);
-  return entry ? entry->code_offset : 0;
-}
-
 uintptr_t GuestFunction::MapGuestAddressToMachineCode(
     uint32_t guest_address) const {
   auto entry = LookupGuestAddress(guest_address);

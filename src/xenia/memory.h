@@ -217,9 +217,6 @@ class BaseHeap {
   // Queries the size of the region containing the given address.
   bool QuerySize(uint32_t address, uint32_t* out_size);
 
-  // Queries the base and size of a region containing the given address.
-  bool QueryBaseAndSize(uint32_t* in_out_address, uint32_t* out_size);
-
   // Queries the current protection mode of the region containing the given
   // address.
   bool QueryProtect(uint32_t address, uint32_t* out_protect);
@@ -701,16 +698,6 @@ class Memory {
   // there fails the next submit. Guest protection still applies to the physical
   // windows, and the alias never triggers access callbacks.
   void SetPhysicalAliasSkipHostProtect(bool skip);
-
-  // Forces triggering of watch callbacks for a virtual address range if pages
-  // are watched there and unwatching them. Returns whether any page was
-  // watched. Must be called with global critical region locking depth of 1.
-  // TODO(Triang3l): Implement data providers - this is why locking depth of 1
-  // will be required in the future.
-  bool TriggerPhysicalMemoryCallbacks(
-      global_unique_lock_type global_lock_locked_once, uint32_t virtual_address,
-      uint32_t length, bool is_write, bool unwatch_exact_range,
-      bool unprotect = true);
 
   // Allocates virtual memory from the 'system' heap.
   // System memory is kept separate from game memory but is still accessible

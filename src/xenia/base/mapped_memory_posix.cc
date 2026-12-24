@@ -16,6 +16,7 @@
 #include <memory>
 
 #include "xenia/base/filesystem.h"
+#include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
 
@@ -102,8 +103,8 @@ class PosixMappedMemory : public MappedMemory {
       data_ = nullptr;
     }
     if (file_descriptor_ >= 0) {
-      if (truncate_size) {
-        ftruncate(file_descriptor_, truncate_size);
+      if (truncate_size && ftruncate(file_descriptor_, truncate_size) != 0) {
+        XELOGE("Could not cut a mapped file to {} bytes", truncate_size);
       }
       close(file_descriptor_);
       file_descriptor_ = -1;

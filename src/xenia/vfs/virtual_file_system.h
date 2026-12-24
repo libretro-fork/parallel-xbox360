@@ -43,7 +43,6 @@ class VirtualFileSystem {
   Entry* ResolvePath(const std::string_view path);
 
   Entry* CreatePath(const std::string_view path, uint32_t attributes);
-  bool DeletePath(const std::string_view path);
 
   X_STATUS OpenFile(Entry* root_entry, const std::string_view path,
                     FileDisposition creation_disposition,

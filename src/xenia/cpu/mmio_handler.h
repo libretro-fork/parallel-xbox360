@@ -72,8 +72,6 @@ class MMIOHandler {
                      MMIOWriteCallback write_callback);
   MMIORange* LookupRange(uint32_t virtual_address);
 
-  bool CheckLoad(uint32_t virtual_address, uint32_t* out_value);
-  bool CheckStore(uint32_t virtual_address, uint32_t value);
   void SetMMIOExceptionRecordingCallback(MmioAccessRecordCallback callback,
                                          void* context) {
     record_mmio_context_ = context;

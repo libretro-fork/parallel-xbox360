@@ -177,30 +177,11 @@ class Processor {
   bool Save(ByteStream* stream);
   bool Restore(ByteStream* stream);
 
-  // Returns a list of debugger info for all threads that have ever existed.
-  // This is the preferred way to sample thread state vs. attempting to ask
-  // the kernel.
-  std::vector<ThreadDebugInfo*> QueryThreadDebugInfos();
-
   // Returns the debugger info for the given thread.
   ThreadDebugInfo* QueryThreadDebugInfo(uint32_t thread_id);
 
-  // Adds a breakpoint to the debugger and activates it (if enabled).
-  // The given breakpoint will not be owned by the debugger and must remain
-  // allocated so long as it is added.
-  void AddBreakpoint(Breakpoint* breakpoint);
-
-  // Removes a breakpoint from the debugger and deactivates it.
-  void RemoveBreakpoint(Breakpoint* breakpoint);
-
-  // Finds a breakpoint that may be registered at the given address.
-  Breakpoint* FindBreakpoint(uint32_t address);
-
   // Returns all currently registered breakpoints.
   std::vector<Breakpoint*> breakpoints() const;
-
-  // Shows the debug listener, focusing it if it already exists.
-  void ShowDebugger();
 
   // Pauses target execution by suspending all threads.
   // The debug listener will be requested if it has not been attached.
@@ -209,14 +190,6 @@ class Processor {
   // Continues target execution from wherever it is.
   // This will cancel any active step operations and resume all threads.
   void Continue();
-
-  // Steps the given thread a single x64 host instruction.
-  // If the step is over a branch the branch will be followed.
-  void StepHostInstruction(uint32_t thread_id);
-
-  // Steps the given thread a single PPC guest instruction.
-  // If the step is over a branch the branch will be followed.
-  void StepGuestInstruction(uint32_t thread_id);
 
   // Steps the given thread until the guest address is hit.
   // Returns false if the step could not be completed (invalid target address).
@@ -234,16 +207,6 @@ class Processor {
   // Returns the new PC guest address.
   uint32_t StepToGuestSafePoint(uint32_t thread_id, bool ignore_host = false);
 
-  uint32_t GuestAtomicIncrement32(ppc::PPCContext* context,
-                                  uint32_t guest_address);
-  uint32_t GuestAtomicDecrement32(ppc::PPCContext* context,
-                                  uint32_t guest_address);
-  uint32_t GuestAtomicOr32(ppc::PPCContext* context, uint32_t guest_address,
-                           uint32_t mask);
-  uint32_t GuestAtomicXor32(ppc::PPCContext* context, uint32_t guest_address,
-                            uint32_t mask);
-  uint32_t GuestAtomicAnd32(ppc::PPCContext* context, uint32_t guest_address,
-                            uint32_t mask);
   bool GuestAtomicCAS32(ppc::PPCContext* context, uint32_t old_value,
                         uint32_t new_value, uint32_t guest_address);
 
@@ -253,8 +216,6 @@ class Processor {
                        Thread* thread);
   void OnThreadExit(uint32_t thread_id);
   void OnThreadDestroyed(uint32_t thread_id);
-  void OnThreadEnteringWait(uint32_t thread_id);
-  void OnThreadLeavingWait(uint32_t thread_id);
 
   bool OnUnhandledException(Exception* ex);
   bool OnThreadBreakpointHit(Exception* ex);
@@ -268,9 +229,6 @@ class Processor {
                                    uint32_t instruction_count);
   uint8_t* AcquireTraceCounts(uint32_t thread_id);
   void ReleaseTraceCounts(uint8_t* arena);
-  // Starts a fresh capture window. Racing threads may land a count on either
-  // side of this, which does not matter at the scale being measured.
-  void ResetTraceCounts();
   // Call once a title's config is applied and before its code is translated.
   void RefreshTraceCountsEnabled();
   // Handed over by the backend once a function is emitted, so the sequences it
@@ -320,12 +278,6 @@ class Processor {
   bool ExceptionCallback(Exception* ex);
   void OnStepCompleted(ThreadDebugInfo* thread_info);
   void OnBreakpointHit(ThreadDebugInfo* thread_info, Breakpoint* breakpoint);
-
-  // Calculates the next guest instruction based on the current thread state and
-  // current PC. This will look for branches and other control flow
-  // instructions.
-  uint32_t CalculateNextGuestInstruction(ThreadDebugInfo* thread_info,
-                                         uint32_t current_pc);
 
   bool DemandFunction(Function* function);
 

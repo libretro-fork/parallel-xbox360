@@ -748,11 +748,6 @@ void PPCHIRBuilder::StoreCA(Value* value) {
   assert_true(value->type == INT8_TYPE);
   StoreContext(offsetof(PPCContext, xer_ca), value);
 }
-
-Value* PPCHIRBuilder::LoadSAT() {
-  return LoadContext(offsetof(PPCContext, vscr_sat), INT8_TYPE);
-}
-
 void PPCHIRBuilder::StoreSAT(Value* value) {
   value = Truncate(value, INT8_TYPE);
   StoreContext(offsetof(PPCContext, vscr_sat), value);

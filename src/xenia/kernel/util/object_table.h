@@ -89,9 +89,6 @@ class ObjectTable {
     return results;
   }
 
-  std::vector<object_ref<XObject>> GetAllObjects();
-  void PurgeAllObjects();  // Purges the object table of all guest objects
-
  private:
   // The slot a handle names, in either table, or null for a handle
   // outside them.

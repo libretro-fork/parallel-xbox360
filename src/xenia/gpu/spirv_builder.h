@@ -155,7 +155,6 @@ class SpirvBuilder : public spv::Builder {
                   SpirvBuilder& builder);
     ~SwitchBuilder() { assert_true(current_branch_ == Branch::kMerge); }
 
-    void makeBeginDefault();
     void makeBeginCase(unsigned int literal);
     void addCurrentCaseLiteral(unsigned int literal);
     void makeEndSwitch();

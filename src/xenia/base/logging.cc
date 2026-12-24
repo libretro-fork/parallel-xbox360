@@ -50,7 +50,6 @@ uint32_t logging::GetFrameNumber() {
   return static_cast<uint32_t>(retro_atomic_load_relaxed_size(&frame_number));
 }
 void logging::IncrementFrameNumber() { retro_atomic_fetch_add_size(&frame_number, 1); }
-uint32_t logging::internal::GetLogLevel() { return cvars::log_level; }
 std::pair<char*, size_t> logging::internal::GetThreadBuffer() {
   return {message, sizeof(message)};
 }

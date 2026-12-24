@@ -234,30 +234,6 @@ uint32_t Clock::ScaleGuestDurationMillis(uint32_t guest_ms) {
       (static_cast<uint64_t>(guest_ms) * guest_time_scalar_));
   return static_cast<uint32_t>(std::min(scaled_ms, max));
 }
-
-int64_t Clock::ScaleGuestDurationFileTime(int64_t guest_file_time) {
-  if (cvars::clock_no_scaling) {
-    return static_cast<uint64_t>(guest_file_time);
-  }
-
-  if (!guest_file_time) {
-    return 0;
-  } else if (guest_file_time > 0) {
-    // Absolute time.
-    uint64_t guest_time = Clock::QueryGuestSystemTime();
-    int64_t relative_time = guest_file_time - static_cast<int64_t>(guest_time);
-    int64_t scaled_time =
-        static_cast<int64_t>(relative_time * guest_time_scalar_);
-    return static_cast<int64_t>(guest_time) + scaled_time;
-  } else {
-    // Relative time.
-    uint64_t scaled_file_time = static_cast<uint64_t>(
-        (static_cast<uint64_t>(guest_file_time) * guest_time_scalar_));
-    // TODO(benvanik): check for overflow?
-    return scaled_file_time;
-  }
-}
-
 void Clock::ScaleGuestDurationTimeval(int32_t* tv_sec, int32_t* tv_usec) {
   if (cvars::clock_no_scaling) {
     return;

@@ -70,15 +70,6 @@ std::vector<uint8_t> GameInfoDatabase::GetIcon() const {
   data.insert(data.begin(), icon.begin(), icon.end());
   return data;
 }
-
-XLanguage GameInfoDatabase::GetDefaultLanguage() const {
-  if (!is_valid_) {
-    return XLanguage::kEnglish;
-  }
-
-  return spa_gamedata_->default_language();
-}
-
 std::string GameInfoDatabase::GetLocalizedString(const uint32_t id,
                                                  XLanguage language) const {
   return spa_gamedata_->GetStringTableEntry(
@@ -271,37 +262,6 @@ std::optional<GameInfoDatabase::PresenceMode> GameInfoDatabase::GetPresenceMode(
 
   return presence_mode;
 }
-
-std::vector<uint32_t> GameInfoDatabase::GetMatchmakingAttributes(
-    const uint32_t id) const {
-  // TODO(Gliniak): Implement when we will fully understand how to read it from
-  // SPA.
-  std::vector<uint32_t> result;
-  return result;
-}
-
-// XLAST
-GameInfoDatabase::Query GameInfoDatabase::GetQueryData(
-    const uint32_t id) const {
-  Query query = {};
-
-  if (!xlast_gamedata_) {
-    return query;
-  }
-
-  const auto xlast_query = xlast_gamedata_->GetMatchmakingQuery(id);
-  if (!xlast_query) {
-    return query;
-  }
-
-  query.id = id;
-  query.name = xlast_query->GetName();
-  query.input_parameters = xlast_query->GetParameters();
-  query.filters = xlast_query->GetFilters();
-  query.expected_return = xlast_query->GetReturns();
-  return query;
-}
-
 std::vector<XLanguage> GameInfoDatabase::GetSupportedLanguages() const {
   if (!xlast_gamedata_) {
     return {};
@@ -309,27 +269,6 @@ std::vector<XLanguage> GameInfoDatabase::GetSupportedLanguages() const {
 
   return xlast_gamedata_->GetSupportedLanguages();
 }
-
-GameInfoDatabase::ProductInformation GameInfoDatabase::GetProductInformation()
-    const {
-  if (!xlast_gamedata_) {
-    return {};
-  }
-
-  ProductInformation info = {};
-
-  uint32_t values[7];
-  const unsigned mask = xlast_gamedata_->GetProductInformationAttributes(values);
-  if (mask & 1) info.max_offline_players_count = values[0];
-  if (mask & 2) info.max_systemlink_players_count = values[1];
-  if (mask & 4) info.max_live_players_count = values[2];
-  if (mask & 8) info.publisher_name = xlast_gamedata_->GetLocalizedStringUtf8(values[3], XLanguage::kEnglish);
-  if (mask & 16) info.developer_name = xlast_gamedata_->GetLocalizedStringUtf8(values[4], XLanguage::kEnglish);
-  if (mask & 32) info.marketing_info = xlast_gamedata_->GetLocalizedStringUtf8(values[5], XLanguage::kEnglish);
-  if (mask & 64) info.genre_description = xlast_gamedata_->GetLocalizedStringUtf8(values[6], XLanguage::kEnglish);
-  return info;
-}
-
 GameInfoDatabase::PropertyBag GameInfoDatabase::GetMatchmakingCollection()
     const {
   return GetPropertyBag(*spa_gamedata_->GetMatchCollection());

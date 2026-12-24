@@ -910,20 +910,6 @@ bool Memory::AccessViolationCallbackThunk(
   return reinterpret_cast<Memory*>(context)->AccessViolationCallback(
       std::move(global_lock_locked_once), host_address, is_write, ex);
 }
-
-bool Memory::TriggerPhysicalMemoryCallbacks(
-    global_unique_lock_type global_lock_locked_once, uint32_t virtual_address,
-    uint32_t length, bool is_write, bool unwatch_exact_range, bool unprotect) {
-  BaseHeap* heap = LookupHeap(virtual_address);
-  if (heap->heap_type() == HeapType::kGuestPhysical) {
-    auto physical_heap = static_cast<PhysicalHeap*>(heap);
-    return physical_heap->TriggerCallbacks(std::move(global_lock_locked_once),
-                                           virtual_address, length, is_write,
-                                           unwatch_exact_range, unprotect);
-  }
-  return false;
-}
-
 void* Memory::RegisterPhysicalMemoryInvalidationCallback(
     PhysicalMemoryInvalidationCallback callback, void* callback_context) {
   auto entry = new std::pair<PhysicalMemoryInvalidationCallback, void*>(
@@ -2592,21 +2578,6 @@ bool BaseHeap::QuerySize(uint32_t address, uint32_t* out_size) {
   *out_size = (page_entry.region_page_count << page_size_shift_);
   return true;
 }
-
-bool BaseHeap::QueryBaseAndSize(uint32_t* in_out_address, uint32_t* out_size) {
-  uint32_t page_number = (*in_out_address - heap_base_) >> page_size_shift_;
-  if (page_number > page_table_.size()) {
-    XELOGE("BaseHeap::QuerySize base page out of range");
-    *out_size = 0;
-    return false;
-  }
-  auto global_lock = global_critical_region_.Acquire();
-  auto page_entry = page_table_[page_number];
-  *in_out_address = (page_entry.base_address << page_size_shift_);
-  *out_size = (page_entry.region_page_count << page_size_shift_);
-  return true;
-}
-
 bool BaseHeap::QueryProtect(uint32_t address, uint32_t* out_protect) {
   uint32_t page_number = (address - heap_base_) >> page_size_shift_;
   if (page_number > page_table_.size()) {

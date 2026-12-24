@@ -396,7 +396,6 @@ typedef struct alignas(64) PPCContext_s {
   void set_cr(uint64_t value);
   // Only CA, OV and SO are modelled, the rest read as zero.
   uint32_t xer() const;
-  void set_xer(uint32_t value);
   // todo: remove, saturation should be represented by a vector
   uint8_t vscr_sat;
 
@@ -504,11 +503,7 @@ typedef struct alignas(64) PPCContext_s {
   }
   static std::string GetRegisterName(PPCRegister reg);
   std::string GetStringFromValue(PPCRegister reg) const;
-  void SetValueFromString(PPCRegister reg, std::string value);
 
-  void SetRegFromString(const char* name, const char* value);
-  bool CompareRegWithString(const char* name, const char* value,
-                            std::string& result) const;
 } PPCContext;
 #pragma pack(pop)
 constexpr size_t ppcctx_size = sizeof(PPCContext);

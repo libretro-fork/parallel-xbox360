@@ -111,10 +111,6 @@ void EnableAffinityConfiguration();
 // purposes only.
 uint32_t current_thread_system_id();
 
-// Gets a stable thread-specific ID that defaults to the same value as
-// current_thread_system_id but may be overridden.
-// Guest threads often change this to the guest thread handle.
-uint32_t current_thread_id();
 void set_current_thread_id(uint32_t id);
 
 // Sets the current thread name.

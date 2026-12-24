@@ -103,13 +103,6 @@ const Entry* const XdbfFile::GetEntry(uint16_t section, uint64_t id) const {
   }
   return nullptr;
 }
-
-uint32_t XdbfFile::CalculateDataStartOffset() const {
-  const uint32_t entry_size = sizeof(XdbfEntry) * header_.entry_count;
-  const uint32_t free_size = sizeof(XdbfFileLoc) * header_.free_count;
-  return sizeof(XdbfHeader) + entry_size + free_size;
-}
-
 }  // namespace xam
 }  // namespace kernel
 }  // namespace xe

@@ -288,14 +288,6 @@ void GetTextureTotalSize(xenos::DataDimension dimension,
 // bytes_per_block_log2 is log2_floor according to how Direct3D 9 calculates it,
 // but k_32_32_32 textures are never tiled anyway likely.
 
-XE_NOINLINE
-XE_NOALIAS
-int32_t GetTiledOffset2D(int32_t x, int32_t y, uint32_t pitch,
-                         uint32_t bytes_per_block_log2);
-XE_NOINLINE
-XE_NOALIAS
-int32_t GetTiledOffset3D(int32_t x, int32_t y, int32_t z, uint32_t pitch,
-                         uint32_t height, uint32_t bytes_per_block_log2);
 // The tiled address grows monotonically between tiles with Z/4, then Y/32,
 // then X/32 blocks. Within 3D tiles, the bank swap in odd Z/4 groups makes
 // Y=8 the first stored row, not Y=0.

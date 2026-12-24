@@ -865,23 +865,6 @@ int XSocket::WSAEventSelect(object_ref<XEvent> event, uint32_t flags) {
 
   return 0;
 }
-
-bool XSocket::QueuePacket(uint32_t src_ip, uint16_t src_port,
-                          const uint8_t* buf, size_t len) {
-  packet* pkt = reinterpret_cast<packet*>(new uint8_t[sizeof(packet) + len]);
-  pkt->src_ip = src_ip;
-  pkt->src_port = src_port;
-
-  pkt->data_len = static_cast<uint16_t>(len);
-  std::memcpy(pkt->data, buf, len);
-
-  std::lock_guard<std::mutex> lock(incoming_packet_mutex_);
-  incoming_packets_.push(reinterpret_cast<uint8_t*>(pkt));
-
-  // TODO: Limit on number of incoming packets?
-  return true;
-}
-
 X_STATUS XSocket::QueryName(bool peer, N_XSOCKADDR_IN* name) {
   auto handle = native_handle();
   if (handle == static_cast<uint64_t>(-1)) {

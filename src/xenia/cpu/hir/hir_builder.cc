@@ -472,20 +472,6 @@ void HIRBuilder::InsertLabel(Label* label, Instr* prev_instr) {
     current_block_ = new_block;
   }
 }
-
-void HIRBuilder::ResetLabelTags() {
-  // TODO(benvanik): make this faster?
-  auto block = block_head_;
-  while (block) {
-    auto label = block->label_head;
-    while (label) {
-      label->tag = 0;
-      label = label->next;
-    }
-    block = block->next;
-  }
-}
-
 void HIRBuilder::AddEdge(Block* src, Block* dest, uint32_t flags) {
   bool dest_was_dominated =
       dest->incoming_edge_head && !dest->incoming_edge_head->incoming_next;
@@ -1133,13 +1119,6 @@ Value* HIRBuilder::LoadConstantInt16(int16_t value) {
   dest->set_constant(value);
   return dest;
 }
-
-Value* HIRBuilder::LoadConstantUint16(uint16_t value) {
-  Value* dest = AllocValue();
-  dest->set_constant(value);
-  return dest;
-}
-
 Value* HIRBuilder::LoadConstantInt32(int32_t value) {
   Value* dest = AllocValue();
   dest->set_constant(value);
@@ -1255,24 +1234,6 @@ void HIRBuilder::StoreContext(size_t offset, Value* value) {
 void HIRBuilder::ContextBarrier() {
   AppendInstr(OPCODE_CONTEXT_BARRIER_info, 0);
 }
-
-Value* HIRBuilder::LoadMmio(cpu::MMIORange* mmio_range, uint32_t address,
-                            TypeName type) {
-  Instr* i = AppendInstr(OPCODE_LOAD_MMIO_info, 0, AllocValue(type));
-  i->src1.offset = reinterpret_cast<uint64_t>(mmio_range);
-  i->src2.offset = address;
-  i->src3.value = NULL;
-  return i->dest;
-}
-
-void HIRBuilder::StoreMmio(cpu::MMIORange* mmio_range, uint32_t address,
-                           Value* value) {
-  Instr* i = AppendInstr(OPCODE_STORE_MMIO_info, 0);
-  i->src1.offset = reinterpret_cast<uint64_t>(mmio_range);
-  i->src2.offset = address;
-  i->set_src3(value);
-}
-
 Value* HIRBuilder::LoadOffset(Value* address, Value* offset, TypeName type,
                               uint32_t load_flags) {
   ASSERT_ADDRESS_TYPE(address);
@@ -1626,15 +1587,6 @@ Value* HIRBuilder::VectorCompareUGE(Value* value1, Value* value2,
                                     TypeName part_type) {
   return VectorCompareXX(OPCODE_VECTOR_COMPARE_UGE_info, value1, value2,
                          part_type);
-}
-Value* HIRBuilder::VectorDenormFlush(Value* value1) {
-  ASSERT_VECTOR_TYPE(value1);
-  Instr* i =
-      AppendInstr(OPCODE_VECTOR_DENORMFLUSH_info, 0, AllocValue(VEC128_TYPE));
-  i->set_src1(value1);
-  i->src2.value = nullptr;
-  i->src3.value = nullptr;
-  return i->dest;
 }
 Value* HIRBuilder::ToSingle(Value* value) {
   assert_true(value->type == FLOAT64_TYPE);
@@ -2277,18 +2229,6 @@ Value* HIRBuilder::Unpack(Value* value, uint32_t pack_flags) {
   i->src2.value = i->src3.value = NULL;
   return i->dest;
 }
-
-Value* HIRBuilder::AtomicCompareExchange(Value* address, Value* old_value,
-                                         Value* new_value) {
-  ASSERT_ADDRESS_TYPE(address);
-  Instr* i = AppendInstr(OPCODE_ATOMIC_COMPARE_EXCHANGE_info, 0,
-                         AllocValue(INT8_TYPE));
-  i->set_src1(address);
-  i->set_src2(old_value);
-  i->set_src3(new_value);
-  return i->dest;
-}
-
 }  // namespace hir
 }  // namespace cpu
 }  // namespace xe

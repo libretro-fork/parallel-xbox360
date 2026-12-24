@@ -370,34 +370,6 @@ std::vector<PatchSourceFile> EnumerateBundledPatchesForTitle(
   }
   return out;
 }
-
-std::vector<PatchSourceFile> EnumerateLocalPatchesForTitle(
-    const std::filesystem::path& patches_dir, uint32_t title_id) {
-  std::vector<PatchSourceFile> out;
-  if (title_id == 0) {
-    return out;
-  }
-  // The title id inside the file decides ownership, not the filename prefix.
-  PatchDB scratch{std::filesystem::path()};
-  ForEachPatchFileInDir(
-      patches_dir, [&](std::string filename, std::string contents) {
-        PatchFileEntry entry = scratch.ReadPatchFromString(filename, contents);
-        if (entry.title_id != title_id) {
-          return;
-        }
-        PatchSourceFile file;
-        file.filename = std::move(filename);
-        file.toml_content = std::move(contents);
-        file.entry = std::move(entry);
-        out.push_back(std::move(file));
-      });
-  std::sort(out.begin(), out.end(),
-            [](const PatchSourceFile& a, const PatchSourceFile& b) {
-              return a.filename < b.filename;
-            });
-  return out;
-}
-
 std::string PatchDisplayName(const PatchSourceFile& file) {
   std::string display = file.filename;
   if (auto dash = display.find(" - "); dash != std::string::npos) {

@@ -28,15 +28,6 @@ const uint8_t* GetXeKey(uint32_t idx, bool devkit) {
 
   return devkit ? xekey_0x19_devkit : xekey_0x19;
 }
-
-void HmacSha(const uint8_t* key, uint32_t key_size_in, const uint8_t* inp_1,
-             uint32_t inp_1_size, const uint8_t* inp_2, uint32_t inp_2_size,
-             const uint8_t* inp_3, uint32_t inp_3_size, uint8_t* out,
-             uint32_t out_size) {
-  xe_hmac_sha1_3(key, key_size_in, inp_1, inp_1_size, inp_2, inp_2_size,
-                 inp_3, inp_3_size, out, out_size);
-}
-
 void RC4(const uint8_t* key, uint32_t key_size_in, const uint8_t* data,
          uint32_t data_size, uint8_t* out, uint32_t out_size) {
   xe_rc4_16(key, key_size_in, data, data_size, out, out_size);

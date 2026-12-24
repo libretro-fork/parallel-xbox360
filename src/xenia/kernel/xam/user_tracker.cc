@@ -179,46 +179,6 @@ void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
 
   UpdateProfileGpd();
 }
-
-void UserTracker::RemoveTitleFromPlayedList(uint64_t xuid, uint32_t title_id) {
-  auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return;
-  }
-
-  auto title_data = user->dashboard_gpd_.GetTitleInfo(title_id);
-  if (!title_data) {
-    return;
-  }
-
-  // Get the number of achievements and gamer score we got from this title.
-  int32_t gamerscore_earned =
-      static_cast<int32_t>(title_data->gamerscore_earned);
-  int32_t achievements_unlocked =
-      static_cast<int32_t>(title_data->achievements_unlocked);
-
-  // Remove the title's GPD.
-  if (!user->RemoveGpd(title_id)) {
-    return;
-  }
-
-  // Remove the title from dashboard GPD.
-  if (!user->dashboard_gpd_.RemoveTitle(title_id)) {
-    return;
-  }
-
-  // Lower the profile's stats.
-  UpdateSettingValue(xuid, kDashboardID,
-                     UserSettingId::XPROFILE_GAMERCARD_TITLES_PLAYED, -1);
-  UpdateSettingValue(xuid, kDashboardID, UserSettingId::XPROFILE_GAMERCARD_CRED,
-                     -gamerscore_earned);
-  UpdateSettingValue(xuid, kDashboardID,
-                     UserSettingId::XPROFILE_GAMERCARD_ACHIEVEMENTS_EARNED,
-                     -achievements_unlocked);
-
-  FlushUserData(xuid);
-}
-
 // Privates
 bool UserTracker::IsUserTracked(uint64_t xuid) const {
   return tracked_xuids_.contains(xuid);
@@ -702,51 +662,6 @@ std::optional<uint32_t> UserTracker::GetUserContext(uint64_t xuid,
 
   return entry->get_data()->data.u32;
 }
-
-std::vector<AttributeKey> UserTracker::GetUserContextIds(uint64_t xuid) const {
-  if (!IsUserTracked(xuid)) {
-    return {};
-  }
-
-  auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return {};
-  }
-
-  std::vector<AttributeKey> entries;
-
-  for (const auto& property : user->properties_) {
-    if (!property.IsContext()) {
-      continue;
-    }
-
-    entries.push_back(property.GetPropertyId());
-  }
-  return entries;
-}
-
-std::vector<AttributeKey> UserTracker::GetUserPropertyIds(uint64_t xuid) const {
-  if (!IsUserTracked(xuid)) {
-    return {};
-  }
-
-  auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return {};
-  }
-
-  std::vector<AttributeKey> entries;
-
-  for (const auto& property : user->properties_) {
-    if (property.IsContext()) {
-      continue;
-    }
-
-    entries.push_back(property.GetPropertyId());
-  }
-  return entries;
-}
-
 void UserTracker::UpdateSettingValue(uint64_t xuid, uint32_t title_id,
                                      UserSettingId setting_id,
                                      int32_t difference) {
@@ -802,37 +717,6 @@ void UserTracker::UpsertSetting(uint64_t xuid, uint32_t title_id,
   info->UpsertSetting(setting);
   FlushUserData(xuid);
 }
-
-bool UserTracker::UpdateUserIcon(uint64_t xuid,
-                                 std::span<const uint8_t> icon_data) {
-  auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return false;
-  }
-
-  int width, height, channels;
-  if (!stbi_info_from_memory(icon_data.data(),
-                             static_cast<int>(icon_data.size()), &width,
-                             &height, &channels)) {
-    return false;
-  }
-
-  XTileType icon_type = XTileType::kGameIcon;
-
-  // Compared as read: 65600 by 64 is not 64 by 64.
-  if (width == kProfileIconSize.first && height == kProfileIconSize.second) {
-    icon_type = XTileType::kPersonalGamerTile;
-  } else if (width == kProfileIconSizeSmall.first &&
-             height == kProfileIconSizeSmall.second) {
-    icon_type = XTileType::kPersonalGamerTileSmall;
-  } else {
-    return false;
-  }
-
-  user->WriteProfileIcon(icon_type, icon_data);
-  return true;
-}
-
 std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
                                               XTileType tile_type,
                                               uint64_t tile_id) const {
@@ -886,37 +770,6 @@ std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
 
   return {};
 }
-
-void UserTracker::RefreshTitleSummary(uint64_t xuid, uint32_t title_id) {
-  auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return;
-  }
-
-  auto profile_gpd = user->GetGpd(kDashboardID);
-  if (!profile_gpd) {
-    return;
-  }
-
-  const auto title_gpd =
-      reinterpret_cast<GpdInfoTitle*>(user->GetGpd(title_id));
-  if (!title_gpd) {
-    return;
-  }
-
-  auto title_data = user->dashboard_gpd_.GetTitleInfo(title_id);
-  if (!title_data) {
-    return;
-  }
-
-  title_data->achievements_count = title_gpd->GetAchievementCount();
-  title_data->achievements_unlocked = title_gpd->GetUnlockedAchievementCount();
-  title_data->gamerscore_total = title_gpd->GetTotalGamerscore();
-  title_data->gamerscore_earned = title_gpd->GetGamerscore();
-
-  user->WriteGpd(kDashboardID);
-}
-
 }  // namespace xam
 }  // namespace kernel
 }  // namespace xe

@@ -45,11 +45,6 @@ Result ReadAll(const std::filesystem::path& path) {
 }
 
 }  // namespace
-
-std::vector<uint8_t> ReadAllBytes(const std::filesystem::path& path) {
-  return ReadAll<std::vector<uint8_t>>(path);
-}
-
 std::string ReadAllText(const std::filesystem::path& path) {
   return ReadAll<std::string>(path);
 }

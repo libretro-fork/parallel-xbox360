@@ -88,11 +88,6 @@ void AchievementManager::EarnAchievement(const uint64_t xuid,
   }
   ShowAchievementEarnedNotification(&achievement.value());
 }
-
-void AchievementManager::LoadTitleAchievements(const uint64_t xuid) const {
-  default_achievements_backend_->LoadAchievementsData(xuid);
-}
-
 const std::optional<Achievement> AchievementManager::GetAchievementInfo(
     const uint64_t xuid, const uint32_t title_id,
     const uint32_t achievement_id) const {
@@ -110,31 +105,6 @@ const std::span<const uint8_t> AchievementManager::GetAchievementIcon(
     const uint32_t achievement_id) const {
   return default_achievements_backend_->GetAchievementIcon(xuid, title_id,
                                                            achievement_id);
-}
-
-const std::optional<TitleAchievementsProfileInfo>
-AchievementManager::GetTitleAchievementsInfo(const uint64_t xuid,
-                                             const uint32_t title_id) const {
-  TitleAchievementsProfileInfo info = {};
-
-  const auto achievements = GetTitleAchievements(xuid, title_id);
-
-  if (achievements.empty()) {
-    return std::nullopt;
-  }
-
-  info.achievements_count = static_cast<uint32_t>(achievements.size());
-
-  for (const auto& entry : achievements) {
-    if (!entry.IsUnlocked()) {
-      continue;
-    }
-
-    info.unlocked_achievements_count++;
-    info.gamerscore += entry.gamerscore;
-  }
-
-  return info;
 }
 
 bool AchievementManager::DoesAchievementExist(

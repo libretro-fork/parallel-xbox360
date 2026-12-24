@@ -15,35 +15,6 @@ namespace xe {
 namespace gpu {
 
 using namespace xe::gpu::xenos;
-
-PacketCategory PacketDisassembler::GetPacketCategory(const uint8_t* base_ptr) {
-  const uint32_t packet = xe::load_and_swap<uint32_t>(base_ptr);
-  const uint32_t packet_type = packet >> 30;
-  switch (packet_type) {
-    case 0x00:
-    case 0x01:
-    case 0x02: {
-      return PacketCategory::kGeneric;
-    }
-    case 0x03: {
-      uint32_t opcode = (packet >> 8) & 0x7F;
-      switch (opcode) {
-        case PM4_DRAW_INDX:
-        case PM4_DRAW_INDX_2:
-          return PacketCategory::kDraw;
-        case PM4_XE_SWAP:
-          return PacketCategory::kSwap;
-        default:
-          return PacketCategory::kGeneric;
-      }
-    }
-    default: {
-      assert_unhandled_case(packet_type);
-      return PacketCategory::kGeneric;
-    }
-  }
-}
-
 bool PacketDisassembler::DisasmPacketType0(const uint8_t* base_ptr,
                                            uint32_t packet,
                                            PacketInfo* out_info) {

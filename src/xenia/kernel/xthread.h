@@ -484,7 +484,6 @@ class XThread : public XObject, public cpu::Thread {
   void LeaveUserApc() { --user_apc_depth_; }
 
   int32_t priority() const { return priority_; }
-  int32_t QueryPriority();
   // KeQueryBasePriorityThread: the base priority as a signed increment relative
   // to the priority-class base, NOT the absolute priority.
   int32_t QueryBasePriority();

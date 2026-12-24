@@ -97,28 +97,6 @@ MMIORange* MMIOHandler::LookupRange(uint32_t virtual_address) {
   }
   return nullptr;
 }
-
-bool MMIOHandler::CheckLoad(uint32_t virtual_address, uint32_t* out_value) {
-  for (const auto& range : mapped_ranges_) {
-    if ((virtual_address & range.mask) == range.address) {
-      *out_value = static_cast<uint32_t>(
-          range.read(nullptr, range.callback_context, virtual_address));
-      return true;
-    }
-  }
-  return false;
-}
-
-bool MMIOHandler::CheckStore(uint32_t virtual_address, uint32_t value) {
-  for (const auto& range : mapped_ranges_) {
-    if ((virtual_address & range.mask) == range.address) {
-      range.write(nullptr, range.callback_context, virtual_address, value);
-      return true;
-    }
-  }
-  return false;
-}
-
 bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p,
                                      DecodedLoadStore& decoded_out) {
   std::memset(&decoded_out, 0, sizeof(decoded_out));

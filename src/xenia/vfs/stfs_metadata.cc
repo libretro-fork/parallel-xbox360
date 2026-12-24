@@ -119,12 +119,6 @@ std::optional<StfsMetadata> ExtractStfsMetadata(
   metadata.publisher = U16ToUtf8(content_meta.publisher());
   metadata.title_name = U16ToUtf8(content_meta.title_name());
 
-  const uint32_t thumb_size = content_meta.title_thumbnail_size;
-  if (thumb_size > 0 && thumb_size <= XContentMetadata::kThumbLengthV1) {
-    metadata.icon_data.assign(content_meta.title_thumbnail,
-                              content_meta.title_thumbnail + thumb_size);
-  }
-
   return metadata;
 }
 

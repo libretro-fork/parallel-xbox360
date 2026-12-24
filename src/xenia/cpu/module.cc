@@ -77,30 +77,6 @@ Symbol* Module::LookupSymbolQuiescent(uint32_t address) const {
   return symbol && symbol->status() != Symbol::Status::kDeclaring &&
       symbol->status() != Symbol::Status::kFailed ? symbol : nullptr;
 }
-
-Symbol* Module::LookupSymbol(uint32_t address, bool wait) {
-  auto global_lock = global_critical_region_.Acquire();
-  const auto it = map_.find(address);
-  Symbol* symbol = it != map_.end() ? it->second : nullptr;
-  if (symbol) {
-    if (symbol->status() == Symbol::Status::kDeclaring) {
-      // Some other thread is declaring the symbol - wait.
-      if (wait) {
-        do {
-          global_lock.unlock();
-          symbol->WaitWhile(Symbol::Status::kDeclaring);
-          global_lock.lock();
-        } while (symbol->status() == Symbol::Status::kDeclaring);
-      } else {
-        // Immediate request, just return.
-        symbol = nullptr;
-      }
-    }
-  }
-  global_lock.unlock();
-  return symbol;
-}
-
 Symbol::Status Module::DeclareSymbol(Symbol::Type type, uint32_t address,
                                      Symbol** out_symbol) {
   *out_symbol = nullptr;
@@ -210,28 +186,6 @@ const std::vector<uint32_t> Module::GetAddressedFunctions() {
   }
   return addresses;
 }
-
-void Module::ForEachFunction(std::function<void(Function*)> callback) {
-  auto global_lock = global_critical_region_.Acquire();
-  for (auto& symbol : list_) {
-    if (symbol->type() == Symbol::Type::kFunction) {
-      Function* info = static_cast<Function*>(symbol.get());
-      callback(info);
-    }
-  }
-}
-
-void Module::ForEachSymbol(size_t start_index, size_t end_index,
-                           std::function<void(Symbol*)> callback) {
-  auto global_lock = global_critical_region_.Acquire();
-  start_index = std::min(start_index, list_.size());
-  end_index = std::min(end_index, list_.size());
-  for (size_t i = start_index; i <= end_index; ++i) {
-    auto& symbol = list_[i];
-    callback(symbol.get());
-  }
-}
-
 size_t Module::QuerySymbolCount() {
   auto global_lock = global_critical_region_.Acquire();
   return list_.size();
