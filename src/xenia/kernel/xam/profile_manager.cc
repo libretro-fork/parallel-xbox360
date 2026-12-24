@@ -463,29 +463,14 @@ bool ProfileManager::UpdateAccount(const uint64_t xuid,
   const std::string guest_path =
       fmt::format(kDefaultMountFormat, xuid) + ":\\Account";
 
-  xe::vfs::File* output_file;
-  xe::vfs::FileAction action = {};
-  auto status = kernel_state_->file_system()->OpenFile(
-      nullptr, guest_path, xe::vfs::FileDisposition::kOpenIf,
-      xe::vfs::FileAccess::kFileWriteData, false, true, &output_file, &action);
-
-  if (XFAILED(status) || !output_file || !output_file->entry()) {
-    XELOGI("{}: Failed to open Account file for creation: {:08X}", __func__,
-           status);
-    return false;
-  }
-
   uint8_t encrypted_data[XE_ACCOUNT_FILE_BYTES];
   if (!EncryptAccountFile(account, encrypted_data)) {
-    output_file->Destroy();
     return false;
   }
-
-  size_t written_bytes = 0;
-  output_file->WriteSync(
-      std::span<uint8_t>(encrypted_data, sizeof(encrypted_data)), 0,
-      &written_bytes);
-  output_file->Destroy();
+  if (!kernel_state_->file_system()->ReplaceFile(guest_path, encrypted_data)) {
+    XELOGI("{}: Failed to write the Account file", __func__);
+    return false;
+  }
 
   // Refresh the in-memory account data
   accounts_.insert_or_assign(xuid, *account);

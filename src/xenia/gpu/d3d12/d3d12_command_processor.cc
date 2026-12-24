@@ -608,6 +608,12 @@ bool D3D12CommandProcessor::SetupContext() {
     XELOGE("Failed to allocate resolve readback metadata");
     return false;
   }
+  if (IsReadbackResolveEnabled() && !shared_memory_->is_zero_copy() &&
+      shared_memory_->GetHostBuffer()) {
+    // Without it reads make their own copies.
+    CreateReadbackStagingBuffer(staged_resolve_buffer_,
+                                XE_RESOLVE_STAGED_BYTES);
+  }
   resolve_read_callback_ = memory_->RegisterPhysicalMemoryReadCallback(
       ResolveReadCallbackThunk, this);
 
@@ -1385,6 +1391,11 @@ void D3D12CommandProcessor::ShutdownContext() {
   memexport_staged_.clear();
   ResetResolveReadWatch();
   DestroyResolveFaultCopy();
+  if (staged_resolve_buffer_.mapped) {
+    staged_resolve_buffer_.resource->Unmap(0, nullptr);
+    staged_resolve_buffer_.mapped = nullptr;
+  }
+  staged_resolve_buffer_.resource.Reset();
 
   ShutdownQueryResources();
   host_query_pool_.reset();
@@ -2513,6 +2524,36 @@ bool D3D12CommandProcessor::FaultCopyResolveToGuestRam(
     CopyPackedRangesToGuestRam(resolve_fault_readback_.mapped, ranges);
   }
   return true;
+}
+
+bool D3D12CommandProcessor::RecordStagedResolve(
+    const xe_resolve_staged_copy& staged) {
+  // With zero-copy there is only the submission to wait for.
+  if (staged.size) {
+    shared_memory_->UseAsCopySource();
+    SubmitBarriers();
+    deferred_command_list_.D3DCopyBufferRegion(
+        staged_resolve_buffer_.resource.Get(), staged.offset,
+        shared_memory_->GetBuffer(), staged.base, staged.size);
+  }
+  return true;
+}
+
+const uint8_t* D3D12CommandProcessor::AwaitStagedResolve(
+    const xe_resolve_staged_copy& staged) {
+  // The fence, unlike the timeline around it, is for any thread. It is at
+  // UINT64_MAX once the device is removed.
+  ID3D12Fence* const fence = completion_timeline_->GetFence();
+  if (fence->GetCompletedValue() < staged.submission &&
+      FAILED(fence->SetEventOnCompletion(staged.submission, nullptr))) {
+    return nullptr;
+  }
+  if (fence->GetCompletedValue() == UINT64_MAX) {
+    return nullptr;
+  }
+  return staged.size
+             ? static_cast<const uint8_t*>(staged_resolve_buffer_.mapped)
+             : memory_->TranslatePhysical(0);
 }
 
 bool D3D12CommandProcessor::EnsureResolveFaultReadback(uint32_t size) {

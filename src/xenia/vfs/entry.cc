@@ -224,6 +224,23 @@ bool Entry::Rename(Entry* parent, const std::string_view name) {
   return true;
 }
 
+std::unique_ptr<Entry> Entry::Detach(Entry* child) {
+  auto global_lock = global_critical_region_.Acquire();
+  auto it = std::ranges::find_if(
+      children_, [child](const auto& entry) { return entry.get() == child; });
+  if (is_read_only() || it == children_.end() || child->HasOpenFiles()) {
+    return nullptr;
+  }
+  std::unique_ptr<Entry> detached = std::move(*it);
+  children_.erase(it);
+  return detached;
+}
+
+void Entry::Attach(std::unique_ptr<Entry> child) {
+  auto global_lock = global_critical_region_.Acquire();
+  children_.push_back(std::move(child));
+}
+
 void Entry::ParentMoved() {
   // The name lies in the text it is replaced with.
   const std::string own_name(name());

@@ -112,6 +112,10 @@ class Entry {
   // again.
   virtual bool Overwrite() { return false; }
   virtual bool IsEmptyFolder() const { return children_.empty(); }
+  // Takes a file nobody has open out of this directory, and nothing from the
+  // host, for one that replaces it; back in if that fails.
+  std::unique_ptr<Entry> Detach(Entry* child);
+  void Attach(std::unique_ptr<Entry> child);
   // The last file open on this one is closed: goes if it is to be deleted.
   void FilesClosed();
 

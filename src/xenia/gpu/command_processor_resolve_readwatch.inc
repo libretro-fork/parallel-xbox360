@@ -21,7 +21,7 @@
 // IsWritableProtect), xenia/base/assert.h, xenia/base/logging.h,
 // xenia/gpu/draw_util.h, xenia/gpu/registers.h, the C89
 // core_resolve_readback.h/core_resolve_owners.h/core_resolve_recent.h/
-// core_resolve_rearm.h declarations,
+// core_resolve_rearm.h/core_resolve_staged.h declarations,
 // and <algorithm>
 // <cstring> <memory> <mutex> <unordered_set>. No
 // include guard: injected into a class body.
@@ -41,6 +41,19 @@
 //     zero-copy the resolve wrote guest RAM itself, so it only waits. Called
 //     under resolve_read_mutex_, so it may neither take the global lock nor
 //     need the GPU thread.
+//   bool RecordStagedResolve(const xe_resolve_staged_copy& staged)
+//     On the GPU thread, records the copy of a resolve's output from the shared
+//     memory buffer into the staged buffer, or with zero-copy what makes its
+//     writes visible to the CPU, in the current submission. False when it has
+//     no staged buffer or cannot be waited for.
+//   const uint8_t* AwaitStagedResolve(const xe_resolve_staged_copy& staged)
+//     Under resolve_read_mutex_, from any thread: waits for the submission of
+//     the copy, and only for that. The mapped staged buffer, or null when it
+//     cannot be waited for. Any address will do with zero-copy.
+//   bool CanStageResolves() const
+//     Whether RecordStagedResolve can work at all. Not without the host buffer,
+//     as exports then write the shared memory buffer, over output they do not
+//     have copied to guest RAM before.
 //   bool ResolveFaultCopyUsesStaging() const
 //     Whether the native destination is packed readback staging.
 //   bool EnsureMemexportRangeInDeviceBuffer(uint32_t base, uint32_t size)
@@ -210,7 +223,10 @@ void ProvideResolveOutput(uint32_t address, uint32_t length, bool write) {
                              owner.length, owner.clip_first_page,
                              owner.clip_last_page,
                              ResolveFaultCopyUsesStaging(), &ranges);
-    if (FaultCopyResolveToGuestRam(ranges)) {
+    const xe_resolve_staged_copy* staged = xe_resolve_staged_find(
+        &resolve_staged_, owner_key, owner.submission);
+    if ((staged && CopyStagedResolveToGuestRam(*staged, ranges)) ||
+        FaultCopyResolveToGuestRam(ranges)) {
       owner.in_guest_ram = true;
     } else {
       if (write) {
@@ -233,6 +249,54 @@ void CopyPackedRangesToGuestRam(
   while (xe_resolve_next(&cursor, &range)) {
     std::memcpy(memory_->TranslatePhysical(range.base), source_bytes, range.size);
     source_bytes += range.size;
+  }
+}
+
+// Under resolve_read_mutex_, waits for the staged output only.
+bool CopyStagedResolveToGuestRam(const xe_resolve_staged_copy& staged,
+                                 const xe_resolve_copy_plan& ranges) {
+  xe_resolve_copy_cursor cursor = xe_resolve_cursor_make(&ranges);
+  xe_memexport_run range;
+  uint32_t offset;
+  while (staged.size && xe_resolve_next(&cursor, &range)) {
+    if (!xe_resolve_staged_at(&staged, range.base, range.size, &offset)) {
+      return false;
+    }
+  }
+  const uint8_t* source = ranges.count ? AwaitStagedResolve(staged) : nullptr;
+  if (!source) {
+    return false;
+  }
+  cursor = xe_resolve_cursor_make(&ranges);
+  while (staged.size && xe_resolve_next(&cursor, &range)) {
+    xe_resolve_staged_at(&staged, range.base, range.size, &offset);
+    std::memcpy(memory_->TranslatePhysical(range.base), source + offset,
+                range.size);
+  }
+  return true;
+}
+
+// On the GPU thread, after a resolve the CPU will likely read is published.
+// Readers leave it alone until its submission is handed to the GPU.
+void StageResolveOutput(uint64_t resolve_key, uint32_t address,
+                        uint32_t length, bool zero_copy) {
+  if (!CanStageResolves()) {
+    return;
+  }
+  xe_resolve_staged_copy staged;
+  {
+    std::lock_guard<std::mutex> lock(resolve_read_mutex_);
+    const xe_resolve_staged_copy* place = xe_resolve_staged_place(
+        &resolve_staged_, resolve_key, GetCurrentSubmission(),
+        GetCompletedSubmission(), address, length, !zero_copy);
+    if (!place) {
+      return;
+    }
+    staged = *place;
+  }
+  if (!RecordStagedResolve(staged)) {
+    std::lock_guard<std::mutex> lock(resolve_read_mutex_);
+    xe_resolve_staged_drop(&resolve_staged_, resolve_key);
   }
 }
 
@@ -280,6 +344,7 @@ void NoteResolveForReadback(uint32_t address, uint32_t length, bool is_scaled) {
     owner.rearm_pending = false;
     owner.clip_first_page = false;
     owner.clip_last_page = false;
+    xe_resolve_staged_drop(&resolve_staged_, resolve_key);
   }
   // The watch is one-shot, so it is re-armed on every resolve. Only once the
   // owner is published: a fault still on the previous arm would otherwise see
@@ -293,6 +358,11 @@ void NoteResolveForReadback(uint32_t address, uint32_t length, bool is_scaled) {
   // possibly before the next guest sync point submits it, so it is submitted as
   // soon as IssueCopy is done, outside its debug marker scope.
   if (ResolveReadRecently(resolve_key, read_before)) {
+    // Only where the last output was read: a copy nobody reads is a loss.
+    if (read_before) {
+      StageResolveOutput(resolve_key, address, length,
+                         shared_memory_->is_zero_copy());
+    }
     resolve_submit_requested_ = true;
   }
 }
@@ -489,6 +559,7 @@ void ResetResolveReadWatch() {
     std::lock_guard<std::mutex> lock(resolve_read_mutex_);
     resolve_read_keys_.clear();
     xe_resolve_owners_reset(&resolve_owners_);
+    xe_resolve_staged_reset(&resolve_staged_);
   }
   resolve_unsubmitted_owner_ = false;
   resolve_submit_requested_ = false;
@@ -511,6 +582,9 @@ std::unordered_set<uint64_t> resolve_read_keys_;
 // resolve_read_mutex_.
 using ResolveOwner = xe_resolve_owner_state;
 xe_resolve_owners_storage resolve_owners_;
+// Copies of output made with the resolve. Under resolve_read_mutex_, and changed
+// by the GPU thread only.
+xe_resolve_staged resolve_staged_ = {};
 // Under resolve_read_mutex_.
 void RearmResolveAfterSubmission(ResolveOwner& owner) {
   if (!owner.rearm_pending) {

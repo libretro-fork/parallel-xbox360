@@ -140,8 +140,32 @@ static void TestOpenFiles(const fs::path& box) {
   CHECK(Get32(scratch + 0x48) >> 30 == 3);
 }
 
+// Written beside and put in its place, or the old one stays.
+static void TestReplace(const fs::path& box) {
+  auto* file_system = emulator->file_system();
+  const auto replace = [&](const char* text) {
+    return file_system->ReplaceFile("cache:\\profile",
+        {reinterpret_cast<const uint8_t*>(text), std::strlen(text)});
+  };
+  CHECK(replace("first, the longer one") && Host(box / "profile") == "first, the longer one");
+  CHECK(replace("second") && Host(box / "profile") == "second");
+  uint32_t file = Open("cache:\\profile");
+  CHECK(file && Read(file, 10, 0) == "second");
+  CHECK(!replace("third") && Host(box / "profile") == "second" && Read(file, 10, 0) == "second");
+  CHECK(!fs::exists(box / "profile.new") && !Query("cache:\\profile.new"));
+  CHECK(!Call("NtClose", {file}) && replace("third") && Host(box / "profile") == "third");
+  CHECK(!file_system->ReplaceFile("cache:\\none\\profile", {}));
+  // What the host refuses at the last step leaves the entry with its file.
+  fs::remove(box / "profile");
+  fs::create_directories(box / "profile" / "in");
+  CHECK(!replace("fourth") && file_system->ResolvePath("cache:\\profile"));
+  CHECK(!fs::exists(box / "profile.new"));
+  fs::remove_all(box / "profile");
+}
+
 static void Test(const fs::path& box) {
   TestOpenFiles(box);
+  TestReplace(box);
   uint32_t status, file, other;
 
   // The position follows a request with an offset, as it does one without.

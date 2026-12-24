@@ -18,6 +18,7 @@
 #include "libretro/core_resolve_owners.h"
 #include "libretro/core_resolve_recent.h"
 #include "libretro/core_resolve_rearm.h"
+#include "libretro/core_resolve_staged.h"
 #include "libretro/core_snapshot_pair.h"
 #include "libretro/core_descriptor_indices.h"
 #include <cstdint>
@@ -399,6 +400,11 @@ class D3D12CommandProcessor final : public CommandProcessor {
     return shared_memory_->GetHostBuffer() == nullptr;
   }
   void DestroyResolveFaultCopy();
+  bool CanStageResolves() const {
+    return staged_resolve_buffer_.mapped || shared_memory_->is_zero_copy();
+  }
+  bool RecordStagedResolve(const xe_resolve_staged_copy& staged);
+  const uint8_t* AwaitStagedResolve(const xe_resolve_staged_copy& staged);
   bool EnsureResolveFaultReadback(uint32_t size);
   void ReleaseResolveFaultReadback();
   // The last submission handed to the GPU, for other threads.
@@ -422,6 +428,8 @@ class D3D12CommandProcessor final : public CommandProcessor {
   // fault copies, each of which is awaited.
   ReadbackStagingBuffer resolve_fault_readback_;
   uint32_t resolve_fault_readback_size_ = 0;
+  // Made at setup, for command_processor_resolve_readwatch.inc.
+  ReadbackStagingBuffer staged_resolve_buffer_;
   void PrepareReadbackStagingEviction() {}
   // The staging pool, shared with the Vulkan backend. Included here rather than
   // with the other fragments because the declarations below name its

@@ -116,39 +116,9 @@ void UserProfile::WriteProfileIcon(XTileType tile_type,
   const std::string path =
       fmt::format("User_{:016X}:\\{}", xuid_, kTileFileNames.at(tile_type));
 
-  vfs::File* file = nullptr;
-  vfs::FileAction action;
-
-  const X_STATUS result = kernel_state()->file_system()->OpenFile(
-      nullptr, path, vfs::FileDisposition::kOverwriteIf,
-      vfs::FileAccess::kGenericWrite | vfs::FileAccess::kFileWriteData, false,
-      true, &file, &action);
-
-  if (result != X_STATUS_SUCCESS) {
+  if (!kernel_state()->file_system()->ReplaceFile(path, icon_data)) {
     return;
   }
-
-  // Set the file length first to ensure we can write
-  X_STATUS set_length_result = file->SetLength(icon_data.size());
-  if (set_length_result != X_STATUS_SUCCESS &&
-      set_length_result != X_STATUS_NOT_IMPLEMENTED) {
-    XELOGW("WriteProfileIcon: SetLength failed with status {:08X}",
-           set_length_result);
-  }
-
-  size_t written_bytes = 0;
-
-  X_STATUS write_result =
-      file->WriteSync({icon_data.data(), icon_data.size()}, 0, &written_bytes);
-  if (write_result != X_STATUS_SUCCESS) {
-    XELOGW("WriteProfileIcon: WriteSync failed with status {:08X}",
-           write_result);
-  } else {
-    XELOGI("WriteProfileIcon: Successfully wrote {} bytes to {}", written_bytes,
-           path);
-  }
-
-  file->Destroy();
 
   profile_images_.insert_or_assign(
       tile_type, std::vector<uint8_t>(icon_data.begin(), icon_data.end()));
@@ -199,25 +169,8 @@ bool UserProfile::WriteGpd(const uint32_t title_id) {
     return false;
   }
 
-  vfs::File* file = nullptr;
-  vfs::FileAction action;
-
-  const std::string mounted_path =
-      fmt::format("User_{:016X}:\\{:08X}.gpd", xuid_, title_id);
-
-  const X_STATUS result = kernel_state()->file_system()->OpenFile(
-      nullptr, mounted_path, vfs::FileDisposition::kOverwriteIf,
-      vfs::FileAccess::kGenericWrite, false, true, &file, &action);
-
-  if (result != X_STATUS_SUCCESS) {
-    return false;
-  }
-
-  size_t written_bytes = 0;
-  file->WriteSync(std::span<uint8_t>(data.data(), data.size()), 0,
-                  &written_bytes);
-  file->Destroy();
-  return true;
+  return kernel_state()->file_system()->ReplaceFile(
+      fmt::format("User_{:016X}:\\{:08X}.gpd", xuid_, title_id), data);
 }
 }  // namespace xam
 }  // namespace kernel

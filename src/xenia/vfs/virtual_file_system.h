@@ -11,6 +11,7 @@
 #define XENIA_VFS_VIRTUAL_FILE_SYSTEM_H_
 
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -54,6 +55,11 @@ class VirtualFileSystem {
   // |root_entry| or, with none, at a device. A name alone stays where it is.
   X_STATUS RenameEntry(Entry* entry, Entry* root_entry,
                        const std::string_view path, bool replace_existing);
+
+  // Makes |data| all there is in the file at |path|. It is written beside it
+  // and then takes its name, so the file is the old one or the new one, never
+  // a part. False with the old one as it was.
+  bool ReplaceFile(const std::string_view path, std::span<const uint8_t> data);
 
   // Extract one launch-image leaf into the core content directory. Mapped
   // input is borrowed; failures never publish a partial destination.

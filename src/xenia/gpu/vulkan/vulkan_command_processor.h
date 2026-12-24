@@ -34,6 +34,7 @@
 #include "libretro/core_resolve_owners.h"
 #include "libretro/core_resolve_recent.h"
 #include "libretro/core_resolve_rearm.h"
+#include "libretro/core_resolve_staged.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/hash.h"
 #include "xenia/base/logging.h"
@@ -353,6 +354,15 @@ class VulkanCommandProcessor final : public CommandProcessor {
     return shared_memory_->host_buffer() == VK_NULL_HANDLE;
   }
   void DestroyResolveFaultCopy();
+  bool CanStageResolves() const {
+    return staged_resolve_buffer_.mapped || shared_memory_->is_zero_copy();
+  }
+  bool RecordStagedResolve(const xe_resolve_staged_copy& staged);
+  const uint8_t* AwaitStagedResolve(const xe_resolve_staged_copy& staged);
+  // Before the submission is published as made.
+  void SubmitStagedResolveFence(uint64_t submission);
+  void CreateStagedResolves();
+  void DestroyStagedResolves();
   bool EnsureResolveFaultReadback(uint32_t size);
   // The last submission handed to the GPU, for other threads.
   xe_submission_counter resolve_submitted_through_{0};
@@ -376,6 +386,17 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // fault copies, each of which is awaited.
   ReadbackStagingBuffer resolve_fault_readback_;
   uint32_t resolve_fault_readback_size_ = 0;
+  // Made at setup, for command_processor_resolve_readwatch.inc.
+  ReadbackStagingBuffer staged_resolve_buffer_;
+  // Signaled when a submission with staged resolves is complete: the
+  // completion timeline's fences are the GPU thread's only. Under
+  // resolve_read_mutex_.
+  struct StagedResolveFence {
+    VkFence fence = VK_NULL_HANDLE;
+    uint64_t submission = 0;  // 0: no reader may wait for it
+    bool submitted = false;   // since it was last reset
+  };
+  std::array<StagedResolveFence, 8> staged_resolve_fences_;
   void PrepareReadbackStagingEviction();
   void InvalidateReadbackStaging(const ReadbackStagingBuffer& buffer);
   // The staging pool, shared with the D3D12 backend. Included here rather than

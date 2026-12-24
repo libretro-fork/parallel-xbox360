@@ -485,17 +485,59 @@ X_STATUS VirtualFileSystem::RenameEntry(Entry* entry, Entry* root_entry,
     }
   }
   Entry* existing = parent->GetChild(name);
+  std::unique_ptr<Entry> replaced;
   if (existing && existing != entry) {
     if (!replace_existing) {
       return X_STATUS_OBJECT_NAME_COLLISION;
     }
-    if ((existing->attributes() & kFileAttributeDirectory) ||
-        !existing->Delete()) {
+    if (existing->attributes() & kFileAttributeDirectory) {
+      return X_STATUS_ACCESS_DENIED;
+    }
+    if (existing->name() == name) {
+      // The host puts the one in the place of the other in one step.
+      replaced = parent->Detach(existing);
+      if (!replaced) {
+        return X_STATUS_ACCESS_DENIED;
+      }
+    } else if (!existing->Delete()) {
+      // In another case, which is another file to some hosts.
       return X_STATUS_ACCESS_DENIED;
     }
   }
-  return entry->Rename(parent, name) ? X_STATUS_SUCCESS
-                                     : X_STATUS_ACCESS_DENIED;
+  if (entry->Rename(parent, name)) {
+    return X_STATUS_SUCCESS;
+  }
+  if (replaced) {
+    parent->Attach(std::move(replaced));
+  }
+  return X_STATUS_ACCESS_DENIED;
+}
+
+bool VirtualFileSystem::ReplaceFile(const std::string_view path,
+                                    std::span<const uint8_t> data) {
+  const std::string new_path = std::string(path) + ".new";
+  File* file = nullptr;
+  FileAction action;
+  if (OpenFile(nullptr, new_path, FileDisposition::kOverwriteIf,
+               FileAccess::kGenericWrite, false, true, &file,
+               &action) != X_STATUS_SUCCESS) {
+    return false;
+  }
+  size_t written = 0;
+  const X_STATUS status = file->WriteSync(data, 0, &written);
+  file->Destroy();
+  auto global_lock = global_critical_region_.Acquire();
+  Entry* entry = ResolvePath(new_path);
+  if (!entry) {
+    return false;
+  }
+  if (status == X_STATUS_SUCCESS && written == data.size() &&
+      RenameEntry(entry, nullptr, path, true) == X_STATUS_SUCCESS) {
+    return true;
+  }
+  XELOGE("Cannot replace {}: it stays as it was", path);
+  entry->Delete();
+  return false;
 }
 
 X_STATUS VirtualFileSystem::ExtractContentFile(

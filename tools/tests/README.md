@@ -327,6 +327,10 @@ in the build directory: positions, renames, completion waits, bad handles, and f
 deleted, overwritten, resized and dated while others have them open.
 `core_file_time_test.c` covers `core_file_time.h`.
 
+`core_resolve_staged_test.c` (`run_resolve_staged_tests`) covers `core_resolve_staged.h`:
+400,000 random resolves, reads and steps of the GPU against a page by page record of
+which submission wrote what.
+
 `core_content_request_test.c` covers `core_content_request.h`: every way to ask for a
 save, with and without the save and its root, and the names a root can have.
 `run_guest_content_tests.sh` and `.cmd` make, open, empty, replace and delete saves

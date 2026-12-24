@@ -432,6 +432,7 @@ bool VulkanCommandProcessor::SetupContext() {
     XELOGE("Failed to allocate resolve readback metadata");
     return false;
   }
+  CreateStagedResolves();
   resolve_read_callback_ = memory_->RegisterPhysicalMemoryReadCallback(
       ResolveReadCallbackThunk, this);
 
@@ -1464,6 +1465,7 @@ void VulkanCommandProcessor::ShutdownContext() {
 
   ResetResolveReadWatch();
   DestroyResolveFaultCopy();
+  DestroyStagedResolves();
 
   ShutdownQueryResources();
   host_query_pool_.reset();
@@ -1988,6 +1990,151 @@ void VulkanCommandProcessor::DestroyResolveFaultCopy() {
     resolve_fault_command_pool_ = VK_NULL_HANDLE;
   }
   resolve_fault_command_buffer_ = VK_NULL_HANDLE;
+}
+
+void VulkanCommandProcessor::CreateStagedResolves() {
+  if (!IsReadbackResolveEnabled()) {
+    return;
+  }
+  const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const VkFenceCreateInfo fence_create_info = {
+      VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  for (StagedResolveFence& staged_fence : staged_resolve_fences_) {
+    if (vulkan_device->functions().vkCreateFence(
+            vulkan_device->device(), &fence_create_info, nullptr,
+            &staged_fence.fence) != VK_SUCCESS) {
+      // Those there are do.
+      staged_fence.fence = VK_NULL_HANDLE;
+    }
+  }
+  if (!shared_memory_->is_zero_copy() &&
+      shared_memory_->host_buffer() != VK_NULL_HANDLE) {
+    CreateReadbackStagingBuffer(staged_resolve_buffer_,
+                                XE_RESOLVE_STAGED_BYTES);
+  }
+}
+
+void VulkanCommandProcessor::DestroyStagedResolves() {
+  const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  for (StagedResolveFence& staged_fence : staged_resolve_fences_) {
+    ui::vulkan::util::DestroyAndNullHandle(
+        vulkan_device->functions().vkDestroyFence, vulkan_device->device(),
+        staged_fence.fence);
+    staged_fence = StagedResolveFence();
+  }
+  DestroyReadbackStagingBuffer(staged_resolve_buffer_);
+}
+
+bool VulkanCommandProcessor::RecordStagedResolve(
+    const xe_resolve_staged_copy& staged) {
+  const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+  const VkDevice device = vulkan_device->device();
+  {
+    // One fence for all that is staged in a submission.
+    std::lock_guard<std::mutex> lock(resolve_read_mutex_);
+    StagedResolveFence* usable = nullptr;
+    for (StagedResolveFence& staged_fence : staged_resolve_fences_) {
+      if (staged_fence.fence == VK_NULL_HANDLE) {
+        continue;
+      }
+      if (staged_fence.submission == staged.submission) {
+        usable = &staged_fence;
+        break;
+      }
+      if ((!usable || staged_fence.submission < usable->submission) &&
+          (!staged_fence.submitted ||
+           dfn.vkGetFenceStatus(device, staged_fence.fence) == VK_SUCCESS)) {
+        usable = &staged_fence;
+      }
+    }
+    if (!usable) {
+      return false;
+    }
+    if (usable->submission != staged.submission) {
+      usable->submission = 0;
+      if (usable->submitted) {
+        if (dfn.vkResetFences(device, 1, &usable->fence) != VK_SUCCESS) {
+          return false;
+        }
+        usable->submitted = false;
+      }
+      usable->submission = staged.submission;
+    }
+  }
+  if (staged.size) {
+    shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+    SubmitBarriers(true);
+    VkBufferCopy region = {};
+    region.srcOffset = staged.base;
+    region.dstOffset = staged.offset;
+    region.size = staged.size;
+    deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->buffer(),
+                                             staged_resolve_buffer_.buffer, 1,
+                                             &region);
+    PushBufferMemoryBarrier(
+        staged_resolve_buffer_.buffer, staged.offset, staged.size,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
+  } else {
+    PushBufferMemoryBarrier(
+        shared_memory_->buffer(), 0, VK_WHOLE_SIZE,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+        VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_HOST_READ_BIT,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
+  }
+  return true;
+}
+
+void VulkanCommandProcessor::SubmitStagedResolveFence(uint64_t submission) {
+  ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  std::lock_guard<std::mutex> lock(resolve_read_mutex_);
+  for (StagedResolveFence& staged_fence : staged_resolve_fences_) {
+    if (staged_fence.submission != submission || staged_fence.submitted) {
+      continue;
+    }
+    ui::vulkan::VulkanDevice::Queue::Acquisition queue_acquisition =
+        vulkan_device->AcquireQueue(
+            vulkan_device->queue_family_graphics_compute(), 0);
+    if (vulkan_device->functions().vkQueueSubmit(queue_acquisition.queue(), 0,
+                                                 nullptr, staged_fence.fence) ==
+        VK_SUCCESS) {
+      staged_fence.submitted = true;
+    } else {
+      // Readers make their own copy.
+      staged_fence.submission = 0;
+    }
+    return;
+  }
+}
+
+const uint8_t* VulkanCommandProcessor::AwaitStagedResolve(
+    const xe_resolve_staged_copy& staged) {
+  const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  if (device_lost_) {
+    return nullptr;
+  }
+  for (const StagedResolveFence& staged_fence : staged_resolve_fences_) {
+    if (staged_fence.submission != staged.submission ||
+        !staged_fence.submitted) {
+      continue;
+    }
+    if (vulkan_device->functions().vkWaitForFences(
+            vulkan_device->device(), 1, &staged_fence.fence, VK_TRUE,
+            UINT64_MAX) != VK_SUCCESS) {
+      return nullptr;
+    }
+    if (!staged.size) {
+      return memory_->TranslatePhysical(0);
+    }
+    ui::vulkan::util::InvalidateMappedMemoryRange(
+        vulkan_device, staged_resolve_buffer_.memory,
+        staged_resolve_buffer_.memory_type, staged.offset,
+        staged_resolve_buffer_.memory_size, staged.size);
+    return static_cast<const uint8_t*>(staged_resolve_buffer_.mapped);
+  }
+  return nullptr;
 }
 
 void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
@@ -5657,6 +5804,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
                                                      semaphore);
     }
     current_submission_wait_semaphores_.clear();
+    SubmitStagedResolveFence(submission_index);
     xe_submission_publish(&resolve_submitted_through_, submission_index);
     OnResolveSubmissionEnded();
     command_buffers_submitted_.emplace_back(submission_index, command_buffer);
