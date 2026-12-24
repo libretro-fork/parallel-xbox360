@@ -38,65 +38,67 @@ X_HRESULT XmpApp::XMPGetStatus(uint32_t state_ptr) {
 
 X_HRESULT XmpApp::XMPCreateTitlePlaylist(
     uint32_t songs_ptr, uint32_t song_count, uint32_t playlist_name_ptr,
-    const std::u16string& playlist_name, uint32_t flags,
-    uint32_t out_song_handles, uint32_t out_playlist_handle) {
+    uint32_t flags, uint32_t out_song_handles, uint32_t out_playlist_handle) {
   XELOGD(
-      "XMPCreateTitlePlaylist({:08X}, {:08X}, {:08X}({}), {:08X}, {:08X}, "
+      "XMPCreateTitlePlaylist({:08X}, {:08X}, {:08X}, {:08X}, {:08X}, "
       "{:08X})",
-      songs_ptr, song_count, playlist_name_ptr, xe::to_utf8(playlist_name),
-      flags, out_song_handles, out_playlist_handle);
+      songs_ptr, song_count, playlist_name_ptr, flags, out_song_handles,
+      out_playlist_handle);
 
   // More songs than a playlist's storage can be for.
   if (song_count > XE_XMP_PLAYLIST_SONGS_MAX) {
     return X_E_INVALIDARG;
   }
 
-  auto playlist = std::make_unique<Playlist>();
-  playlist->handle = ++next_playlist_handle_;
-  playlist->name = playlist_name;
-  playlist->flags = flags;
-  if (songs_ptr) {
-    XMP_SONGDESCRIPTOR* song_descriptor =
-        memory_->TranslateVirtual<XMP_SONGDESCRIPTOR*>(songs_ptr);
+  // As many descriptors as the guest's address space has from there.
+  const uint32_t count = xe_guest_array_count(songs_ptr, song_count,
+                                              sizeof(XMP_SONGDESCRIPTOR));
+  std::unique_ptr<xe_xmp_playlist, decltype(&xe_xmp_playlist_free)> playlist(
+      xe_xmp_playlist_new(count), &xe_xmp_playlist_free);
+  if (!playlist) {
+    return X_E_OUTOFMEMORY;
+  }
+  const XMP_SONGDESCRIPTOR* descriptors =
+      memory_->TranslateVirtual<XMP_SONGDESCRIPTOR*>(songs_ptr);
+  // The title's texts go into the record as they are, no longer than it is.
+  const auto text = [this](uint16_t* out, uint32_t units, uint32_t address) {
+    xe_xmp_text(out, units,
+                address ? memory_->TranslateVirtual(address) : nullptr,
+                xe_guest_array_count(address, units, sizeof(uint16_t)));
+  };
+  for (uint32_t i = 0; i < count; ++i) {
+    const XMP_SONGDESCRIPTOR& from = descriptors[i];
+    xe_xmp_song& song = playlist->songs[i];
+    text(song.path, XE_XMP_PATH_UNITS, from.file_path_ptr);
+    text(song.text[0], XE_XMP_TEXT_UNITS, from.title_ptr);
+    text(song.text[1], XE_XMP_TEXT_UNITS, from.artist_ptr);
+    text(song.text[2], XE_XMP_TEXT_UNITS, from.album_ptr);
+    text(song.text[3], XE_XMP_TEXT_UNITS, from.album_artist_ptr);
+    text(song.text[4], XE_XMP_TEXT_UNITS, from.genre_ptr);
+    song.track_number = from.track_number;
+    song.duration_ms = from.duration;
+    song.format = from.song_format;
+  }
 
-    // A song's text is optional: none is read through a null pointer.
-    const auto text = [this](uint32_t address) {
-      return address ? xe::load_and_swap<std::u16string>(
-                           memory_->TranslateVirtual(address))
-                     : std::u16string();
-    };
-    // As many descriptors as the guest's address space has from there.
-    const uint32_t count = xe_guest_array_count(songs_ptr, song_count,
-                                                sizeof(XMP_SONGDESCRIPTOR));
-    for (uint32_t i = 0; i < count; ++i) {
-      auto song = std::make_unique<Song>();
-      song->handle = ++next_song_handle_;
-      song->file_path = text(song_descriptor[i].file_path_ptr);
-      song->name = text(song_descriptor[i].title_ptr);
-      song->artist = text(song_descriptor[i].artist_ptr);
-      song->album = text(song_descriptor[i].album_ptr);
-      song->album_artist = text(song_descriptor[i].album_artist_ptr);
-      song->genre = text(song_descriptor[i].genre_ptr);
-      song->track_number = song_descriptor[i].track_number;
-      song->duration_ms = song_descriptor[i].duration;
-      song->format = static_cast<SongFormat>(
-          xe::byte_swap<uint32_t>(song_descriptor[i].song_format));
+  uint32_t first_song = 0;
+  const uint32_t handle =
+      kernel_state_->emulator()->audio_media_player()->AddPlaylist(
+          playlist.get(), &first_song);
+  if (!handle) {
+    return X_E_OUTOFMEMORY;
+  }
+  playlist.release();
 
-      if (out_song_handles) {
-        xe::store_and_swap<uint32_t>(
-            memory_->TranslateVirtual(out_song_handles + (i * 4)),
-            song->handle);
-      }
-      playlist->songs.push_back(std::move(song));
-    }
+  const uint32_t handles =
+      xe_guest_array_count(out_song_handles, count, sizeof(uint32_t));
+  for (uint32_t i = 0; i < handles; ++i) {
+    xe::store_and_swap<uint32_t>(
+        memory_->TranslateVirtual(out_song_handles + i * 4), first_song + i);
   }
   if (out_playlist_handle) {
     xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(out_playlist_handle),
-                                 playlist->handle);
+                                 handle);
   }
-
-  kernel_state_->emulator()->audio_media_player()->AddPlaylist(
-      next_playlist_handle_, std::move(playlist));
   kernel_state_->BroadcastNotification(
       kXNotificationXmpTitlePlayListContentChanged, 0);
 
@@ -117,7 +119,7 @@ X_HRESULT XmpApp::XMPPlayTitlePlaylist(uint32_t playlist_handle,
     return X_E_INVALIDARG;
   }
   kernel_state_->emulator()->audio_media_player()->Play(playlist_handle,
-                                                        song_handle, false);
+                                                        song_handle);
   kernel_state_->BroadcastNotification(kXNotificationXmpPlaybackBehaviorChanged,
                                        1);
   return X_E_SUCCESS;
@@ -132,7 +134,7 @@ X_HRESULT XmpApp::XMPContinue() {
 X_HRESULT XmpApp::XMPStop(uint32_t allow_restart) {
   assert_zero(allow_restart);
   XELOGD("XMPStop({:08X})", allow_restart);
-  kernel_state_->emulator()->audio_media_player()->Stop(true, false);
+  kernel_state_->emulator()->audio_media_player()->Stop();
   return X_E_SUCCESS;
 }
 
@@ -182,6 +184,10 @@ X_HRESULT XmpApp::XMPGetTitlePlaylistBufferSize(apu::XmpClient xmp_client,
 
 X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                                       uint32_t buffer_length) {
+  // With no audio there is no player.
+  if (!kernel_state_->emulator()->audio_media_player()) {
+    return X_E_FAIL;
+  }
   // NOTE: buffer_length may be zero or valid.
   auto buffer = memory_->TranslateVirtual(buffer_ptr);
   switch (message) {
@@ -297,17 +303,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }
       assert_true(args->xmp_client == apu::XmpClient::kGame ||
                   args->xmp_client == apu::XmpClient::kDash);
-      std::u16string playlist_name;
-      if (!args->playlist_name_ptr) {
-        playlist_name = u"";
-      } else {
-        playlist_name = xe::load_and_swap<std::u16string>(
-            memory_->TranslateVirtual(args->playlist_name_ptr));
-      }
-
       return XMPCreateTitlePlaylist(args->songs_ptr, args->song_count,
-                                    args->playlist_name_ptr, playlist_name,
-                                    args->flags, args->song_handles_ptr,
+                                    args->playlist_name_ptr, args->flags,
+                                    args->song_handles_ptr,
                                     args->storage_ptr);
     }
     case 0x0007000E: {
@@ -323,34 +321,27 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       XELOGD("XMPGetCurrentSong({:08X}, {:08X})", uint32_t(args->unk_ptr),
              uint32_t(args->info_ptr));
 
-      Song* current_song =
-          kernel_state_->emulator()->audio_media_player()->GetCurrentSong();
-
-      if (!current_song) {
+      xe_xmp_song song;
+      const uint32_t handle =
+          kernel_state_->emulator()->audio_media_player()->GetCurrentSong(
+              &song);
+      if (!handle) {
         return X_E_FAIL;
       }
       if (!args->info_ptr) {
         return X_E_INVALIDARG;
       }
 
-      memset(info, 0, sizeof(XMP_SONGINFO));
-
-      info->handle = current_song->handle;
-      // Each text has 40 characters in the record, its end among them; the
-      // song's are as long as the title made them.
-      const auto text = [](xe::be<char16_t>* out, const std::u16string& value) {
-        xe::string_util::copy_and_swap_truncating(
-            reinterpret_cast<char16_t*>(out), value,
-            kMaxXmpMetadataStringLength);
-      };
-      text(info->title, current_song->name);
-      text(info->artist, current_song->artist);
-      text(info->album, current_song->album);
-      text(info->album_artist, current_song->album_artist);
-      text(info->genre, current_song->genre);
-      info->track_number = current_song->track_number;
-      info->duration = current_song->duration_ms;
-      info->song_format = static_cast<uint32_t>(current_song->format);
+      std::memset(info, 0, sizeof(XMP_SONGINFO));
+      info->handle = handle;
+      // The record has the texts as the title gave them, in this order.
+      static_assert(offsetof(XMP_SONGINFO, track_number) -
+                        offsetof(XMP_SONGINFO, title) ==
+                    sizeof(song.text));
+      std::memcpy(info->title, song.text, sizeof(song.text));
+      info->track_number = song.track_number;
+      info->duration = song.duration_ms;
+      info->song_format = song.format;
       return X_E_SUCCESS;
     }
     case 0x00070013: {
@@ -597,8 +588,7 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
           reinterpret_cast<XMP_GET_NUM_SONGS_IN_TITLE_PLAYLIST*>(buffer);
 
       XELOGD(
-          "XMPGetNumSongsInTitlePlaylist({:08X}, {:08X}, {:08X}), "
-          "unimplemented",
+          "XMPGetNumSongsInTitlePlaylist({:08X}, {:08X}, {:08X})",
           uint32_t(args->xmp_client.get()), args->playlist_ptr.get(),
           args->song_count_ptr.get());
 
@@ -606,7 +596,10 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
         return X_E_INVALIDARG;
       }
       xe::store_and_swap<uint32_t>(
-          memory_->TranslateVirtual(args->song_count_ptr), 0);
+          memory_->TranslateVirtual(args->song_count_ptr),
+          kernel_state_->emulator()->audio_media_player()->GetSongCount(
+              xe::load_and_swap<uint32_t>(
+                  memory_->TranslateVirtual(args->playlist_ptr))));
       return X_E_SUCCESS;
     }
     case 0x0007003D: {

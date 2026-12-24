@@ -18,13 +18,7 @@
 namespace xe {
 namespace kernel {
 
-// Convert a volume byte to a float in [0.0001, 1.0]. Uses a near-zero floor
-// instead of 0.0f so the audio player doesn't interpret it as "never set"
-// and override with the default volume.
 static float ByteToVolume(uint8_t value, uint8_t max_value) {
-  if (value == 0) {
-    return 0.0001f;
-  }
   return static_cast<float>(value) / static_cast<float>(max_value);
 }
 

@@ -11,6 +11,7 @@
 #define XENIA_APU_AUDIO_MEDIA_PLAYER_H_
 
 #include "libretro/core_atomic_float.h"
+#include "libretro/core_xmp_player.h"
 #include "xenia/apu/audio_driver.h"
 #include "xenia/apu/audio_system.h"
 #include "xenia/apu/xmp_state.h"
@@ -21,8 +22,9 @@ namespace apu {
 
 using XmpApp = kernel::xam::apps::XmpApp;
 
-enum ProcessAudioResult { Successful = 0, ForcedFinish = 1, Failure = 2 };
-
+// The title's background music. Any of its threads may ask for something; one
+// worker owns the file, the decoder and the driver, and looks at what was
+// asked between blocks (libretro/core_xmp_player.h).
 class AudioMediaPlayer {
  public:
   AudioMediaPlayer(apu::AudioSystem* audio_system,
@@ -31,39 +33,37 @@ class AudioMediaPlayer {
 
   void Setup();
 
-  X_STATUS Play(uint32_t playlist_handle, uint32_t song_handle, bool force);
-  X_STATUS Next();
-  X_STATUS Previous();
+  X_STATUS Play(uint32_t playlist_handle, uint32_t song_handle);
+  X_STATUS Next() { return Skip(1); }
+  X_STATUS Previous() { return Skip(-1); }
 
-  void Stop(bool change_state = false, bool force = true);
+  // Returns with the song's file closed.
+  void Stop();
   void Pause();
   void Continue();
 
-  XmpApp::State GetState() const { return state_; }
-
-  bool IsIdle() const { return state_ == XmpApp::State::kIdle; }
-  bool IsPlaying() const { return state_ == XmpApp::State::kPlaying; }
-  bool IsPaused() const { return state_ == XmpApp::State::kPaused; }
-  bool IsSongLoaded() const { return active_song_; }
-
-  bool IsInRepeatMode() const {
-    return repeat_mode_ == XmpApp::RepeatMode::kPlaylist;
+  XmpApp::State GetState() {
+    return static_cast<XmpApp::State>(xe_xmp_state(&control_));
   }
 
-  bool IsLastSongInPlaylist() const;
-
-  X_STATUS SetVolume(float volume);
-  float GetVolume() const { return xe_atomic_float_load(&volume_); }
+  void SetVolume(float volume);
+  float GetVolume() const;
 
   void SetPlaybackMode(XmpApp::PlaybackMode playback_mode) {
-    playback_mode_ = playback_mode;
+    retro_atomic_store_release_int(&playback_mode_, int(playback_mode));
   }
-  XmpApp::PlaybackMode GetPlaybackMode() const { return playback_mode_; }
+  XmpApp::PlaybackMode GetPlaybackMode() const {
+    return static_cast<XmpApp::PlaybackMode>(
+        retro_atomic_load_acquire_int(&playback_mode_));
+  }
 
   void SetRepeatMode(XmpApp::RepeatMode repeat_mode) {
-    repeat_mode_ = repeat_mode;
+    retro_atomic_store_release_int(&repeat_mode_, int(repeat_mode));
   }
-  XmpApp::RepeatMode GetRepeatMode() { return repeat_mode_; }
+  XmpApp::RepeatMode GetRepeatMode() const {
+    return static_cast<XmpApp::RepeatMode>(
+        retro_atomic_load_acquire_int(&repeat_mode_));
+  }
 
   void SetPlaybackFlags(XmpApp::PlaybackFlags playback_flags) {
     playback_flags_ = playback_flags;
@@ -101,55 +101,63 @@ class AudioMediaPlayer {
   void SetCaptureCallback(uint32_t callback, uint32_t context,
                           bool title_render);
 
-  void AddPlaylist(uint32_t handle, std::unique_ptr<XmpApp::Playlist> playlist);
+  // Takes the playlist and gives its handle, or 0 and leaves it. Its songs'
+  // handles follow each other from |out_first_song| on.
+  uint32_t AddPlaylist(xe_xmp_playlist* playlist, uint32_t* out_first_song);
   void RemovePlaylist(uint32_t handle);
+  uint32_t GetSongCount(uint32_t handle);
 
-  XmpApp::Song* GetCurrentSong() const { return active_song_; }
-
-  bool ProcessAudioBuffer(const float* samples, size_t frames);
+  // The song that is on or about to be, and its handle, or 0.
+  uint32_t GetCurrentSong(xe_xmp_song* out);
 
  private:
-  void OnStateChanged();
+  void OnStateChanged(XmpApp::State state);
 
-  void Play();
   void WorkerThreadMain();
-  vfs::File* OpenSong();
+  // Whether the song came to its end by itself.
+  bool PlaySong(uint32_t song, uint32_t turn, bool* heard);
+  vfs::File* OpenSong(uint32_t song);
+  uint32_t Step(uint32_t song, int step, int* wrapped);
 
-  XmpApp::State state_ = XmpApp::State::kIdle;
+  void Start(uint32_t song);
+  X_STATUS Skip(int step);
+  void WaitForFile();
+  void Wake() {
+    if (wake_) {
+      wake_->Set();
+    }
+  }
+
   bool xmp_override_ = false;
-  XmpApp::PlaybackMode playback_mode_ = XmpApp::PlaybackMode::kInOrder;
-  XmpApp::RepeatMode repeat_mode_ = XmpApp::RepeatMode::kPlaylist;
+  retro_atomic_int_t playback_mode_{int(XmpApp::PlaybackMode::kInOrder)};
+  retro_atomic_int_t repeat_mode_{int(XmpApp::RepeatMode::kPlaylist)};
   XmpApp::PlaybackFlags playback_flags_ = XmpApp::PlaybackFlags::kDefault;
   PlaybackController playback_controller_ = PlaybackController::kGame;
   XmpClient xmp_client_ = XmpClient::kGame;
+  // Below zero when the title has set none.
   retro_atomic_int_t volume_{0};
   uint32_t dash_init_state = 0;
 
-  std::unordered_map<uint32_t, std::unique_ptr<XmpApp::Playlist>> playlists_;
-  XmpApp::Playlist* active_playlist_;
-  XmpApp::Song* active_song_;
-
-  size_t current_song_handle_ = 0;
+  xe_xmp_library library_;
+  xe_xmp_control control_;
 
   uint32_t callback_ = 0;
   uint32_t callback_context_ = 0;
-  uint32_t sample_buffer_ptr_ = 0;
   bool is_title_rendering_enabled_ = false;
 
   AudioSystem* audio_system_ = nullptr;
   kernel::KernelState* kernel_state_ = nullptr;
 
-  xe::global_critical_region global_critical_region_;
   retro_atomic_int_t worker_running_{0};
   std::unique_ptr<threading::Thread> worker_thread_;
-  xe::threading::Fence resume_fence_;  // Signaled when resume requested.
-  xe::threading::Fence processing_end_fence_;
+  std::unique_ptr<threading::Event> wake_;  // something was asked for
+  xe::threading::Fence closed_fence_;       // the worker has closed its file
 
-  // Driver part - This should be integrated into audio_system, but it isn't
-  // really compatible with it.
-  std::unique_ptr<AudioDriver> driver_ = nullptr;
-  std::unique_ptr<xe::threading::Semaphore> driver_semaphore_ = {};
-  xe_mutex driver_mutex_ = {};
+  // The worker's.
+  std::unique_ptr<threading::Semaphore> driver_semaphore_;
+  std::unique_ptr<AudioDriver> driver_;
+  uint32_t driver_rate_ = 0;
+  uint32_t driver_channels_ = 0;
 
   bool SetupDriver(uint32_t sample_rate, uint32_t channels);
   void DeleteDriver();

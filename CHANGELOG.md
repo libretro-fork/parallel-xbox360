@@ -4,6 +4,15 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The title's background music has a new player (`libretro/core_xmp_player.h`, C89, no locks). The title's threads and the player's worker shared songs, playlists and the sound driver with nothing between them, so deleting a playlist, or skipping while a song was opened, could use memory that was freed.
+- Starting, skipping and pausing music no longer waits for the song before it to be closed. Only a stop does, as the title may take the file away after it.
+- Paused music stays where it is. The rest of the song was decoded and thrown away, and the next one played after it. A pause just before a song starts, or between two songs, holds.
+- A song that cannot be opened or is no music is tried once, where it was tried again without end and kept a processor core busy. Playing a playlist with no songs no longer crashes.
+- Deleting a playlist stops the music only if it is from that playlist.
+- Songs of the same format follow each other on one sound driver. A driver was made for each, and the end of the song before was cut off.
+- A title that sets the music's volume to 0 gets silence, where the next song had the console's volume.
+- `XMPGetCurrentSong` gives the song's handle and format in the title's byte order, and `XMPGetNumSongsInTitlePlaylist` the number of songs, which was always 0. A shuffled playlist has a new order each time and follows the mode that is set when it plays.
+- Making a playlist makes one allocation, where it made up to eight for each song.
 - The GPU's packets are read inside what they say they are (`libretro/core_pm4.h`, C89). One shorter than its kind needs took the rest from the packet after it, and could run past the end of the ring and execute what was there; now it does nothing and the next one is found. Lengths and register numbers were only checked by asserts, which a release does not have: a register there is none of was read from host memory, and on Direct3D 12 written there.
 - A shader sent in the ring can go over the ring's end. It was read straight on, into what follows the ring. One larger than its packet, of no known kind or not all in memory is not loaded.
 - A command buffer that calls itself no longer overflows the host's stack, and one that goes on past the end of physical memory ends there.

@@ -336,6 +336,14 @@ exports on the built core as `run_guest_file_tests` does the file ones, with lin
 loop, ranges that are none and null pointers, and load XEX images made in the test
 beside other allocations.
 
+`run_guest_music_tests.sh` and `.cmd` send the music player's messages as a title
+does, with silent songs and a sound device that takes blocks when it is let: lists,
+texts, songs that are none, stops while the device is full, pauses in the last block
+of a song and between two, and the end of a list. `run_xmp_player_tests.sh` and
+`.cmd` cover `core_xmp_player.h`: orders, playlists removed while they are looked at,
+every state by hand, and six threads against one worker, on Linux also under the
+thread sanitizer.
+
 `run_guest_pm4_tests.sh` and `.cmd` compile the GPU packet interpreter for a
 processor that draws nothing and feed it a ring and buffers as a title would:
 packets cut short, registers and memory there are none of, a shader over the end of

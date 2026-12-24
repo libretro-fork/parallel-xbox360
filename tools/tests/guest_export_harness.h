@@ -27,6 +27,8 @@ using xe::X_STATUS;
 
 inline xe::Emulator* emulator;
 inline uint32_t scratch;  // guest memory for arguments
+inline xe::Emulator::AudioSystemFactory guest_audio;  // none unless a test has one
+inline void (*prepare_files)(const fs::path& box);    // what is more than an "x"
 
 inline uint64_t Call64(const char* name, std::initializer_list<uint64_t> args) {
   auto* context = xe::kernel::XThread::GetCurrentThread()->thread_state()->context();
@@ -69,8 +71,10 @@ inline int RunGuestTest(const char* name, const char* link, const fs::path& box,
   fs::create_directories(root / box);
   xe::Emulator instance({}, root, root, root);
   emulator = &instance;
-  CHECK(instance.Setup(true, {}, {}, {}) == X_STATUS_SUCCESS);
+  CHECK(instance.Setup(true, guest_audio, {}, {}) == X_STATUS_SUCCESS);
+  if (guest_audio) CHECK(instance.SetupSubsystems() == X_STATUS_SUCCESS);
   for (const char* file : files) std::ofstream(root / box / file) << "x";
+  if (prepare_files) prepare_files(root / box);
   auto device = std::make_unique<xe::vfs::HostPathDevice>("\\Device\\TestBox", root / box, false);
   CHECK(device->Initialize());
   instance.file_system()->RegisterDevice(std::move(device));

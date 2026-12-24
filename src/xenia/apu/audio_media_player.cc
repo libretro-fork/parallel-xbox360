@@ -11,6 +11,7 @@
 #include "xenia/apu/audio_driver.h"
 #include "xenia/apu/audio_system.h"
 #include "xenia/apu/xma_context.h"
+#include "xenia/base/clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/kernel/guest_scheduler.h"
 
@@ -30,346 +31,342 @@ static int64_t ReadSong(void* owner, uint64_t offset, uint8_t* dst, size_t bytes
       ? static_cast<int64_t>(read) : -1;
 }
 
-static ProcessAudioResult ProcessAudioLoop(AudioMediaPlayer* player, xe_media_audio* audio) {
-  const float* pcm;
-  size_t frames;
-  while (player->IsSongLoaded()) {
-    int result = xe_media_audio_read(audio,&pcm,&frames);
-    if (result < 0) return ProcessAudioResult::Failure;
-    if (!result) return ProcessAudioResult::Successful;
-    if (!player->ProcessAudioBuffer(pcm,frames)) return ProcessAudioResult::ForcedFinish;
-  }
-  return ProcessAudioResult::ForcedFinish;
-}
-
 AudioMediaPlayer::AudioMediaPlayer(apu::AudioSystem* audio_system,
                                    kernel::KernelState* kernel_state)
-    : audio_system_(audio_system),
-      kernel_state_(kernel_state),
-      active_playlist_(nullptr),
-      active_song_(nullptr) {};
+    : audio_system_(audio_system), kernel_state_(kernel_state) {
+  xe_xmp_library_init(&library_);
+  xe_xmp_control_init(&control_);
+  xe_atomic_float_store(&volume_, -1.0f);
+}
 
 AudioMediaPlayer::~AudioMediaPlayer() {
-  Stop();
+  xe_xmp_stop(&control_, 0, 0);
   // Thread::reset() only closes the handle; must wait for the worker to exit.
   retro_atomic_store_release_int(&worker_running_, 0);
-  resume_fence_.Signal();
   if (worker_thread_) {
+    wake_->Set();
     xe::threading::Wait(worker_thread_.get(), false);
     worker_thread_.reset();
   }
-  DeleteDriver();
-};
-
-void AudioMediaPlayer::WorkerThreadMain() {
-  while (retro_atomic_load_acquire_int(&worker_running_)) {
-    if (!IsPlaying()) {
-      resume_fence_.Wait();
-    }
-
-    if (!retro_atomic_load_acquire_int(&worker_running_)) break;
-    if (!active_playlist_ || !active_song_) {
-      // Play/Resume/track changes and shutdown signal this fence. No polling
-      // interval or empty-playlist spin is needed while there is no work.
-      resume_fence_.Wait();
-      continue;
-    }
-
-    if (active_song_) {
-      Play();
-    }
-  }
+  xe_xmp_library_free(&library_);
 }
 
 void AudioMediaPlayer::Setup() {
   if (!cvars::enable_xmp) {
     return;
   }
-
-  // sample_buffer_ptr_ = kernel_state_->memory()->SystemHeapAlloc(
-  //     xe::apu::AudioDriver::kFrameSamplesMax);
-
+  wake_ = xe::threading::Event::CreateAutoResetEvent(false);
+  if (!wake_) {
+    return;
+  }
   retro_atomic_store_release_int(&worker_running_, 1);
   worker_thread_ = threading::Thread::Create({}, [&] { WorkerThreadMain(); });
-  worker_thread_->set_name("Audio Media Player");
-};
-
-X_STATUS AudioMediaPlayer::Play(uint32_t playlist_handle, uint32_t song_handle,
-                                bool force) {
-  auto playlist_itr = playlists_.find(playlist_handle);
-  if (playlist_itr == playlists_.cend()) {
-    return X_STATUS_UNSUCCESSFUL;
+  if (worker_thread_) {
+    worker_thread_->set_name("Audio Media Player");
   }
-
-  active_playlist_ = playlist_itr->second.get();
-
-  // I've set it to false (force) for PGR3
-  if (!IsIdle()) {
-    Stop(false, force);
-  }
-
-  if (!song_handle) {
-    active_song_ = active_playlist_->songs.cbegin()->get();
-    resume_fence_.Signal();
-    return X_STATUS_SUCCESS;
-  }
-
-  auto song_itr = std::ranges::find_if(
-      std::as_const(active_playlist_->songs),
-      [song_handle](const std::unique_ptr<XmpApp::Song>& song) {
-        return song->handle == song_handle;
-      });
-
-  if (song_itr == active_playlist_->songs.cend()) {
-    return X_STATUS_UNSUCCESSFUL;
-  }
-
-  active_song_ = song_itr->get();
-  resume_fence_.Signal();
-  return X_STATUS_SUCCESS;
 }
 
-void AudioMediaPlayer::Play() {
-  uint32_t song_handle = active_song_ ? active_song_->handle : 0;
-  vfs::File* file = OpenSong();
-  std::unique_ptr<MappedMemory> mapping;
-  xe_media_audio* audio = nullptr;
-  unsigned rate = 0, channels = 0;
-  if (file && file->entry()->can_map())
-    mapping = file->entry()->OpenMapped(MappedMemory::Mode::kRead);
-  if (mapping && mapping->size() < file->entry()->size()) mapping.reset();
-  if (file)
-    audio = xe_media_audio_open(mapping ? mapping->data() : nullptr,
-        file->entry()->size(), ReadSong, file);
-  if (!audio || !xe_media_audio_info(audio,&rate,&channels) || !SetupDriver(rate,channels)) {
-    xe_media_audio_close(audio);
-    mapping.reset();
-    if (file) file->Destroy();
-    Stop(true,true);
-    processing_end_fence_.Signal();
-    return;
+void AudioMediaPlayer::WorkerThreadMain() {
+  while (retro_atomic_load_acquire_int(&worker_running_)) {
+    uint32_t turn;
+    const uint32_t song = xe_xmp_take(&control_, &turn);
+    if (!song) {
+      xe::threading::Wait(wake_.get(), false);
+      continue;
+    }
+    bool heard = false;
+    const bool ended = PlaySong(song, turn, &heard);
+    // Going round a list nothing can be heard of would never end.
+    uint32_t next = 0;
+    if (ended && heard) {
+      int wrapped = 0;
+      next = Step(song, 1, &wrapped);
+      if (wrapped && GetRepeatMode() != XmpApp::RepeatMode::kPlaylist) {
+        next = 0;
+      }
+    }
+    bool paused = false;
+    int finished;
+    while ((finished = xe_xmp_finish(&control_, turn, next, !ended)) < 0) {
+      // Paused in its last block.
+      if (!paused) {
+        driver_->Pause();
+        paused = true;
+      }
+      xe::threading::Wait(wake_.get(), false);
+    }
+    if (ended && finished) {
+      // Its last samples play on, and the next song follows them on the same
+      // driver.
+      if (paused) {
+        driver_->Resume();
+      }
+    } else {
+      // Replaced or stopped, and what is queued of it is not to be heard.
+      DeleteDriver();
+    }
+    xe_xmp_done(&control_);
+    closed_fence_.Signal();
+    if (finished) {
+      OnStateChanged(XmpApp::State::kIdle);
+    }
   }
+  DeleteDriver();
+}
 
-  state_ = XmpApp::State::kPlaying;
-  current_song_handle_ = song_handle;
-  OnStateChanged();
-
-  if (GetVolume() == 0.0f) {
-    xe_atomic_float_store(&volume_, kernel_state_->xconfig()->ReadSetting<float>(
-        kernel::XCONFIG_USER_CATEGORY, kernel::XCONFIG_USER_MUSIC_VOLUME));
-  }
-
-  // Always apply the stored volume to the newly created driver
-  driver_->SetVolume(GetVolume());
-
-  auto result =
-      ProcessAudioLoop(this, audio);
-
-  // We need to stop playback only if it wasn't
-  if (result != ProcessAudioResult::ForcedFinish) {
-    Stop(true, true);
-  }
-
-  // We're waiting for dangling samples to finish playing.
-  if (result == ProcessAudioResult::Successful) {
-    xe::threading::Wait(driver_semaphore_.get(), true,
-                        std::chrono::milliseconds(500));
-  }
-
-  xe_media_audio_close(audio);
-  mapping.reset();
-  file->Destroy();
-
-  processing_end_fence_.Signal();
-
-  if (result == ProcessAudioResult::ForcedFinish) {
-    DeleteDriver();
-    return;
-  }
-
-  if (!IsLastSongInPlaylist()) {
-    Next();
-    return;
-  }
-
-  // We're after last song in playlist
-  if (IsInRepeatMode()) {
-    Play(active_playlist_->handle, 0, true);
+bool AudioMediaPlayer::PlaySong(uint32_t song, uint32_t turn, bool* heard) {
+  struct FileCloser {
+    void operator()(vfs::File* file) const { file->Destroy(); }
   };
+  // Closed in the opposite order.
+  std::unique_ptr<vfs::File, FileCloser> file(OpenSong(song));
+  std::unique_ptr<MappedMemory> mapping;
+  if (!file) {
+    return false;
+  }
+  if (file->entry()->can_map()) {
+    mapping = file->entry()->OpenMapped(MappedMemory::Mode::kRead);
+    if (mapping && mapping->size() < file->entry()->size()) {
+      mapping.reset();
+    }
+  }
+  std::unique_ptr<xe_media_audio, decltype(&xe_media_audio_close)> audio(
+      xe_media_audio_open(mapping ? mapping->data() : nullptr,
+                          file->entry()->size(), ReadSong, file.get()),
+      &xe_media_audio_close);
+  unsigned rate = 0, channels = 0;
+  if (!audio || !xe_media_audio_info(audio.get(), &rate, &channels) ||
+      !SetupDriver(rate, channels)) {
+    return false;
+  }
+  const unsigned begun = xe_xmp_begin(&control_, turn);
+  if (begun == XE_XMP_IDLE) {
+    return false;
+  }
+  OnStateChanged(static_cast<XmpApp::State>(begun));
+
+  // Asked of the console's settings once, not at every block.
+  const int none_set = retro_atomic_load_acquire_int(&volume_);
+  if (xe_atomic_float_load(&volume_) < 0.0f) {
+    retro_atomic_int_t default_volume;
+    xe_atomic_float_store(&default_volume, GetVolume());
+    retro_atomic_cas_int(&volume_, none_set,
+                         retro_atomic_load_acquire_int(&default_volume));
+  }
+
+  float volume = -1.0f;
+  bool paused = false;
+  const float* pcm = nullptr;
+  size_t frames = 0;
+  xe::threading::WaitHandle* const handles[] = {wake_.get(),
+                                                driver_semaphore_.get()};
+  // The driver is this thread's alone: what the title asks for is seen here
+  // before each block, and a wait for the driver ends for it.
+  for (;;) {
+    const unsigned state = xe_xmp_turn_state(&control_, turn);
+    if (state == XE_XMP_IDLE) {
+      return false;
+    }
+    if (paused != (state == XE_XMP_PAUSED)) {
+      paused = !paused;
+      paused ? driver_->Pause() : driver_->Resume();
+    }
+    const float wanted = GetVolume();
+    if (wanted != volume) {
+      volume = wanted;
+      driver_->SetVolume(volume);
+    }
+    if (paused) {
+      xe::threading::Wait(wake_.get(), false);
+      continue;
+    }
+    if (!pcm) {
+      const int result = xe_media_audio_read(audio.get(), &pcm, &frames);
+      if (result <= 0) {
+        return true;
+      }
+    }
+    const auto wait = xe::threading::WaitAny(
+        const_cast<xe::threading::WaitHandle**>(handles), 2, false);
+    if (wait.first != xe::threading::WaitResult::kSuccess) {
+      return false;
+    }
+    if (wait.second == 0) {
+      continue;
+    }
+    if (!driver_->SubmitInterleavedFrames(pcm, static_cast<uint32_t>(frames))) {
+      return false;
+    }
+    *heard = true;
+    pcm = nullptr;
+  }
 }
 
-void AudioMediaPlayer::Pause() {
-  if (!IsPlaying()) {
-    return;
+vfs::File* AudioMediaPlayer::OpenSong(uint32_t song) {
+  std::u16string path;
+  xe_xmp_slot* slot = xe_xmp_library_find(&library_, 0, song);
+  if (!slot) {
+    return nullptr;
   }
-
-  if (driver_) {
-    driver_->Pause();
-  }
-  state_ = XmpApp::State::kPaused;
-  OnStateChanged();
-};
-
-void AudioMediaPlayer::Stop(bool change_state, bool force) {
-  if (IsIdle()) {
-    return;
-  }
-
-  if (driver_ && IsPaused()) {
-    driver_->Resume();
-  }
-
-  state_ = XmpApp::State::kIdle;
-  active_song_ = nullptr;
-
-  if (!force) {
-    // Reachable from the guest XMP shim, so on a fiber this must park rather
-    // than block: a plain fence wait would stall the whole dispatch CPU,
-    // including the fibers that could satisfy it.
-    kernel::GuestScheduler::WaitOnFence(processing_end_fence_);
-  }
-
-  if (change_state) {
-    OnStateChanged();
-  }
-};
-
-void AudioMediaPlayer::Continue() {
-  if (!IsPaused()) {
-    return;
-  }
-
-  state_ = XmpApp::State::kPlaying;
-  resume_fence_.Signal();
-  if (driver_) {
-    driver_->Resume();
-  }
-  OnStateChanged();
-}
-
-X_STATUS AudioMediaPlayer::Next() {
-  if (!active_playlist_) {
-    return X_STATUS_UNSUCCESSFUL;
-  }
-
-  if (active_song_) {
-    Stop(false, false);
-  }
-
-  auto itr =
-      std::ranges::find_if(std::as_const(active_playlist_->songs),
-                           [this](const std::unique_ptr<XmpApp::Song>& song) {
-                             return song->handle == current_song_handle_;
-                           });
-
-  // There is no song with such ID?
-  if (itr == active_playlist_->songs.cend()) {
-    return X_STATUS_UNSUCCESSFUL;
-  }
-
-  itr = std::next(itr);
-
-  if (itr != active_playlist_->songs.cend()) {
-    active_song_ = itr->get();
-    resume_fence_.Signal();
-    return X_STATUS_SUCCESS;
-  }
-
-  active_song_ = active_playlist_->songs.cbegin()->get();
-  resume_fence_.Signal();
-  return X_STATUS_SUCCESS;
-}
-
-X_STATUS AudioMediaPlayer::Previous() {
-  if (!active_playlist_) {
-    return X_STATUS_UNSUCCESSFUL;
-  }
-
-  if (active_song_) {
-    Stop(false, false);
-  }
-
-  auto itr =
-      std::ranges::find_if(std::as_const(active_playlist_->songs),
-                           [this](const std::unique_ptr<XmpApp::Song>& song) {
-                             return song->handle == current_song_handle_;
-                           });
-
-  // We're at the first entry, we need to go to the end.
-  if (itr == active_playlist_->songs.cbegin()) {
-    active_song_ = active_playlist_->songs.crbegin()->get();
-    resume_fence_.Signal();
-    return X_STATUS_SUCCESS;
-  }
-
-  itr = std::prev(itr);
-  active_song_ = itr->get();
-  resume_fence_.Signal();
-  return X_STATUS_SUCCESS;
-}
-
-vfs::File* AudioMediaPlayer::OpenSong() {
+  path = xe::load_and_swap<std::u16string>(
+      slot->list->songs[song - slot->list->first_song].path);
+  xe_xmp_release(slot);
   vfs::File* file = nullptr;
   vfs::FileAction action;
-  if (!active_song_) return nullptr;
-  X_STATUS result = kernel_state_->file_system()->OpenFile(
-      nullptr, xe::to_utf8(active_song_->file_path), vfs::FileDisposition::kOpen,
+  const X_STATUS result = kernel_state_->file_system()->OpenFile(
+      nullptr, xe::to_utf8(path), vfs::FileDisposition::kOpen,
       vfs::FileAccess::kGenericRead, false, true, &file, &action);
   return result == X_STATUS_SUCCESS ? file : nullptr;
 }
 
-void AudioMediaPlayer::AddPlaylist(uint32_t handle,
-                                   std::unique_ptr<XmpApp::Playlist> playlist) {
-  if (playlists_.count(handle) != 0) {
-    return;
+uint32_t AudioMediaPlayer::Step(uint32_t song, int step, int* wrapped) {
+  xe_xmp_slot* slot = xe_xmp_library_find(&library_, 0, song);
+  if (!slot) {
+    return 0;
   }
-
-  if (playback_mode_ == XmpApp::PlaybackMode::kShuffle) {
-    auto rng = std::default_random_engine{};
-    std::ranges::shuffle(playlist->songs, rng);
-  }
-
-  playlists_.insert({handle, std::move(playlist)});
+  const uint32_t next = xe_xmp_playlist_step(
+      slot->list, song, step,
+      GetPlaybackMode() == XmpApp::PlaybackMode::kShuffle, wrapped);
+  xe_xmp_release(slot);
+  return next;
 }
 
-void AudioMediaPlayer::RemovePlaylist(uint32_t handle) {
-  if (playlists_.count(handle) == 0) {
-    return;
-  }
-
-  // TODO: Check if currently played song is from that playlist and stop
-  // playback.
-  if (active_playlist_ && active_song_) {
-    Stop();
-  }
-
-  playlists_.erase(handle);
+void AudioMediaPlayer::Start(uint32_t song) {
+  xe_xmp_start(&control_, song);
+  Wake();
 }
 
-X_STATUS AudioMediaPlayer::SetVolume(float volume) {
-  xe_atomic_float_store(&volume_, std::min(volume, 1.0f));
-
-  std::unique_lock<xe_mutex> guard(driver_mutex_);
-  if (!driver_) {
+X_STATUS AudioMediaPlayer::Play(uint32_t playlist_handle,
+                                uint32_t song_handle) {
+  xe_xmp_slot* slot =
+      playlist_handle ? xe_xmp_library_find(&library_, playlist_handle, 0)
+                      : nullptr;
+  if (!slot) {
     return X_STATUS_UNSUCCESSFUL;
   }
-
-  driver_->SetVolume(GetVolume());
+  int wrapped;
+  uint32_t song = song_handle;
+  if (!song) {
+    song = xe_xmp_playlist_step(
+        slot->list, 0, 1, GetPlaybackMode() == XmpApp::PlaybackMode::kShuffle,
+        &wrapped);
+  } else if (song - slot->list->first_song >= slot->list->count) {
+    song = 0;
+  }
+  xe_xmp_release(slot);
+  if (!song) {
+    return X_STATUS_UNSUCCESSFUL;
+  }
+  Start(song);
   return X_STATUS_SUCCESS;
 }
 
-bool AudioMediaPlayer::IsLastSongInPlaylist() const {
-  if (!active_playlist_) {
-    return false;
+X_STATUS AudioMediaPlayer::Skip(int step) {
+  int wrapped;
+  const uint32_t last = xe_xmp_last(&control_);
+  const uint32_t song = last ? Step(last, step, &wrapped) : 0;
+  if (!song) {
+    return X_STATUS_UNSUCCESSFUL;
   }
+  Start(song);
+  return X_STATUS_SUCCESS;
+}
 
-  auto itr =
-      std::ranges::find_if(std::as_const(active_playlist_->songs),
-                           [this](const std::unique_ptr<XmpApp::Song>& song) {
-                             return song->handle == current_song_handle_;
-                           });
-  itr = std::next(itr);
-  return itr == active_playlist_->songs.cend();
+void AudioMediaPlayer::Pause() {
+  if (xe_xmp_pause(&control_, 1)) {
+    Wake();
+    OnStateChanged(XmpApp::State::kPaused);
+  }
+}
+
+void AudioMediaPlayer::Continue() {
+  if (xe_xmp_pause(&control_, 0)) {
+    Wake();
+    OnStateChanged(XmpApp::State::kPlaying);
+  }
+}
+
+void AudioMediaPlayer::Stop() {
+  const unsigned state = xe_xmp_stop(&control_, 0, 0);
+  WaitForFile();
+  if (state == XE_XMP_PLAYING || state == XE_XMP_PAUSED) {
+    OnStateChanged(XmpApp::State::kIdle);
+  }
+}
+
+// The title may take away what the file is on once its music has stopped.
+void AudioMediaPlayer::WaitForFile() {
+  uint32_t turn, now;
+  Wake();
+  if (!xe_xmp_open(&control_, &turn)) {
+    return;
+  }
+  while (xe_xmp_open(&control_, &now) && now == turn) {
+    // On a fiber this parks: a plain wait would stall the whole dispatch CPU.
+    kernel::GuestScheduler::WaitOnFence(closed_fence_);
+  }
+  // For another that waits for the same.
+  closed_fence_.Signal();
+}
+
+uint32_t AudioMediaPlayer::AddPlaylist(xe_xmp_playlist* playlist,
+                                       uint32_t* out_first_song) {
+  xe_xmp_playlist_shuffle(playlist, uint32_t(Clock::QueryHostTickCount()));
+  return xe_xmp_library_add(&library_, playlist, out_first_song);
+}
+
+void AudioMediaPlayer::RemovePlaylist(uint32_t handle) {
+  xe_xmp_slot* slot =
+      handle ? xe_xmp_library_find(&library_, handle, 0) : nullptr;
+  if (!slot) {
+    return;
+  }
+  const uint32_t first = slot->list->first_song;
+  const uint32_t count = slot->list->count;
+  xe_xmp_library_remove(slot);
+  xe_xmp_release(slot);
+  if (count && xe_xmp_stop(&control_, first, count) != XE_XMP_IDLE) {
+    WaitForFile();
+  }
+}
+
+uint32_t AudioMediaPlayer::GetSongCount(uint32_t handle) {
+  xe_xmp_slot* slot =
+      handle ? xe_xmp_library_find(&library_, handle, 0) : nullptr;
+  if (!slot) {
+    return 0;
+  }
+  const uint32_t count = slot->list->count;
+  xe_xmp_release(slot);
+  return count;
+}
+
+uint32_t AudioMediaPlayer::GetCurrentSong(xe_xmp_song* out) {
+  const uint32_t song = xe_xmp_current(&control_);
+  xe_xmp_slot* slot = song ? xe_xmp_library_find(&library_, 0, song) : nullptr;
+  if (!slot) {
+    return 0;
+  }
+  *out = slot->list->songs[song - slot->list->first_song];
+  xe_xmp_release(slot);
+  return song;
+}
+
+void AudioMediaPlayer::SetVolume(float volume) {
+  // Also nothing for no number.
+  xe_atomic_float_store(&volume_, volume > 0.0f ? std::min(volume, 1.0f) : 0.0f);
+  Wake();
+}
+
+float AudioMediaPlayer::GetVolume() const {
+  float volume = xe_atomic_float_load(&volume_);
+  if (volume < 0.0f) {
+    // None set by the title: the console's.
+    volume = kernel_state_->xconfig()->ReadSetting<float>(
+        kernel::XCONFIG_USER_CATEGORY, kernel::XCONFIG_USER_MUSIC_VOLUME);
+    volume = volume > 0.0f ? std::min(volume, 1.0f) : 0.0f;
+  }
+  return volume;
 }
 
 void AudioMediaPlayer::SetCaptureCallback(uint32_t callback, uint32_t context,
@@ -380,56 +377,40 @@ void AudioMediaPlayer::SetCaptureCallback(uint32_t callback, uint32_t context,
   is_title_rendering_enabled_ = false;  // title_render;
 }
 
-void AudioMediaPlayer::OnStateChanged() {
+void AudioMediaPlayer::OnStateChanged(XmpApp::State state) {
   kernel_state_->BroadcastNotification(kXNotificationXmpStateChanged,
-                                       static_cast<uint32_t>(state_));
-}
-
-bool AudioMediaPlayer::ProcessAudioBuffer(const float* samples, size_t frames) {
-  xe::threading::Wait(driver_semaphore_.get(), true);
-  if (!IsSongLoaded()) return false;
-  return driver_->SubmitInterleavedFrames(samples, static_cast<uint32_t>(frames));
+                                       static_cast<uint32_t>(state));
 }
 
 bool AudioMediaPlayer::SetupDriver(uint32_t sample_rate, uint32_t channels) {
+  if (driver_ && driver_rate_ == sample_rate && driver_channels_ == channels) {
+    return true;
+  }
   DeleteDriver();
 
-  std::unique_lock<xe_mutex> guard(driver_mutex_);
   driver_semaphore_ = xe::threading::Semaphore::Create(
       AudioSystem::kMaximumQueuedFrames, AudioSystem::kMaximumQueuedFrames);
-
   if (!driver_semaphore_) {
     return false;
   }
-
   driver_ = std::unique_ptr<AudioDriver>(audio_system_->CreateDriver(
       driver_semaphore_.get(), sample_rate, channels, false));
-
-  if (!driver_) {
-    driver_semaphore_.reset();
+  if (!driver_ || !driver_->Initialize()) {
+    DeleteDriver();
     return false;
   }
-
-  if (!driver_->Initialize()) {
-    driver_semaphore_.reset();
-    driver_->Shutdown();
-    driver_.reset();
-    return false;
-  }
-
+  driver_rate_ = sample_rate;
+  driver_channels_ = channels;
   return true;
 }
 
 void AudioMediaPlayer::DeleteDriver() {
-  std::unique_lock<xe_mutex> guard(driver_mutex_);
   if (driver_) {
-    if (driver_semaphore_) {
-      driver_semaphore_.reset();
-    }
-
     driver_->Shutdown();
     driver_.reset();
   }
+  // The driver's until it is gone.
+  driver_semaphore_.reset();
 }
 
 }  // namespace apu

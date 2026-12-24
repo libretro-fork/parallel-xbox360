@@ -1121,7 +1121,8 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
     // of its own, so only the controller is worth priming.
     listener->EnqueueNotification(
         kXNotificationXmpPlaybackControllerChanged,
-        emulator()->audio_media_player()->IsTitleInPlaybackControl());
+        !emulator()->audio_media_player() ||
+            emulator()->audio_media_player()->IsTitleInPlaybackControl());
   }
 }
 void KernelState::BroadcastNotification(XNotificationID id, uint32_t data) {

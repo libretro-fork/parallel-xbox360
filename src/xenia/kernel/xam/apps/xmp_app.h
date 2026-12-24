@@ -46,7 +46,7 @@ static_assert_size(XMP_UNK_SONG_STRUCT, 0x494);
 constexpr uint32_t kMaxXmpMetadataStringLength = 40;
 
 struct XMP_SONGINFO {
-  X_HANDLE handle;
+  xe::be<uint32_t> handle;
 
   uint8_t unknown[0x23C];
   xe::be<char16_t> title[kMaxXmpMetadataStringLength];
@@ -250,32 +250,12 @@ class XmpApp : public App {
     kMp3 = 1,
   };
 
-  struct Song {
-    uint32_t handle;
-    std::u16string file_path;
-    std::u16string name;
-    std::u16string artist;
-    std::u16string album;
-    std::u16string album_artist;
-    std::u16string genre;
-    uint32_t track_number;
-    uint32_t duration_ms;
-    SongFormat format;
-  };
-  struct Playlist {
-    uint32_t handle;
-    std::u16string name;
-    uint32_t flags;
-    std::vector<std::unique_ptr<Song>> songs;
-  };
-
   explicit XmpApp(KernelState* kernel_state);
 
   X_HRESULT XMPGetStatus(uint32_t status_ptr);
 
   X_HRESULT XMPCreateTitlePlaylist(uint32_t songs_ptr, uint32_t song_count,
                                    uint32_t playlist_name_ptr,
-                                   const std::u16string& playlist_name,
                                    uint32_t flags, uint32_t out_song_handles,
                                    uint32_t out_playlist_handle);
   X_HRESULT XMPDeleteTitlePlaylist(uint32_t playlist_handle);
@@ -292,13 +272,6 @@ class XmpApp : public App {
 
   X_HRESULT DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                                 uint32_t buffer_length) override;
-
- private:
-  xe::global_critical_region global_critical_region_;
-
-  // TODO: Remove it and replace with guest handles!
-  uint32_t next_playlist_handle_ = 0;
-  uint32_t next_song_handle_ = 0;
 };
 
 }  // namespace apps
