@@ -1,4 +1,6 @@
-/* Generation ownership and release/acquire visibility. MSVC C89. */
+/* Generation ownership and release/acquire visibility. MSVC C89. The threads
+ * hand each round over by spinning, and give way while they do: with fewer
+ * cores than threads each would otherwise wait out a time slice. */
 #include "core_completion.h"
 #include <rthreads/rthreads.h>
 #include <stdio.h>
@@ -15,10 +17,10 @@ static void finish_stale(void *opaque) {
   state *s=(state*)opaque;
   unsigned i;
   for(i=1;i<=ROUNDS;++i) {
-    while(retro_atomic_load_acquire_int(&s->round)!=(int)i) {}
+    while(retro_atomic_load_acquire_int(&s->round)!=(int)i) sthread_yield();
     CHECK(!xe_completion_finish(&s->latch,s->stale));
     retro_atomic_fetch_add_int(&s->done,1);
-    while(retro_atomic_load_acquire_int(&s->round)==(int)i) {}
+    while(retro_atomic_load_acquire_int(&s->round)==(int)i) sthread_yield();
     retro_atomic_fetch_add_int(&s->done,1);
   }
 }
@@ -37,14 +39,14 @@ int main(void) {
     CHECK(!xe_completion_pending(&s.latch,old));CHECK(xe_completion_pending(&s.latch,ticket));
     retro_atomic_store_release_int(&s.done,0);
     retro_atomic_store_release_int(&s.round,(int)i);
-    while(retro_atomic_load_acquire_int(&s.done)!=WORKERS) {}
+    while(retro_atomic_load_acquire_int(&s.done)!=WORKERS) sthread_yield();
     CHECK(xe_completion_pending(&s.latch,ticket));
     CHECK(xe_completion_finish(&s.latch,ticket));CHECK(!xe_completion_finish(&s.latch,ticket));
     CHECK(!xe_completion_pending(&s.latch,ticket));
     xe_completion_cancel(&s.latch);CHECK(!xe_completion_finish(&s.latch,ticket));
     retro_atomic_store_release_int(&s.round,0);
     /* Ensure every worker observes the phase boundary before another round. */
-    while(retro_atomic_load_acquire_int(&s.done)!=2*WORKERS) {}
+    while(retro_atomic_load_acquire_int(&s.done)!=2*WORKERS) sthread_yield();
   }
   for(j=0;j<WORKERS;++j) sthread_join(threads[j]);
   retro_atomic_store_release_64(&s.latch.state,INT64_MAX-1);
