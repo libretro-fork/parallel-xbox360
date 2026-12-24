@@ -1041,6 +1041,10 @@ void XObject::SetNativePointer(uint32_t native_ptr, bool uninitialized) {
     assert_true(!(header->wait_list.blink_ptr & 0x1));
   }
 
+  if (host_object_) {
+    kernel_state_->object_table()->SetNative(native_ptr, this);
+  }
+
   // Stash pointer in struct.
   // FIXME: This assumes the object has a dispatch header (some don't!)
   StashHandle(header, handle());
@@ -1056,6 +1060,11 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
   if (!native_ptr) {
     return nullptr;
   }
+
+  // What stood for an object at this address that has been set up again. Goes
+  // last, after the lock: a timer's end waits for its callback, which can want
+  // the lock.
+  object_ref<XObject> previous;
 
   // Unfortunately the XDK seems to inline some KeInitialize calls, meaning
   // we never see it and just randomly start getting passed events/timers/etc.
@@ -1108,6 +1117,20 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
     }
   }
   if (!stashed) {
+    auto* object_table = kernel_state->object_table();
+    previous = object_table->LookupNative(
+        kernel_state->memory()->HostToGuestVirtual(native_ptr));
+    if (previous && previous->type() == Type::Event &&
+        MapGuestTypeToHost(type) == Type::Event &&
+        object_table->IsOnlyInTable(previous.get())) {
+      // An event a title sets up again, on its stack for every request it
+      // makes, is the one that was there if nobody has that any more.
+      static_cast<XEvent*>(previous.get())->ReinitializeNative(header);
+      result = previous.release();
+      stashed = true;
+    }
+  }
+  if (!stashed) {
     // First use, create new.
     // https://www.nirsoft.net/kernel_struct/vista/KOBJECTS.html
     // Host objects: an inlined KeInitializeEvent gets no handle on the console,
@@ -1155,6 +1178,11 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
     }
     // InitializeNative paths call SetNativePointer, which stashes the handle.
     // New object types (when implemented) must do the same.
+    if (previous && result &&
+        !(already_locked && previous->type() == Type::Timer)) {
+      // Whoever still waits on it keeps it.
+      previous->ReleaseHandle();
+    }
   }
 
   if (!already_locked) {

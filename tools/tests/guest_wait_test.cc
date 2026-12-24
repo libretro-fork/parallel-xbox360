@@ -4,7 +4,10 @@
 #include "guest_export_harness.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/xevent.h"
+#include "xenia/kernel/xmutant.h"
 #include "xenia/kernel/xobject.h"
+#include "xenia/kernel/xsemaphore.h"
+#include "xenia/kernel/xtimer.h"
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -180,12 +183,67 @@ static void Requests() {
   Call("NtClose", {file});
 }
 
+static size_t Objects() {
+  auto* table = emulator->kernel_state()->object_table();
+  return table->GetObjectsByType<XEvent>().size() + table->GetObjectsByType<XSemaphore>().size() +
+         table->GetObjectsByType<XTimer>().size() + table->GetObjectsByType<XMutant>().size();
+}
+
+// Objects in the title's own memory that it sets up time and again, as it does
+// one on its stack for each request: the kernel keeps one for each address.
+static void Again() {
+  const uint32_t object = scratch + 0x200, at = scratch + 0x500, times = 2000;
+  Call("KeInitializeEvent", {object, 1, 0});
+  Call("KeInitializeEvent", {object + 0x40, 1, 0});
+  const size_t before = Objects();
+  for (uint32_t i = 0; i < times; ++i) {
+    const bool manual = i & 2, set = i & 1;
+    if (i % 3) {
+      Call("KeInitializeEvent", {object, manual ? 0u : 1u, set});
+    } else {
+      // As the XDK does it inline, over whatever was there.
+      std::memset(At(object), 0, 16);
+      At(object)[0] = manual ? 0 : 1;
+      Put32(object + 4, set);
+    }
+    CHECK(WaitObject(object, at, 0) == (set ? 0 : kTimeout));
+    CHECK(Get32(object + 4) == (set && manual ? 1 : 0));
+    CHECK(Call("KeSetEvent", {object, 1, 0}) == (set && manual ? 1u : 0u));
+    CHECK(!WaitObject(object, at, 0) && WaitObject(object, at, 0) == (manual ? 0 : kTimeout));
+  }
+  CHECK(Objects() == before);
+  for (uint32_t i = 0; i < times; ++i) {
+    Call("KeInitializeSemaphore", {object, 1, 2 + (i & 1)});
+    CHECK(Call("KeReleaseSemaphore", {object, 1, 1, 0}) == 1);
+    CHECK(!WaitObject(object, at, 0) && !WaitObject(object, at, 0) && WaitObject(object, at, 0) == kTimeout);
+    Call("KeInitializeTimerEx", {object + 0x40, i & 1, 0});
+    Put64(at, 0);
+    Call("KeSetTimerEx", {object + 0x40, uint64_t(Ms(100000)), 0, 0});
+    CHECK(Objects() == before);
+  }
+  Call("KeInitializeEvent", {object, 1, 0});
+  Call("KeInitializeEvent", {object + 0x40, 1, 0});
+  CHECK(Objects() == before);
+
+  // One that is still waited on is left to who waits, and the new one is
+  // another: its signal is not theirs.
+  std::atomic<uint32_t> result{1};
+  Guest waiter([&]() { result = WaitObject(object, scratch + 0x420, 300); });
+  Sleep(at, 50);
+  Call("KeInitializeEvent", {object, 1, 0});
+  CHECK(!Call("KeSetEvent", {object, 1, 0}));
+  Finish(waiter);
+  CHECK(result == kTimeout);
+  CHECK(Objects() == before);
+}
+
 static void Test(const fs::path&) {
   if (!group || group == 1) Signals();
   if (!group || group == 2) States();
   if (!group || group == 3) Reused();
   if (!group || group == 4) Exits();
   if (!group || group == 5) Requests();
+  if (!group || group == 6) Again();
 }
 
 int main(int argc, char** argv) {

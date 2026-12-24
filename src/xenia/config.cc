@@ -61,8 +61,8 @@ toml::parse_result ParseConfig(const std::filesystem::path& config_path) {
   try {
     return ParseFile(config_path);
   } catch (toml::parse_error& e) {
-    xe::FatalError(fmt::format("Failed to parse config file '{}':\n\n{}",
-                               config_path, e.what()));
+    // The game runs without it.
+    XELOGE("Failed to parse config file '{}': {}", config_path, e.what());
     return toml::parse_result();
   }
 }
@@ -221,7 +221,6 @@ void SaveGameConfig(uint32_t title_id, const toml::table& config_table) {
   } catch (const std::exception& e) {
     XELOGE("Failed to save game config {}: {}",
            xe::path_to_utf8(game_config_path), e.what());
-    throw;
   }
 }
 
@@ -249,8 +248,9 @@ toml::table* ResolveSectionTable(toml::table& root, std::string_view section) {
   }
 }
 
-void SaveGameConfigSetting(xe::Emulator* emulator, const char* section,
-                           const char* cvar_name, const std::string& value) {
+template <typename T>
+static void SaveSetting(xe::Emulator* emulator, const char* section,
+                        const char* cvar_name, const T& value) {
   const uint32_t title_id = emulator ? emulator->game_config_title_id() : 0;
   if (!title_id) {
     return;
@@ -264,74 +264,31 @@ void SaveGameConfigSetting(xe::Emulator* emulator, const char* section,
   }
 
   SaveGameConfig(title_id, config_table);
+}
+
+void SaveGameConfigSetting(xe::Emulator* emulator, const char* section,
+                           const char* cvar_name, const std::string& value) {
+  SaveSetting(emulator, section, cvar_name, value);
 }
 
 void SaveGameConfigSetting(xe::Emulator* emulator, const char* section,
                            const char* cvar_name, bool value) {
-  const uint32_t title_id = emulator ? emulator->game_config_title_id() : 0;
-  if (!title_id) {
-    return;
-  }
-
-  toml::table config_table = LoadGameConfig(title_id);
-
-  auto* section_table = ResolveSectionTable(config_table, section);
-  if (section_table) {
-    section_table->insert_or_assign(cvar_name, value);
-  }
-
-  SaveGameConfig(title_id, config_table);
+  SaveSetting(emulator, section, cvar_name, value);
 }
 
 void SaveGameConfigSetting(xe::Emulator* emulator, const char* section,
                            const char* cvar_name, int32_t value) {
-  const uint32_t title_id = emulator ? emulator->game_config_title_id() : 0;
-  if (!title_id) {
-    return;
-  }
-
-  toml::table config_table = LoadGameConfig(title_id);
-
-  auto* section_table = ResolveSectionTable(config_table, section);
-  if (section_table) {
-    section_table->insert_or_assign(cvar_name, value);
-  }
-
-  SaveGameConfig(title_id, config_table);
+  SaveSetting(emulator, section, cvar_name, value);
 }
 
 void SaveGameConfigSetting(xe::Emulator* emulator, const char* section,
                            const char* cvar_name, uint32_t value) {
-  const uint32_t title_id = emulator ? emulator->game_config_title_id() : 0;
-  if (!title_id) {
-    return;
-  }
-
-  toml::table config_table = LoadGameConfig(title_id);
-
-  auto* section_table = ResolveSectionTable(config_table, section);
-  if (section_table) {
-    section_table->insert_or_assign(cvar_name, value);
-  }
-
-  SaveGameConfig(title_id, config_table);
+  SaveSetting(emulator, section, cvar_name, value);
 }
 
 void SaveGameConfigSetting(xe::Emulator* emulator, const char* section,
                            const char* cvar_name, double value) {
-  const uint32_t title_id = emulator ? emulator->game_config_title_id() : 0;
-  if (!title_id) {
-    return;
-  }
-
-  toml::table config_table = LoadGameConfig(title_id);
-
-  auto* section_table = ResolveSectionTable(config_table, section);
-  if (section_table) {
-    section_table->insert_or_assign(cvar_name, value);
-  }
-
-  SaveGameConfig(title_id, config_table);
+  SaveSetting(emulator, section, cvar_name, value);
 }
 
 toml::table LoadGameConfig(uint32_t title_id) {

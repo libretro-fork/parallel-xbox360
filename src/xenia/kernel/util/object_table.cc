@@ -42,6 +42,31 @@ void ObjectTable::Reset() {
     }
     xe_handle_table_free(table);
   }
+  xe_native_objects_free(&native_objects_);
+}
+
+object_ref<XObject> ObjectTable::LookupNative(uint32_t guest_ptr) {
+  auto global_lock = global_critical_region_.Acquire();
+  auto object = object_ref<XObject>(LookupObject(
+      xe_native_objects_find(&native_objects_, guest_ptr), true));
+  // The handle may be another object's by now.
+  if (object &&
+      (!object->is_host_object() || object->guest_object() != guest_ptr)) {
+    object.reset();
+  }
+  return object;
+}
+
+bool ObjectTable::IsOnlyInTable(XObject* object) {
+  const xe_handle_slot* slot =
+      object->has_handle() ? LookupTableInLock(object->handle()) : nullptr;
+  return slot && slot->ref_count == 1 && object->handle_list()->count == 1 &&
+         object->pointer_references() == 2;
+}
+
+void ObjectTable::SetNative(uint32_t guest_ptr, XObject* object) {
+  auto global_lock = global_critical_region_.Acquire();
+  xe_native_objects_put(&native_objects_, guest_ptr, object->handle());
 }
 
 X_STATUS ObjectTable::AddHandle(XObject* object, X_HANDLE* out_handle,

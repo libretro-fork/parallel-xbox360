@@ -42,6 +42,8 @@ static void install(const fs::path &path, const unsigned char *data,
 }
 
 void install_files(const fs::path &root) {
+  // Before a game's title id is read, which loads the game's own settings.
+  config::config_folder = root;
   std::error_code ec;
   fs::create_directories(root, ec);
   install(root / kUnlockFile, xenia_libretro_framerate_unlock,

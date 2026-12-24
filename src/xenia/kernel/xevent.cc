@@ -71,6 +71,26 @@ void XEvent::InitializeNative(void* native_ptr,
   SetNativePointer(memory()->HostToGuestVirtual(native_ptr), true);
 }
 
+void XEvent::ReinitializeNative(X_DISPATCH_HEADER* header) {
+  const bool manual_reset =
+      header->type == X_OBJECT_TYPES::EventNotificationObject;
+  const bool signaled = header->signal_state ? true : false;
+  if (manual_reset != manual_reset_) {
+    manual_reset_ = manual_reset;
+    event_ = manual_reset
+                 ? xe::threading::Event::CreateManualResetEvent(signaled)
+                 : xe::threading::Event::CreateAutoResetEvent(signaled);
+    assert_not_null(event_);
+  } else if (signaled) {
+    event_->Set();
+  } else {
+    event_->Reset();
+  }
+  host_signaled_ = signaled;
+  set_priority_increment(0);
+  StashHandle(header, handle());
+}
+
 int32_t XEvent::Set(uint32_t priority_increment, bool wait) {
   set_priority_increment(priority_increment);
   // KeSetEvent returns the signal state from before.

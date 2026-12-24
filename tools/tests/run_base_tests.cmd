@@ -123,6 +123,10 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\file-time-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_native_objects_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\native-objects-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\native-objects-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_video_aspect_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\video-aspect-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\video-aspect-check.exe

@@ -2,7 +2,9 @@
  * them, with what a title should not give them. No GPU, guest code or
  * frontend. */
 #include "guest_export_harness.h"
+#include "libretro/libretro_gamedb.h"
 #include "xenia/base/cvar.h"
+#include "xenia/config.h"
 #include "xenia/cpu/xex_module.h"
 #include <fstream>
 #include <vector>
@@ -235,6 +237,41 @@ static void TestInfo() {
   CHECK(!Call("NtClose", {event}) && Call("WaitForSingleObject", {event, 20}) == 0xFFFFFFFF);
 }
 
+// A game's own settings are in the core's folder, and what cannot be written or
+// read there is no reason to end anything.
+static void TestGameConfig(const fs::path& box) {
+  gamedb::install_files(box / "root");
+  const fs::path file = box / "root" / "config" / "12345678.config.toml";
+  toml::table table;
+  config::ResolveSectionTable(table, "Console")->insert_or_assign("widescreen", false);
+  config::SaveGameConfig(0x12345678, table);
+  CHECK(fs::exists(file));
+  const toml::table read = config::LoadGameConfig(0x12345678);
+  CHECK(read["Console"]["widescreen"].value<bool>() == false);
+  std::ofstream(file) << "[Console\nwidescreen = = 1";
+  CHECK(config::LoadGameConfig(0x12345678).empty());
+  const fs::path kept = config::config_folder;
+  config::config_folder = box / "header.xex";  // no folder
+  config::SaveGameConfig(0x12345678, table);
+  config::config_folder = kept;
+}
+
+// Blocks of 16 bytes, and none of what a length that is no number of them has
+// after the last.
+static void TestCbc() {
+  const uint32_t state = scratch + 0x2000, text = scratch + 0x3000, out = scratch + 0x3100, feed = scratch + 0x3200;
+  for (uint32_t i = 0; i < 64; ++i) At(text)[i] = uint8_t(i * 5);
+  Call("XeCryptAesKey", {state, text});
+  std::memset(At(feed), 0, 16);
+  std::memset(At(out), 0xA5, 64);
+  Call("XeCryptAesCbc", {state, text, 20, out, feed, 1});
+  CHECK(At(out)[15] != 0xA5 || At(out)[14] != 0xA5);
+  for (uint32_t i = 16; i < 64; ++i) CHECK(At(out)[i] == 0xA5);
+  std::memset(At(feed), 0, 16);
+  Call("XeCryptAesCbc", {state, out, 31, out, feed, 0});
+  CHECK(!std::memcmp(At(out), At(text), 16) && At(out)[16] == 0xA5);
+}
+
 static void Test(const fs::path& box) {
   TestModules(box);
   TestLinks();
@@ -244,6 +281,8 @@ static void Test(const fs::path& box) {
   TestExports();
   TestDebug();
   TestInfo();
+  TestGameConfig(box);
+  TestCbc();
 }
 
 int main() {

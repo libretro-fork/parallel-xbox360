@@ -221,6 +221,10 @@ class XObject {
     return memory()->TranslateVirtual<T*>(guest_object_ptr_);
   }
 
+  int pointer_references() {
+    return retro_atomic_load_acquire_int(&pointer_ref_count_);
+  }
+
   void RetainHandle();
   bool ReleaseHandle();
   void Retain();

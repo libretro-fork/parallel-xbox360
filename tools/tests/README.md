@@ -327,6 +327,10 @@ in the build directory: positions, renames, completion waits, bad handles, and f
 deleted, overwritten, resized and dated while others have them open.
 `core_file_time_test.c` covers `core_file_time.h`.
 
+`core_native_objects_test.c` covers `core_native_objects.h` against a plain array,
+through growths. Group 6 of `guest_wait_test` sets objects up again at one address,
+through the exports and as the XDK does it inline, and counts what the kernel has.
+
 `core_resolve_staged_test.c` (`run_resolve_staged_tests`) covers `core_resolve_staged.h`:
 400,000 random resolves, reads and steps of the GPU against a page by page record of
 which submission wrote what.

@@ -18,6 +18,7 @@
 #include "xenia/base/string_key.h"
 #include "xenia/kernel/xobject.h"
 #include "libretro/core_handle_table.h"
+#include "libretro/core_native_objects.h"
 #include "xenia/xbox.h"
 
 namespace xe {
@@ -69,6 +70,15 @@ class ObjectTable {
     return result;
   }
 
+  // The host object that stands for the one a title made at |guest_ptr|, even
+  // when its header does not say so any more, or null.
+  object_ref<XObject> LookupNative(uint32_t guest_ptr);
+  // Whether the handle in the table is all that keeps |object|, which the
+  // caller has one reference to. Under the global critical region.
+  bool IsOnlyInTable(XObject* object);
+  // |object|, a host object, now stands for the one at |guest_ptr|.
+  void SetNative(uint32_t guest_ptr, XObject* object);
+
   X_STATUS AddNameMapping(const std::string_view name, X_HANDLE handle);
   void RemoveNameMapping(const std::string_view name);
   X_STATUS GetObjectByName(const std::string_view name, X_HANDLE* out_handle);
@@ -109,6 +119,7 @@ class ObjectTable {
   // bare host base for one.
   xe_handle_table table_;
   xe_handle_table host_table_;
+  xe_native_objects native_objects_ = {};
   std::unordered_map<string_key_case, X_HANDLE> name_table_;
 };
 

@@ -33,6 +33,9 @@ class XEvent : public XObject {
 
   void Initialize(bool manual_reset, bool initial_state);
   void InitializeNative(void* native_ptr, const X_DISPATCH_HEADER* header);
+  // For the same address set up again, with nobody waiting on the event or
+  // holding it. Under the global critical region.
+  void ReinitializeNative(X_DISPATCH_HEADER* header);
 
   int32_t Set(uint32_t priority_increment, bool wait);
   int32_t Pulse(uint32_t priority_increment, bool wait);
