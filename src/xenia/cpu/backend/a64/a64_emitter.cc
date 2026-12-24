@@ -94,6 +94,9 @@ bool A64Emitter::Emit(GuestFunction* function, hir::HIRBuilder* builder,
                       uint32_t debug_info_flags, FunctionDebugInfo* debug_info,
                       void** out_code_address, size_t* out_code_size,
                       std::vector<SourceMapEntry>* out_source_map) {
+  has_stackpoint_ = cvars::a64_enable_host_guest_stack_synchronization &&
+                    NeedsStackpoint(builder);
+
   SCOPE_profile_cpu_f("cpu");
 
   guest_module_ = dynamic_cast<XexModule*>(function->module());
@@ -857,23 +860,71 @@ void A64Emitter::Call(const hir::Instr* instr, GuestFunction* function) {
   }
 }
 
+bool A64Emitter::NeedsStackpoint(const hir::HIRBuilder* builder) const {
+  // Dynamic code, and calls without the indirection table, resolve their
+  // target before this frame's record is gone.
+  if (processor()->dynamic_code_enabled() ||
+      !code_cache_->has_indirection_table()) {
+    return true;
+  }
+  for (const hir::Block* block = builder->first_block(); block;
+       block = block->next) {
+    for (const hir::Instr* i = block->instr_head; i; i = i->next) {
+      switch (i->opcode->num) {
+        case hir::OPCODE_CALL:
+        case hir::OPCODE_CALL_TRUE: {
+          const auto* function = static_cast<const GuestFunction*>(
+              i->opcode->num == hir::OPCODE_CALL ? i->src1.symbol
+                                                 : i->src2.symbol);
+          if (InlinesPPCGprLrSaveRestore(i, function)) {
+            break;
+          }
+          // One without a slot is resolved like dynamic code.
+          if (!(i->flags & hir::CALL_TAIL) ||
+              !code_cache_->HasIndirectionSlot(function->address())) {
+            return true;
+          }
+          break;
+        }
+        case hir::OPCODE_CALL_INDIRECT:
+        case hir::OPCODE_CALL_INDIRECT_TRUE:
+          if (!(i->flags & hir::CALL_TAIL)) {
+            return true;
+          }
+          break;
+        // Host code can run guest code, or look at the guest's stack.
+        case hir::OPCODE_CALL_EXTERN:
+        case hir::OPCODE_TRAP:
+        case hir::OPCODE_TRAP_TRUE:
+        case hir::OPCODE_DEBUG_BREAK:
+        case hir::OPCODE_DEBUG_BREAK_TRUE:
+          return true;
+        default:
+          break;
+      }
+    }
+  }
+  return false;
+}
+
+bool A64Emitter::InlinesPPCGprLrSaveRestore(
+    const hir::Instr* instr, const GuestFunction* function) const {
+  if (!function->IsSaverest() ||
+      function->SaverestType() != SaveRestoreType::GPR ||
+      function->SaverestIndex() < 14 || function->SaverestIndex() > 31) {
+    return false;
+  }
+  const bool is_tail_call = (instr->flags & hir::CALL_TAIL) != 0;
+  return function->IsSave() ? !is_tail_call : is_tail_call;
+}
+
 bool A64Emitter::TryInlinePPCGprLrSaveRestore(const hir::Instr* instr,
                                               const GuestFunction* function) {
-  if (!function->IsSaverest() ||
-      function->SaverestType() != SaveRestoreType::GPR) {
+  if (!InlinesPPCGprLrSaveRestore(instr, function)) {
     return false;
   }
 
   const unsigned first_gpr = function->SaverestIndex();
-  if (first_gpr < 14 || first_gpr > 31) {
-    return false;
-  }
-
-  const bool is_tail_call = (instr->flags & hir::CALL_TAIL) != 0;
-  if ((function->IsSave() && is_tail_call) ||
-      (function->IsRestore() && !is_tail_call)) {
-    return false;
-  }
 
   // Standard PPC helper layout:
   //   std/ld rN, -((33 - N) * 8)(r1), N = first_gpr..31
@@ -1355,7 +1406,7 @@ void A64Emitter::HandleStackpointOverflowError(ppc::PPCContext* context) {
 }
 
 void A64Emitter::PushStackpoint() {
-  if (!cvars::a64_enable_host_guest_stack_synchronization) {
+  if (!has_stackpoint_) {
     return;
   }
   // x8 = stackpoints array, w9 = current depth
@@ -1398,7 +1449,7 @@ void A64Emitter::PushStackpoint() {
 }
 
 void A64Emitter::PopStackpoint() {
-  if (!cvars::a64_enable_host_guest_stack_synchronization) {
+  if (!has_stackpoint_) {
     return;
   }
   // Decrement current_stackpoint_depth.

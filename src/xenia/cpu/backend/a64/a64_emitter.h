@@ -138,6 +138,12 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   // calling it. Returns false when the callee is not a GPR saverest helper.
   bool TryInlinePPCGprLrSaveRestore(const hir::Instr* instr,
                                     const GuestFunction* function);
+  bool InlinesPPCGprLrSaveRestore(const hir::Instr* instr,
+                                  const GuestFunction* function) const;
+  // Whether anything can return or unwind into the function's frame, which a
+  // stackpoint records: it calls something other than by a tail branch, which
+  // leaves the frame first.
+  bool NeedsStackpoint(const hir::HIRBuilder* builder) const;
   void CallNative(void* fn);
   void CallNativeSafe(void* fn);
   // Loads the host address for the guest address in w16 into x9.
@@ -532,6 +538,7 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   Xbyak_aarch64::Cond fused_cmp_branch_cond_ = Xbyak_aarch64::EQ;
   const hir::Instr* x0_constant_reader_ = nullptr;
   uint64_t x0_constant_ = 0;
+  bool has_stackpoint_ = true;  // see NeedsStackpoint
   bool synchronize_stack_on_next_instruction_ = false;
 };
 

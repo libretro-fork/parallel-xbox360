@@ -9,10 +9,12 @@
 #include <cstdio>
 #include <memory>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <thread>
 
 #include "libretro/core_app_messages.h"
@@ -1483,6 +1485,213 @@ bool FreeLocksStayInGuestCode(xe::Memory* memory,
          count() == -1 && !word(XE_GUEST_LOCK_OWNER);
 }
 
+constexpr uint32_t kShortCode = kCodeBase + 0xFC80, kBlock = 0x70000200;
+
+// The functions a title calls most are a few instructions and a branch, and
+// what these leave out must not show: no record of a frame nothing returns
+// into, a whole block for an aligned stvlx, status bits only from the forms
+// that record.
+bool ShortFunctionsKeepTheirAnswers(xe::Memory* memory,
+                                    xe::cpu::Processor* processor,
+                                    xe::cpu::ThreadState* state) {
+  // leaf: r3 += 1. tail: r3 += 2, b leaf. calls: r4 times bl tail. pointers:
+  // r4 times bctrl to r5. shift: sraw r3, r3, r4 with CA in r5. left, right:
+  // the block at r4 with stvlx or stvrx to r3. floats: r4 times singles that
+  // end where they began. status: fadd., fadd and fadd., each with FPSCR to r3.
+  // copy: r5 times the block at r4 to r3 with both stores. bares: r4 calls,
+  // four to a turn, of a blr. constants: what the compiler has worked out by
+  // then, doublewords and vectors, to r3.
+  enum : uint32_t {
+    kLeaf = 0x00,
+    kTail = 0x08,
+    kCalls = 0x10,
+    kPointers = 0x3C,
+    kShift = 0x70,
+    kLeft = 0x80,
+    kRight = 0x8C,
+    kFloats = 0x98,
+    kStatus = 0xC0,
+    kCopy = 0xE8,
+    kBares = 0x108,
+    kConstants = 0x140,
+  };
+  const uint32_t code[] = {
+      0x38630001, 0x4E800020, 0x38630002, 0x4BFFFFF4, 0x7C0802A6, 0x9001FFF8,
+      0x9421FFA0, 0x7C9E2378, 0x4BFFFFE9, 0x37DEFFFF, 0x4082FFF8, 0x38210060,
+      0x8001FFF8, 0x7C0803A6, 0x4E800020, 0x7C0802A6, 0x9001FFF8, 0x9421FFA0,
+      0x7C9E2378, 0x7CBF2B78, 0x7FE903A6, 0x4E800421, 0x37DEFFFF, 0x4082FFF4,
+      0x38210060, 0x8001FFF8, 0x7C0803A6, 0x4E800020, 0x7C632630, 0x38A00000,
+      0x7CA52914, 0x4E800020, 0x7C0020CE, 0x7C001D0E, 0x4E800020, 0x7C0020CE,
+      0x7C001D4E, 0x4E800020, 0x7C8903A6, 0xEC6100B2, 0xEC83102A, 0xFCA02018,
+      0xEC25182A, 0xEC211828, 0xEC211028, 0xEC210824, 0x4200FFE4, 0x4E800020,
+      0xFC61102B, 0xFC00048E, 0xD8030000, 0xFC64202A, 0xFC00048E, 0xD8030008,
+      0xFC64202B, 0xFC00048E, 0xD8030010, 0x4E800020, 0x7CA903A6, 0x38C00000,
+      0x7C0430CE, 0x7C03350E, 0x7C03354E, 0x4200FFF4, 0x4E800020, 0x4E800020,
+      0x7C0802A6, 0x9001FFF8, 0x9421FFA0, 0x7C9E2378, 0x4BFFFFED, 0x4BFFFFE9,
+      0x4BFFFFE5, 0x4BFFFFE1, 0x37DEFFFC, 0x4082FFEC, 0x38210060, 0x8001FFF8,
+      0x7C0803A6, 0x4E800020, 0x38C00000, 0x64C58212, 0x60A53456, 0xF8A30000,
+      0x78A7A2E4, 0x60E70789, 0xF8E30008, 0x3D008212, 0xF9030010, 0x39000003,
+      0x7C00400C, 0x39200020, 0x7C0349CE, 0x39000007, 0x7C20404C, 0x39200030,
+      0x7C2349CE, 0x10400080, 0x39200040, 0x7C4349CE, 0x39200050, 0x7C0349CE,
+      0x4E800020,
+  };
+  for (uint32_t i = 0; i < sizeof(code) / 4; ++i) {
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(kShortCode + i * 4),
+                                 code[i]);
+  }
+  auto* const context = state->context();
+  const uint64_t stack_pointer = context->r[1];
+  auto run = [&](uint32_t function, uint64_t r3, uint64_t r4, uint64_t r5) {
+    context->r[3] = r3;
+    context->r[4] = r4;
+    context->r[5] = r5;
+    return processor->Execute(state, kShortCode + function) &&
+           context->r[1] == stack_pointer;
+  };
+  // Nanoseconds for each of `times`, of the best of three.
+  auto timed = [&](uint32_t function, uint64_t r3, uint64_t r4, uint64_t r5,
+                   uint32_t times) {
+    double best = 1e30;
+    for (int i = 0; i < 3; ++i) {
+      const auto start = std::chrono::steady_clock::now();
+      if (!run(function, r3, r4, r5)) return -1.0;
+      best = std::min(best, std::chrono::duration<double, std::nano>(
+                                std::chrono::steady_clock::now() - start)
+                                .count());
+    }
+    return best / times;
+  };
+  constexpr uint32_t kTimes = 1000000;
+
+  if (!run(kLeaf, 5, 0, 0) || context->r[3] != 6 || !run(kTail, 5, 0, 0) ||
+      context->r[3] != 8) {
+    puts("a leaf and a tail branch");
+    return false;
+  }
+  const double calls = timed(kCalls, 0, kTimes, 0, kTimes);
+  if (calls < 0 || context->r[3] != 3 * kTimes) {
+    puts("calls");
+    return false;
+  }
+  const double bares = timed(kBares, 0, kTimes, 0, kTimes);
+  if (bares < 0) {
+    puts("calls of nothing");
+    return false;
+  }
+  const double pointers =
+      timed(kPointers, 0, kTimes, kShortCode + kTail, kTimes);
+  if (pointers < 0 || context->r[3] != 3 * kTimes) {
+    puts("calls through a pointer");
+    return false;
+  }
+
+  const uint32_t values[] = {0,          1,          0x7FFFFFFF,
+                             0x80000000, 0x80000001, 0xC0000000,
+                             0xFFFFFFFF, 0x12345678, 0xFFFF0000};
+  for (const uint32_t value : values) {
+    for (uint32_t shift = 0; shift < 130; ++shift) {
+      const int64_t whole = int32_t(value);
+      const uint32_t by = shift & 0x3F;
+      const uint64_t want = uint64_t(whole >> by);
+      const uint64_t carry =
+          whole < 0 && (by > 31 || (value & ((uint64_t(1) << by) - 1)));
+      // What the upper half holds must not matter.
+      if (!run(kShift, 0xABCD000000000000ull | value, shift, 0) ||
+          context->r[3] != want || context->r[5] != carry) {
+        printf("sraw %08X by %u: %016llX carry %llu\n", value, shift,
+               static_cast<unsigned long long>(context->r[3]),
+               static_cast<unsigned long long>(context->r[5]));
+        return false;
+      }
+    }
+  }
+
+  uint8_t* const block = memory->TranslateVirtual<uint8_t*>(kBlock);
+  for (uint32_t i = 0; i < 16; ++i) block[i] = uint8_t(0xA0 + i);
+  for (uint32_t right = 0; right < 2; ++right) {
+    for (uint32_t offset = 0; offset < 32; ++offset) {
+      uint8_t want[64];
+      std::memset(want, 0x55, sizeof(want));
+      std::memset(block + 0x40, 0x55, sizeof(want));
+      const uint32_t in_block = offset & 15;
+      for (uint32_t i = 0; i < (right ? in_block : 16 - in_block); ++i) {
+        if (right) {
+          want[(offset & ~15u) + i] = uint8_t(0xA0 + 16 - in_block + i);
+        } else {
+          want[offset + i] = uint8_t(0xA0 + i);
+        }
+      }
+      if (!run(right ? kRight : kLeft, kBlock + 0x40 + offset, kBlock, 0) ||
+          std::memcmp(block + 0x40, want, sizeof(want))) {
+        printf("%s at %u\n", right ? "stvrx" : "stvlx", offset);
+        return false;
+      }
+    }
+  }
+  const uint64_t doublewords[3] = {0x82123456, 0x0008212345600789,
+                                   0xFFFFFFFF82120000};
+  uint8_t vectors[4][16];
+  for (uint32_t i = 0; i < 16; ++i) {
+    vectors[0][i] = vectors[3][i] = uint8_t(3 + i);
+    vectors[1][i] = uint8_t(9 + i);
+    vectors[2][i] = uint8_t(2 * (3 + i));
+  }
+  if (!run(kConstants, kBlock + 0x40, 0, 0) ||
+      std::memcmp(block + 0x60, vectors, sizeof(vectors))) {
+    puts("vector constants");
+    return false;
+  }
+  for (uint32_t i = 0; i < 3; ++i) {
+    const uint64_t got = xe::load_and_swap<uint64_t>(block + 0x40 + i * 8);
+    if (got != doublewords[i]) {
+      printf("doubleword %u: %016llX\n", i,
+             static_cast<unsigned long long>(got));
+      return false;
+    }
+  }
+  // The end of a copy: stvrx one past the last page there is.
+  if (!run(kRight, 0x70010000, kBlock, 0)) {
+    puts("stvrx past a page");
+    return false;
+  }
+  const double copies = timed(kCopy, kBlock + 0x40, kBlock, kTimes, kTimes);
+  if (copies < 0 || std::memcmp(block + 0x40, block, 16)) {
+    puts("a copy with both stores");
+    return false;
+  }
+
+  context->f[1] = 1.0;
+  context->f[2] = 2.0;
+  const double floats = timed(kFloats, 0, kTimes, 0, kTimes);
+  if (floats < 0 || context->f[1] != 1.0 || context->f[5] != 4.0) {
+    puts("singles");
+    return false;
+  }
+  // inf - inf is invalid. The addition after it leaves that where it is, and
+  // the recording one after that has nothing to report.
+  context->f[1] = std::numeric_limits<double>::infinity();
+  context->f[2] = -context->f[1];
+  context->f[4] = 1.0;
+  if (!run(kStatus, kBlock + 0x40, 0, 0)) return false;
+  const uint32_t kSummary = 0xF0000000, kInvalid = 0xA0000000;
+  const uint32_t want[3] = {kInvalid, kInvalid, 0};
+  for (uint32_t i = 0; i < 3; ++i) {
+    const uint32_t got =
+        xe::load_and_swap<uint32_t>(block + 0x40 + i * 8 + 4) & kSummary;
+    if (got != want[i]) {
+      printf("FPSCR %u: %08X, want %08X\n", i, got, want[i]);
+      return false;
+    }
+  }
+  printf(
+      "a call of a blr %.1f ns; a call and a tail branch %.1f ns, through "
+      "a pointer %.1f ns; stvlx and stvrx of a block %.1f ns; seven singles "
+      "and a frsp "
+      "%.1f ns\n",
+      bares, calls, pointers, copies, floats);
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -1636,6 +1845,11 @@ int main() {
     return 1;
   }
   context->r[1] = stack_pointer;
+  if (!ShortFunctionsKeepTheirAnswers(memory.get(), processor.get(),
+                                      thread_state.get())) {
+    puts("FAIL: short functions");
+    return 1;
+  }
 
   // Two threads through functions neither has run, in the same order: each
   // is compiled by whichever gets to it first while the other waits for that

@@ -410,7 +410,10 @@ struct CONVERT_F64_I64
       e.mov(input, (uintptr_t)i.src1.constant());
     }
     // TODO(benvanik): saturation check? cvtt* (trunc?)
-    e.vcvtsi2sd(i.dest, input);
+    // The rest of the register comes from a zeroed one: from dest, this would
+    // wait for whatever wrote that last.
+    e.vxorps(e.xmm0, e.xmm0, e.xmm0);
+    e.vcvtsi2sd(i.dest, e.xmm0, input);
   }
 };
 struct CONVERT_F64_F32
@@ -441,8 +444,10 @@ struct TOSINGLE_F64_F64
          i compared the results for this cvtss/cvtsd to results generated
          on actual hardware, it looks good to me
       */
-      e.vcvtsd2ss(e.xmm0, srcreg);
-      e.vcvtss2sd(i.dest, e.xmm0);
+      // With the source twice: left out, it is the destination, and every
+      // rounding would wait for the one before it.
+      e.vcvtsd2ss(e.xmm0, srcreg, srcreg);
+      e.vcvtss2sd(i.dest, e.xmm0, e.xmm0);
     }
   }
 };
@@ -463,7 +468,7 @@ struct UNPACK_SINGLE
       e.mov(e.eax, i.src1);
     }
     e.vmovd(e.xmm0, e.eax);
-    e.vcvtss2sd(i.dest, e.xmm0);
+    e.vcvtss2sd(i.dest, e.xmm0, e.xmm0);
 
     Xbyak::Label done;
     // An all-ones exponent is a NaN or an infinity; an infinity's bit 51 is
@@ -492,7 +497,7 @@ struct PACK_SINGLE
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     e.ChangeMxcsrMode(MXCSRMode::Fpu);
     Xbyak::Xmm src = GetInputRegOrConstant(e, i.src1, e.xmm1);
-    e.vcvtsd2ss(e.xmm0, src);
+    e.vcvtsd2ss(e.xmm0, src, src);
     e.vmovd(i.dest, e.xmm0);
 
     Xbyak::Label done;
@@ -525,20 +530,20 @@ struct ROUND_F64 : Sequence<ROUND_F64, I<OPCODE_ROUND, F64Op, F64Op>> {
     Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm0);
     switch (i.instr->flags) {
       case ROUND_TO_ZERO:
-        e.vroundsd(i.dest, src1, 0b00000011);
+        e.vroundsd(i.dest, src1, src1, 0b00000011);
         break;
       case ROUND_TO_NEAREST:
-        e.vroundsd(i.dest, src1, 0b00000000);
+        e.vroundsd(i.dest, src1, src1, 0b00000000);
         break;
       case ROUND_TO_MINUS_INFINITY:
-        e.vroundsd(i.dest, src1, 0b00000001);
+        e.vroundsd(i.dest, src1, src1, 0b00000001);
         break;
       case ROUND_TO_POSITIVE_INFINITY:
-        e.vroundsd(i.dest, src1, 0b00000010);
+        e.vroundsd(i.dest, src1, src1, 0b00000010);
         break;
       case ROUND_DYNAMIC:
         // Bit 2 takes the mode from MXCSR, which carries the guest's.
-        e.vroundsd(i.dest, src1, 0b00000100);
+        e.vroundsd(i.dest, src1, src1, 0b00000100);
         break;
     }
   }
@@ -2587,7 +2592,7 @@ struct SQRT_F64 : Sequence<SQRT_F64, I<OPCODE_SQRT, F64Op, F64Op>> {
           e.vmovapd(i.dest, e.xmm1);
           e.jmp(done, X64Emitter::T_NEAR);
         });
-    e.vsqrtsd(e.xmm1, src);
+    e.vsqrtsd(e.xmm1, src, src);
     e.vucomisd(e.xmm1, e.xmm1);
     e.jp(invalid, X64Emitter::T_NEAR);
     e.vmovapd(i.dest, e.xmm1);
@@ -2902,7 +2907,7 @@ struct DOT_PRODUCT_3_V128
     e.vunpckhpd(e.xmm0, e.xmm3, e.xmm3);  // get element [1] in xmm3
     e.vaddsd(e.xmm3, e.xmm3, e.xmm2);
     e.vaddsd(e.xmm2, e.xmm3, e.xmm0);
-    e.vcvtsd2ss(e.xmm1, e.xmm2);
+    e.vcvtsd2ss(e.xmm1, e.xmm2, e.xmm2);
     EmitDotProductResult(e, i);
   }
 };
@@ -2947,7 +2952,7 @@ struct DOT_PRODUCT_4_V128
 
     e.vunpckhpd(e.xmm0, e.xmm3, e.xmm3);
     e.vaddsd(e.xmm2, e.xmm3, e.xmm0);
-    e.vcvtsd2ss(e.xmm1, e.xmm2);
+    e.vcvtsd2ss(e.xmm1, e.xmm2, e.xmm2);
     EmitDotProductResult(e, i);
   }
 };

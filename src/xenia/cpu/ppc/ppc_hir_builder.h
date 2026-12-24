@@ -61,14 +61,14 @@ class PPCHIRBuilder : public hir::HIRBuilder {
   void UpdateCR6(Value* src_value);
   Value* LoadFPSCR();
   void StoreFPSCR(Value* value);
-  // For instructions that cannot raise an exception.
+  // For instructions that cannot raise an exception. Like every update here,
+  // nothing without update_cr1.
   void ClearFPSCRExceptions(bool update_cr1);
   // Call before the arithmetic so the status the host reports afterwards
   // belongs to that operation alone. Only the recording forms pay for it.
   void BeginFPSCRUpdate(bool update_cr1);
   // Derives the summary from what the host raised, plus the invalid a
-  // signalling NaN operand always means. Rc=0 clears the exception bits as
-  // ClearFPSCRExceptions does.
+  // signalling NaN operand always means. Only the recording forms do it.
   // `suppress`, when given, is a condition that clears everything raised.
   void UpdateFPSCR(std::initializer_list<Value*> operands, bool update_cr1,
                    Value* suppress = nullptr);

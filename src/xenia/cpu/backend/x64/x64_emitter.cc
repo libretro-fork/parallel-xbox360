@@ -186,6 +186,7 @@ void* X64Emitter::Emplace(const EmitFunctionInfo& func_info,
   // fails to compile.
   reset();
   tail_code_.clear();
+  function_consts_.clear();
   // reset() left every label handed out as a new one is, so the next
   // function takes them again instead of allocating its own.
   label_cache_used_ = 0;
@@ -195,6 +196,9 @@ void* X64Emitter::Emplace(const EmitFunctionInfo& func_info,
 bool X64Emitter::Emit(HIRBuilder* builder, EmitFunctionInfo& func_info) {
   Xbyak::Label epilog_label;
   epilog_label_ = &epilog_label;
+
+  has_stackpoint_ = cvars::enable_host_guest_stack_synchronization &&
+                    NeedsStackpoint(builder);
 
   // Calculate stack size. We need to align things to their natural sizes.
   // This could be much better (sort by type/etc).
@@ -351,6 +355,15 @@ bool X64Emitter::Emit(HIRBuilder* builder, EmitFunctionInfo& func_info) {
       align(tail_item.alignment);
     }
     tail_item.func(*this, tail_item.label);
+  }
+  // Tail code can ask for constants as well.
+  if (!function_consts_.empty()) {
+    align(16);
+    for (const auto& function_const : function_consts_) {
+      L(*function_const.second);
+      dq(function_const.first.low);
+      dq(function_const.first.high);
+    }
   }
 
   code_offsets.tail = getSize();
@@ -1034,23 +1047,71 @@ static void EmitDynamicCallLookup(X64Emitter& e, bool tail,
   e.L(done);
 }
 
+bool X64Emitter::NeedsStackpoint(const HIRBuilder* builder) const {
+  // Dynamic code, and calls without the indirection table, resolve their
+  // target before this frame's record is gone.
+  if (processor()->dynamic_code_enabled() ||
+      !code_cache_->has_indirection_table()) {
+    return true;
+  }
+  for (const hir::Block* block = builder->first_block(); block;
+       block = block->next) {
+    for (const Instr* i = block->instr_head; i; i = i->next) {
+      switch (i->opcode->num) {
+        case hir::OPCODE_CALL:
+        case hir::OPCODE_CALL_TRUE: {
+          const auto* function = static_cast<const GuestFunction*>(
+              i->opcode->num == hir::OPCODE_CALL ? i->src1.symbol
+                                                 : i->src2.symbol);
+          if (InlinesPPCGprLrSaveRestore(i, function)) {
+            break;
+          }
+          // One without a slot is resolved like dynamic code.
+          if (!(i->flags & hir::CALL_TAIL) ||
+              !code_cache_->HasIndirectionSlot(function->address())) {
+            return true;
+          }
+          break;
+        }
+        case hir::OPCODE_CALL_INDIRECT:
+        case hir::OPCODE_CALL_INDIRECT_TRUE:
+          if (!(i->flags & hir::CALL_TAIL)) {
+            return true;
+          }
+          break;
+        // Host code can run guest code, or look at the guest's stack.
+        case hir::OPCODE_CALL_EXTERN:
+        case hir::OPCODE_TRAP:
+        case hir::OPCODE_TRAP_TRUE:
+        case hir::OPCODE_DEBUG_BREAK:
+        case hir::OPCODE_DEBUG_BREAK_TRUE:
+          return true;
+        default:
+          break;
+      }
+    }
+  }
+  return false;
+}
+
+bool X64Emitter::InlinesPPCGprLrSaveRestore(
+    const hir::Instr* instr, const GuestFunction* function) const {
+  if (!function->IsSaverest() ||
+      function->SaverestType() != SaveRestoreType::GPR ||
+      function->SaverestIndex() < 14 || function->SaverestIndex() > 31) {
+    return false;
+  }
+  const bool is_tail_call = (instr->flags & hir::CALL_TAIL) != 0;
+  return function->IsSave() ? !is_tail_call : is_tail_call;
+}
+
 bool X64Emitter::TryInlinePPCGprLrSaveRestore(const hir::Instr* instr,
                                               const GuestFunction* function) {
-  if (!function->IsSaverest() ||
-      function->SaverestType() != SaveRestoreType::GPR) {
+  if (!InlinesPPCGprLrSaveRestore(instr, function)) {
     return false;
   }
 
   const unsigned first_gpr = function->SaverestIndex();
-  if (first_gpr < 14 || first_gpr > 31) {
-    return false;
-  }
-
-  const bool is_tail_call = (instr->flags & hir::CALL_TAIL) != 0;
-  if ((function->IsSave() && is_tail_call) ||
-      (function->IsRestore() && !is_tail_call)) {
-    return false;
-  }
 
   // Standard PPC helper layout:
   //   std/ld rN, -((33 - N) * 8)(r1), N = first_gpr..31
@@ -1565,6 +1626,23 @@ void X64Emitter::MovMem64(const Xbyak::RegExp& addr, uint64_t v) {
     }
   }
 }
+
+void X64Emitter::MovMem64(const Xbyak::RegExp& addr, uint64_t v,
+                          const Xbyak::Reg64& scratch) {
+  if (v == static_cast<uint64_t>(static_cast<int64_t>(
+               static_cast<int32_t>(static_cast<uint32_t>(v))))) {
+    mov(qword[addr], v);
+  } else {
+    // A guest address, as most are, takes the five-byte form.
+    if (v >> 32) {
+      mov(scratch, v);
+    } else {
+      mov(scratch.cvt32(), static_cast<uint32_t>(v));
+    }
+    mov(qword[addr], scratch);
+  }
+}
+
 static constexpr vec128_t v128_setr_bytes(
     unsigned char v0, unsigned char v1, unsigned char v2, unsigned char v3,
     unsigned char v4, unsigned char v5, unsigned char v6, unsigned char v7,
@@ -1990,6 +2068,17 @@ Xbyak::Address X64Emitter::GetXmmConstPtr(XmmConst id) {
                (1ULL << 31));  // must not have signbit set
   return ptr[emitter_data_ptr];
 }
+
+Xbyak::Address X64Emitter::GetFunctionConstPtr(const vec128_t& v) {
+  for (const auto& function_const : function_consts_) {
+    if (function_const.first == v) {
+      return ptr[rip + *function_const.second];
+    }
+  }
+  function_consts_.emplace_back(v, &NewCachedLabel());
+  return ptr[rip + *function_consts_.back().second];
+}
+
 // Implies possible StashXmm(0, ...)!
 void X64Emitter::LoadConstantXmm(Xbyak::Xmm dest, const vec128_t& v) {
   // https://www.agner.org/optimize/optimizing_assembly.pdf
@@ -2084,9 +2173,6 @@ void X64Emitter::LoadConstantXmm(Xbyak::Xmm dest, const vec128_t& v) {
           vpbroadcastq(dest, qword[qwval]);
           return;
         }
-        MovMem64(rsp + kStashOffset, v.low);
-        vpbroadcastq(dest, qword[rsp + kStashOffset]);
-        return;
       }
     }
 
@@ -2110,16 +2196,12 @@ void X64Emitter::LoadConstantXmm(Xbyak::Xmm dest, const vec128_t& v) {
         movd(dest, dword[rsp + kStashOffset]);
         return;
       }
-      MovMem64(rsp + kStashOffset, v.low);
-      movq(dest, qword[rsp + kStashOffset]);
-      return;
     }
 
     // TODO(benvanik): see what other common values are.
-    // TODO(benvanik): build constant table - 99% are reused.
-    MovMem64(rsp + kStashOffset, v.low);
-    MovMem64(rsp + kStashOffset + 8, v.high);
-    vmovdqa(dest, ptr[rsp + kStashOffset]);
+    // Put together on the stack, the load would have to wait for each of the
+    // stores to finish.
+    vmovdqu(dest, GetFunctionConstPtr(v));
   }
 }
 
@@ -2536,7 +2618,7 @@ void X64Emitter::HandleStackpointOverflowError(ppc::PPCContext* context) {
 }
 
 void X64Emitter::PushStackpoint() {
-  if (!cvars::enable_host_guest_stack_synchronization) {
+  if (!has_stackpoint_) {
     return;
   }
   // push the current host and guest stack pointers
@@ -2626,7 +2708,7 @@ void X64Emitter::EmitDropCallingFrame() {
 }
 
 void X64Emitter::PopStackpoint() {
-  if (!cvars::enable_host_guest_stack_synchronization) {
+  if (!has_stackpoint_) {
     return;
   }
   // todo: maybe verify that rsp and r1 == the stackpoint?

@@ -97,6 +97,11 @@ far been a cross build under `qemu-aarch64`, not hardware.
 It also runs critical sections in guest code, free ones and every kind that goes
 to the export, and two threads that count under one.
 
+Short functions are run and timed: calls, tail branches and calls through a
+pointer, `stvlx` and `stvrx` at every offset and one past the last page, `sraw`
+by 0 to 129 with its carry, constants worked out by the compiler, and the FPSCR
+after recording and other forms. The times are printed and not checked.
+
 It also reads guest wide strings with `read_u16string_and_swap` (to the
 terminator and to a count before, at and past it, and an empty one), and
 goes through `XConfig` with no kernel running: reads, and writes of a value

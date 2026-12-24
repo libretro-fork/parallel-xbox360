@@ -477,14 +477,9 @@ void PPCHIRBuilder::StoreFPSCR(Value* value) {
 
 // Writes FX, FEX, VX and OX, the four bits CR1 mirrors. FEX needs the exception
 // enable bits, which nothing sets, so it stays zero.
+// Only for the recording forms. The others leave the bits as the title last
+// wrote or recorded them: the console adds to them there and never clears them.
 void PPCHIRBuilder::StoreFPSCRSummary(Value* raised, bool update_cr1) {
-  /*
-    chrispy: i stubbed this out at one point because all it does is waste
-     memory and CPU time, however, this introduced issues with raiden
-    (substitute w/ titleid later) which probably means they stash stuff in the
-    fpscr?
-
-  */
   // FX summarizes every exception, not just the invalid ones.
   Value* fx = IsTrue(raised);
   Value* vx = IsTrue(And(raised, LoadConstantUint32(FP_EXCEPTION_INVALID)));
@@ -512,7 +507,9 @@ void PPCHIRBuilder::StoreFPSCRSummary(Value* raised, bool update_cr1) {
 }
 
 void PPCHIRBuilder::ClearFPSCRExceptions(bool update_cr1) {
-  StoreFPSCRSummary(LoadConstantUint32(0), update_cr1);
+  if (update_cr1) {
+    StoreFPSCRSummary(LoadConstantUint32(0), true);
+  }
 }
 
 void PPCHIRBuilder::BeginFPSCRUpdate(bool update_cr1) {
@@ -553,7 +550,6 @@ Value* PPCHIRBuilder::FpInvalidFromOperands(
 void PPCHIRBuilder::UpdateFPSCR(std::initializer_list<Value*> operands,
                                 bool update_cr1, Value* suppress) {
   if (!update_cr1) {
-    ClearFPSCRExceptions(false);
     return;
   }
   Value* raised = Or(LoadFpExceptions(),
@@ -600,7 +596,6 @@ void PPCHIRBuilder::UpdateFPSCRForUnroundedSingle(
     std::initializer_list<Value*> operands, bool update_cr1, Value* quirk,
     Value* before_rounding) {
   if (!update_cr1) {
-    ClearFPSCRExceptions(false);
     return;
   }
   Value* raised = Or(Select(quirk, before_rounding, LoadFpExceptions()),
@@ -613,7 +608,6 @@ void PPCHIRBuilder::UpdateFPSCRForMultiplyAdd(Value* a, Value* c, Value* b,
                                               bool update_cr1,
                                               Value* suppress) {
   if (!update_cr1) {
-    ClearFPSCRExceptions(false);
     return;
   }
   // IEEE lets an implementation skip the invalid signal for 0 x inf when the
@@ -638,7 +632,6 @@ void PPCHIRBuilder::UpdateFPSCRForMultiplyAdd(Value* a, Value* c, Value* b,
 void PPCHIRBuilder::UpdateFPSCRForEstimate(Value* b, bool is_sqrt_estimate,
                                            bool update_cr1) {
   if (!update_cr1) {
-    ClearFPSCRExceptions(false);
     return;
   }
   // The estimates never signal inexact, and the host approximations standing in
@@ -675,7 +668,6 @@ void PPCHIRBuilder::UpdateFPSCRForConvertToInteger(Value* b,
                                                    bool to_int64,
                                                    bool update_cr1) {
   if (!update_cr1) {
-    ClearFPSCRExceptions(false);
     return;
   }
   // Invalid is what the target range cannot hold, measured on the rounded
@@ -693,7 +685,6 @@ void PPCHIRBuilder::UpdateFPSCRForConvertToInteger(Value* b,
 
 void PPCHIRBuilder::SetFPSCRInvalid(bool update_cr1) {
   if (!update_cr1) {
-    ClearFPSCRExceptions(false);
     return;
   }
   StoreFPSCRSummary(LoadConstantUint32(FP_EXCEPTION_INVALID), true);

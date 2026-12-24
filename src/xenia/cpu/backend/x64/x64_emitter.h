@@ -285,6 +285,12 @@ class X64Emitter : public Xbyak::CodeGenerator {
   // calling it. Returns false when the callee is not a GPR saverest helper.
   bool TryInlinePPCGprLrSaveRestore(const hir::Instr* instr,
                                     const GuestFunction* function);
+  bool InlinesPPCGprLrSaveRestore(const hir::Instr* instr,
+                                  const GuestFunction* function) const;
+  // Whether anything can return or unwind into the function's frame, which a
+  // stackpoint records: it calls something other than by a tail branch, which
+  // leaves the frame first.
+  bool NeedsStackpoint(const hir::HIRBuilder* builder) const;
   void CallIndirect(const hir::Instr* instr, const Xbyak::Reg64& reg);
   void CallExtern(const hir::Instr* instr, const Function* function);
   // Takes (or gives back) the critical section in r3 and goes to |done| when
@@ -310,9 +316,17 @@ class X64Emitter : public Xbyak::CodeGenerator {
 
   // Moves a 64bit immediate into memory.
   bool ConstantFitsIn32Reg(uint64_t v);
+  // In two halves when it is not a sign-extended 32-bit one. A 64-bit load
+  // soon after then waits for both stores to leave the store buffer.
   void MovMem64(const Xbyak::RegExp& addr, uint64_t v);
+  // In one store, through `scratch` if need be.
+  void MovMem64(const Xbyak::RegExp& addr, uint64_t v,
+                const Xbyak::Reg64& scratch);
 
   Xbyak::Address GetXmmConstPtr(XmmConst id);
+  // A constant that is not one of those, placed once after the function's code.
+  // Not aligned.
+  Xbyak::Address GetFunctionConstPtr(const vec128_t& v);
   Xbyak::Address GetBackendCtxPtr(int offset_in_x64backendctx) const;
 
   void LoadConstantXmm(Xbyak::Xmm dest, float v);
@@ -437,6 +451,7 @@ class X64Emitter : public Xbyak::CodeGenerator {
   X64CodeCache* code_cache_ = nullptr;
   XbyakAllocator* allocator_ = nullptr;
   XexModule* guest_module_ = nullptr;
+  bool has_stackpoint_ = true;  // see NeedsStackpoint
   bool synchronize_stack_on_next_instruction_ = false;
   uint64_t feature_flags_ = 0;
   uint32_t current_guest_function_ = 0;
@@ -465,6 +480,8 @@ class X64Emitter : public Xbyak::CodeGenerator {
   */
   bool may_use_membase32_as_zero_reg_;
   std::vector<TailEmitter> tail_code_;
+  // See GetFunctionConstPtr. The labels are cached ones.
+  std::vector<std::pair<vec128_t, Xbyak::Label*>> function_consts_;
   std::vector<Xbyak::Label*>
       label_cache_;  // for creating labels that need to be referenced much
                      // later by tail emitters; kept from function to function

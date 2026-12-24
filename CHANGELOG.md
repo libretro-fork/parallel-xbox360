@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Calls between guest functions are up to three times as fast on x86-64: 1.9 ns for a call of a function that only returns, where it was 5.9. The return address was put into the link register in two halves, and the function called reads it whole, for which a processor waits until both are out of its store buffer. This was so for every 64-bit constant with an address in it that is read back soon. Constants are now stored in one piece. Vector constants, which were put together on the stack and had the same wait, are kept behind the function's code.
+- A function that calls nothing keeps no record of its frame for `longjmp` to find, on x86-64 and ARM64 (after upstream's idea). A tail branch leaves the frame first and does not count as a call. Titles with code made at run time keep all records.
+- `stvlx` and `stvrx` at an aligned address, as in the middle of most copies, store the block at once or nothing. Both together take 1.7 ns instead of 2.9 on x86-64; ARM64 does the same.
+- `sraw` of 0x80000000 by 32 or more sets the carry. It was clear, so a signed division made of it and `addze` was off by one.
+- Floating-point instructions that do not record leave the FPSCR alone. Each one loaded it, cleared the exception bits and stored it, which the console does not do. The recording forms are as before.
+- Roundings, square roots and conversions of scalars on x86-64 no longer wait for what was in the register they write.
+- The check for another thread's turn in a loop no longer makes the compiler forget which floating-point registers hold no denormal.
+- On Windows a write to memory the GPU watches asks the host about the page's protection only if no watch was found. It was asked first each time, which looks through all pages after it that are protected alike, with the global lock held.
 - An event, semaphore, mutant or timer a title keeps in its own memory has one object in the kernel for its address (`libretro/core_native_objects.h`). Each time a title set one up again, as many do with an event on the stack for every request, another was made and the one before never freed, with a handle of the host's for each on Windows. An event set up again now costs no allocation, and a timer set up again no longer has the old one still running, which could signal it early.
 - Settings a game changes on the console, such as the language, are kept in `system/Xenia-Edge/config`. They were written to a `config` folder wherever RetroArch was started. One that cannot be written, or a damaged file, is logged; it could end RetroArch or stop the game from starting.
 - `XeCryptAesCbc` no longer writes past the end of a buffer that is not a number of whole blocks.

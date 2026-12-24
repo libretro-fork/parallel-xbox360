@@ -385,15 +385,22 @@ struct STVL_V128 : Sequence<STVL_V128, I<OPCODE_STVL, VoidOp, I64Op, V128Op>> {
     // 16 - offset bytes ending at the block boundary.
     Xmm src2 = GetInputRegOrConstant(e, i.src2, e.xmm0);
     e.vpshufb(e.xmm0, src2, e.GetXmmConstPtr(XMMByteSwapMask));
-    e.StashXmm(0, e.xmm0);
 
     e.lea(e.rax, e.ptr[ComputeMemoryAddress(e, i.src1)]);
+    // An aligned address, as in the middle of a copy, takes the whole block.
+    Xbyak::Label unaligned, done;
     e.mov(e.ecx, e.eax);
     e.and_(e.ecx, 15);
+    e.jnz(unaligned);
+    e.vmovdqa(e.ptr[e.rax], e.xmm0);
+    e.jmp(done, X64Emitter::T_NEAR);
+    e.L(unaligned);
+    e.StashXmm(0, e.xmm0);
     e.mov(e.edx, 16);
     e.sub(e.edx, e.ecx);
     e.lea(e.r8, e.ptr[e.rsp + X64Emitter::kStashOffset]);
     EmitPartialVectorStore(e, e.rax, e.r8, e.edx);
+    e.L(done);
   }
 };
 EMITTER_OPCODE_TABLE(OPCODE_STVL, STVL_V128);
@@ -403,17 +410,19 @@ struct STVR_V128 : Sequence<STVR_V128, I<OPCODE_STVR, VoidOp, I64Op, V128Op>> {
     // Store bytes 0..offset-1 of the block from the tail of the source, again
     // contiguous. offset == 0 stores nothing, which matters: memcpy tails use
     // stvrx on an address that can sit one past a valid page.
-    Xmm src2 = GetInputRegOrConstant(e, i.src2, e.xmm0);
-    e.vpshufb(e.xmm0, src2, e.GetXmmConstPtr(XMMByteSwapMask));
-    e.StashXmm(0, e.xmm0);
-
+    Xbyak::Label done;
     e.lea(e.rax, e.ptr[ComputeMemoryAddress(e, i.src1)]);
     e.mov(e.ecx, e.eax);
     e.and_(e.ecx, 15);
+    e.jz(done, X64Emitter::T_NEAR);
+    Xmm src2 = GetInputRegOrConstant(e, i.src2, e.xmm0);
+    e.vpshufb(e.xmm0, src2, e.GetXmmConstPtr(XMMByteSwapMask));
+    e.StashXmm(0, e.xmm0);
     e.and_(e.rax, -16);
     e.lea(e.r8, e.ptr[e.rsp + X64Emitter::kStashOffset + 16]);
     e.sub(e.r8, e.rcx);
     EmitPartialVectorStore(e, e.rax, e.r8, e.ecx);
+    e.L(done);
   }
 };
 EMITTER_OPCODE_TABLE(OPCODE_STVR, STVR_V128);
@@ -1001,7 +1010,7 @@ struct STORE_CONTEXT_I64
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     auto addr = ComputeContextAddress(e, i.src1);
     if (i.src2.is_constant) {
-      e.MovMem64(addr, i.src2.constant());
+      e.MovMem64(addr, i.src2.constant(), e.rcx);
     } else {
       e.mov(e.qword[addr], i.src2);
     }
@@ -1035,7 +1044,7 @@ struct STORE_CONTEXT_F64
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     auto addr = ComputeContextAddress(e, i.src1);
     if (i.src2.is_constant) {
-      e.MovMem64(addr, i.src2.value->constant.i64);
+      e.MovMem64(addr, i.src2.value->constant.i64, e.rcx);
     } else {
       e.vmovsd(e.qword[addr], i.src2);
     }
@@ -1472,7 +1481,8 @@ struct STORE_OFFSET_I64
     if (i.instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
       if (i.src3.is_constant) {
         e.MovMem64(addr,
-                   xe::byte_swap(static_cast<uint64_t>(i.src3.constant())));
+                   xe::byte_swap(static_cast<uint64_t>(i.src3.constant())),
+                   e.rcx);
       } else if (e.IsFeatureEnabled(kX64EmitMovbe)) {
         e.movbe(e.qword[addr], i.src3);
       } else {
@@ -1482,7 +1492,7 @@ struct STORE_OFFSET_I64
       }
     } else {
       if (i.src3.is_constant) {
-        e.MovMem64(addr, i.src3.constant());
+        e.MovMem64(addr, i.src3.constant(), e.rcx);
       } else {
         e.mov(e.qword[addr], i.src3);
       }
@@ -1797,9 +1807,10 @@ struct STORE_I64 : Sequence<STORE_I64, I<OPCODE_STORE, VoidOp, I64Op, I64Op>> {
     auto addr = ComputeMemoryAddress(e, i.src1);
     if (i.instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
       if (i.src2.is_constant) {
-        // MovMem64 avoids clobbering rax (used by ComputeMemoryAddress).
+        // rax and rdx may be the address.
         e.MovMem64(addr,
-                   xe::byte_swap(static_cast<uint64_t>(i.src2.constant())));
+                   xe::byte_swap(static_cast<uint64_t>(i.src2.constant())),
+                   e.rcx);
       } else if (e.IsFeatureEnabled(kX64EmitMovbe)) {
         e.movbe(e.qword[addr], i.src2);
       } else {
@@ -1809,7 +1820,7 @@ struct STORE_I64 : Sequence<STORE_I64, I<OPCODE_STORE, VoidOp, I64Op, I64Op>> {
       }
     } else {
       if (i.src2.is_constant) {
-        e.MovMem64(addr, i.src2.constant());
+        e.MovMem64(addr, i.src2.constant(), e.rcx);
       } else {
         e.mov(e.qword[addr], i.src2);
       }
@@ -1856,7 +1867,8 @@ struct STORE_F64 : Sequence<STORE_F64, I<OPCODE_STORE, VoidOp, I64Op, F64Op>> {
       if (i.src2.is_constant) {
         e.MovMem64(
             addr,
-            xe::byte_swap(static_cast<uint64_t>(i.src2.value->constant.i64)));
+            xe::byte_swap(static_cast<uint64_t>(i.src2.value->constant.i64)),
+            e.rcx);
       } else {
         e.vmovq(e.rcx, i.src2);
         e.bswap(e.rcx);
@@ -1864,7 +1876,7 @@ struct STORE_F64 : Sequence<STORE_F64, I<OPCODE_STORE, VoidOp, I64Op, F64Op>> {
       }
     } else {
       if (i.src2.is_constant) {
-        e.MovMem64(addr, i.src2.value->constant.i64);
+        e.MovMem64(addr, i.src2.value->constant.i64, e.rcx);
       } else {
         e.vmovsd(e.qword[addr], i.src2);
       }
