@@ -443,7 +443,15 @@ X_STATUS XFile::SetLength(uint64_t length) {
   RunSynchronousIo([&]() {
     std::lock_guard<std::mutex> lock(file_lock_);
     result = file_->SetLength(size_t(length));
-    entry()->update();
+  });
+  return result;
+}
+
+X_STATUS XFile::SetTimes(uint64_t create, uint64_t access, uint64_t write) {
+  X_STATUS result = X_STATUS_SUCCESS;
+  RunSynchronousIo([&]() {
+    std::lock_guard<std::mutex> lock(file_lock_);
+    result = file_->SetTimes(create, access, write);
   });
   return result;
 }
@@ -458,7 +466,6 @@ X_STATUS XFile::SetAllocation(uint64_t length) {
     entry()->update();
     if (length < entry()->size()) {
       result = file_->SetLength(size_t(length));
-      entry()->update();
     }
   });
   return result;
@@ -467,19 +474,6 @@ X_STATUS XFile::SetAllocation(uint64_t length) {
 X_STATUS XFile::Rename(vfs::Entry* root_entry, const std::string_view path,
                        bool replace_existing) {
   auto* file_system = kernel_state()->file_system();
-  if (replace_existing) {
-    // What another handle has open is not replaced.
-    const vfs::Entry* existing = root_entry
-                                     ? root_entry->ResolvePath(path)
-                                     : file_system->ResolvePath(path);
-    for (const auto& other :
-         kernel_state()->object_table()->GetObjectsByType<XFile>()) {
-      if (existing && existing != entry() && other->file_ &&
-          other->entry() == existing) {
-        return X_STATUS_ACCESS_DENIED;
-      }
-    }
-  }
   X_STATUS result = X_STATUS_SUCCESS;
   RunSynchronousIo([&]() {
     result = file_system->RenameEntry(entry(), root_entry, path,

@@ -14,6 +14,7 @@
 #include "xenia/base/filesystem.h"
 #include "xenia/base/string.h"
 #include "xenia/vfs/device.h"
+#include "xenia/vfs/file.h"
 
 #include "libretro/core_guest_path.h"
 
@@ -126,12 +127,58 @@ Entry* Entry::CreateEntry(const std::string_view name, uint32_t attributes) {
   return children_.back().get();
 }
 
+File::File(uint32_t file_access, Entry* entry)
+    : file_access_(file_access), entry_(entry) {
+  if (entry_) {
+    auto global_lock = xe::global_critical_region::AcquireDirect();
+    ++entry_->open_files_;
+    ++entry_->device_->open_files_;
+  }
+}
+
+File::~File() {
+  if (entry_) {
+    auto global_lock = xe::global_critical_region::AcquireDirect();
+    --entry_->open_files_;
+    --entry_->device_->open_files_;
+  }
+}
+
+bool Entry::HasOpenFiles() const {
+  auto global_lock = xe::global_critical_region::AcquireDirect();
+  if (open_files_) {
+    return true;
+  }
+  for (const auto& child : children_) {
+    if (child->HasOpenFiles()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void Entry::FilesClosed() {
+  auto global_lock = global_critical_region_.Acquire();
+  if (open_files_) {
+    return;
+  }
+  if (delete_on_close_ && parent_) {
+    Delete();
+  } else {
+    Closed();
+  }
+}
+
 bool Entry::Delete(Entry* entry) {
   auto global_lock = global_critical_region_.Acquire();
   if (is_read_only()) {
     return false;
   }
   if (entry->parent() != this) {
+    return false;
+  }
+  // The files open on it would be left with none.
+  if (entry->HasOpenFiles()) {
     return false;
   }
   if (!DeleteEntryInternal(entry)) {

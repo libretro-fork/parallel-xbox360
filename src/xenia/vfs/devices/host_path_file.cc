@@ -9,6 +9,8 @@
 
 #include "xenia/vfs/devices/host_path_file.h"
 
+#include "libretro/core_file_time.h"
+#include "xenia/base/mutex.h"
 #include "xenia/vfs/devices/host_path_entry.h"
 
 namespace xe {
@@ -22,10 +24,13 @@ HostPathFile::HostPathFile(
 HostPathFile::~HostPathFile() = default;
 
 void HostPathFile::Destroy() {
-  if (entry_ && entry_->delete_on_close()) {
-    entry()->Delete();
-  }
+  Entry* const entry = entry_;
+  // The host's handle goes first: Windows keeps a deleted name until then,
+  // and closing one can take a while.
+  file_handle_.reset();
+  auto global_lock = xe::global_critical_region::AcquireDirect();
   delete this;
+  entry->FilesClosed();
 }
 
 X_STATUS HostPathFile::ReadSync(std::span<uint8_t> buffer, size_t byte_offset,
@@ -35,8 +40,9 @@ X_STATUS HostPathFile::ReadSync(std::span<uint8_t> buffer, size_t byte_offset,
     return X_STATUS_ACCESS_DENIED;
   }
 
-  if (file_handle_->Read(byte_offset, buffer.data(), buffer.size(),
-                         out_bytes_read)) {
+  const size_t length = static_cast<HostPathEntry*>(entry_)->ReadableBytes(
+      byte_offset, buffer.size());
+  if (file_handle_->Read(byte_offset, buffer.data(), length, out_bytes_read)) {
     return X_STATUS_SUCCESS;
   } else {
     return X_STATUS_END_OF_FILE;
@@ -53,6 +59,8 @@ X_STATUS HostPathFile::WriteSync(std::span<const uint8_t> buffer,
 
   if (file_handle_->Write(byte_offset, buffer.data(), buffer.size(),
                           out_bytes_written)) {
+    static_cast<HostPathEntry*>(entry_)->Written(byte_offset +
+                                                 *out_bytes_written);
     return X_STATUS_SUCCESS;
   } else {
     return X_STATUS_END_OF_FILE;
@@ -66,10 +74,27 @@ X_STATUS HostPathFile::SetLength(size_t length) {
   }
 
   if (file_handle_->SetLength(length)) {
+    static_cast<HostPathEntry*>(entry_)->SetSize(length);
     return X_STATUS_SUCCESS;
   } else {
     return X_STATUS_END_OF_FILE;
   }
+}
+
+X_STATUS HostPathFile::SetTimes(uint64_t create, uint64_t access,
+                                uint64_t write) {
+  if (entry_->is_read_only()) {
+    return X_STATUS_ACCESS_DENIED;
+  }
+  create = xe_file_time_kept(create);
+  access = xe_file_time_kept(access);
+  write = xe_file_time_kept(write);
+  // Through this handle: a host can stamp a file when one that wrote closes.
+  if (!file_handle_->SetTimes(create, access, write)) {
+    return X_STATUS_UNSUCCESSFUL;
+  }
+  static_cast<HostPathEntry*>(entry_)->TimesSet(create, access, write);
+  return X_STATUS_SUCCESS;
 }
 
 }  // namespace vfs

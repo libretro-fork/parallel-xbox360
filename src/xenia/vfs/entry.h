@@ -105,10 +105,16 @@ class Entry {
   uint64_t write_timestamp() const { return write_timestamp_; }
   bool delete_on_close() const { return delete_on_close_; }
 
-  virtual bool SetAttributes(uint64_t attributes) { return false; }
-  virtual bool SetCreateTimestamp(uint64_t timestamp) { return false; }
-  virtual bool SetAccessTimestamp(uint64_t timestamp) { return false; }
-  virtual bool SetWriteTimestamp(uint64_t timestamp) { return false; }
+  // Files open on this entry, and whether there are on it or below it.
+  uint32_t open_files() const { return open_files_; }
+  bool HasOpenFiles() const;
+  // Empties a file where it is. False when it has to be deleted and made
+  // again.
+  virtual bool Overwrite() { return false; }
+  virtual bool IsEmptyFolder() const { return children_.empty(); }
+  // The last file open on this one is closed: goes if it is to be deleted.
+  void FilesClosed();
+
   void SetForDeletion(bool delete_on_close) {
     delete_on_close_ = delete_on_close;
   }
@@ -156,6 +162,8 @@ class Entry {
   virtual bool RenameEntryInternal(Entry* parent, const std::string_view name) {
     return false;
   }
+  // Nothing is open on the entry any more.
+  virtual void Closed() {}
   // The directory above has another path than this entry was made with.
   virtual void ParentMoved();
 
@@ -178,6 +186,10 @@ class Entry {
   uint64_t write_timestamp_;
   bool delete_on_close_;
   std::vector<std::unique_ptr<Entry>> children_;
+
+ private:
+  friend class File;
+  uint32_t open_files_ = 0;  // under the global critical region
 };
 
 // The path on the device of a child of |parent| called |name|, for making its

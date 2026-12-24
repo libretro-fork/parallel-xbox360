@@ -165,7 +165,7 @@ dword_result_t NtQueryInformationFile_entry(
     }
   }
 
-  if (io_status_block_ptr) {
+  if (io_status_block_ptr && XSUCCEEDED(status)) {
     io_status_block_ptr->status = status;
     io_status_block_ptr->information = out_length;
   }
@@ -226,39 +226,21 @@ dword_result_t NtSetInformationFile_entry(
   }
 
   X_STATUS result = X_STATUS_SUCCESS;
-  uint32_t out_length;
 
   switch (info_class) {
     case XFileBasicInformation: {
       auto info = info_ptr.as<X_FILE_BASIC_INFORMATION*>();
 
-      // The host calls can block on a slow drive.
-      bool basic_result = true;
-      kernel_state()->RunBlockingIo(
-          [&]() {
-            if (info->creation_time) {
-              basic_result &=
-                  file->entry()->SetCreateTimestamp(info->creation_time);
-            }
-
-            if (info->last_access_time) {
-              basic_result &=
-                  file->entry()->SetAccessTimestamp(info->last_access_time);
-            }
-
-            if (info->last_write_time) {
-              basic_result &=
-                  file->entry()->SetWriteTimestamp(info->last_write_time);
-            }
-
-            basic_result &= file->entry()->SetAttributes(info->attributes);
-          },
-          GuestScheduler::BlockingCallClass::kConcurrent);
-      if (!basic_result) {
-        result = X_STATUS_UNSUCCESSFUL;
+      // Of the attributes a drive keeps only the directory's, which a file
+      // cannot take.
+      if ((info->attributes & vfs::kFileAttributeDirectory) &&
+          !(file->entry()->attributes() & vfs::kFileAttributeDirectory)) {
+        result = X_STATUS_INVALID_PARAMETER;
+      } else if (info->creation_time || info->last_access_time ||
+                 info->last_write_time) {
+        result = file->SetTimes(info->creation_time, info->last_access_time,
+                                info->last_write_time);
       }
-
-      out_length = sizeof(*info);
       break;
     }
     case XFileRenameInformation: {
@@ -290,14 +272,19 @@ dword_result_t NtSetInformationFile_entry(
 
       result = file->Rename(root_file ? root_file->entry() : nullptr,
                             target_path, info->replace_existing != 0);
-      out_length = sizeof(*info);
       break;
     }
     case XFileDispositionInformation: {
       auto info = info_ptr.as<X_FILE_DISPOSITION_INFORMATION*>();
       bool delete_on_close = info->delete_file ? true : false;
+      // A directory goes only with nothing in it.
+      if (delete_on_close &&
+          (file->entry()->attributes() & vfs::kFileAttributeDirectory) &&
+          !file->entry()->IsEmptyFolder()) {
+        result = X_STATUS_DIRECTORY_NOT_EMPTY;
+        break;
+      }
       file->entry()->SetForDeletion(static_cast<bool>(info->delete_file));
-      out_length = 0;
       XELOGW("NtSetInformationFile set deleting flag for {} on close to: {}",
              file->name(), delete_on_close);
       break;
@@ -308,19 +295,16 @@ dword_result_t NtSetInformationFile_entry(
         return X_STATUS_INVALID_PARAMETER;
       }
       file->set_position(info->current_byte_offset);
-      out_length = sizeof(*info);
       break;
     }
     case XFileAllocationInformation: {
       auto info = info_ptr.as<X_FILE_ALLOCATION_INFORMATION*>();
       result = file->SetAllocation(info->allocation_size);
-      out_length = sizeof(*info);
       break;
     }
     case XFileEndOfFileInformation: {
       auto info = info_ptr.as<X_FILE_END_OF_FILE_INFORMATION*>();
       result = file->SetLength(info->end_of_file);
-      out_length = sizeof(*info);
       break;
     }
     case XFileCompletionInformation: {
@@ -328,7 +312,6 @@ dword_result_t NtSetInformationFile_entry(
       auto info = info_ptr.as<X_FILE_COMPLETION_INFORMATION*>();
       auto handle = uint32_t(info->handle);
       auto key = uint32_t(info->key);
-      out_length = sizeof(*info);
       auto port =
           kernel_state()->object_table()->LookupObject<XIOCompletion>(handle);
       if (!port) {
@@ -341,13 +324,13 @@ dword_result_t NtSetInformationFile_entry(
     default:
       // Unsupported, for now.
       assert_always();
-      out_length = 0;
       break;
   }
 
-  if (io_status_block) {
+  // One that fails leaves the block as the title had it.
+  if (io_status_block && XSUCCEEDED(result)) {
     io_status_block->status = result;
-    io_status_block->information = out_length;
+    io_status_block->information = 0;
   }
 
   return result;

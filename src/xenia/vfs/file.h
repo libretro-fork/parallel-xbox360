@@ -23,9 +23,10 @@ class Entry;
 
 class File {
  public:
-  File(uint32_t file_access, Entry* entry)
-      : file_access_(file_access), entry_(entry) {}
-  virtual ~File() = default;
+  // The entry, and the device it is on, are there for as long as this is
+  // (entry.cc).
+  File(uint32_t file_access, Entry* entry);
+  virtual ~File();
 
   virtual void Destroy() = 0;
 
@@ -47,6 +48,10 @@ class File {
   }
 
   virtual X_STATUS SetLength(size_t length) { return X_STATUS_NOT_IMPLEMENTED; }
+  // Sets the times (FILETIME) that are not 0.
+  virtual X_STATUS SetTimes(uint64_t create, uint64_t access, uint64_t write) {
+    return X_STATUS_ACCESS_DENIED;
+  }
   virtual X_STATUS Rename(const std::filesystem::path file_path) {
     return X_STATUS_NOT_IMPLEMENTED;
   }

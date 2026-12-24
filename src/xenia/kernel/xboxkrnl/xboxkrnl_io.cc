@@ -250,7 +250,8 @@ dword_result_t NtCreateFile_entry(lpdword_t handle_out, dword_t desired_access,
       GuestScheduler::BlockingCallClass::kConcurrent);
   object_ref<XFile> file = nullptr;
 
-  X_HANDLE handle = X_INVALID_HANDLE_VALUE;
+  // 0, as the information, when it fails.
+  X_HANDLE handle = 0;
   if (XSUCCEEDED(result)) {
     // If true, desired_access SYNCHRONIZE flag must be set.
     bool alertable =
@@ -267,7 +268,8 @@ dword_result_t NtCreateFile_entry(lpdword_t handle_out, dword_t desired_access,
 
   if (io_status_block) {
     io_status_block->status = result;
-    io_status_block->information = (uint32_t)file_action;
+    io_status_block->information =
+        XSUCCEEDED(result) ? uint32_t(file_action) : 0;
   }
 
   *handle_out = handle;
@@ -529,7 +531,8 @@ dword_result_t NtCreateIoCompletion_entry(
     lpdword_t out_handle, dword_t desired_access,
     pointer_t<X_OBJECT_ATTRIBUTES> object_attribs,
     dword_t num_concurrent_threads) {
-  auto completion = new XIOCompletion(kernel_state());
+  auto completion =
+      object_ref<XIOCompletion>(new XIOCompletion(kernel_state()));
   if (out_handle) {
     *out_handle = completion->handle();
   }

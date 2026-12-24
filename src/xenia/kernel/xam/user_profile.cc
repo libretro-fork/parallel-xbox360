@@ -175,6 +175,7 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
   size_t read_size = 0;
   result = file->ReadSync(std::span<uint8_t>(data.data(), entry->size()), 0,
                           &read_size);
+  file->Destroy();
   if (result != X_STATUS_SUCCESS || read_size != entry->size()) {
     XELOGW(
         "User {} (XUID: {:016X}) cannot read profile GPD! Status: {:08X} read: "
@@ -183,7 +184,6 @@ std::vector<uint8_t> UserProfile::LoadGpd(const uint32_t title_id) {
     return {};
   }
 
-  file->Destroy();
   return data;
 }
 

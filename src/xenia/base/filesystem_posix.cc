@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include "libretro/core_file_time.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -14,6 +15,7 @@
 #include "xenia/xbox.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
 #include <pwd.h>
@@ -189,6 +191,19 @@ class PosixFileHandle : public FileHandle {
   bool SetLength(size_t length) override {
     return ftruncate(handle_, length) >= 0 ? true : false;
   }
+  bool SetTimes(uint64_t, uint64_t access, uint64_t write) override {
+    // No creation time here that could be set.
+    const uint64_t times[2] = {access, write};
+    timespec values[2];
+    for (int i = 0; i < 2; ++i) {
+      uint32_t nanoseconds;
+      values[i].tv_sec =
+          static_cast<time_t>(xe_file_time_to_unix(times[i], &nanoseconds));
+      values[i].tv_nsec =
+          times[i] ? static_cast<long>(nanoseconds) : UTIME_OMIT;
+    }
+    return futimens(handle_, values) == 0;
+  }
   void Flush() override { fsync(handle_); }
 
  private:
@@ -224,6 +239,11 @@ std::unique_ptr<FileHandle> FileHandle::OpenExisting(
     open_access |= O_APPEND;
   }
   int handle = open(path.c_str(), open_access);
+  if (handle == -1 && errno == EISDIR) {
+    // A directory's handle may have write access, to delete it or make files
+    // in it.
+    handle = open(path.c_str(), O_RDONLY);
+  }
   if (handle == -1) {
     // TODO(benvanik): pick correct response.
     return nullptr;
@@ -297,20 +317,6 @@ std::vector<FileInfo> ListFilesUnsorted(const std::filesystem::path& path) {
 }
 
 }  // namespace internal
-
-bool SetAttributes(const std::filesystem::path& path, uint64_t attributes) {
-  struct stat st;
-  if (stat(path.c_str(), &st) != 0) {
-    return false;
-  }
-  mode_t mode = st.st_mode;
-  if (attributes & X_FILE_ATTRIBUTE_READONLY) {
-    mode &= ~(S_IWUSR | S_IWGRP | S_IWOTH);
-  } else {
-    mode |= S_IWUSR;
-  }
-  return chmod(path.c_str(), mode) == 0;
-}
 
 }  // namespace filesystem
 }  // namespace xe

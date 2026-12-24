@@ -323,7 +323,14 @@ that would move it back.
 the position, lengths past what a file or guest memory holds and scattered reads, and
 `xe_guest_path_is_name`. `run_guest_file_tests.sh` and `.cmd` link the built core and
 call the kernel's file exports themselves, with a guest thread's context, on a folder
-in the build directory: positions, renames, completion waits and bad handles.
+in the build directory: positions, renames, completion waits, bad handles, and files
+deleted, overwritten, resized and dated while others have them open.
+`core_file_time_test.c` covers `core_file_time.h`.
+
+`core_content_request_test.c` covers `core_content_request.h`: every way to ask for a
+save, with and without the save and its root, and the names a root can have.
+`run_guest_content_tests.sh` and `.cmd` make, open, empty, replace and delete saves
+through XAM's exports, open and closed, and look at what is left on the host.
 
 `core_xex_exports_test.c` covers `core_xex_exports.h`: every field and entry of an
 export directory with numbers outside the image, the image cut at every length and

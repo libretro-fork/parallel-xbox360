@@ -32,13 +32,21 @@ VirtualFileSystem::~VirtualFileSystem() {
 
 void VirtualFileSystem::Clear() {
   devices_.clear();
+  retired_devices_.clear();
   symlinks_.clear();
 }
 
 bool VirtualFileSystem::RegisterDevice(std::unique_ptr<Device> device) {
   auto global_lock = global_critical_region_.Acquire();
+  FreeRetiredDevices();
   devices_.emplace_back(std::move(device));
   return true;
+}
+
+void VirtualFileSystem::FreeRetiredDevices() {
+  std::erase_if(retired_devices_, [](const std::unique_ptr<Device>& device) {
+    return !device->open_files();
+  });
 }
 
 bool VirtualFileSystem::UnregisterDevice(const std::string_view path) {
@@ -46,7 +54,11 @@ bool VirtualFileSystem::UnregisterDevice(const std::string_view path) {
   for (auto it = devices_.begin(); it != devices_.end(); ++it) {
     if ((*it)->mount_path() == path) {
       XELOGD("Unregistered device: {}", (*it)->mount_path());
+      if ((*it)->open_files()) {
+        retired_devices_.push_back(std::move(*it));
+      }
       devices_.erase(it);
+      FreeRetiredDevices();
       return true;
     }
   }
@@ -321,10 +333,12 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
       if (host_path) {
         auto const file_path = host_path->host_path() / entry->name();
 
-        if (!std::filesystem::exists(file_path)) {
-          // Remove cached entry
-          entry->Delete();
-          entry = nullptr;
+        std::error_code ec;
+        if (!std::filesystem::exists(file_path, ec) && !ec) {
+          // Remove cached entry, unless a file is still open on it.
+          if (entry->Delete()) {
+            entry = nullptr;
+          }
         }
       }
     }
@@ -392,19 +406,29 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
         break;
       case FileDisposition::kOverwrite:
       case FileDisposition::kOverwriteIf:
-        // Overwrite (we do by delete + recreate).
-        if (!entry->Delete()) {
-          return X_STATUS_ACCESS_DENIED;
+        // Overwrite, where it cannot be done in place by delete + recreate.
+        if (!entry->Overwrite()) {
+          if (!entry->Delete()) {
+            return X_STATUS_ACCESS_DENIED;
+          }
+          entry = nullptr;
         }
-        entry = nullptr;
         *out_action = FileAction::kOverwritten;
         break;
     }
   }
   if (!entry) {
-    // Create if needed (either new or as a replacement).
-    entry = CreatePath(
-        path, !is_directory ? kFileAttributeNormal : kFileAttributeDirectory);
+    // Create if needed (either new or as a replacement), in the directory it
+    // was looked for in.
+    const uint32_t attributes =
+        !is_directory ? kFileAttributeNormal : kFileAttributeDirectory;
+    size_t name_length;
+    const size_t name_offset =
+        xe_utf8_path_name(path.data(), path.size(), '\\', &name_length);
+    Entry* const directory = parent_entry ? parent_entry : root_entry;
+    entry = directory ? directory->CreateEntry(
+                            path.substr(name_offset, name_length), attributes)
+                      : CreatePath(path, attributes);
     if (!entry) {
       return X_STATUS_ACCESS_DENIED;
     }
@@ -414,6 +438,8 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
   auto result = entry->Open(desired_access, out_file);
   if (XFAILED(result)) {
     *out_action = FileAction::kDoesNotExist;
+    // One emptied above keeps nothing past its size.
+    entry->FilesClosed();
   }
   return result;
 }

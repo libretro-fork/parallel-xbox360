@@ -183,6 +183,8 @@ class XFile : public XObject {
                  uint64_t byte_offset, uint32_t* out_bytes_written);
 
   X_STATUS SetLength(uint64_t length);
+  // Sets the times (FILETIME) that are not 0.
+  X_STATUS SetTimes(uint64_t create, uint64_t access, uint64_t write);
   // The file grows with what is written: an allocation only ever cuts it.
   X_STATUS SetAllocation(uint64_t length);
   X_STATUS Rename(vfs::Entry* root_entry, const std::string_view path,

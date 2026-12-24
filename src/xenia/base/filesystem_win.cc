@@ -160,6 +160,17 @@ class Win32FileHandle : public FileHandle {
     }
     return true;
   }
+  bool SetTimes(uint64_t create, uint64_t access, uint64_t write) override {
+    const uint64_t times[3] = {create, access, write};
+    FILETIME values[3];
+    for (int i = 0; i < 3; ++i) {
+      values[i].dwLowDateTime = static_cast<DWORD>(times[i]);
+      values[i].dwHighDateTime = static_cast<DWORD>(times[i] >> 32);
+    }
+    return SetFileTime(handle_, create ? &values[0] : nullptr,
+                       access ? &values[1] : nullptr,
+                       write ? &values[2] : nullptr) != FALSE;
+  }
   void Flush() override { FlushFileBuffers(handle_); }
 
  private:
@@ -190,12 +201,24 @@ std::unique_ptr<FileHandle> FileHandle::OpenExisting(
   if (desired_access & FileAccess::kFileAppendData) {
     open_access |= FILE_APPEND_DATA;
   }
-  DWORD share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE;
+  if (desired_access & FileAccess::kFileWriteAttributes) {
+    open_access |= FILE_WRITE_ATTRIBUTES;
+  }
+  // A title renames a file it has open, which takes every handle's consent.
+  DWORD share_mode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
   // We assume we've already created the file in the caller.
   DWORD creation_disposition = OPEN_EXISTING;
   HANDLE handle = CreateFileW(
       path.c_str(), open_access, share_mode, nullptr, creation_disposition,
       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (handle == INVALID_HANDLE_VALUE && (open_access & FILE_WRITE_ATTRIBUTES) &&
+      GetLastError() == ERROR_ACCESS_DENIED) {
+    // Its times are the host's then.
+    handle = CreateFileW(
+        path.c_str(), open_access & ~FILE_WRITE_ATTRIBUTES, share_mode, nullptr,
+        creation_disposition, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr);
+  }
   if (handle == INVALID_HANDLE_VALUE) {
     // TODO(benvanik): pick correct response.
     return nullptr;
@@ -266,10 +289,6 @@ std::vector<FileInfo> ListFilesUnsorted(const std::filesystem::path& path) {
 }
 
 }  // namespace internal
-
-bool SetAttributes(const std::filesystem::path& path, uint64_t attributes) {
-  return SetFileAttributes(path.c_str(), static_cast<DWORD>(attributes));
-}
 
 }  // namespace filesystem
 }  // namespace xe

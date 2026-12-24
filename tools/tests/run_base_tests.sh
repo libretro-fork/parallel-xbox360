@@ -117,6 +117,14 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
 "$out/file-request"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
+  tools/tests/core_content_request_test.c -o "$out/content-request"
+"$out/content-request"
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
+  tools/tests/core_file_time_test.c -o "$out/file-time"
+"$out/file-time"
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
   tools/tests/core_video_aspect_test.c -o "$out/video-aspect"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \

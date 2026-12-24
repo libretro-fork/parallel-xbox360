@@ -46,7 +46,102 @@ static std::string Host(const fs::path& path) {
   return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
+static uint32_t Create(const char* path, uint32_t disposition, uint32_t options = 0x20,
+                       uint32_t root = 0) {
+  return Call("NtCreateFile", {scratch + 0x40, 0xC0000000, Attributes(path, root), scratch + 0x48,
+      0, 0x80, 0, disposition, options}) ? 0 : Get32(scratch + 0x40);
+}
+static uint32_t SetDelete(uint32_t file, bool wanted) {
+  Put32(scratch + 0x60, wanted << 24);
+  return Call("NtSetInformationFile", {file, scratch + 0x48, scratch + 0x60, 1, 13});
+}
+static uint32_t SetEnd(uint32_t file, uint64_t end) {
+  Put64(scratch + 0x60, end);
+  return Call("NtSetInformationFile", {file, scratch + 0x48, scratch + 0x60, 8, 20});
+}
+static uint64_t Get64(uint32_t address) { return xe::load_and_swap<uint64_t>(At(address)); }
+// FILE_NETWORK_OPEN_INFORMATION at scratch + 0x2000 of a path.
+static bool Query(const char* path) {
+  return !Call("NtQueryFullAttributesFile", {Attributes(path), scratch + 0x2000});
+}
+static uint32_t SetTimes(uint32_t file, uint64_t create, uint64_t write, uint32_t attributes) {
+  std::memset(At(scratch + 0x60), 0, 40);
+  Put64(scratch + 0x60, create); Put64(scratch + 0x70, write); Put32(scratch + 0x80, attributes);
+  return Call("NtSetInformationFile", {file, scratch + 0x48, scratch + 0x60, 40, 4});
+}
+
+// Files that are open more than once, or not at all.
+static void TestOpenFiles(const fs::path& box) {
+  uint32_t file, other;
+
+  // Deleted while another handle is open: gone with the last one, not before.
+  file = Create("cache:\\shared", 2);
+  other = Open("cache:\\shared");
+  CHECK(file && other && !Write(file, "shared", 0) && !SetDelete(file, true) && !Call("NtClose", {file}));
+  CHECK(fs::exists(box / "shared") && Read(other, 10, 0) == "shared");
+  CHECK(!Write(other, "still", 0) && !Rename(other, "cache:\\renamed") && fs::exists(box / "renamed"));
+  CHECK(!Call("NtClose", {other}) && !fs::exists(box / "renamed") && !Query("cache:\\renamed"));
+  // Taken back in time, it stays.
+  file = Create("cache:\\shared", 2);
+  CHECK(file && !SetDelete(file, true) && !SetDelete(file, false) && !Call("NtClose", {file}));
+  CHECK(fs::exists(box / "shared"));
+
+  // Overwritten: empty at once, and what it held is in the part of it that is
+  // not written again, until it is closed.
+  file = Open("cache:\\shared");
+  CHECK(!Write(file, "0123456789", 0) && !Call("NtClose", {file}));
+  file = Create("cache:\\shared", 5);
+  CHECK(file && Get32(scratch + 0x4C) == 3 && Query("cache:\\shared") && Get64(scratch + 0x2028) == 0);
+  CHECK(Read(file, 4, 0) == "error" || Read(file, 4, 0).empty());
+  CHECK(!Write(file, "x", 5) && Read(file, 10, 0) == "01234x");
+  CHECK(Query("cache:\\shared") && Get64(scratch + 0x2028) == 6);
+  CHECK(!Call("NtClose", {file}) && Host(box / "shared") == "01234x");
+  // Another handle sees the file emptied, not one that is no file any more.
+  other = Open("cache:\\shared");
+  file = Create("cache:\\shared", 4);
+  CHECK(file && other && fs::file_size(box / "shared") == 0 && !Write(file, "new", 0) && Read(other, 9, 0) == "new");
+  CHECK(!Call("NtClose", {file}) && Read(other, 9, 0) == "new" && !Call("NtClose", {other}));
+  CHECK(Host(box / "shared") == "new");
+  file = Create("cache:\\shared", 5);
+  CHECK(file && !Call("NtClose", {file}) && fs::file_size(box / "shared") == 0);
+
+  // Its size, as it is written and as its end is set, to who asks by name.
+  file = Open("cache:\\shared");
+  CHECK(!Write(file, "123456", 0) && Query("cache:\\shared") && Get64(scratch + 0x2028) == 6);
+  auto* entry = emulator->file_system()->ResolvePath("cache:\\shared");
+  CHECK(entry && !Write(file, "789", 6) && entry->size() == 9 && !SetEnd(file, 2) && entry->size() == 2);
+
+  // Times, in 2 seconds, that a handle which has written does not change.
+  const uint64_t time = 127771200000000000ull;
+  CHECK(!SetTimes(file, time + 1, time - 1, 0) && Get32(scratch + 0x4C) == 0);
+  CHECK(!Call("NtClose", {file}) && Query("cache:\\shared"));
+  CHECK(Get64(scratch + 0x2000) == time + 20000000 && Get64(scratch + 0x2010) == time);
+  // No file is made a directory, or read-only on the host, by its attributes.
+  file = Open("cache:\\shared");
+  Put32(scratch + 0x48, 0x5A5A); Put32(scratch + 0x4C, 0x5A5A);
+  CHECK(SetTimes(file, 0, time, 0x10) == 0xC000000D && Get32(scratch + 0x48) == 0x5A5A && Get32(scratch + 0x4C) == 0x5A5A);
+  CHECK(!SetTimes(file, 0, 0, 1) && !Write(file, "w", 0) && !Call("NtClose", {file}));
+  file = Open("cache:\\shared");
+  CHECK(file && !Write(file, "w", 0) && !Call("NtClose", {file}));
+
+  // A directory with something in it stays; without, it goes.
+  file = Create("cache:\\folder", 2, 0x21);
+  CHECK(file && (other = Create("inside", 2, 0x20, file)) && fs::exists(box / "folder" / "inside"));
+  CHECK(!Call("NtClose", {other}) && SetDelete(file, true) == 0xC0000101 && !Call("NtClose", {file}));
+  CHECK(fs::exists(box / "folder" / "inside"));
+  file = Open("cache:\\folder\\inside");
+  CHECK(file && !SetDelete(file, true) && !Call("NtClose", {file}) && !fs::exists(box / "folder" / "inside"));
+  file = Create("cache:\\folder", 1, 0x21);
+  CHECK(file && !SetDelete(file, true) && !Call("NtClose", {file}) && !fs::exists(box / "folder"));
+
+  // An open that fails has no handle and did nothing.
+  Put32(scratch + 0x40, 0x5A5A); Put32(scratch + 0x4C, 0x5A5A);
+  CHECK(!Create("cache:\\nothing", 1) && Get32(scratch + 0x40) == 0 && Get32(scratch + 0x4C) == 0);
+  CHECK(Get32(scratch + 0x48) >> 30 == 3);
+}
+
 static void Test(const fs::path& box) {
+  TestOpenFiles(box);
   uint32_t status, file, other;
 
   // The position follows a request with an offset, as it does one without.

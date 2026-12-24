@@ -63,6 +63,10 @@ class VirtualFileSystem {
  private:
   xe::global_critical_region global_critical_region_;
   std::vector<std::unique_ptr<Device>> devices_;
+  // Unregistered with files still open on them, such as a save package's
+  // whose title has closed it with a request pending: no path leads there.
+  std::vector<std::unique_ptr<Device>> retired_devices_;
+  void FreeRetiredDevices();
   std::unordered_map<std::string, std::string> symlinks_;
 
   bool ResolveSymbolicLink(const std::string_view path, std::string& result);

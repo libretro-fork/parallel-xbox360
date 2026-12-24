@@ -1043,6 +1043,13 @@ bool ContentNamesStayInTheirDirectory() {
   // back into the caller's buffer, by size first.
   data.set_file_name("save1");
   ok = ok && manager.GetContentThumbnail(1, data, nullptr, 0, &size) ==
+                 X_ERROR_PATH_NOT_FOUND;
+  // None for a package that is not there, and it makes none.
+  ok = ok && manager.SetContentThumbnail(1, data, picture, 100) ==
+                 X_ERROR_PATH_NOT_FOUND;
+  ok = ok && !manager.ContentExists(1, data);
+  ok = ok && fs::create_directory(type_dir / "save1", ec);
+  ok = ok && manager.GetContentThumbnail(1, data, nullptr, 0, &size) ==
                  X_ERROR_FILE_NOT_FOUND;
   ok = ok && manager.SetContentThumbnail(1, data, picture, 100) ==
                  X_ERROR_SUCCESS;
@@ -1075,7 +1082,7 @@ bool ContentNamesStayInTheirDirectory() {
   // Deleting it deletes it and nothing else.
   ok = ok && manager.DeleteContent(1, data) == X_ERROR_SUCCESS;
   ok = ok && !manager.ContentExists(1, data) && intact();
-  ok = ok && manager.DeleteContent(1, data) == X_ERROR_FILE_NOT_FOUND;
+  ok = ok && manager.DeleteContent(1, data) == X_ERROR_PATH_NOT_FOUND;
 
   fs::remove_all(root, ec);
   return ok;

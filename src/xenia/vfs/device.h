@@ -71,10 +71,17 @@ class Device {
   // Request timing for this device, configured where the device is mounted.
   DriveTiming& drive_timing() { return drive_timing_; }
 
+  // Files open on its entries. Under the global critical region.
+  uint32_t open_files() const { return open_files_; }
+
  protected:
   xe::global_critical_region global_critical_region_;
   std::string mount_path_;
   DriveTiming drive_timing_;
+
+ private:
+  friend class File;
+  uint32_t open_files_ = 0;
 };
 
 }  // namespace vfs

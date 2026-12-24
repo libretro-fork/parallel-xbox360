@@ -9,6 +9,7 @@
 
 #include <thread>
 
+#include "libretro/core_content_request.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/string_util.h"
@@ -286,7 +287,71 @@ dword_result_t XamContentCreateEnumerator_entry(
 }
 DECLARE_XAM_EXPORT1(XamContentCreateEnumerator, kContent, kImplemented);
 
-enum class kDispositionState : uint32_t { Unknown = 0, Create = 1, Open = 2 };
+// The user is looked up as a request runs: one that is not signed in fails it.
+// Content of no user in particular has the XUID 0.
+static X_RESULT ContentXuid(uint32_t user_index, uint64_t* xuid) {
+  *xuid = 0;
+  if (user_index >= XUserMaxUserCount) {
+    return X_ERROR_SUCCESS;
+  }
+  const auto& user = kernel_state()->xam_state()->GetUserProfile(user_index);
+  if (!user) {
+    return X_ERROR_NO_SUCH_USER;
+  }
+  *xuid = user->xuid();
+  return X_ERROR_SUCCESS;
+}
+
+// An overlapped request is told that it failed, and why in its extended error.
+static X_RESULT CompleteRequest(pointer_t<XAM_OVERLAPPED> overlapped_ptr,
+                                X_RESULT result) {
+  if (!overlapped_ptr) {
+    return result;
+  }
+  kernel_state()->CompleteOverlappedImmediateEx(
+      overlapped_ptr, result ? X_ERROR_FUNCTION_FAILED : X_ERROR_SUCCESS,
+      X_HRESULT_FROM_WIN32(result), 0);
+  return X_ERROR_IO_PENDING;
+}
+
+static bool ValidRootName(lpstring_t root_name) {
+  if (!root_name) {
+    return false;
+  }
+  const auto name = root_name.value();
+  return xe_content_root_ok(name.data(), name.size()) != 0;
+}
+
+// What core_content_request.h plans of a request.
+static X_RESULT RunContentRequest(const std::string& root_name, uint64_t xuid,
+                                  const XCONTENT_AGGREGATE_DATA& content_data,
+                                  uint32_t flags, uint32_t* disposition,
+                                  uint32_t* license) {
+  auto content_manager = kernel_state()->content_manager();
+  const xe_content_plan plan = xe_content_request(
+      flags, content_manager->ContentExists(xuid, content_data),
+      content_manager->IsRootTaken(root_name));
+  X_RESULT result = X_ERROR_SUCCESS;
+  if (plan.steps & XE_CONTENT_DELETE) {
+    result = content_manager->DeleteContent(xuid, content_data);
+  } else if (plan.steps & XE_CONTENT_EMPTY) {
+    result = content_manager->TruncateContent(xuid, content_data);
+  }
+  if (!result && (plan.steps & XE_CONTENT_MAKE)) {
+    result = plan.steps & XE_CONTENT_MOUNT
+                 ? content_manager->CreateContent(root_name, xuid, content_data)
+                 : content_manager->CreatePackage(xuid, content_data);
+  } else if (!result && (plan.steps & XE_CONTENT_MOUNT)) {
+    result =
+        content_manager->OpenContent(root_name, xuid, content_data, *license);
+  }
+  if (plan.error) {
+    // Whatever came of the steps.
+    result = X_RESULT_FROM_WIN32(plan.error);
+  }
+  *disposition = result ? 0 : plan.disposition;
+  return result;
+}
 
 dword_result_t xeXamContentCreate(dword_t user_index, lpstring_t root_name,
                                   lpvoid_t content_data_ptr,
@@ -295,29 +360,18 @@ dword_result_t xeXamContentCreate(dword_t user_index, lpstring_t root_name,
                                   lpdword_t license_mask_ptr,
                                   dword_t cache_size, qword_t content_size,
                                   pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  uint64_t xuid = 0;
-  if (user_index != XUserIndexNone && user_index != XUserIndexAny) {
-    const auto& user = kernel_state()->xam_state()->GetUserProfile(user_index);
-
-    if (!user) {
-      return X_ERROR_NO_SUCH_USER;
-    }
-
-    xuid = user->xuid();
+  constexpr uint32_t kMaxCacheSize = 0xEF000;
+  if (cache_size > kMaxCacheSize) {
+    return X_ERROR_INVALID_PARAMETER;
   }
-
-  if (!root_name || *root_name == '\0') {
+  if (!ValidRootName(root_name)) {
     return X_ERROR_INVALID_NAME;
   }
-
-  // Check if we have something under provided symlink.
-  std::string symlink_path = root_name.value();
-  if (!symlink_path.ends_with(':')) {
-    symlink_path += ':';
+  if (disposition_ptr) {
+    *disposition_ptr = 0;
   }
-
-  if (kernel_state()->file_system()->IsSymbolicLinkRegistered(symlink_path)) {
-    return X_ERROR_INVALID_PARAMETER;
+  if (license_mask_ptr) {
+    *license_mask_ptr = 0;
   }
 
   XCONTENT_AGGREGATE_DATA content_data;
@@ -330,93 +384,30 @@ dword_result_t xeXamContentCreate(dword_t user_index, lpstring_t root_name,
     return X_ERROR_INVALID_PARAMETER;
   }
 
-  if (content_data.content_type == XContentType::kMarketplaceContent) {
-    xuid = 0;
-  }
-
-  auto content_manager = kernel_state()->content_manager();
-
-  if (overlapped_ptr && disposition_ptr) {
-    *disposition_ptr = 0;
-  }
-
-  auto run = [content_manager, xuid, root_name = root_name.value(), flags,
-              content_data, disposition_ptr, license_mask_ptr, overlapped_ptr](
+  auto run = [user_index = uint32_t(user_index), root_name = root_name.value(),
+              flags = uint32_t(flags), content_data, disposition_ptr,
+              license_mask_ptr, overlapped_ptr](
                  uint32_t& extended_error, uint32_t& length) -> X_RESULT {
-    X_RESULT result = X_ERROR_INVALID_PARAMETER;
-    kDispositionState disposition = kDispositionState::Unknown;
-    switch (flags & 0xF) {
-      case vfs::XContentFlag::kCreateNew:
-        // Fail if exists.
-        if (content_manager->ContentExists(xuid, content_data)) {
-          result = X_ERROR_ALREADY_EXISTS;
-        } else {
-          disposition = kDispositionState::Create;
-        }
-        break;
-      case vfs::XContentFlag::kCreateAlways:
-        // Overwrite existing, if any.
-        if (content_manager->ContentExists(xuid, content_data)) {
-          content_manager->DeleteContent(xuid, content_data);
-        }
-        disposition = kDispositionState::Create;
-        break;
-      case vfs::XContentFlag::kOpenExisting:
-        // Open only if exists.
-        if (!content_manager->ContentExists(xuid, content_data)) {
-          result = X_ERROR_PATH_NOT_FOUND;
-        } else {
-          disposition = kDispositionState::Open;
-        }
-        break;
-      case vfs::XContentFlag::kOpenAlways:
-        // Create if needed.
-        if (!content_manager->ContentExists(xuid, content_data)) {
-          disposition = kDispositionState::Create;
-        } else {
-          disposition = kDispositionState::Open;
-        }
-        break;
-      case vfs::XContentFlag::kTruncateExisting:
-        // Fail if doesn't exist, if does exist delete and recreate.
-        if (!content_manager->ContentExists(xuid, content_data)) {
-          result = X_ERROR_PATH_NOT_FOUND;
-        } else {
-          content_manager->DeleteContent(xuid, content_data);
-          disposition = kDispositionState::Create;
-        }
-        break;
-      default:
-        assert_unhandled_case(flags & 0xF);
-        break;
+    uint32_t disposition = 0;
+    uint32_t license = 0;
+    uint64_t xuid;
+    X_RESULT result = ContentXuid(user_index, &xuid);
+    if (content_data.content_type == XContentType::kMarketplaceContent) {
+      xuid = 0;
     }
-
-    uint32_t content_license = 0;
-    if (disposition == kDispositionState::Create) {
-      result = content_manager->CreateContent(root_name, xuid, content_data);
-      if (XSUCCEEDED(result)) {
-        content_manager->WriteContentHeaderFile(xuid, content_data);
-      }
-    } else if (disposition == kDispositionState::Open) {
-      result = content_manager->OpenContent(root_name, xuid, content_data,
-                                            content_license);
+    if (!result) {
+      result = RunContentRequest(root_name, xuid, content_data, flags,
+                                 &disposition, &license);
     }
-
-    if (license_mask_ptr && XSUCCEEDED(result)) {
-      *license_mask_ptr = content_license;
+    if (license_mask_ptr && !result) {
+      *license_mask_ptr = license;
     }
-
-    extended_error = X_HRESULT_FROM_WIN32(result);
-    length = static_cast<uint32_t>(disposition);
-
     if (disposition_ptr) {
-      *disposition_ptr = static_cast<uint32_t>(disposition);
+      *disposition_ptr = disposition;
     }
-
-    if (result && overlapped_ptr) {
-      result = X_ERROR_FUNCTION_FAILED;
-    }
-    return result;
+    extended_error = X_HRESULT_FROM_WIN32(result);
+    length = disposition;
+    return result && overlapped_ptr ? X_ERROR_FUNCTION_FAILED : result;
   };
 
   if (!overlapped_ptr) {
@@ -480,28 +471,23 @@ DECLARE_XAM_EXPORT1(XamContentOpenFile, kContent, kStub);
 
 dword_result_t XamContentFlush_entry(lpstring_t root_name,
                                      pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  X_RESULT result = X_ERROR_SUCCESS;
-  if (overlapped_ptr) {
-    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
-    return X_ERROR_IO_PENDING;
-  } else {
-    return result;
+  if (!ValidRootName(root_name)) {
+    return X_ERROR_INVALID_NAME;
   }
+  return CompleteRequest(overlapped_ptr, X_ERROR_SUCCESS);
 }
 DECLARE_XAM_EXPORT1(XamContentFlush, kContent, kStub);
 
 dword_result_t XamContentClose_entry(lpstring_t root_name,
                                      pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  if (!ValidRootName(root_name)) {
+    return X_ERROR_INVALID_NAME;
+  }
   // Closes a previously opened root from XamContentCreate*.
   auto result =
       kernel_state()->content_manager()->CloseContent(root_name.value());
 
-  if (overlapped_ptr) {
-    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
-    return X_ERROR_IO_PENDING;
-  } else {
-    return result;
-  }
+  return CompleteRequest(overlapped_ptr, result);
 }
 DECLARE_XAM_EXPORT1(XamContentClose, kContent, kImplemented);
 
@@ -511,44 +497,27 @@ dword_result_t XamContentGetCreator_entry(
   if (!is_creator_ptr) {
     return X_ERROR_INVALID_PARAMETER;
   }
-
-  const auto& user = kernel_state()->xam_state()->GetUserProfile(user_index);
-
-  if (!user) {
-    return X_ERROR_NO_SUCH_USER;
-  }
+  *is_creator_ptr = 0;
 
   XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.as<XCONTENT_DATA*>();
 
-  auto run = [content_data, xuid = user->xuid(), user_index, is_creator_ptr,
+  auto run = [content_data, user_index = uint32_t(user_index), is_creator_ptr,
               creator_xuid_ptr, overlapped_ptr](uint32_t& extended_error,
                                                 uint32_t& length) -> X_RESULT {
-    X_RESULT result = X_ERROR_SUCCESS;
-
-    bool content_exists =
-        kernel_state()->content_manager()->ContentExists(xuid, content_data);
-
-    if (content_exists) {
-      if (content_data.content_type == XContentType::kSavedGame) {
-        // User always creates saves.
-        *is_creator_ptr = 1;
-        if (creator_xuid_ptr) {
-          if (kernel_state()->xam_state()->IsUserSignedIn(user_index)) {
-            const auto& user_profile =
-                kernel_state()->xam_state()->GetUserProfile(user_index);
-            *creator_xuid_ptr = user_profile->xuid();
-          } else {
-            result = X_ERROR_NO_SUCH_USER;
-          }
-        }
-      } else {
-        *is_creator_ptr = 0;
-        if (creator_xuid_ptr) {
-          *creator_xuid_ptr = 0;
-        }
-      }
-    } else {
+    uint64_t xuid;
+    X_RESULT result = ContentXuid(user_index, &xuid);
+    if (!result &&
+        !kernel_state()->content_manager()->ContentExists(xuid, content_data)) {
       result = X_ERROR_PATH_NOT_FOUND;
+    }
+    if (!result) {
+      // User always creates saves.
+      const uint64_t creator =
+          content_data.content_type == XContentType::kSavedGame ? xuid : 0;
+      *is_creator_ptr = creator == xuid;
+      if (creator_xuid_ptr) {
+        *creator_xuid_ptr = creator;
+      }
     }
 
     extended_error = X_HRESULT_FROM_WIN32(result);
@@ -574,12 +543,6 @@ DECLARE_XAM_EXPORT1(XamContentGetCreator, kContent, kImplemented);
 dword_result_t XamContentGetThumbnail_entry(
     dword_t user_index, lpvoid_t content_data_ptr, lpvoid_t buffer_ptr,
     lpdword_t buffer_size_ptr, pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  const auto& user = kernel_state()->xam_state()->GetUserProfile(user_index);
-
-  if (!user) {
-    return X_ERROR_NO_SUCH_USER;
-  }
-
   if (!buffer_size_ptr || !content_data_ptr) {
     return X_ERROR_INVALID_PARAMETER;
   }
@@ -589,79 +552,59 @@ dword_result_t XamContentGetThumbnail_entry(
   // The thumbnail, if there is one, read into the title's buffer where that
   // has room; without a buffer this is a query for the size.
   uint32_t size = 0;
-  auto result = kernel_state()->content_manager()->GetContentThumbnail(
-      user->xuid(), content_data,
-      buffer_ptr ? static_cast<uint8_t*>(buffer_ptr) : nullptr, buffer_size,
-      &size);
-
-  *buffer_size_ptr = size;
-
-  if (overlapped_ptr) {
-    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
-    return X_ERROR_IO_PENDING;
-  } else {
-    return result;
+  uint64_t xuid;
+  X_RESULT result = ContentXuid(user_index, &xuid);
+  if (!result) {
+    result = kernel_state()->content_manager()->GetContentThumbnail(
+        xuid, content_data,
+        buffer_ptr ? static_cast<uint8_t*>(buffer_ptr) : nullptr, buffer_size,
+        &size);
   }
+  if (!result && !buffer_ptr) {
+    *buffer_size_ptr = size;
+  }
+
+  return CompleteRequest(overlapped_ptr, result);
 }
 DECLARE_XAM_EXPORT1(XamContentGetThumbnail, kContent, kImplemented);
 
 dword_result_t XamContentSetThumbnail_entry(
     dword_t user_index, lpvoid_t content_data_ptr, lpvoid_t buffer_ptr,
     dword_t buffer_size, pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  const auto& user = kernel_state()->xam_state()->GetUserProfile(user_index);
-
-  if (!user) {
-    return X_ERROR_NO_SUCH_USER;
-  }
-
   if (!content_data_ptr) {
     return X_ERROR_INVALID_PARAMETER;
   }
   XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.as<XCONTENT_DATA*>();
 
   // Buffer is PNG data, written from the title's memory.
-  auto result = kernel_state()->content_manager()->SetContentThumbnail(
-      user->xuid(), content_data,
-      buffer_ptr ? static_cast<const uint8_t*>(buffer_ptr) : nullptr,
-      buffer_size);
-
-  if (overlapped_ptr) {
-    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
-    return X_ERROR_IO_PENDING;
-  } else {
-    return result;
+  uint64_t xuid;
+  X_RESULT result = ContentXuid(user_index, &xuid);
+  if (!result) {
+    result = kernel_state()->content_manager()->SetContentThumbnail(
+        xuid, content_data,
+        buffer_ptr ? static_cast<const uint8_t*>(buffer_ptr) : nullptr,
+        buffer_size);
   }
+
+  return CompleteRequest(overlapped_ptr, result);
 }
 DECLARE_XAM_EXPORT1(XamContentSetThumbnail, kContent, kImplemented);
 
 dword_result_t xeXamContentDelete(dword_t user_index, lpvoid_t content_data_ptr,
                                   dword_t content_data_size,
                                   pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  uint64_t xuid = 0;
   XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.as<XCONTENT_DATA*>();
   if (content_data_size == sizeof(XCONTENT_AGGREGATE_DATA)) {
     content_data = *content_data_ptr.as<XCONTENT_AGGREGATE_DATA*>();
   }
 
-  if (user_index != XUserIndexNone) {
-    const auto& user = kernel_state()->xam_state()->GetUserProfile(user_index);
-
-    if (!user) {
-      return X_ERROR_NO_SUCH_USER;
-    }
-
-    xuid = user->xuid();
+  uint64_t xuid;
+  X_RESULT result = ContentXuid(user_index, &xuid);
+  if (!result) {
+    result =
+        kernel_state()->content_manager()->DeleteContent(xuid, content_data);
   }
-
-  auto result =
-      kernel_state()->content_manager()->DeleteContent(xuid, content_data);
-
-  if (overlapped_ptr) {
-    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
-    return X_ERROR_IO_PENDING;
-  } else {
-    return result;
-  }
+  return CompleteRequest(overlapped_ptr, result);
 }
 
 dword_result_t XamContentDelete_entry(

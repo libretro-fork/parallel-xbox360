@@ -10,6 +10,7 @@
 #ifndef XENIA_VFS_DEVICES_HOST_PATH_ENTRY_H_
 #define XENIA_VFS_DEVICES_HOST_PATH_ENTRY_H_
 
+#include <algorithm>
 #include <string>
 
 #include "xenia/base/filesystem.h"
@@ -40,10 +41,22 @@ class HostPathEntry : public Entry {
                                            size_t length) override;
   void update() override;
 
-  bool SetAttributes(uint64_t attributes) override;
-  bool SetCreateTimestamp(uint64_t timestamp) override;
-  bool SetAccessTimestamp(uint64_t timestamp) override;
-  bool SetWriteTimestamp(uint64_t timestamp) override;
+  bool Overwrite() override;
+  bool IsEmptyFolder() const override;
+
+  // From the files open on it. The size is known here before the host is
+  // asked, for a directory's listing.
+  void SetSize(size_t size);
+  void Written(size_t end);
+  void TimesSet(uint64_t create, uint64_t access, uint64_t write);
+  // How much of |length| bytes at |offset| there is to read.
+  size_t ReadableBytes(size_t offset, size_t length) const {
+    if (!overwritten_) {
+      return length;
+    }
+    const size_t size = size_;
+    return offset >= size ? 0 : std::min(length, size - offset);
+  }
 
  private:
   friend class HostPathDevice;
@@ -53,12 +66,19 @@ class HostPathEntry : public Entry {
   bool DeleteEntryInternal(Entry* entry) override;
   bool RenameEntryInternal(Entry* parent, const std::string_view name) override;
   void ParentMoved() override;
+  void Closed() override;
 
   std::filesystem::path host_path_;
   // When set, size_ is a synthesized value (e.g. an STFS container size for a
   // collapsed content package) and update() must not overwrite it with the
   // backing file's real size.
   bool reported_size_fixed_ = false;
+  void CutToSize();
+  // Emptied, with the bytes there were still in the host's file past size_:
+  // FATX gives a file that grows again the clusters it had, uncleared, and
+  // titles read them. They go when the last file open on it is closed.
+  bool overwritten_ = false;
+  bool written_ = false;  // since the last file open on it was closed
 };
 
 }  // namespace vfs

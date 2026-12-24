@@ -40,6 +40,7 @@ ContentPackage::ContentPackage(KernelState* kernel_state,
                                const std::string_view root_path)
     : kernel_state_(kernel_state),
       root_name_(root_name),
+      package_path_(package_path),
       license_(cvars::license_mask) {
   device_path_ = fmt::format("\\Device\\Content\\{0}\\", ++content_device_id_);
   content_data_ = data;
@@ -451,29 +452,71 @@ X_RESULT ContentManager::ReadContentHeaderFile(
   return X_STATUS_NO_SUCH_FILE;
 }
 
+X_RESULT ContentManager::CreatePackage(const uint64_t xuid,
+                                       const XCONTENT_AGGREGATE_DATA& data) {
+  auto global_lock = global_critical_region_.Acquire();
+  if (!NameIsOneEntry(data.file_name())) {
+    return X_ERROR_INVALID_NAME;
+  }
+  const auto package_path = ResolvePackagePath(xuid, data);
+  std::error_code ec;
+  if (std::filesystem::exists(package_path, ec)) {
+    // Exists, must not!
+    return X_ERROR_ALREADY_EXISTS;
+  }
+  if (!std::filesystem::create_directories(package_path, ec)) {
+    return X_ERROR_ACCESS_DENIED;
+  }
+  WriteContentHeaderFile(xuid, data);
+  return X_ERROR_SUCCESS;
+}
+
+X_RESULT ContentManager::TruncateContent(const uint64_t xuid,
+                                         const XCONTENT_AGGREGATE_DATA& data) {
+  auto global_lock = global_critical_region_.Acquire();
+  if (!NameIsOneEntry(data.file_name())) {
+    return X_ERROR_INVALID_NAME;
+  }
+  const auto package_path = ResolvePackagePath(xuid, data);
+  if (IsContentOpen(package_path)) {
+    return X_ERROR_SHARING_VIOLATION;
+  }
+  std::error_code ec;
+  if (!std::filesystem::is_directory(package_path, ec)) {
+    // A container file: an empty directory in its place.
+    return std::filesystem::remove(package_path, ec) &&
+                   std::filesystem::create_directory(package_path, ec)
+               ? X_ERROR_SUCCESS
+               : X_ERROR_ACCESS_DENIED;
+  }
+  for (const auto& entry : xe::filesystem::ListFiles(package_path)) {
+    if (entry.name == vfs::kPackageThumbnailFileName) {
+      continue;
+    }
+    std::filesystem::remove_all(entry.path / entry.name, ec);
+    if (ec) {
+      return X_ERROR_ACCESS_DENIED;
+    }
+  }
+  return X_ERROR_SUCCESS;
+}
+
 X_RESULT ContentManager::CreateContent(const std::string_view root_name,
                                        const uint64_t xuid,
                                        const XCONTENT_AGGREGATE_DATA& data) {
   auto global_lock = global_critical_region_.Acquire();
 
-  if (open_packages_.count(string_key_insensitive(root_name))) {
-    // Already content open with this root name.
-    return X_ERROR_ALREADY_EXISTS;
-  }
-
   if (!NameIsOneEntry(data.file_name())) {
     return X_ERROR_INVALID_NAME;
   }
 
-  auto package_path = ResolvePackagePath(xuid, data);
-  if (std::filesystem::exists(package_path)) {
-    // Exists, must not!
+  if (IsRootTaken(root_name)) {
+    // Already content open with this root name.
     return X_ERROR_ALREADY_EXISTS;
   }
 
-  std::error_code ec;
-  if (!std::filesystem::create_directories(package_path, ec)) {
-    return X_ERROR_ACCESS_DENIED;
+  if (const X_RESULT result = CreatePackage(xuid, data)) {
+    return result;
   }
 
   auto package = ResolvePackage(root_name, xuid, data);
@@ -494,13 +537,13 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
                                      const uint32_t disc_number) {
   auto global_lock = global_critical_region_.Acquire();
 
-  if (open_packages_.count(string_key_insensitive(root_name))) {
-    // Already content open with this root name.
-    return X_ERROR_ALREADY_EXISTS;
-  }
-
   if (!NameIsOneEntry(data.file_name())) {
     return X_ERROR_INVALID_NAME;
+  }
+
+  if (IsRootTaken(root_name)) {
+    // Already content open with this root name.
+    return X_ERROR_ALREADY_EXISTS;
   }
 
   auto package_path = ResolvePackagePath(xuid, data);
@@ -571,7 +614,8 @@ X_RESULT ContentManager::GetContentThumbnail(
   std::error_code ec;
   const auto file_len = std::filesystem::file_size(thumb_path, ec);
   if (ec) {
-    return X_ERROR_FILE_NOT_FOUND;
+    return std::filesystem::exists(package_path, ec) ? X_ERROR_FILE_NOT_FOUND
+                                                     : X_ERROR_PATH_NOT_FOUND;
   }
   const uint32_t size =
       file_len > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(file_len);
@@ -609,7 +653,6 @@ X_RESULT ContentManager::SetContentThumbnail(
   }
   auto package_path = ResolvePackagePath(xuid, data);
   std::error_code ec;
-  std::filesystem::create_directories(package_path, ec);
   if (std::filesystem::exists(package_path, ec)) {
     auto thumb_path = package_path / vfs::kPackageThumbnailFileName;
     auto file = xe::filesystem::OpenFile(thumb_path, "wb");
@@ -620,7 +663,7 @@ X_RESULT ContentManager::SetContentThumbnail(
     fclose(file);
     return written ? X_ERROR_SUCCESS : X_ERROR_ACCESS_DENIED;
   } else {
-    return X_ERROR_FILE_NOT_FOUND;
+    return X_ERROR_PATH_NOT_FOUND;
   }
 }
 
@@ -628,25 +671,33 @@ X_RESULT ContentManager::DeleteContent(const uint64_t xuid,
                                        const XCONTENT_AGGREGATE_DATA& data) {
   auto global_lock = global_critical_region_.Acquire();
 
-  if (IsContentOpen(data)) {
-    // TODO(Gliniak): Get real error code for this case.
-    return X_ERROR_ACCESS_DENIED;
-  }
-
   // Everything under the path goes, so the path is one package's and
   // nothing else's.
   if (!NameIsOneEntry(data.file_name())) {
     return X_ERROR_INVALID_NAME;
   }
 
-  auto package_path = ResolvePackagePath(xuid, data);
+  const auto package_path = ResolvePackagePath(xuid, data);
+  if (IsContentOpen(package_path)) {
+    return X_ERROR_SHARING_VIOLATION;
+  }
   std::error_code ec;
   const auto removed = std::filesystem::remove_all(package_path, ec);
-  if (!ec && removed > 0) {
-    return X_ERROR_SUCCESS;
-  } else {
-    return X_ERROR_FILE_NOT_FOUND;
+  if (ec) {
+    XELOGE("{}: Cannot delete {}: {}", __func__, package_path, ec.message());
+    return X_ERROR_ACCESS_DENIED;
   }
+  if (!removed) {
+    return X_ERROR_PATH_NOT_FOUND;
+  }
+  // Its header, which would name another package of the name: at
+  // title/Headers/type/name.header for title/type/name.
+  const auto type_path = package_path.parent_path();
+  std::filesystem::remove(type_path.parent_path() / kGameContentHeaderDirName /
+                              type_path.filename() /
+                              package_path.filename().concat(".header"),
+                          ec);
+  return X_ERROR_SUCCESS;
 }
 
 std::filesystem::path ContentManager::ResolveGameUserContentPath(
@@ -658,12 +709,20 @@ std::filesystem::path ContentManager::ResolveGameUserContentPath(
          title_id;
 }
 
-bool ContentManager::IsContentOpen(const XCONTENT_AGGREGATE_DATA& data) const {
-  return std::ranges::any_of(
-      open_packages_,
-      [data](std::pair<string_key_insensitive, ContentPackage*> content) {
-        return data == content.second->GetPackageContentData();
-      });
+bool ContentManager::IsRootTaken(const std::string_view root_name) {
+  auto global_lock = global_critical_region_.Acquire();
+  return open_packages_.count(string_key_insensitive(root_name)) ||
+         kernel_state_->file_system()->IsSymbolicLinkRegistered(
+             std::string(root_name) + ':');
+}
+
+bool ContentManager::IsContentOpen(
+    const std::filesystem::path& package_path) const {
+  return std::ranges::any_of(open_packages_, [&](const auto& content) {
+    std::error_code ec;
+    return std::filesystem::equivalent(package_path,
+                                       content.second->package_path(), ec);
+  });
 }
 
 void ContentManager::CloseOpenedFilesFromContent(
@@ -717,8 +776,10 @@ bool ContentManager::UpdateSpaData(vfs::Entry* spa_file_update) {
   std::vector<uint8_t> data(spa_file_update->size());
 
   size_t read_bytes = 0;
-  if (file->ReadSync(std::span<uint8_t>(data.data(), spa_file_update->size()),
-                     0, &read_bytes) != X_STATUS_SUCCESS) {
+  const X_STATUS read_status = file->ReadSync(
+      std::span<uint8_t>(data.data(), spa_file_update->size()), 0, &read_bytes);
+  file->Destroy();
+  if (read_status != X_STATUS_SUCCESS) {
     return false;
   }
 

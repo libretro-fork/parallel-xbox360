@@ -27,7 +27,7 @@ HostPathEntry::HostPathEntry(Device* device, Entry* parent,
                              const std::filesystem::path& host_path)
     : Entry(device, parent, path), host_path_(host_path) {}
 
-HostPathEntry::~HostPathEntry() = default;
+HostPathEntry::~HostPathEntry() { CutToSize(); }
 
 HostPathEntry* HostPathEntry::Create(Device* device, Entry* parent,
                                      const std::filesystem::path& full_path,
@@ -59,8 +59,13 @@ X_STATUS HostPathEntry::Open(uint32_t desired_access, File** out_file) {
     XELOGE("Attempting to open file for write access on read-only device");
     return X_STATUS_ACCESS_DENIED;
   }
+  // A title sets a file's times through any handle, one to read from too.
+  uint32_t host_access = desired_access & ~FileAccess::kFileWriteAttributes;
+  if (!is_read_only()) {
+    host_access |= FileAccess::kFileWriteAttributes;
+  }
   auto file_handle =
-      xe::filesystem::FileHandle::OpenExisting(host_path_, desired_access);
+      xe::filesystem::FileHandle::OpenExisting(host_path_, host_access);
   if (!file_handle) {
     // TODO(benvanik): pick correct response.
     return X_STATUS_NO_SUCH_FILE;
@@ -79,7 +84,8 @@ std::unique_ptr<Entry> HostPathEntry::CreateEntryInternal(
     const std::string_view name, uint32_t attributes) {
   auto full_path = host_path_ / xe::to_path(name);
   if (attributes & kFileAttributeDirectory) {
-    if (!std::filesystem::create_directories(full_path)) {
+    std::error_code ec;
+    if (!std::filesystem::create_directories(full_path, ec)) {
       return nullptr;
     }
   } else {
@@ -101,16 +107,16 @@ bool HostPathEntry::DeleteEntryInternal(Entry* entry) {
   auto full_path = host_path_ / xe::to_path(entry->name());
   std::error_code ec;  // avoid exception on remove/remove_all failure
   if (entry->attributes() & kFileAttributeDirectory) {
-    // Delete entire directory and contents.
-    auto removed = std::filesystem::remove_all(full_path, ec);
-    return removed >= 1 && removed != static_cast<std::uintmax_t>(-1);
+    // One that is empty, or is not there any more.
+    std::filesystem::remove(full_path, ec);
+    return !ec;
   } else {
     // Skip directories, they we're handled above.
-    if (std::filesystem::is_directory(full_path)) {
+    if (std::filesystem::is_directory(full_path, ec)) {
       return false;
     }
 
-    if (std::filesystem::exists(full_path)) {
+    if (std::filesystem::exists(full_path, ec)) {
       const auto result = std::filesystem::remove(full_path, ec);
       if (ec) {
         XELOGE("{}: Cannot remove file entry. File: {} Error: {}", __func__,
@@ -164,53 +170,94 @@ void HostPathEntry::update() {
   write_timestamp_ = file_info->write_timestamp;
   // A synthesized size, such as a collapsed package container, must stand.
   if (file_info->type == xe::filesystem::FileInfo::Type::kFile &&
-      !reported_size_fixed_) {
+      !reported_size_fixed_ && !overwritten_) {
     size_ = file_info->total_size;
     allocation_size_ =
         xe::round_up(file_info->total_size, device()->bytes_per_sector());
   }
 }
 
-bool HostPathEntry::SetAttributes(uint64_t attributes) {
-  if (device_->is_read_only()) {
+bool HostPathEntry::Overwrite() {
+  auto global_lock = global_critical_region_.Acquire();
+  if (is_read_only() || (attributes_ & kFileAttributeDirectory) ||
+      reported_size_fixed_) {
     return false;
   }
-  return xe::filesystem::SetAttributes(host_path_, attributes);
-}
-
-bool HostPathEntry::SetCreateTimestamp(uint64_t timestamp) {
-  if (device_->is_read_only()) {
-    XELOGW(
-        "{} - Tried to change read-only creation timestamp for file: {} to: {}",
-        __FUNCTION__, name(), timestamp);
-    return false;
+  if (open_files()) {
+    // Somebody reads or writes it: the bytes go now.
+    std::error_code ec;
+    std::filesystem::resize_file(host_path_, 0, ec);
+    if (ec) {
+      return false;
+    }
+  } else {
+    overwritten_ = true;
   }
-  XELOGI("{} - Tried to change creation timestamp for file: {} to: {}",
-         __FUNCTION__, name(), timestamp);
+  SetSize(0);
   return true;
 }
 
-bool HostPathEntry::SetAccessTimestamp(uint64_t timestamp) {
-  if (device_->is_read_only()) {
-    XELOGW(
-        "{} - Tried to change read-only access timestamp for file: {} to: {}",
-        __FUNCTION__, name(), timestamp);
-    return false;
+void HostPathEntry::SetSize(size_t size) {
+  auto global_lock = global_critical_region_.Acquire();
+  written_ = true;
+  if (reported_size_fixed_) {
+    return;
   }
-  XELOGI("{} - Tried to change access timestamp for file: {} to: {}",
-         __FUNCTION__, name(), timestamp);
-  return true;
+  size_ = size;
+  allocation_size_ = xe::round_up(size, device()->bytes_per_sector());
 }
 
-bool HostPathEntry::SetWriteTimestamp(uint64_t timestamp) {
-  if (device_->is_read_only()) {
-    XELOGW("{} - Tried to change read-only write timestamp for file: {} to: {}",
-           __FUNCTION__, name(), timestamp);
-    return false;
+void HostPathEntry::Written(size_t end) {
+  auto global_lock = global_critical_region_.Acquire();
+  written_ = true;
+  if (end > size_) {
+    SetSize(end);
   }
-  XELOGI("{} - Tried to change write timestamp for file: {} to: {}",
-         __FUNCTION__, name(), timestamp);
-  return true;
+}
+
+void HostPathEntry::TimesSet(uint64_t create, uint64_t access,
+                             uint64_t write) {
+  auto global_lock = global_critical_region_.Acquire();
+  // update() reads the others from the host again; this one it cannot.
+  if (create) {
+    create_timestamp_ = create;
+  }
+  if (access) {
+    access_timestamp_ = access;
+  }
+  if (write) {
+    write_timestamp_ = write;
+  }
+}
+
+void HostPathEntry::CutToSize() {
+  if (!overwritten_) {
+    return;
+  }
+  overwritten_ = false;
+  std::error_code ec;
+  if (std::filesystem::file_size(host_path_, ec) != size_ && !ec) {
+    std::filesystem::resize_file(host_path_, size_, ec);
+  }
+  if (ec) {
+    XELOGE("{}: Cannot cut {} to its size: {}", __func__, host_path_,
+           ec.message());
+  }
+}
+
+void HostPathEntry::Closed() {
+  CutToSize();
+  if (written_) {
+    // Its write time, for a listing of the directory.
+    written_ = false;
+    update();
+  }
+}
+
+bool HostPathEntry::IsEmptyFolder() const {
+  std::error_code ec;
+  const bool empty = std::filesystem::is_empty(host_path_, ec);
+  return ec ? children_.empty() : empty;
 }
 
 }  // namespace vfs
