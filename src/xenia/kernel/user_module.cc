@@ -55,8 +55,11 @@ std::string UserModule::bounding_filename() const {
 
   xex2_opt_bound_path* bounding_path = nullptr;
   if (xex_module()->GetOptHeader(XEX_HEADER_BOUNDING_PATH, &bounding_path)) {
+    uint32_t length = 0;
+    const char* path = xe_xex_header_text(
+        reinterpret_cast<const uint8_t*>(bounding_path), &length);
     bounding_filename =
-        utf8::find_base_name_from_guest_path(std::string(bounding_path->path));
+        utf8::find_base_name_from_guest_path(std::string_view(path, length));
   }
 
   return bounding_filename;
@@ -220,6 +223,9 @@ X_STATUS UserModule::LoadContinue() {
   auto header = this->xex_module()->xex_header();
   auto security_header = this->xex_module()->xex_security_info();
   guest_xex_header_ = memory()->SystemHeapAlloc(header->header_size);
+  if (!guest_xex_header_) {
+    return X_STATUS_NO_MEMORY;
+  }
 
   uint8_t* xex_header_ptr = memory()->TranslateVirtual(guest_xex_header_);
   std::memcpy(xex_header_ptr, header, header->header_size);
@@ -293,16 +299,23 @@ X_STATUS UserModule::Unload() {
 }
 
 uint32_t UserModule::GetProcAddressByOrdinal(uint16_t ordinal) {
-  return xex_module()->GetProcAddress(ordinal);
+  return module_format_ == kModuleFormatXex && processor_module_
+             ? xex_module()->GetProcAddress(ordinal)
+             : 0;
 }
 
 uint32_t UserModule::GetProcAddressByName(std::string_view name) {
-  return xex_module()->GetProcAddress(name);
+  return module_format_ == kModuleFormatXex && processor_module_
+             ? xex_module()->GetProcAddress(name)
+             : 0;
 }
 
 X_STATUS UserModule::GetSection(const std::string_view name,
                                 uint32_t* out_section_data,
                                 uint32_t* out_section_size) {
+  if (module_format_ != kModuleFormatXex) {
+    return X_STATUS_NOT_FOUND;
+  }
   xex2_opt_resource_info* resource_header = nullptr;
   if (!cpu::XexModule::GetOptHeader(xex_header(), XEX_HEADER_RESOURCE_INFO,
                                     &resource_header)) {
@@ -361,7 +374,12 @@ X_STATUS UserModule::GetOptHeader(const Memory* memory,
   assert_not_null(out_header_guest_ptr);
   uint32_t field_value = 0;
   bool field_found = false;
-  for (uint32_t i = 0; i < header->header_count; i++) {
+  // The header may be the title's: no more of them than it has room for.
+  const uint32_t header_size = header->header_size;
+  const uint32_t header_count = std::min<uint32_t>(
+      header->header_count,
+      header_size < 0x18 ? 0 : (header_size - 0x18) / sizeof(xex2_opt_header));
+  for (uint32_t i = 0; i < header_count; i++) {
     auto& opt_header = header->headers[i];
     if (opt_header.key != key) {
       continue;
@@ -555,7 +573,7 @@ void UserModule::Dump() {
               static_cast<uint32_t>(opt_file_format_info->compression_info
                                         .normal.first_block.block_size));
           sb.Append("          Block Hash:");
-          for (int l = 0; l < 0x20; l++) {
+          for (int l = 0; l < 0x14; l++) {
             sb.AppendFormat(" {:02X}", opt_file_format_info->compression_info
                                            .normal.first_block.block_hash[l]);
           }
@@ -640,10 +658,10 @@ void UserModule::Dump() {
         sb.Append("  XEX_HEADER_DISC_PROFILE_ID (TODO):\n");
       } break;
       case XEX_HEADER_BOUNDING_PATH: {
-        auto opt_bound_path =
-            reinterpret_cast<const xex2_opt_bound_path*>(opt_header_ptr);
+        uint32_t length = 0;
+        const char* path = xe_xex_header_text(opt_header_ptr, &length);
         sb.AppendFormat("  XEX_HEADER_BOUNDING_PATH: {}\n",
-                        opt_bound_path->path);
+                        std::string_view(path, length));
       } break;
       case XEX_HEADER_DEVICE_ID: {
         sb.Append("  XEX_HEADER_DEVICE_ID (TODO):\n");
@@ -741,10 +759,10 @@ void UserModule::Dump() {
         sb.Append("  XEX_HEADER_ENABLED_FOR_FASTCAP (TODO):\n");
       } break;
       case XEX_HEADER_ORIGINAL_PE_NAME: {
-        auto opt_pe_name =
-            reinterpret_cast<const xex2_opt_original_pe_name*>(opt_header_ptr);
+        uint32_t length = 0;
+        const char* name = xe_xex_header_text(opt_header_ptr, &length);
         sb.AppendFormat("  XEX_HEADER_ORIGINAL_PE_NAME: {}\n",
-                        opt_pe_name->name);
+                        std::string_view(name, length));
       } break;
       case XEX_HEADER_STATIC_LIBRARIES: {
         sb.Append("  XEX_HEADER_STATIC_LIBRARIES:\n");
@@ -754,7 +772,10 @@ void UserModule::Dump() {
         uint32_t count = (opt_static_libraries->size - 4) / 0x10;
         for (uint32_t l = 0; l < count; l++) {
           auto& library = opt_static_libraries->libraries[l];
-          sb.AppendFormat("    {:<8} : {}.{}.{}.{}\n", library.name,
+          sb.AppendFormat("    {:<8} : {}.{}.{}.{}\n",
+                          std::string_view(library.name,
+                                           strnlen(library.name,
+                                                   sizeof(library.name))),
                           static_cast<uint16_t>(library.version_major),
                           static_cast<uint16_t>(library.version_minor),
                           static_cast<uint16_t>(library.version_build),
@@ -981,29 +1002,19 @@ void UserModule::Dump() {
       } break;
       case XEX_HEADER_EXPORTS_BY_NAME: {
         sb.Append("  XEX_HEADER_EXPORTS_BY_NAME:\n");
-        auto dir =
-            reinterpret_cast<const xex2_opt_data_directory*>(opt_header_ptr);
-
-        auto exe_address = xex_module()->base_address();
-        auto e = memory()->TranslateVirtual<const X_IMAGE_EXPORT_DIRECTORY*>(
-            exe_address + dir->offset);
-        auto e_base = reinterpret_cast<uintptr_t>(e);
-
-        // e->AddressOfX RVAs are relative to the IMAGE_EXPORT_DIRECTORY!
-        auto function_table =
-            reinterpret_cast<const uint32_t*>(e_base + e->AddressOfFunctions);
-        // Names relative to directory.
-        auto name_table =
-            reinterpret_cast<const uint32_t*>(e_base + e->AddressOfNames);
-        // Table of ordinals (by name).
-        auto ordinal_table = reinterpret_cast<const uint16_t*>(
-            e_base + e->AddressOfNameOrdinals);
-        for (uint32_t n = 0; n < e->NumberOfNames; n++) {
-          auto name = reinterpret_cast<const char*>(e_base + name_table[n]);
-          uint16_t ordinal = ordinal_table[n];
-          uint32_t addr = exe_address + function_table[ordinal];
-          sb.AppendFormat("    {:<28} - {:03X} - {:08X}\n", name, ordinal,
-                          addr);
+        xe_xex_names names;
+        if (!xex_module()->OpenNamedExports(&names)) {
+          sb.Append("    (not in the image)\n");
+          break;
+        }
+        for (uint32_t n = 0; n < names.name_count; n++) {
+          uint32_t length, function, offset;
+          const char* name = xe_xex_names_name(&names, n, &length, &function);
+          if (name && xe_xex_names_function(&names, function, &offset)) {
+            sb.AppendFormat("    {:<28} - {:03X} - {:08X}\n",
+                            std::string_view(name, length), function,
+                            xex_module()->base_address() + offset);
+          }
         }
       } break;
       default: {
@@ -1184,6 +1195,11 @@ void UserModule::CalculateHash() {
     }
     return UINT32_MAX;
   };
+
+  // A module of data only, with nothing to patch.
+  if (find_code_section_page(true) == UINT32_MAX) {
+    return;
+  }
 
   const uint32_t start_address =
       xex_module()->base_address() + (find_code_section_page(true) * page_size);

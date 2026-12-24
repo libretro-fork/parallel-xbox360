@@ -140,6 +140,40 @@ static void TestImages() {
   CHECK(first.Unload() && !taken(0x88000000) && heap->Release(0x88010000));
 }
 
+// The exports of an image whose tables name more than it has. A name in the
+// text of the last page's end has no end itself.
+static void TestExports() {
+  auto xex = Image(0x88040000, true);
+  auto le = [&](uint32_t at, uint32_t value) { std::memcpy(&xex[0x400 + at], &value, 4); };
+  auto header = [&](uint32_t at, uint32_t value) { xe::store_and_swap<uint32_t>(&xex[at], value); };
+  // Exports by name, at 0x1000 of the image.
+  header(0x14, 2);
+  header(0x20, 0x00E10402); header(0x24, 0x310);
+  header(0x310, 0x1000); header(0x314, 0x100);
+  le(0x1000 + 20, 0xFFFFFFFF); le(0x1000 + 24, 0xFFFFFFFF);
+  le(0x1000 + 28, 0x40); le(0x1000 + 32, 0xEFF4); le(0x1000 + 36, 0x60);
+  le(0x1040, 0x8000);
+  le(0xFFF4, 0x80); le(0xFFF8, 0xEFFC); le(0xFFFC, 0x41414141);
+  std::memcpy(&xex[0x400 + 0x1080], "Entry", 6);
+  auto load = [&](xe::cpu::XexModule& module) { CHECK(module.Load("exports", "exports", xex.data(), xex.size())); };
+  {
+    xe::cpu::XexModule named(emulator->processor(), emulator->kernel_state());
+    load(named);
+    CHECK(named.GetProcAddress("Entry") == 0x88048000 && named.GetProcAddress(uint16_t(0)) == 0x88048000);
+    CHECK(!named.GetProcAddress("Entr") && !named.GetProcAddress("AAAA") && !named.GetProcAddress(uint16_t(0xFFFF)));
+    CHECK(named.Unload());
+  }
+  // A table by ordinal at the end of the image, with one entry in it.
+  header(0x40 + 0x160, 0x8804FFD0);
+  uint8_t* table = &xex[0x400 + 0xFFD0];
+  xe::store_and_swap<uint32_t>(table + 0x20, 0x8804); xe::store_and_swap<uint32_t>(table + 0x24, 0xFFFF);
+  xe::store_and_swap<uint32_t>(table + 0x28, 1); xe::store_and_swap<uint32_t>(table + 0x2C, 0x8000);
+  xe::cpu::XexModule by_ordinal(emulator->processor(), emulator->kernel_state());
+  load(by_ordinal);
+  CHECK(by_ordinal.GetProcAddress(uint16_t(1)) == 0x88048000 && !by_ordinal.GetProcAddress(uint16_t(2)));
+  CHECK(!by_ordinal.GetProcAddress(uint16_t(0)) && by_ordinal.Unload());
+}
+
 static void TestDebug() {
   auto* memory = emulator->memory();
   const uint32_t page = memory->SystemHeapAlloc(0x1000);
@@ -207,6 +241,7 @@ static void Test(const fs::path& box) {
   TestObjects();
   TestVideo();
   TestImages();
+  TestExports();
   TestDebug();
   TestInfo();
 }

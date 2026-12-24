@@ -67,21 +67,21 @@ static dword_result_t XamShowMessageBoxUi(
   std::string title = title_ptr ? xe::to_utf8(title_ptr.value()) : "";
   std::string text = text_ptr ? xe::to_utf8(text_ptr.value()) : "";
 
-  std::vector<std::string> buttons;
-  for (uint32_t i = 0; i < button_count; ++i) {
+  // The title is told which of its own buttons it was, so one without a text
+  // keeps its place. The console shows three at most.
+  std::vector<std::string> buttons(std::min(uint32_t(button_count), 16u));
+  bool any_button = false;
+  for (uint32_t i = 0; i < buttons.size(); ++i) {
     uint32_t button_ptr = button_ptrs[i];
     // Address 0 translates to a host pointer that is not null.
     if (!button_ptr) continue;
-    auto button = xe::load_and_swap<std::u16string>(
-        kernel_state()->memory()->TranslateVirtual(button_ptr));
-
-    if (!button.empty()) {
-      buttons.push_back(xe::to_utf8(button));
-    }
+    buttons[i] = xe::to_utf8(xe::load_and_swap<std::u16string>(
+        kernel_state()->memory()->TranslateVirtual(button_ptr)));
+    any_button |= !buttons[i].empty();
   }
 
-  if (buttons.empty()) {
-    buttons.push_back("OK");
+  if (!any_button) {
+    buttons.assign(1, "OK");
   }
 
   // In the libretro core, with no window, the box is answered at once, the
@@ -99,7 +99,7 @@ static dword_result_t XamShowMessageBoxUi(
   xe_ui_choice_begin(&choice, static_cast<unsigned>(active_button));
   unsigned i;
   for (i = 0; i < buttons.size(); ++i)
-    xe_ui_choice_add(&choice, buttons[i].c_str(), i);
+    if (!buttons[i].empty()) xe_ui_choice_add(&choice, buttons[i].c_str(), i);
   uint32_t answer = xe_ui_choice_result(&choice, static_cast<unsigned>(buttons.size()));
   XELOGI("XamShowMessageBoxUI: \"{}\" - \"{}\"; answered {} [{}]; flags {:08X}",
          title, text, answer, buttons[answer], static_cast<uint32_t>(flags));

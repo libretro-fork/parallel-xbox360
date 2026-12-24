@@ -119,6 +119,14 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
   tools/tests/core_video_aspect_test.c -o "$out/video-aspect"
 "$out/video-aspect"
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
+  tools/tests/core_xex_exports_test.c -o "$out/xex-exports"
+"$out/xex-exports"
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
+  tools/tests/core_tile_image_test.c -o "$out/tile-image"
+"$out/tile-image"
 ${CXX:-c++} -std=c++20 -Wall -Wextra -Werror -O2 -g $san -I. -Isrc \
   tools/tests/blocking_io_call_test.cc -o "$out/blocking-io-call"
 "$out/blocking-io-call"

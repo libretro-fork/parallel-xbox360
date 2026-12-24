@@ -2,6 +2,7 @@
  * on the loopback, waits, tasks, texts and arguments that are none. */
 #include "guest_export_harness.h"
 #include "xenia/base/clock.h"
+#include "xenia/kernel/xam/xam_state.h"
 
 static uint32_t LastError() { return Call("NetDll_WSAGetLastError", {}); }
 static uint32_t Size(xe::kernel::XObject::Type type) {
@@ -219,7 +220,80 @@ static void TestNone() {
   Call("XGetVideoMode", {0});
 }
 
-static void Test(const fs::path&) {
+// A picture of 2 by 3 pixels: 1 2 3 4, 17 18 19 20, and so on, as RGBA.
+static const uint8_t kPicture[] = {
+    137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,3,8,6,0,0,0,185,234,222,129,0,0,0,35,73,
+    68,65,84,120,156,99,96,100,98,102,17,20,18,22,97,80,84,82,86,49,52,50,54,97,112,116,114,118,9,12,10,
+    14,1,0,34,71,3,253,136,234,27,98,0,0,0,0,73,69,78,68,174,66,96,130};
+
+static void TestUsers(const fs::path& box) {
+  for (const char* name : {"XamUserGetName", "XamUserCheckPrivilege", "XamSessionCreateHandle", "XamSessionRefObjByHandle"})
+    CHECK(Call(name, {0, 0, 0}) == 87);
+  Call("XamUserContentRestrictionCheckAccess", {0, 0, 0, 0, 0, 0, 0});
+  auto* profiles = emulator->kernel_state()->xam_state()->profile_manager();
+  CHECK(profiles->CreateProfile("Tester", true));
+  auto* user = profiles->GetProfile(static_cast<uint8_t>(0));
+  CHECK(user);
+  CHECK(!Call("XamUserContentRestrictionGetFlags", {0, 0}) && !Call("XamUserContentRestrictionGetRating", {0, 0, 0, 0}));
+  CHECK(Call("XamUserGetName", {0, 0, 16}) == 87 && !Call("XamUserGetName", {0, scratch + 0x1000, 4}));
+  CHECK(!std::strcmp(reinterpret_cast<char*>(At(scratch + 0x1000)), "Tes"));
+
+  // The gamer tile, for a buffer that has room for it and one that has not.
+  const uint64_t xuid = user->xuid();
+  fs::path folder;
+  for (auto& entry : fs::recursive_directory_iterator(box.parent_path()))
+    if (entry.path().filename() == "Account") folder = entry.path().parent_path();
+  CHECK(!folder.empty());
+  profiles->Logout(0);
+  std::ofstream(folder / "tile_64.png", std::ios::binary).write(reinterpret_cast<const char*>(kPicture), sizeof(kPicture));
+  std::ofstream(folder / "tile_32.png", std::ios::binary) << "no picture";
+  profiles->Login(xuid, 0);
+  const uint32_t tile = scratch + 0x1000, size = scratch + 0x40;
+  std::memset(At(tile), 0x5A, 0x400);
+  Put32(size, 0);
+  CHECK(Call("XamReadTile", {2, 0, 0, 0, 0, size, 0}) == 122 && Get32(size) == sizeof(kPicture));
+  Put32(size, 16);
+  CHECK(Call("XamReadTile", {2, 0, 0, 0, tile, size, 0}) == 122 && At(tile)[0] == 0x5A && At(tile)[16] == 0x5A);
+  CHECK(Get32(size) == sizeof(kPicture) && !Call("XamReadTile", {2, 0, 0, 0, tile, size, 0}));
+  CHECK(!std::memcmp(At(tile), kPicture, sizeof(kPicture)));
+
+  // In a texture: wider, too small, not there, and what is no picture.
+  std::memset(At(tile), 0x5A, 0x400);
+  CHECK(!Call("XamReadTileToTexture", {2, 0, 0, 0, tile, 16, 4, 0}));
+  CHECK(Get32(tile) == 0x04010203 && Get32(tile + 4) == 0x14111213 && Get32(tile + 8) == 0x5A5A5A5A);
+  CHECK(Get32(tile + 16) == 0x24212223 && Get32(tile + 36) == 0x54515253 && Get32(tile + 48) == 0x5A5A5A5A);
+  std::memset(At(tile), 0x5A, 0x400);
+  CHECK(!Call("XamReadTileToTexture", {2, 0, 0, 0, tile, 4, 1, 0}) && Get32(tile) == 0x04010203 && Get32(tile + 4) == 0x5A5A5A5A);
+  CHECK(Call("XamReadTileToTexture", {2, 0, 0, 0, 0x5F000000, 16, 4, 0}) == 87);
+  CHECK(!Call("XamReadTileToTexture", {3, 0, 0, 0, tile, 16, 4, 0}) && Get32(tile + 4) == 0x5A5A5A5A);
+}
+
+static void Text16(uint32_t address, const char* text) {
+  auto* out = reinterpret_cast<uint16_t*>(At(address));
+  while (*text) *out++ = xe::byte_swap(uint16_t(*text++));
+  *out = 0;
+}
+
+static void TestBoxes() {
+  // The title's own button, though one before it has no text.
+  const uint32_t buttons = scratch + 0x100, result = scratch + 0x40;
+  Text16(scratch + 0x200, ""); Text16(scratch + 0x220, "Cancel"); Text16(scratch + 0x240, "Yes");
+  Put32(buttons, scratch + 0x200); Put32(buttons + 4, scratch + 0x220); Put32(buttons + 8, scratch + 0x240);
+  Put32(buttons + 12, 0);
+  Put32(result, 99);
+  CHECK(!Call("XamShowMessageBoxUI", {0, 0, 0, 3, buttons, 2, 0, result, 0}) && Get32(result) == 2);
+  Put32(result, 99);
+  CHECK(!Call("XamShowMessageBoxUI", {0, 0, 0, 1, buttons, 0, 0, result, 0}) && !Get32(result));
+}
+
+static void TestAudio() {
+  CHECK(Call("XAudioGetSpeakerConfig", {0}) & 0x80000000);
+  Call("XAudioGetVoiceCategoryVolumeChangeMask", {0x41550000, 0});
+  Call("XAudioGetVoiceCategoryVolume", {0, 0});
+  CHECK(Call("XAudioRegisterRenderDriverClient", {scratch, 0}) & 0x80000000);
+}
+
+static void Test(const fs::path& box) {
   TestStreams();
   TestDatagrams();
   TestNetwork();
@@ -228,9 +302,12 @@ static void Test(const fs::path&) {
   TestTexts();
   TestDevices();
   TestNone();
+  TestUsers(box);
+  TestBoxes();
+  TestAudio();
 }
 
 int main() {
   return RunGuestTest("guest_xam_test", "box:", "box", Test,
-      "PASS: sockets, waits, tasks, texts, devices and arguments that are none");
+      "PASS: sockets, waits, tasks, texts, devices, tiles, boxes and arguments that are none");
 }

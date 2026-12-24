@@ -1780,7 +1780,8 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
   // Plugins must be loaded after calling LaunchModule() and
   // FinishLoadingUserModule() which will apply TUs and patching to the main
   // xex.
-  if (cvars::allow_plugins) {
+  // They are chosen by the hash, which a module without code has not.
+  if (cvars::allow_plugins && module->hash()) {
     if (plugin_loader_->IsAnyPluginForTitleAvailable(title_id_.value(),
                                                      module->hash().value())) {
       plugin_loader_->LoadTitlePlugins(title_id_.value(),

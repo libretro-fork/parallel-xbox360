@@ -323,6 +323,12 @@ the position, lengths past what a file or guest memory holds and scattered reads
 call the kernel's file exports themselves, with a guest thread's context, on a folder
 in the build directory: positions, renames, completion waits and bad handles.
 
+`core_xex_exports_test.c` covers `core_xex_exports.h`: every field and entry of an
+export directory with numbers outside the image, the image cut at every length and
+20,000 of noise, tables by ordinal and header texts without an end.
+`core_tile_image_test.c` covers `core_tile_image.h`, a picture in textures of every
+size around its own, in buffers of just the bytes it says it writes.
+
 `core_video_aspect_test.c` covers `core_video_aspect.h`: the scaler's picture against
 the plain fraction, sizes of nothing and the largest a title can say.
 `run_guest_system_tests.sh` and `.cmd` call the module, object, video, info and debug

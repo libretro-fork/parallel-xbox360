@@ -143,76 +143,52 @@ const PESection* XexModule::GetPESection(const char* name) {
   return nullptr;
 }
 
+bool XexModule::OpenNamedExports(xe_xex_names* out_names) const {
+  xex2_opt_data_directory* directory = nullptr;
+  return base_address_ &&
+         GetOptHeader(XEX_HEADER_EXPORTS_BY_NAME, &directory) &&
+         xe_xex_names_open(out_names,
+                           memory()->TranslateVirtual(base_address_),
+                           image_size(), directory->offset);
+}
+
 uint32_t XexModule::GetProcAddress(uint16_t ordinal) const {
   // First: Check the xex2 export table.
-  if (xex_security_info()->export_table) {
-    auto export_table = memory()->TranslateVirtual<const xex2_export_table*>(
-        xex_security_info()->export_table);
-
-    ordinal -= export_table->base;
-    if (ordinal >= export_table->count) {
+  const uint32_t export_table = xex_security_info()->export_table;
+  uint32_t address;
+  if (export_table) {
+    if (export_table < base_address_ ||
+        !xe_xex_export_address(memory()->TranslateVirtual(base_address_),
+                               image_size(), export_table - base_address_,
+                               ordinal, &address)) {
       XELOGE("GetProcAddress({:03X}): ordinal out of bounds", ordinal);
       return 0;
     }
-
-    uint32_t num = ordinal;
-    uint32_t ordinal_offset = export_table->ordOffset[num];
-    ordinal_offset += export_table->imagebaseaddr << 16;
-    return ordinal_offset;
+    return address;
   }
 
   // Second: Check the PE exports.
-  assert_not_zero(base_address_);
-
-  xex2_opt_data_directory* pe_export_directory = 0;
-  if (GetOptHeader(XEX_HEADER_EXPORTS_BY_NAME, &pe_export_directory)) {
-    auto e = memory()->TranslateVirtual<const X_IMAGE_EXPORT_DIRECTORY*>(
-        base_address_ + pe_export_directory->offset);
-    assert_not_null(e);
-
-    uint32_t* function_table =
-        reinterpret_cast<uint32_t*>(uintptr_t(e) + e->AddressOfFunctions);
-
-    if (ordinal < e->NumberOfFunctions) {
-      return base_address_ + function_table[ordinal];
-    }
+  xe_xex_names names;
+  if (OpenNamedExports(&names) &&
+      xe_xex_names_function(&names, ordinal, &address)) {
+    return base_address_ + address;
   }
 
   return 0;
 }
 
 uint32_t XexModule::GetProcAddress(const std::string_view name) const {
-  assert_not_zero(base_address_);
-
-  xex2_opt_data_directory* pe_export_directory = 0;
-  if (!GetOptHeader(XEX_HEADER_EXPORTS_BY_NAME, &pe_export_directory)) {
+  xe_xex_names names;
+  if (!OpenNamedExports(&names)) {
     // No exports by name.
     return 0;
   }
-
-  auto e = memory()->TranslateVirtual<const X_IMAGE_EXPORT_DIRECTORY*>(
-      base_address_ + pe_export_directory->offset);
-  assert_not_null(e);
-
-  // e->AddressOfX RVAs are relative to the IMAGE_EXPORT_DIRECTORY!
-  uint32_t* function_table =
-      reinterpret_cast<uint32_t*>(uintptr_t(e) + e->AddressOfFunctions);
-
-  // Names relative to directory
-  uint32_t* name_table =
-      reinterpret_cast<uint32_t*>(uintptr_t(e) + e->AddressOfNames);
-
-  // Table of ordinals (by name)
-  uint16_t* ordinal_table =
-      reinterpret_cast<uint16_t*>(uintptr_t(e) + e->AddressOfNameOrdinals);
-
-  for (uint32_t i = 0; i < e->NumberOfNames; i++) {
-    auto fn_name = reinterpret_cast<const char*>(uintptr_t(e) + name_table[i]);
-    uint16_t ordinal = ordinal_table[i];
-    uint32_t addr = base_address_ + function_table[ordinal];
-    if (name == std::string_view(fn_name)) {
-      // We have a match!
-      return addr;
+  for (uint32_t i = 0; i < names.name_count; i++) {
+    uint32_t length, function, address;
+    const char* text = xe_xex_names_name(&names, i, &length, &function);
+    if (text && name == std::string_view(text, length) &&
+        xe_xex_names_function(&names, function, &address)) {
+      return base_address_ + address;
     }
   }
 

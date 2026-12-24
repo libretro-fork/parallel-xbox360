@@ -19,6 +19,9 @@ namespace kernel {
 namespace xboxkrnl {
 
 dword_result_t XAudioGetSpeakerConfig_entry(lpdword_t config_ptr) {
+  if (!config_ptr) {
+    return X_E_INVALIDARG;
+  }
   kernel_state()->xconfig()->ReadSetting(
       XCONFIG_USER_CATEGORY,
       XCONFIG_USER_CATEGORY_ENTRIES::XCONFIG_USER_AUDIO_FLAGS, config_ptr);
@@ -85,7 +88,9 @@ dword_result_t XAudioGetVoiceCategoryVolumeChangeMask_entry(
 
   // Checking these bits to see if any voice volume changed.
   // I think.
-  *out_ptr = 0;
+  if (out_ptr) {
+    *out_ptr = 0;
+  }
   return X_ERROR_SUCCESS;
 }
 DECLARE_XBOXKRNL_EXPORT2(XAudioGetVoiceCategoryVolumeChangeMask, kAudio, kStub,
@@ -94,7 +99,9 @@ DECLARE_XBOXKRNL_EXPORT2(XAudioGetVoiceCategoryVolumeChangeMask, kAudio, kStub,
 dword_result_t XAudioGetVoiceCategoryVolume_entry(dword_t unk,
                                                   lpfloat_t out_ptr) {
   // Expects a floating point single. Volume %?
-  *out_ptr = 1.0f;
+  if (out_ptr) {
+    *out_ptr = 1.0f;
+  }
 
   return X_ERROR_SUCCESS;
 }
@@ -106,7 +113,7 @@ DECLARE_XBOXKRNL_EXPORT1(XAudioEnableDucker, kAudio, kStub);
 
 dword_result_t XAudioRegisterRenderDriverClient_entry(lpdword_t callback_ptr,
                                                       lpdword_t driver_ptr) {
-  if (!callback_ptr) {
+  if (!callback_ptr || !driver_ptr) {
     return X_E_INVALIDARG;
   }
 

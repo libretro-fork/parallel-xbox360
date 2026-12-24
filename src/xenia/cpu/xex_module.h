@@ -22,6 +22,8 @@
 #include "xenia/cpu/module.h"
 #include "xenia/kernel/util/xex2_info.h"
 
+#include "libretro/core_xex_exports.h"
+
 namespace xe {
 namespace kernel {
 class KernelState;
@@ -181,6 +183,8 @@ class XexModule : public xe::cpu::Module {
 
   const PESection* GetPESection(const char* name);
 
+  // The exports with names, read from the image. False if it has none.
+  bool OpenNamedExports(xe_xex_names* out_names) const;
   uint32_t GetProcAddress(uint16_t ordinal) const;
   uint32_t GetProcAddress(const std::string_view name) const;
 

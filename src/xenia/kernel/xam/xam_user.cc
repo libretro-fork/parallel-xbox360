@@ -24,6 +24,8 @@
 
 #include "xenia/kernel/xconfig.h"
 
+#include "libretro/core_tile_image.h"
+
 enum X_USER_AGE_GROUP : uint32_t { CHILD, TEEN, ADULT };
 
 namespace xe {
@@ -139,6 +141,9 @@ DECLARE_XAM_EXPORT1(XamUserGetSigninInfo, kUserProfiles, kImplemented);
 
 dword_result_t XamUserGetName_entry(dword_t user_index, dword_t buffer,
                                     dword_t buffer_len) {
+  if (!buffer || !buffer_len) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   if (user_index >= XUserMaxUserCount) {
     return X_ERROR_INVALID_PARAMETER;
   }
@@ -398,6 +403,9 @@ DECLARE_XAM_EXPORT1(XamUserWriteProfileSettings, kUserProfiles, kImplemented);
 
 dword_result_t XamUserCheckPrivilege_entry(dword_t user_index, dword_t mask,
                                            lpdword_t out_value) {
+  if (!out_value) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   if (user_index == XUserIndexAny) {
     for (uint8_t i = 0; i < XUserMaxUserCount; ++i) {
       const auto result = XamUserCheckPrivilege_entry(i, mask, out_value);
@@ -437,7 +445,9 @@ dword_result_t XamUserContentRestrictionGetFlags_entry(dword_t user_index,
   }
 
   // No restrictions?
-  *out_flags = 0;
+  if (out_flags) {
+    *out_flags = 0;
+  }
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamUserContentRestrictionGetFlags, kUserProfiles, kStub);
@@ -452,8 +462,12 @@ dword_result_t XamUserContentRestrictionGetRating_entry(dword_t user_index,
 
   // Some games have special case paths for 3F that differ from the failure
   // path, so my guess is that's 'don't care'.
-  *out_unk2 = 0x3F;
-  *out_unk3 = 0;
+  if (out_unk2) {
+    *out_unk2 = 0x3F;
+  }
+  if (out_unk3) {
+    *out_unk3 = 0;
+  }
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamUserContentRestrictionGetRating, kUserProfiles, kStub);
@@ -461,7 +475,9 @@ DECLARE_XAM_EXPORT1(XamUserContentRestrictionGetRating, kUserProfiles, kStub);
 dword_result_t XamUserContentRestrictionCheckAccess_entry(
     dword_t user_index, dword_t unk1, dword_t unk2, dword_t unk3, dword_t unk4,
     lpdword_t out_unk5, dword_t overlapped_ptr) {
-  *out_unk5 = 1;
+  if (out_unk5) {
+    *out_unk5 = 1;
+  }
 
   if (overlapped_ptr) {
     // TODO(benvanik): does this need the access arg on it?
@@ -624,16 +640,17 @@ dword_result_t XamUserCreateAchievementEnumerator_entry(
   }
   *buffer_size_ptr = static_cast<uint32_t>(entry_size * count);
 
+  const auto user = kernel_state()->xam_state()->GetUserProfile(user_index);
+  if (!user) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+
   auto e = object_ref<XAchievementEnumerator>(
       new XAchievementEnumerator(kernel_state(), count, offset, flags));
   auto result = e->Initialize(user_index, 0xFB, 0xB000A, 0xB000B, 0);
   if (XFAILED(result)) {
+    e->ReleaseHandle();
     return result;
-  }
-
-  const auto user = kernel_state()->xam_state()->GetUserProfile(user_index);
-  if (!user) {
-    return X_ERROR_INVALID_PARAMETER;
   }
 
   uint64_t requester_xuid = user->xuid();
@@ -698,6 +715,7 @@ dword_result_t XamUserCreateTitlesPlayedEnumerator_entry(
       e->Initialize(user_index, 0xFB, 0xB0050, 0xB000B, 0, 0x28, nullptr);
 
   if (XFAILED(result)) {
+    e->ReleaseHandle();
     return result;
   }
 
@@ -731,10 +749,12 @@ dword_result_t XamReadTile_entry(dword_t tile_type, dword_t title_id,
     return X_ERROR_INVALID_PARAMETER;
   }
 
+  // The user may be gone by the time a deferred read runs.
+  const uint64_t xuid = user->xuid();
   auto run = [=](uint32_t& extended_error, uint32_t& length) {
     std::span<const uint8_t> tile =
         kernel_state()->xam_state()->user_tracker()->GetIcon(
-            user->xuid(), title_id, static_cast<XTileType>(tile_type.value()),
+            xuid, title_id, static_cast<XTileType>(tile_type.value()),
             item_id);
 
     auto result = X_ERROR_SUCCESS;
@@ -743,12 +763,14 @@ dword_result_t XamReadTile_entry(dword_t tile_type, dword_t title_id,
       result = X_ERROR_FILE_NOT_FOUND;
     }
 
+    // The size is the buffer's coming in and the tile's going out.
+    const uint32_t buffer_size = *buffer_size_ptr;
     *buffer_size_ptr = static_cast<uint32_t>(tile.size());
 
-    if (output_ptr) {
-      memcpy(output_ptr, tile.data(), tile.size());
-    } else {
+    if (!output_ptr || buffer_size < tile.size()) {
       result = X_ERROR_INSUFFICIENT_BUFFER;
+    } else if (!tile.empty()) {
+      memcpy(output_ptr, tile.data(), tile.size());
     }
 
     extended_error = X_HRESULT_FROM_WIN32(result);
@@ -850,8 +872,6 @@ dword_result_t XamReadTileToTexture_entry(dword_t tile_type, dword_t title_id,
     return X_ERROR_INVALID_PARAMETER;
   }
 
-  size_t buffer_size = size_t(stride) * size_t(tile_height);
-
   auto user = kernel_state()->xam_state()->GetUserProfile(user_index);
   if (!user) {
     return X_ERROR_INVALID_PARAMETER;
@@ -862,43 +882,33 @@ dword_result_t XamReadTileToTexture_entry(dword_t tile_type, dword_t title_id,
           user->xuid(), title_id, static_cast<XTileType>(tile_type.value()),
           tile_id);
 
-  if (tile.empty()) {
-    return X_ERROR_SUCCESS;
-  }
-
+  // No tile, or none that is a picture, leaves the texture as it is.
+  X_RESULT result = X_ERROR_SUCCESS;
   int width, height, channels;
-  unsigned char* imageData =
-      stbi_load_from_memory(tile.data(), static_cast<int>(tile.size()), &width,
-                            &height, &channels, STBI_rgb_alpha);
-
-  size_t icon_dimmension_size = width * height;
-  std::fill_n(reinterpret_cast<uint8_t*>(buffer_ptr.host_address()),
-              icon_dimmension_size * sizeof(uint32_t), 0);
-
-  for (int i = 0; i < icon_dimmension_size; i++) {
-    unsigned char* pixel = &imageData[i * sizeof(uint32_t)];
-
-    // RGBA to ARGB. TODO: Find faster method!
-    // RGBA->AGBR
-    std::swap(pixel[0], pixel[3]);
-    // AGBR->ARBG
-    std::swap(pixel[1], pixel[3]);
-    // ARBG->ARGB
-    std::swap(pixel[2], pixel[3]);
+  unsigned char* pixels =
+      tile.empty() ? nullptr
+                   : stbi_load_from_memory(
+                         tile.data(), static_cast<int>(tile.size()), &width,
+                         &height, &channels, STBI_rgb_alpha);
+  if (pixels) {
+    const uint64_t bytes = xe_tile_bytes(stride, tile_height, width, height);
+    if (bytes > UINT32_MAX ||
+        (bytes && kernel_memory()->QueryRangeAccess(buffer_ptr.guest_address(),
+                                                    uint32_t(bytes)) !=
+                      memory::PageAccess::kReadWrite)) {
+      result = X_ERROR_INVALID_PARAMETER;
+    } else {
+      xe_tile_write_argb(buffer_ptr, stride, tile_height, pixels, width,
+                         height);
+    }
+    stbi_image_free(pixels);
   }
-
-  memcpy(buffer_ptr, imageData,
-         std::min(buffer_size, static_cast<size_t>(icon_dimmension_size *
-                                                   sizeof(uint32_t))));
-
-  stbi_image_free(imageData);
 
   if (overlapped_ptr) {
-    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr,
-                                                X_ERROR_SUCCESS);
+    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
     return X_ERROR_IO_PENDING;
   }
-  return X_ERROR_SUCCESS;
+  return result;
 }
 DECLARE_XAM_EXPORT1(XamReadTileToTexture, kUserProfiles, kStub);
 
@@ -1015,6 +1025,9 @@ dword_result_t XamWriteGamerTile_entry(
 DECLARE_XAM_EXPORT1(XamWriteGamerTile, kUserProfiles, kSketchy);
 
 dword_result_t XamSessionCreateHandle_entry(lpdword_t handle_ptr) {
+  if (!handle_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   *handle_ptr = 0xCAFEDEAD;
   return X_ERROR_SUCCESS;
 }
@@ -1025,6 +1038,9 @@ dword_result_t XamSessionRefObjByHandle_entry(dword_t handle,
   assert_true(handle == 0xCAFEDEAD);
   // TODO(PermaNull): Implement this properly,
   // For the time being returning 0xDEADF00D will prevent crashing.
+  if (!obj_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
   *obj_ptr = 0xDEADF00D;
   return X_ERROR_SUCCESS;
 }
@@ -1177,6 +1193,7 @@ dword_result_t XamUserCreateStatsEnumerator_entry(
       new XUserStatsEnumerator(kernel_state(), 0));
   const X_STATUS result = e->Initialize(user_index, 0xFB, 0xB0023, 0xB0024, 0);
   if (XFAILED(result)) {
+    e->ReleaseHandle();
     return result;
   }
 

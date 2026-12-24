@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- `XamReadTile` keeps to the size of the title's buffer. It wrote the whole picture whatever the size said, over what comes after it. `XamReadTileToTexture` writes rows as long as the texture's, where it wrote the picture as one run, and nothing past the texture; a tile that is no picture no longer ends the process, and a missing one completes the overlapped request, which was left waiting (`libretro/core_tile_image.h`, C89).
+- A message box is answered with the title's own button. Buttons without a text were left out of the count, so the answer named one before the one that was meant.
+- The exports of a module are read inside its image (`libretro/core_xex_exports.h`, C89). The number of entries, the offsets of the tables and those of the names were used as the file gives them, in resolving an import, in `XexGetProcedureAddress` and in the log, as was a header text with no end.
+- A module with no code pages no longer has a hash made of what is in front of it, and one whose header does not fit in memory fails to load. `RtlImageXexHeaderField` looks at as many fields as the header has room for.
+- Enumerators that could not be made leave nothing behind. Null pointers no longer end the process in the user, session and audio exports.
 - A title's sockets report what went wrong. A failed `recv` or `accept` left the last error as it was, so a non-blocking socket with nothing to read showed an old error or none; calls on a socket that is closed, not connected or of a kind there is none of set theirs too. A peer that closed the connection is 0 bytes, where it was a failure with an error no title knows.
 - The flags of a send or a receive are given to the host as its own. Winsock's went through as they were, and its partial message flag is Linux's "more to come", which holds the data back. A look at a datagram (`MSG_PEEK`) leaves it there instead of taking it, and a `recvfrom` that failed no longer writes an address.
 - `NetDll_WSAWaitForMultipleEvents` waits as long as it is asked to, for any event or for all as asked, and says which one came or that none did. It took the milliseconds for a date long past and returned at once, had any and all the wrong way round, and returned 0 for everything.
