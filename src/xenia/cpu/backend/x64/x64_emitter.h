@@ -287,6 +287,10 @@ class X64Emitter : public Xbyak::CodeGenerator {
                                     const GuestFunction* function);
   void CallIndirect(const hir::Instr* instr, const Xbyak::Reg64& reg);
   void CallExtern(const hir::Instr* instr, const Function* function);
+  // Takes (or gives back) the critical section in r3 and goes to |done| when
+  // nobody else has (or waits for) it; else goes on with nothing changed, for
+  // the export. Uses rax, rcx, rdx and r8.
+  void EmitFreeLock(bool enter, Xbyak::Label& done);
   void CallNative(void* fn);
   void CallNative(uint64_t (*fn)(void* raw_context));
   void CallNative(uint64_t (*fn)(void* raw_context, uint64_t arg0));

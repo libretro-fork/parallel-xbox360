@@ -59,6 +59,10 @@ struct ExportTag {
   // Export blocks the calling thread
   static constexpr type kBlocking = 1u << 5;
   static constexpr type kIsVariable = 1u << 6;
+  // Takes or gives back the critical section in r3, which a backend may do
+  // itself when it is free (libretro/core_guest_lock.h) and calls this else.
+  static constexpr type kLockEnter = 1u << 7;
+  static constexpr type kLockLeave = 1u << 8;
   // Export will be logged on each call.
   static constexpr type kLog = 1u << 30;
   // Export's result will be logged on each call.

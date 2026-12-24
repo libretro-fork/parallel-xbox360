@@ -176,6 +176,8 @@ Between Winsock and the host's sockets stand `libretro/core_net_options.h`, for 
 
 What a loaded module exports is read by `libretro/core_xex_exports.h`, by name from the PE directory and by ordinal from the XEX's own table, never outside the image. `XexModule::OpenNamedExports` gives the names to whoever wants to list them.
 
+`RtlEnterCriticalSection` and `RtlLeaveCriticalSection` carry the export tags `kLockEnter` and `kLockLeave`. The x86-64 emitter puts the free case in front of the call (`X64Emitter::EmitFreeLock`, offsets in `libretro/core_guest_lock.h`, checked against the kernel's structures at compile time) and leaves everything else to the export, with the section as it was found. The ARM64 backend calls the exports.
+
 Waits of guest threads are ended by the signal, not by the thread that finds it: an event takes its first waiter (all of them for a manual-reset one) out of every queue it is in and marks what ended the wait, under the global critical region, which also covers the guest header and a file request's status and signals (`XObject::SatisfyCooperativeWait`, `SignalCompletion` in `xboxkrnl_io.cc`). `XThread::Exit` waits for the thread's posted requests on the scheduler, a hundred milliseconds at a time, so no dispatch thread stands still.
 
 The title's background music is `libretro/core_xmp_player.h` with `AudioMediaPlayer` around it. What is on is one 64-bit word: the song, a number for each request, and the state. The title's threads change it and never wait for the sound device; the worker alone has the file, the decoder and the driver, and looks at the word between blocks. A playlist is one allocation, freed by the last one who looks at it. Only stopping waits, for the song's file to be closed.

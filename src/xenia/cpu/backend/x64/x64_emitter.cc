@@ -16,6 +16,7 @@
 #include <cstring>
 
 #include "third_party/fmt/include/fmt/format.h"
+#include "libretro/core_guest_lock.h"
 #include "xenia/base/assert.h"
 #include <retro_atomic.h>
 #include "xenia/base/debugging.h"
@@ -32,6 +33,7 @@
 #include "xenia/cpu/backend/x64/x64_stack_layout.h"
 #include "xenia/cpu/backend/x64/x64_tracers.h"
 #include "xenia/cpu/cpu_flags.h"
+#include "xenia/cpu/export_resolver.h"
 #include "xenia/cpu/function.h"
 #include "xenia/cpu/function_debug_info.h"
 #include "xenia/cpu/hir/instr.h"
@@ -1354,6 +1356,14 @@ void X64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
     auto extern_function = static_cast<const GuestFunction*>(function);
     if (extern_function->extern_handler()) {
       undefined = false;
+      Xbyak::Label lock_done;
+      const Export* export_data = extern_function->export_data();
+      const bool takes_lock =
+          export_data &&
+          (export_data->tags & (ExportTag::kLockEnter | ExportTag::kLockLeave));
+      if (takes_lock) {
+        EmitFreeLock(!!(export_data->tags & ExportTag::kLockEnter), lock_done);
+      }
       if (cvars::guest_scheduler) {
         mov(eax, dword[GetContextReg() + offsetof(ppc::PPCContext, checkpoint_export_pc)]);
         mov(dword[rsp + StackLayout::GUEST_CHECKPOINT_PC], eax);
@@ -1379,12 +1389,54 @@ void X64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
         mov(ecx, dword[rsp + StackLayout::GUEST_CHECKPOINT_PC]);
         mov(dword[GetContextReg() + offsetof(ppc::PPCContext, checkpoint_export_pc)], ecx);
       }
+      if (takes_lock) {
+        L(lock_done);
+      }
       // rax = host return
     }
   }
   if (undefined) {
     CallNative(UndefinedCallExtern, reinterpret_cast<uint64_t>(function));
   }
+}
+
+void X64Emitter::EmitFreeLock(bool enter, Xbyak::Label& done) {
+  Xbyak::Label contended;
+  // Only registers the call that may follow gives new values anyway.
+  mov(ecx, dword[GetContextReg() + offsetof(ppc::PPCContext, r[3])]);
+  lea(eax, ptr[rcx - 1]);
+  cmp(eax, XE_GUEST_LOCK_ADDRESS_MAX);
+  jae(contended, T_NEAR);
+  mov(eax, dword[GetContextReg() + offsetof(ppc::PPCContext, r[13])]);
+  add(rcx, GetMembaseReg());
+  mov(r8d, dword[GetMembaseReg() + rax + XE_GUEST_PCR_THREAD]);
+  if (enter) {
+    or_(eax, -1);
+    xor_(edx, edx);
+    lock();
+    cmpxchg(dword[rcx + XE_GUEST_LOCK_COUNT], edx);
+    jne(contended, T_NEAR);
+    mov(dword[rcx + XE_GUEST_LOCK_RECURSION], XE_GUEST_LOCK_ONCE);
+    mov(dword[rcx + XE_GUEST_LOCK_OWNER], r8d);
+    jmp(done, T_NEAR);
+  } else {
+    cmp(dword[rcx + XE_GUEST_LOCK_RECURSION], XE_GUEST_LOCK_ONCE);
+    jne(contended, T_NEAR);
+    cmp(dword[rcx + XE_GUEST_LOCK_OWNER], r8d);
+    jne(contended, T_NEAR);
+    // Nobody's before it is free, as the next owner writes its own.
+    xor_(eax, eax);
+    or_(edx, -1);
+    mov(dword[rcx + XE_GUEST_LOCK_RECURSION], eax);
+    mov(dword[rcx + XE_GUEST_LOCK_OWNER], eax);
+    lock();
+    cmpxchg(dword[rcx + XE_GUEST_LOCK_COUNT], edx);
+    je(done, T_NEAR);
+    // Somebody waits: still this thread's, and the export wakes them.
+    mov(dword[rcx + XE_GUEST_LOCK_RECURSION], XE_GUEST_LOCK_ONCE);
+    mov(dword[rcx + XE_GUEST_LOCK_OWNER], r8d);
+  }
+  L(contended);
 }
 
 void X64Emitter::CallNative(void* fn) { CallNativeSafe(fn); }
@@ -2494,19 +2546,18 @@ void X64Emitter::PushStackpoint() {
   // Scratch regs here must NOT be in gpr_reg_map_ — the callee's prolog
   // runs them before the caller's live HIR values would be spilled, so
   // clobbering an allocatable reg corrupts state across the call.
-  mov(rdx, GetBackendCtxPtr(offsetof(X64BackendContext, stackpoints)));
   mov(eax,
       GetBackendCtxPtr(offsetof(X64BackendContext, current_stackpoint_depth)));
-
-  mov(r8, qword[GetContextReg() + offsetof(ppc::PPCContext, r[1])]);
-
-  imul(r9d, eax, sizeof(X64BackendStackpoint));
-  add(rdx, r9);
-
-  mov(qword[rdx + offsetof(X64BackendStackpoint, host_stack_)], rsp);
-  mov(dword[rdx + offsetof(X64BackendStackpoint, guest_stack_)], r8d);
+  mov(rdx, GetBackendCtxPtr(offsetof(X64BackendContext, stackpoints)));
+  static_assert(sizeof(X64BackendStackpoint) == 16);
+  mov(r8d, dword[GetContextReg() + offsetof(ppc::PPCContext, r[1])]);
+  mov(r9d, eax);
+  shl(r9, 4);
+  mov(qword[rdx + r9 + offsetof(X64BackendStackpoint, host_stack_)], rsp);
+  mov(dword[rdx + r9 + offsetof(X64BackendStackpoint, guest_stack_)], r8d);
   mov(r8d, dword[GetContextReg() + offsetof(ppc::PPCContext, lr)]);
-  mov(dword[rdx + offsetof(X64BackendStackpoint, guest_return_address_)], r8d);
+  mov(dword[rdx + r9 + offsetof(X64BackendStackpoint, guest_return_address_)],
+      r8d);
 
   if (IsFeatureEnabled(kX64FlagsIndependentVars)) {
     inc(eax);

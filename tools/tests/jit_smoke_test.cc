@@ -17,6 +17,8 @@
 
 #include "libretro/core_app_messages.h"
 #include "libretro/core_content_name.h"
+#include "libretro/core_guest_lock.h"
+#include "xenia/cpu/export_resolver.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
@@ -1320,6 +1322,160 @@ bool PassTablesGiveTheSameAnswers() {
   return true;
 }
 
+// A title's critical sections, with exports in small: what they are called for
+// is what generated code did not do itself.
+std::atomic<uint32_t> lock_calls{0};
+constexpr uint32_t kLockCode = kCodeBase + 0xFC00, kLock = 0x70000100,
+                   kLockTotal = 0x70000180;
+
+uint8_t* LockAt(xe::cpu::ppc::PPCContext* context, uint32_t offset) {
+  return context->virtual_membase + uint32_t(context->r[3]) + offset;
+}
+uint32_t LockThread(xe::cpu::ppc::PPCContext* context) {
+  return xe::load_and_swap<uint32_t>(context->virtual_membase +
+                                     uint32_t(context->r[13]) +
+                                     XE_GUEST_PCR_THREAD);
+}
+void EnterSlow(xe::cpu::ppc::PPCContext* context, xe::kernel::KernelState*) {
+  ++lock_calls;
+  if (!uint32_t(context->r[3])) return;
+  auto* count = reinterpret_cast<std::atomic<int32_t>*>(
+      LockAt(context, XE_GUEST_LOCK_COUNT));
+  const uint32_t thread = LockThread(context);
+  if (xe::load_and_swap<uint32_t>(LockAt(context, XE_GUEST_LOCK_OWNER)) ==
+      thread) {
+    ++*count;
+    auto* times = LockAt(context, XE_GUEST_LOCK_RECURSION);
+    xe::store_and_swap<uint32_t>(times,
+                                 xe::load_and_swap<uint32_t>(times) + 1);
+    return;
+  }
+  for (int32_t free = -1; !count->compare_exchange_weak(free, 0); free = -1) {
+    std::this_thread::yield();
+  }
+  xe::store_and_swap<uint32_t>(LockAt(context, XE_GUEST_LOCK_RECURSION), 1);
+  xe::store_and_swap<uint32_t>(LockAt(context, XE_GUEST_LOCK_OWNER), thread);
+}
+void LeaveSlow(xe::cpu::ppc::PPCContext* context, xe::kernel::KernelState*) {
+  ++lock_calls;
+  if (!uint32_t(context->r[3])) return;
+  auto* times = LockAt(context, XE_GUEST_LOCK_RECURSION);
+  const uint32_t left = xe::load_and_swap<uint32_t>(times) - 1;
+  xe::store_and_swap<uint32_t>(times, left);
+  if (!left) {
+    xe::store_and_swap<uint32_t>(LockAt(context, XE_GUEST_LOCK_OWNER), 0);
+  }
+  --*reinterpret_cast<std::atomic<int32_t>*>(
+      LockAt(context, XE_GUEST_LOCK_COUNT));
+}
+
+bool FreeLocksStayInGuestCode(xe::Memory* memory,
+                              xe::cpu::Processor* processor,
+                              xe::cpu::Module* module,
+                              xe::cpu::ThreadState* state, uint32_t stack,
+                              uint32_t pcr) {
+  using xe::cpu::Export;
+  using xe::cpu::ExportTag;
+  static Export enter(293, Export::Type::kFunction, "Enter",
+                      ExportTag::kLockEnter);
+  static Export leave(304, Export::Type::kFunction, "Leave",
+                      ExportTag::kLockLeave);
+  // enter: sc 2, blr; leave: the same; then r4 times enter, ++*r5, leave.
+  const uint32_t code[] = {
+      0x44000042, 0x4E800020, 0x44000042, 0x4E800020,
+      0x7C0802A6, 0x9001FFF8, 0x9421FFA0,  // mflr, stw, stwu
+      0x7C7D1B78, 0x7C9E2378, 0x7CBF2B78,  // mr r29-r31, r3-r5
+      0x7FA3EB78, 0x4BFFFFD5,              // mr r3, r29; bl enter
+      0x80DF0000, 0x38C60001, 0x90DF0000,  // lwz, addi, stw
+      0x7FA3EB78, 0x4BFFFFC9,              // mr r3, r29; bl leave
+      0x37DEFFFF, 0x4082FFE0,              // addic. r30, r30, -1; bne
+      0x38210060, 0x8001FFF8, 0x7C0803A6, 0x4E800020,
+  };
+  for (uint32_t i = 0; i < sizeof(code) / 4; ++i) {
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(kLockCode + i * 4),
+                                 code[i]);
+  }
+  for (uint32_t i = 0; i < 2; ++i) {
+    xe::cpu::Function* function = nullptr;
+    module->DeclareFunction(kLockCode + i * 8, &function);
+    if (!function) return false;
+    static_cast<xe::cpu::GuestFunction*>(function)->SetupExtern(
+        i ? LeaveSlow : EnterSlow, i ? &leave : &enter);
+    function->set_status(xe::cpu::Symbol::Status::kDeclared);
+  }
+  auto word = [&](uint32_t offset) {
+    return xe::load_and_swap<uint32_t>(
+        memory->TranslateVirtual(kLock + offset));
+  };
+  auto count = [&]() {
+    return *reinterpret_cast<int32_t*>(
+        memory->TranslateVirtual(kLock + XE_GUEST_LOCK_COUNT));
+  };
+  auto set = [&](int32_t taken, uint32_t times, uint32_t owner) {
+    *reinterpret_cast<int32_t*>(
+        memory->TranslateVirtual(kLock + XE_GUEST_LOCK_COUNT)) = taken;
+    xe::store_and_swap<uint32_t>(
+        memory->TranslateVirtual(kLock + XE_GUEST_LOCK_RECURSION), times);
+    xe::store_and_swap<uint32_t>(
+        memory->TranslateVirtual(kLock + XE_GUEST_LOCK_OWNER), owner);
+  };
+  // Runs enter (or leave); whether the export was called as said and the
+  // section is as said after it.
+  auto run = [&](bool entering, bool by_export, int32_t taken, uint32_t times,
+                 uint32_t owner, uint32_t address = kLock) {
+    lock_calls = 0;
+    state->context()->r[3] = address;
+    processor->Execute(state, kLockCode + (entering ? 0 : 8));
+#if !XE_ARCH_AMD64
+    by_export = true;
+#endif
+    return (lock_calls != 0) == by_export && count() == taken &&
+           word(XE_GUEST_LOCK_RECURSION) == times &&
+           word(XE_GUEST_LOCK_OWNER) == owner;
+  };
+  const uint32_t me = 0x12345678, other = 0x11223344;
+  xe::store_and_swap<uint32_t>(
+      memory->TranslateVirtual(pcr + XE_GUEST_PCR_THREAD), me);
+  set(-1, 0, 0);
+  if (!run(true, false, 0, 1, me) || !run(true, true, 1, 2, me) ||
+      !run(false, true, 0, 1, me) || !run(false, false, -1, 0, 0)) {
+    return false;
+  }
+  set(1, 1, me);  // one waiter: the export gives it back, from what it was
+  if (!run(false, true, 0, 0, 0)) return false;
+  set(0, 1, other);  // not its owner
+  if (!run(false, true, -1, 0, 0)) return false;
+  if (!run(true, true, -1, 0, 0, 0) || !run(false, true, -1, 0, 0, 0)) {
+    return false;
+  }
+
+  // Two threads, one count.
+  constexpr uint32_t kTimes = 300000;
+  xe::store_and_swap<uint32_t>(memory->TranslateVirtual(kLockTotal), 0);
+  auto second = std::make_unique<xe::cpu::ThreadState>(
+      processor, 103, stack + 0x4000, pcr + 0x4000);
+  xe::store_and_swap<uint32_t>(
+      memory->TranslateVirtual(pcr + 0x4000 + XE_GUEST_PCR_THREAD), other);
+  auto loop = [&](xe::cpu::ThreadState* thread) {
+    thread->context()->r[3] = kLock;
+    thread->context()->r[4] = kTimes;
+    thread->context()->r[5] = kLockTotal;
+    processor->Execute(thread, kLockCode + 16);
+  };
+  const auto start = std::chrono::steady_clock::now();
+  loop(state);
+  const double alone = std::chrono::duration<double, std::nano>(
+                           std::chrono::steady_clock::now() - start)
+                           .count();
+  std::thread thread([&]() { loop(second.get()); });
+  loop(state);
+  thread.join();
+  printf("a free critical section: %.1f ns for both calls\n", alone / kTimes);
+  return xe::load_and_swap<uint32_t>(memory->TranslateVirtual(kLockTotal)) ==
+             3 * kTimes &&
+         count() == -1 && !word(XE_GUEST_LOCK_OWNER);
+}
+
 }  // namespace
 
 int main() {
@@ -1467,6 +1623,12 @@ int main() {
   if (wrong) {
     return 1;
   }
+  if (!FreeLocksStayInGuestCode(memory.get(), processor.get(), code_module,
+                                thread_state.get(), stack, pcr)) {
+    puts("FAIL: critical sections in generated code");
+    return 1;
+  }
+  context->r[1] = stack_pointer;
 
   // Two threads through functions neither has run, in the same order: each
   // is compiled by whichever gets to it first while the other waits for that

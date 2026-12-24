@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A critical section nobody else wants is taken and given back by the generated code itself on x86-64 (`libretro/core_guest_lock.h`), in 24 ns for both where the two calls into the kernel took 50 or more. Dead or Alive 4 spent about an eighth of its processor time in these two calls. One that is contended, spun on, entered again by its owner or left by another thread goes to the kernel as before.
+- Entering a guest function takes fewer instructions: where its stack record goes is no longer multiplied out.
 - A guest thread that ends waits for the file requests it has made, as on the console. Dead or Alive 4 reads and writes its save from a thread of its own, waits for that thread and then looks at how the request went: when the read was slower than the thread, the save never finished ("NOW SAVING" for good) or the core crashed. Found by upstream Xenia Edge in Dead or Alive Xtreme 2 (896b7115).
 - Every signal of an event ends a wait. It was only noted, and found by the waiting thread when that ran: of two sets in a row the second was lost, as was the set of a manual-reset event that was reset at once (after upstream's 921c5d30 and 7d4e0048).
 - A finished file request writes its status and gives its signals in one step. A title that polls the status and asks again with the same event could have the new request's wait ended by the old one. A write's status is there before the file is signaled.

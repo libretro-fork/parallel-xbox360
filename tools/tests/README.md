@@ -94,6 +94,8 @@ alive through the rest of the test. The core's own handler in `libretro.cpp`
 and the call sites that now fail instead of exiting are not run by it. CI runs it on
 Linux x86_64 and arm64 after the build. The A64 backend's run of it has so
 far been a cross build under `qemu-aarch64`, not hardware.
+It also runs critical sections in guest code, free ones and every kind that goes
+to the export, and two threads that count under one.
 
 It also reads guest wide strings with `read_u16string_and_swap` (to the
 terminator and to a count before, at and past it, and an empty one), and

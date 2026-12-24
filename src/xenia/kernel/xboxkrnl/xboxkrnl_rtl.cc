@@ -14,6 +14,7 @@
 #include <retro_atomic.h>
 #include <encodings/crc32.h>
 
+#include "libretro/core_guest_lock.h"
 #include "libretro/core_rtl.h"
 #include "xenia/base/pe_image.h"
 #include "xenia/kernel/kernel_state.h"
@@ -513,6 +514,16 @@ struct X_RTL_CRITICAL_SECTION {
 };
 #pragma pack(pop)
 static_assert_size(X_RTL_CRITICAL_SECTION, 28);
+// Generated code takes a free one itself.
+static_assert(offsetof(X_RTL_CRITICAL_SECTION, lock_count) ==
+              XE_GUEST_LOCK_COUNT);
+static_assert(offsetof(X_RTL_CRITICAL_SECTION, recursion_count) ==
+              XE_GUEST_LOCK_RECURSION);
+static_assert(offsetof(X_RTL_CRITICAL_SECTION, owning_thread) ==
+              XE_GUEST_LOCK_OWNER);
+static_assert(offsetof(X_KPCR, prcb_data) +
+                  offsetof(X_KPRCB, current_thread) ==
+              XE_GUEST_PCR_THREAD);
 
 void xeRtlInitializeCriticalSection(X_RTL_CRITICAL_SECTION* cs,
                                     uint32_t cs_ptr) {
@@ -603,8 +614,8 @@ void RtlEnterCriticalSection_entry(pointer_t<X_RTL_CRITICAL_SECTION> cs) {
   cs->owning_thread = cur_thread;
   cs->recursion_count = 1;
 }
-DECLARE_XBOXKRNL_EXPORT2(RtlEnterCriticalSection, kNone, kImplemented,
-                         kHighFrequency);
+DECLARE_XBOXKRNL_EXPORT3(RtlEnterCriticalSection, kNone, kImplemented,
+                         kHighFrequency, kLockEnter);
 
 dword_result_t RtlTryEnterCriticalSection_entry(
     pointer_t<X_RTL_CRITICAL_SECTION> cs) {
@@ -670,8 +681,8 @@ void RtlLeaveCriticalSection_entry(pointer_t<X_RTL_CRITICAL_SECTION> cs) {
     xeKeSetEvent(reinterpret_cast<X_KEVENT*>(cs.host_address()), 1, 0);
   }
 }
-DECLARE_XBOXKRNL_EXPORT2(RtlLeaveCriticalSection, kNone, kImplemented,
-                         kHighFrequency);
+DECLARE_XBOXKRNL_EXPORT3(RtlLeaveCriticalSection, kNone, kImplemented,
+                         kHighFrequency, kLockLeave);
 
 struct X_TIME_FIELDS {
   xe::be<uint16_t> year;
