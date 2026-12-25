@@ -226,6 +226,10 @@ extern void (*preempt_yield_handler)(void* raw_context);
 // another thread has changed something. Offers the host's processor to threads
 // with something to do and comes back at once if there are none.
 extern void (*idle_turn_handler)(void* raw_context);
+// The same for a loop that may be doing something after all. Sees whether turns
+// leave the thread's registers and stack alone, calls the one above if so, and
+// sets the context's idle_turns to when it wants to be called again.
+void LookAtIdleTurn(void* raw_context);
 
 }  // namespace backend
 }  // namespace cpu

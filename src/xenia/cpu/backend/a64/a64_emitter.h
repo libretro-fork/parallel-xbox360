@@ -225,9 +225,9 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   // log_safepoint_pc is on; 0 means unknown.
   void EmitPreemptCheck(uint32_t guest_address = 0);
   // Counts a turn of a loop that only waits, and once there have been enough in
-  // a row lets idle_turn_handler offer the processor. At a block head, as
-  // above.
-  void EmitIdleTurn();
+  // a row lets idle_turn_handler offer the processor, or LookAtIdleTurn see
+  // whether to. At a block head, as above.
+  void EmitIdleTurn(bool look);
 
   // ARM64 conditional branches (cbz/cbnz: ±1 MiB, tbz/tbnz: ±32 KiB,
   // b.cond: ±1 MiB) can fall short of their target in large guest functions.

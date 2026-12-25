@@ -1414,7 +1414,7 @@ void A64Emitter::EmitPreemptCheck(uint32_t guest_address) {
   L(after);
 }
 
-void A64Emitter::EmitIdleTurn() {
+void A64Emitter::EmitIdleTurn(bool look) {
   Label& after = NewCachedLabel();
   static_assert(offsetof(ppc::PPCContext, idle_turns) < 4096);
   const uint32_t turns_offset =
@@ -1422,14 +1422,19 @@ void A64Emitter::EmitIdleTurn() {
   // The thunk returns in Fpu, while the hot path may hold a VMX mode.
   const FPCRMode held_mode = fpcr_mode_;
   Label& enough =
-      AddToTail([&after, turns_offset, held_mode](A64Emitter& e, Label&) {
+      AddToTail([&after, turns_offset, held_mode, look](A64Emitter& e, Label&) {
         // The next ones come sooner.
         e.mov(e.w8, 256 - hir::kIdleTurnsBetweenOffers);
         e.strb(e.w8, ptr(e.x20, turns_offset));
-        e.isb(SY);
-        e.mov(e.x0,
-              reinterpret_cast<uint64_t>(&xe::cpu::backend::idle_turn_handler));
-        e.ldr(e.x0, ptr(e.x0));
+        if (look) {
+          e.mov(e.x0,
+                reinterpret_cast<uint64_t>(&xe::cpu::backend::LookAtIdleTurn));
+        } else {
+          e.isb(SY);
+          e.mov(e.x0, reinterpret_cast<uint64_t>(
+                          &xe::cpu::backend::idle_turn_handler));
+          e.ldr(e.x0, ptr(e.x0));
+        }
         e.ldr(e.x9, e.BackendCtxPtr(offsetof(A64BackendContext,
                                              guest_to_host_thunk_address)));
         e.blr(e.x9);

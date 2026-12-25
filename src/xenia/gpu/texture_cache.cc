@@ -283,6 +283,7 @@ void TextureCache::CompletedSubmissionUpdated(
     assert_true(found_texture_it != textures_.end());
     if (found_texture_it != textures_.end()) {
       assert_true(found_texture_it->second.get() == texture);
+      xe_texture_memo_forget(&texture_memo_, texture->key().words().data());
       textures_.erase(found_texture_it);
       // `texture` is invalid now.
     }
@@ -728,6 +729,7 @@ void TextureCache::WatchCallback(const global_unique_lock_type& global_lock,
 
 void TextureCache::DestroyAllTextures(bool from_destructor) {
   ResetTextureBindings(from_destructor);
+  xe_texture_memo_clear(&texture_memo_);
   textures_.clear();
   COUNT_profile_set("gpu/texture_cache/textures", 0);
 }
@@ -773,9 +775,16 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
   // Try to find an existing texture.
   // TODO(Triang3l): Reuse a texture with mip_page unchanged, but base_page
   // previously 0, now not 0, to save memory - common case in streaming.
+  const std::array<uint32_t, 4> key_words = key.words();
+  if (void* remembered =
+          xe_texture_memo_find(&texture_memo_, key_words.data())) {
+    return static_cast<Texture*>(remembered);
+  }
   auto found_texture_it = textures_.find(key);
   if (found_texture_it != textures_.end()) {
-    return found_texture_it->second.get();
+    Texture* found = found_texture_it->second.get();
+    xe_texture_memo_put(&texture_memo_, key_words.data(), found);
+    return found;
   }
 
   // Create the texture and add it to the map.

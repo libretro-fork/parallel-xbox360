@@ -105,7 +105,10 @@ after recording and other forms. The times are printed and not checked.
 Loops that wait for another thread are run with the test in the host's place:
 one on a flag and one that takes a lock to look have to offer the processor
 exactly as often as said, and `strlen`, a count, a walk along a list and a loop
-that writes not at all.
+that writes not at all. Two more call a function each turn: one waits as the
+Direct3D library does for the GPU and has to offer, one walks a list with its
+place only on the stack and must not. A loop that never offers is ended after
+ten seconds, so the test fails and does not hang.
 
 It also reads guest wide strings with `read_u16string_and_swap` (to the
 terminator and to a count before, at and past it, and an empty one), and
@@ -336,6 +339,10 @@ call the kernel's file exports themselves, with a guest thread's context, on a f
 in the build directory: positions, renames, completion waits, bad handles, and files
 deleted, overwritten, resized and dated while others have them open.
 `core_file_time_test.c` covers `core_file_time.h`.
+
+`core_texture_memo_test.c` covers `core_texture_memo.h`: a texture is found under
+its own key only, not after it is forgotten, and textures one after the other in
+memory spread over the places.
 
 `core_native_objects_test.c` covers `core_native_objects.h` against a plain array,
 through growths. Group 6 of `guest_wait_test` sets objects up again at one address,

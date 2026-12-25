@@ -1711,6 +1711,9 @@ bool WaitingLoopsOfferTheProcessor(xe::Memory* memory,
   // work, looked for with the lock taken. And no waiting: length: strlen of r3.
   // count: bdnz r4 times. beat: counts at r3 + 4 up to what is at r3. walk: a
   // list to its end.
+  // And with a function called each turn: fence: as the Direct3D library waits
+  // for the GPU, noting the time in its frame. iterate: a list again, with the
+  // place in it only in the frame.
   enum : uint32_t {
     kFlag = 0x00,
     kWorker = 0x10,
@@ -1718,6 +1721,8 @@ bool WaitingLoopsOfferTheProcessor(xe::Memory* memory,
     kCount = 0x94,
     kBeat = 0xA0,
     kWalk = 0xBC,
+    kFence = 0xD0,
+    kIterate = 0x124,
   };
   const uint32_t code[] = {
       0x80830000, 0x2C040000, 0x4182FFF8, 0x4E800020, 0x7C0802A6, 0x9001FFF8,
@@ -1728,7 +1733,14 @@ bool WaitingLoopsOfferTheProcessor(xe::Memory* memory,
       0x7C651B78, 0x88850000, 0x38A50001, 0x2C040000, 0x4082FFF4, 0x7C632850,
       0x4E800020, 0x7C8903A6, 0x42000000, 0x4E800020, 0x80A30004, 0x38A50001,
       0x90A30004, 0x80830000, 0x7C052000, 0x4180FFEC, 0x4E800020, 0x7C651B78,
-      0x80A50000, 0x2C050000, 0x4082FFF8, 0x4E800020,
+      0x80A50000, 0x2C050000, 0x4082FFF8, 0x4E800020, 0x7C0802A6, 0x9001FFF8,
+      0x9421FF80, 0x7C7E1B78, 0x3BE00000, 0x93E10050, 0x38610050, 0x48000029,
+      0x28030000, 0x41820010, 0x817E0000, 0x2C0B0000, 0x4182FFE4, 0x38210080,
+      0x8001FFF8, 0x7C0803A6, 0x4E800020, 0x81630000, 0x91630004, 0x38600001,
+      0x4E800020, 0x7C0802A6, 0x9001FFF8, 0x9421FF80, 0x90610050, 0x38610050,
+      0x4800001D, 0x28030000, 0x4082FFF4, 0x38210080, 0x8001FFF8, 0x7C0803A6,
+      0x4E800020, 0x81630000, 0x816B0000, 0x91630000, 0x7D635B78, 0x39600000,
+      0x28030000, 0x4D820020, 0x38600001, 0x4E800020,
   };
   for (uint32_t i = 0; i < sizeof(code) / 4; ++i) {
     xe::store_and_swap<uint32_t>(memory->TranslateVirtual(kWaitCode + i * 4),
@@ -1743,6 +1755,26 @@ bool WaitingLoopsOfferTheProcessor(xe::Memory* memory,
   } restore;
   xe::cpu::backend::idle_turn_handler = OfferTaken;
   offers_memory = memory;
+  // Ends the wait of a loop that offers nothing, so that it fails here and the
+  // test does not hang.
+  struct Rescue {
+    std::atomic<bool> done{false};
+    std::thread thread;
+    explicit Rescue(xe::Memory* memory)
+        : thread([this, memory] {
+            for (int i = 0; !done.load(); ++i) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(10));
+              if (i > 1000) {
+                xe::store_and_swap<uint32_t>(
+                    memory->TranslateVirtual(kLock + kWork), 1);
+              }
+            }
+          }) {}
+    ~Rescue() {
+      done.store(true);
+      thread.join();
+    }
+  } rescue(memory);
   auto* const context = state->context();
   auto run = [&](uint32_t function, uint32_t r3, uint32_t r4,
                  uint32_t until_work) {
@@ -1790,7 +1822,12 @@ bool WaitingLoopsOfferTheProcessor(xe::Memory* memory,
     xe::store_and_swap<uint32_t>(word(memory_used + i),
                                  i + 4 < kLong ? memory_used + i + 4 : 0);
   }
-  return is("a list", run(kWalk, memory_used, 0, 1) && !offers);
+  if (!is("a list", run(kWalk, memory_used, 0, 1) && !offers)) return false;
+  xe::store_and_swap<uint32_t>(word(kLock + kWork), 0);
+  if (!is("a fence", run(kFence, kLock + kWork, 0, 5) && offers == 5)) {
+    return false;
+  }
+  return is("a list by calls", run(kIterate, memory_used, 0, 1) && !offers);
 }
 
 }  // namespace

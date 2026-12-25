@@ -2481,26 +2481,31 @@ void X64Emitter::EmitPreemptCheck(uint32_t guest_address) {
   L(after);
 }
 
-void X64Emitter::EmitIdleTurn() {
+void X64Emitter::EmitIdleTurn(bool look) {
   Xbyak::Label& after = NewCachedLabel();
   Xbyak::Address turns =
       byte[GetContextReg() + offsetof(ppc::PPCContext, idle_turns)];
   add(turns, 1);
   Xbyak::Label& enough =
-      AddToTail([&after, turns](X64Emitter& e, Xbyak::Label& tail) {
+      AddToTail([&after, turns, look](X64Emitter& e, Xbyak::Label& tail) {
         e.L(tail);
         // The next ones come sooner.
         e.mov(turns, uint32_t(uint8_t(-hir::kIdleTurnsBetweenOffers)));
         e.mov(e.qword[e.rsp + StackLayout::GUEST_PREEMPT_SAVE + 0], e.rax);
         e.mov(e.qword[e.rsp + StackLayout::GUEST_PREEMPT_SAVE + 8], e.rcx);
         e.mov(e.qword[e.rsp + StackLayout::GUEST_PREEMPT_SAVE + 16], e.rdx);
-        // For the core's other thread, if it has one.
-        for (int i = 0; i < 4; ++i) {
-          e.pause();
+        if (look) {
+          e.mov(e.rcx,
+                reinterpret_cast<uint64_t>(&xe::cpu::backend::LookAtIdleTurn));
+        } else {
+          // For the core's other thread, if it has one.
+          for (int i = 0; i < 4; ++i) {
+            e.pause();
+          }
+          e.mov(e.rax, reinterpret_cast<uint64_t>(
+                           &xe::cpu::backend::idle_turn_handler));
+          e.mov(e.rcx, e.qword[e.rax]);
         }
-        e.mov(e.rax,
-              reinterpret_cast<uint64_t>(&xe::cpu::backend::idle_turn_handler));
-        e.mov(e.rcx, e.qword[e.rax]);
         e.call(e.backend()->guest_to_host_thunk());
         e.mov(e.rax, e.qword[e.rsp + StackLayout::GUEST_PREEMPT_SAVE + 0]);
         e.mov(e.rcx, e.qword[e.rsp + StackLayout::GUEST_PREEMPT_SAVE + 8]);

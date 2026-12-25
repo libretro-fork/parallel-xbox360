@@ -83,7 +83,7 @@ struct CHECK_PREEMPT
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     e.EmitPreemptCheck(uint32_t(i.instr->src1.offset));
     if (i.instr->flags & hir::CHECK_PREEMPT_IDLE_TURN) {
-      e.EmitIdleTurn();
+      e.EmitIdleTurn(!!(i.instr->flags & hir::CHECK_PREEMPT_IDLE_LOOK));
     }
   }
 };

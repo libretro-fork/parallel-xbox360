@@ -2251,8 +2251,13 @@ VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed,
   view_key.is_array = uint32_t(is_array);
 
   // Try to find an existing view.
+  if (last_view_ != VK_NULL_HANDLE && last_view_key_ == view_key) {
+    return last_view_;
+  }
   auto it = views_.find(view_key);
   if (it != views_.end()) {
+    last_view_key_ = view_key;
+    last_view_ = it->second;
     return it->second;
   }
 

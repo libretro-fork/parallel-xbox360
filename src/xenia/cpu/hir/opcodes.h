@@ -55,6 +55,8 @@ enum CheckPreemptFlags {
   // At the head of a loop that can go round with nothing changed but what
   // another thread changes: counted, see PreemptCheckInjectionPass.
   CHECK_PREEMPT_IDLE_TURN = 1 << 0,
+  // Along with it: only a look at the thread's state tells.
+  CHECK_PREEMPT_IDLE_LOOK = 1 << 1,
 };
 // Idle turns between two offers of the processor, after a first 256.
 constexpr int kIdleTurnsBetweenOffers = 16;

@@ -11,8 +11,6 @@
 #define XENIA_GPU_TEXTURE_CACHE_H_
 
 #include <array>
-#include "libretro/core_texture_dirty.h"
-#include "libretro/core_pointer_unique.h"
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -20,6 +18,9 @@
 #include <type_traits>
 #include <unordered_map>
 
+#include "libretro/core_pointer_unique.h"
+#include "libretro/core_texture_dirty.h"
+#include "libretro/core_texture_memo.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/hash.h"
 #include "xenia/base/math.h"
@@ -225,6 +226,13 @@ class TextureCache {
       return !std::memcmp(this, &key, sizeof(*this));
     }
     bool operator!=(const TextureKey& key) const { return !(*this == key); }
+    // For the memo.
+    std::array<uint32_t, 4> words() const {
+      std::array<uint32_t, 4> words;
+      static_assert(sizeof(words) == sizeof(TextureKey));
+      std::memcpy(words.data(), this, sizeof(words));
+      return words;
+    }
 
     uint32_t GetWidth() const { return width_minus_1 + 1; }
     uint32_t GetHeight() const { return height_minus_1 + 1; }
@@ -781,6 +789,8 @@ class TextureCache {
 
   std::unordered_map<TextureKey, std::unique_ptr<Texture>, TextureKey::Hasher>
       textures_;
+  // In front of it, as most draws use what a recent one did.
+  xe_texture_memo texture_memo_ = {};
 
   uint64_t textures_total_host_memory_usage_ = 0;
 

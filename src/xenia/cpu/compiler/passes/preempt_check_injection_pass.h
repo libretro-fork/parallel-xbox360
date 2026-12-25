@@ -27,6 +27,11 @@ namespace passes {
 // CHECK_PREEMPT_IDLE_TURN: the turns are counted in the context, and after
 // enough in a row the host may give the processor to another thread. Where a
 // way through the loop leaves that one, the count starts again.
+//
+// Where the way calls functions or writes the stack, as the Direct3D library's
+// wait for the GPU does, the compiler cannot tell a wait from work. Such a head
+// is marked CHECK_PREEMPT_IDLE_LOOK as well, and idle_look_handler decides, by
+// whether a turn leaves the registers and the stack as they were.
 class PreemptCheckInjectionPass : public CompilerPass {
  public:
   PreemptCheckInjectionPass();

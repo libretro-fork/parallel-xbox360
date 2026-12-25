@@ -379,6 +379,9 @@ class VulkanTextureCache final : public TextureCache {
     Usage usage_ = Usage::kUndefined;
 
     std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_;
+    // The one asked for last, null at first. Views go with the texture only.
+    ViewKey last_view_key_;
+    VkImageView last_view_ = VK_NULL_HANDLE;
 
     // For 3D textures sampled as 2D - cached 2D texture loaded from slice 0.
     // Uses a modified key (depth=1) with 3D tiling to read from guest memory.

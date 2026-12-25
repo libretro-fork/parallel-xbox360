@@ -46,6 +46,7 @@ struct Mark {
   bool seen;
   bool check;
   bool idle_head;    // counts turns
+  bool idle_look;    // see CHECK_PREEMPT_IDLE_LOOK
   bool ends_idling;  // sets the count back
   // On an idle way, and where the last of those leaves the block: past its end,
   // or by a branch, after which the block goes on with something else.
@@ -87,8 +88,11 @@ class IdleWays {
   bool Find(Block* head) {
     head_ = head;
     visits_ = 0;
+    look_ = false;
     return Visit(head, 0);
   }
+  // Whether one of those last found needs CHECK_PREEMPT_IDLE_LOOK.
+  bool look() const { return look_; }
 
  private:
   static constexpr uint32_t kMaxBlocks = 6;
@@ -97,11 +101,49 @@ class IdleWays {
   struct Step {
     Block* block;
     const Instr* branch;  // left by, or null past the end
+    bool look;            // called something or wrote the stack so far
     // By the first byte of what is in the context: read before it was written
     // in this turn, and written.
     uint64_t reads[kContextWords];
     uint64_t writes[kContextWords];
   };
+
+  // Whether an address is the stack pointer or a little from it.
+  static bool IsOnStack(const Value* address) {
+    for (int i = 0; i < 4 && address && address->def; ++i) {
+      const Instr* def = address->def;
+      switch (def->opcode->num) {
+        case OPCODE_LOAD_CONTEXT:
+          return def->src1.offset == offsetof(ppc::PPCContext, r[1]);
+        case OPCODE_ADD:
+          address =
+              def->src1.value->IsConstant() ? def->src2.value : def->src1.value;
+          break;
+        case OPCODE_ASSIGN:
+        case OPCODE_TRUNCATE:
+        case OPCODE_ZERO_EXTEND:
+          address = def->src1.value;
+          break;
+        default:
+          return false;
+      }
+    }
+    return false;
+  }
+
+  // Whether what the instruction does may be no change after all.
+  static bool NeedsLook(const Instr* i) {
+    switch (i->opcode->num) {
+      case OPCODE_CALL:
+      case OPCODE_CALL_INDIRECT:
+        return !(i->flags & CALL_TAIL);
+      case OPCODE_STORE:
+      case OPCODE_STORE_OFFSET:
+        return IsOnStack(i->src1.value);
+      default:
+        return false;
+    }
+  }
 
   // Whether the instruction leaves memory and other threads alone. One that
   // does not and is taken for one that does costs a moment of the processor
@@ -154,7 +196,10 @@ class IdleWays {
     bool found = false;
     for (const Instr* i = block->instr_head; i; i = i->next) {
       if (!ChangesNothing(i)) {
-        return found;
+        if (!NeedsLook(i)) {
+          return found;
+        }
+        step.look = true;
       }
       const size_t at = static_cast<size_t>(i->src1.offset);
       if (i->opcode == &OPCODE_LOAD_CONTEXT_info) {
@@ -192,6 +237,7 @@ class IdleWays {
         return false;
       }
     }
+    look_ |= last.look;
     for (uint32_t i = 0; i <= depth; ++i) {
       const Step& step = steps_[i];
       Mark& mark = marks_.of(step.block);
@@ -215,6 +261,7 @@ class IdleWays {
   Step* steps_;
   Block* head_ = nullptr;
   uint32_t visits_ = 0;
+  bool look_ = false;
 };
 
 void StartCountAgain(HIRBuilder* builder, Instr* before) {
@@ -291,6 +338,7 @@ bool PreemptCheckInjectionPass::Run(HIRBuilder* builder) {
     for (auto block = builder->first_block(); block; block = block->next) {
       Mark& mark = marks.of(block);
       mark.idle_head = mark.idle_head && ways.Find(block);
+      mark.idle_look = mark.idle_head && ways.look();
     }
     for (auto block = builder->first_block(); block; block = block->next) {
       const Mark& mark = marks.of(block);
@@ -353,6 +401,9 @@ bool PreemptCheckInjectionPass::Run(HIRBuilder* builder) {
           check->src1.offset = guest_address;
           if (mark.idle_head) {
             check->flags |= CHECK_PREEMPT_IDLE_TURN;
+            if (mark.idle_look) {
+              check->flags |= CHECK_PREEMPT_IDLE_LOOK;
+            }
           }
           check->MoveBefore(first);
         }
