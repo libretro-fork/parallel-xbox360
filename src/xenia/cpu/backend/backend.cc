@@ -16,6 +16,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/debugging.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/threading.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/thread_state.h"
 
@@ -39,6 +40,9 @@ void* Backend::AllocThreadData() { return nullptr; }
 void Backend::FreeThreadData(void* thread_data) {}
 
 void (*preempt_yield_handler)(void* raw_context) = nullptr;
+
+static void OfferProcessor(void*) { xe::threading::MaybeYield(); }
+void (*idle_turn_handler)(void* raw_context) = OfferProcessor;
 
 uint64_t TrapDebugPrint(void* raw_context) {
   auto thread_state =

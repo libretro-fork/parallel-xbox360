@@ -5,26 +5,26 @@
 // emulator's fatal errors: with a handler they must not end the process, and
 // two compiler passes on functions built here, whose tables live in the
 // compiler's scratch arena.
-#include <cstdint>
-#include <cstdio>
-#include <memory>
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <thread>
 
 #include "libretro/core_app_messages.h"
 #include "libretro/core_content_name.h"
 #include "libretro/core_guest_lock.h"
-#include "xenia/cpu/export_resolver.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/string_util.h"
+#include "xenia/cpu/backend/backend.h"
+#include "xenia/cpu/export_resolver.h"
 #if XE_ARCH_AMD64
 #include "xenia/cpu/backend/x64/x64_backend.h"
 #elif XE_ARCH_ARM64
@@ -1435,9 +1435,6 @@ bool FreeLocksStayInGuestCode(xe::Memory* memory,
     lock_calls = 0;
     state->context()->r[3] = address;
     processor->Execute(state, kLockCode + (entering ? 0 : 8));
-#if !XE_ARCH_AMD64
-    by_export = true;
-#endif
     return (lock_calls != 0) == by_export && count() == taken &&
            word(XE_GUEST_LOCK_RECURSION) == times &&
            word(XE_GUEST_LOCK_OWNER) == owner;
@@ -1692,6 +1689,110 @@ bool ShortFunctionsKeepTheirAnswers(xe::Memory* memory,
   return true;
 }
 
+constexpr uint32_t kWaitCode = kLockCode + 0x220;
+constexpr uint32_t kWork = 0x30, kWorkDone = 0x34;  // from the lock
+uint32_t offers = 0, offers_until_work = 0;
+xe::Memory* offers_memory = nullptr;
+
+// What the host is offered the processor through. The thread waited for gets
+// its turn here, now and then.
+void OfferTaken(void*) {
+  if (++offers % offers_until_work == 0) {
+    xe::store_and_swap<uint32_t>(offers_memory->TranslateVirtual(kLock + kWork),
+                                 1);
+  }
+}
+
+// Loops that only wait for another thread offer the processor, and no others.
+bool WaitingLoopsOfferTheProcessor(xe::Memory* memory,
+                                   xe::cpu::Processor* processor,
+                                   xe::cpu::ThreadState* state) {
+  // flag: until there is work at r3. worker: for the lock at r3, two pieces of
+  // work, looked for with the lock taken. And no waiting: length: strlen of r3.
+  // count: bdnz r4 times. beat: counts at r3 + 4 up to what is at r3. walk: a
+  // list to its end.
+  enum : uint32_t {
+    kFlag = 0x00,
+    kWorker = 0x10,
+    kLength = 0x78,
+    kCount = 0x94,
+    kBeat = 0xA0,
+    kWalk = 0xBC,
+  };
+  const uint32_t code[] = {
+      0x80830000, 0x2C040000, 0x4182FFF8, 0x4E800020, 0x7C0802A6, 0x9001FFF8,
+      0x9421FFA0, 0x7C7D1B78, 0x3BC00002, 0x7FA3EB78, 0x4BFFFDB9, 0x809D0030,
+      0x2C040000, 0x41820020, 0x38800000, 0x909D0030, 0x80BD0034, 0x38A50001,
+      0x90BD0034, 0x7C05F000, 0x41820010, 0x7FA3EB78, 0x4BFFFD91, 0x4BFFFFC8,
+      0x7FA3EB78, 0x4BFFFD85, 0x38210060, 0x8001FFF8, 0x7C0803A6, 0x4E800020,
+      0x7C651B78, 0x88850000, 0x38A50001, 0x2C040000, 0x4082FFF4, 0x7C632850,
+      0x4E800020, 0x7C8903A6, 0x42000000, 0x4E800020, 0x80A30004, 0x38A50001,
+      0x90A30004, 0x80830000, 0x7C052000, 0x4180FFEC, 0x4E800020, 0x7C651B78,
+      0x80A50000, 0x2C050000, 0x4082FFF8, 0x4E800020,
+  };
+  for (uint32_t i = 0; i < sizeof(code) / 4; ++i) {
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(kWaitCode + i * 4),
+                                 code[i]);
+  }
+  auto word = [&](uint32_t address) {
+    return memory->TranslateVirtual<uint8_t*>(address);
+  };
+  struct Restore {
+    void (*was)(void*) = xe::cpu::backend::idle_turn_handler;
+    ~Restore() { xe::cpu::backend::idle_turn_handler = was; }
+  } restore;
+  xe::cpu::backend::idle_turn_handler = OfferTaken;
+  offers_memory = memory;
+  auto* const context = state->context();
+  auto run = [&](uint32_t function, uint32_t r3, uint32_t r4,
+                 uint32_t until_work) {
+    offers = 0;
+    offers_until_work = until_work;
+    context->r[3] = r3;
+    context->r[4] = r4;
+    return processor->Execute(state, kWaitCode + function);
+  };
+  auto is = [](const char* what, bool right) {
+    if (!right) printf("%s: %u offers\n", what, offers);
+    return right;
+  };
+  xe::store_and_swap<uint32_t>(word(kLock + kWork), 0);
+  xe::store_and_swap<uint32_t>(word(kLock + kWorkDone), 0);
+  if (!is("a flag", run(kFlag, kLock + kWork, 0, 5) && offers == 5)) {
+    return false;
+  }
+  xe::store_and_swap<uint32_t>(word(kLock + kWork), 0);
+  lock_calls = 0;
+  if (!is("a worker",
+          run(kWorker, kLock, 0, 3) && offers == 6 && !lock_calls &&
+              xe::load_and_swap<uint32_t>(word(kLock + kWorkDone)) == 2)) {
+    return false;
+  }
+  // The counts start again with each piece of work, so this is 256 turns and 2
+  // times 16, twice, and no offer when there is always something to do.
+  xe::store_and_swap<uint32_t>(word(kLock + kWork), 1);
+  xe::store_and_swap<uint32_t>(word(kLock + kWorkDone), 0);
+  if (!is("a busy worker", run(kWorker, kLock, 0, 1) && offers == 1)) {
+    return false;
+  }
+  const uint32_t memory_used = 0x70002000, kLong = 0x1000;
+  std::memset(word(memory_used), 'x', kLong);
+  *word(memory_used + kLong) = 0;
+  if (!is("strlen", run(kLength, memory_used, 0, 1) && !offers &&
+                        uint32_t(context->r[3]) == kLong + 1)) {
+    return false;
+  }
+  if (!is("a count", run(kCount, 0, 5000, 1) && !offers)) return false;
+  xe::store_and_swap<uint32_t>(word(memory_used), 5000);
+  xe::store_and_swap<uint32_t>(word(memory_used + 4), 0);
+  if (!is("a beat", run(kBeat, memory_used, 0, 1) && !offers)) return false;
+  for (uint32_t i = 0; i < kLong; i += 4) {
+    xe::store_and_swap<uint32_t>(word(memory_used + i),
+                                 i + 4 < kLong ? memory_used + i + 4 : 0);
+  }
+  return is("a list", run(kWalk, memory_used, 0, 1) && !offers);
+}
+
 }  // namespace
 
 int main() {
@@ -1848,6 +1949,13 @@ int main() {
   if (!ShortFunctionsKeepTheirAnswers(memory.get(), processor.get(),
                                       thread_state.get())) {
     puts("FAIL: short functions");
+    return 1;
+  }
+
+  context->r[1] = stack_pointer;
+  if (!WaitingLoopsOfferTheProcessor(memory.get(), processor.get(),
+                                     thread_state.get())) {
+    puts("FAIL: loops that wait");
     return 1;
   }
 

@@ -19,6 +19,14 @@ namespace passes {
 
 // Prepends a preemption safepoint to the entry block and every back-edge
 // target when the guest scheduler is on. The x64 and a64 emitters lower it.
+//
+// Titles have threads that never wait: they take a lock, see nothing to do,
+// give it back and go round again. On the console such a thread has a processor
+// to itself; here it takes one from the threads it waits for. A way round a
+// loop that changes nothing it reads is found here, and its head marked
+// CHECK_PREEMPT_IDLE_TURN: the turns are counted in the context, and after
+// enough in a row the host may give the processor to another thread. Where a
+// way through the loop leaves that one, the count starts again.
 class PreemptCheckInjectionPass : public CompilerPass {
  public:
   PreemptCheckInjectionPass();

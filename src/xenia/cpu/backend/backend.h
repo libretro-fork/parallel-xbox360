@@ -222,6 +222,11 @@ uint64_t TrapDebugPrint(void* raw_context);
 // context's preempt_requested flag.
 extern void (*preempt_yield_handler)(void* raw_context);
 
+// Called now and then by a guest loop that does nothing but look whether
+// another thread has changed something. Offers the host's processor to threads
+// with something to do and comes back at once if there are none.
+extern void (*idle_turn_handler)(void* raw_context);
+
 }  // namespace backend
 }  // namespace cpu
 }  // namespace xe

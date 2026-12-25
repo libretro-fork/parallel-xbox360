@@ -441,6 +441,10 @@ typedef struct alignas(64) PPCContext_s {
   // over.
   uint8_t preempt_requested;
 
+  // Turns in a row that a loop only waiting for another thread has made. The
+  // JIT counts them, see PreemptCheckInjectionPass.
+  uint8_t idle_turns;
+
   // Guest address of the last JIT safepoint where this fiber yielded (or every
   // check with log_safepoint_pc). A wedged fiber's link register names the last
   // call it made, which is often nowhere near the loop it is actually stuck in;

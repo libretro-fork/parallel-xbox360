@@ -353,9 +353,15 @@ class X64Emitter : public Xbyak::CodeGenerator {
   // guest_address is stamped into the context for wedge diagnosis when
   // log_safepoint_pc is on. 0 means unknown.
   void EmitPreemptCheck(uint32_t guest_address = 0);
+  // Counts a turn of a loop that only waits, and once there have been enough in
+  // a row lets idle_turn_handler offer the processor. At a block head, as
+  // above.
+  void EmitIdleTurn();
 
   void PushStackpoint();
+  void EmitPushStackpoint();
   void PopStackpoint();
+  void EmitPopStackpoint();
   // Jumps to the dynamic blr target in rax on the caller's frame, or falls
   // through when the records don't allow that.
   void EmitDropCallingFrame();

@@ -144,6 +144,9 @@ class GuestFunction : public Function {
 
   ExternHandler extern_handler() const { return extern_handler_; }
   Export* export_data() const { return export_data_; }
+  // Whether it is the kernel's entering (1) or leaving (2) of a critical
+  // section, which the JIT does itself when it can; else 0.
+  int lock_operation() const;
   void SetupExtern(ExternHandler handler, Export* export_data = nullptr);
 
   const SourceMapEntry* LookupGuestAddress(uint32_t guest_address) const;

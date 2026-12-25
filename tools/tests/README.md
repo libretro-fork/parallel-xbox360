@@ -102,6 +102,11 @@ pointer, `stvlx` and `stvrx` at every offset and one past the last page, `sraw`
 by 0 to 129 with its carry, constants worked out by the compiler, and the FPSCR
 after recording and other forms. The times are printed and not checked.
 
+Loops that wait for another thread are run with the test in the host's place:
+one on a flag and one that takes a lock to look have to offer the processor
+exactly as often as said, and `strlen`, a count, a walk along a list and a loop
+that writes not at all.
+
 It also reads guest wide strings with `read_u16string_and_swap` (to the
 terminator and to a count before, at and past it, and an empty one), and
 goes through `XConfig` with no kernel running: reads, and writes of a value

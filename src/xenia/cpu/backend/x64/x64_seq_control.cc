@@ -82,6 +82,9 @@ struct CHECK_PREEMPT
     : Sequence<CHECK_PREEMPT, I<OPCODE_CHECK_PREEMPT, VoidOp>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     e.EmitPreemptCheck(uint32_t(i.instr->src1.offset));
+    if (i.instr->flags & hir::CHECK_PREEMPT_IDLE_TURN) {
+      e.EmitIdleTurn();
+    }
   }
 };
 EMITTER_OPCODE_TABLE(OPCODE_CHECK_PREEMPT, CHECK_PREEMPT);

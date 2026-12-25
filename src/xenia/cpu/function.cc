@@ -11,6 +11,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
+#include "xenia/cpu/export_resolver.h"
 #include "xenia/cpu/symbol.h"
 #include "xenia/cpu/thread_state.h"
 
@@ -80,6 +81,15 @@ GuestFunction::GuestFunction(Module* module, uint32_t address)
 }
 
 GuestFunction::~GuestFunction() = default;
+
+int GuestFunction::lock_operation() const {
+  if (behavior_ != Behavior::kExtern || !extern_handler_ || !export_data_) {
+    return 0;
+  }
+  return export_data_->tags & ExportTag::kLockEnter   ? 1
+         : export_data_->tags & ExportTag::kLockLeave ? 2
+                                                      : 0;
+}
 
 void GuestFunction::SetupExtern(ExternHandler handler, Export* export_data) {
   behavior_ = Behavior::kExtern;

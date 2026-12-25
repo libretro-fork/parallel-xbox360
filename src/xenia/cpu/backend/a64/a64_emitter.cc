@@ -11,6 +11,7 @@
 
 #include <cstring>
 
+#include "libretro/core_guest_lock.h"
 #include "xenia/base/debugging.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -892,8 +893,16 @@ bool A64Emitter::NeedsStackpoint(const hir::HIRBuilder* builder) const {
             return true;
           }
           break;
-        // Host code can run guest code, or look at the guest's stack.
+        // Host code can run guest code, or look at the guest's stack. Of a
+        // critical section that is only the way into the kernel, which makes a
+        // record of its own.
         case hir::OPCODE_CALL_EXTERN:
+          if (i->src1.symbol->is_guest() &&
+              static_cast<const GuestFunction*>(i->src1.symbol)
+                  ->lock_operation()) {
+            break;
+          }
+          return true;
         case hir::OPCODE_TRAP:
         case hir::OPCODE_TRAP_TRUE:
         case hir::OPCODE_DEBUG_BREAK:
@@ -1112,6 +1121,17 @@ void A64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
     auto extern_function = static_cast<const GuestFunction*>(function);
     if (extern_function->extern_handler()) {
       undefined = false;
+      Label lock_done;
+      const int lock_operation = extern_function->lock_operation();
+      const bool own_stackpoint =
+          lock_operation && !has_stackpoint_ &&
+          cvars::a64_enable_host_guest_stack_synchronization;
+      if (lock_operation) {
+        EmitFreeLock(lock_operation == 1, lock_done);
+        if (own_stackpoint) {
+          EmitPushStackpoint();
+        }
+      }
       if (cvars::guest_scheduler) {
         ldr(w9, ptr(GetContextReg(), static_cast<int32_t>(offsetof(ppc::PPCContext, checkpoint_export_pc))));
         str(w9, ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_RESERVED)));
@@ -1134,6 +1154,12 @@ void A64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
         ldr(w9, ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_RESERVED)));
         str(w9, ptr(GetContextReg(), static_cast<int32_t>(offsetof(ppc::PPCContext, checkpoint_export_pc))));
       }
+      if (lock_operation) {
+        if (own_stackpoint) {
+          EmitPopStackpoint();
+        }
+        L(lock_done);
+      }
     }
   }
   if (undefined) {
@@ -1141,6 +1167,71 @@ void A64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
     mov(x1, reinterpret_cast<uint64_t>(function));
     CallNativeSafe(reinterpret_cast<void*>(&UndefinedCallExtern));
   }
+}
+
+void A64Emitter::EmitFreeLock(bool enter, Label& done) {
+  Label contended, retry;
+  // x8 = the section, x9 = its count, w10 = this thread as it is in memory.
+  ldr(w8, ptr(GetContextReg(),
+              static_cast<int32_t>(offsetof(ppc::PPCContext, r[3]))));
+  sub(w9, w8, 1);
+  mov(w10, XE_GUEST_LOCK_ADDRESS_MAX);
+  cmp(w9, w10);
+  b(HS, contended);
+  ldr(w10, ptr(GetContextReg(),
+               static_cast<int32_t>(offsetof(ppc::PPCContext, r[13]))));
+  add(x8, GetMembaseReg(), w8, UXTW);
+  add(x10, GetMembaseReg(), w10, UXTW);
+  ldr(w10, ptr(x10, static_cast<uint32_t>(XE_GUEST_PCR_THREAD)));
+  add(x9, x8, XE_GUEST_LOCK_COUNT);
+  mov(w11, XE_GUEST_LOCK_ONCE);
+  if (enter) {
+    if (IsFeatureEnabled(kA64EmitLSE)) {
+      mov(w12, -1);
+      casal(w12, wzr, ptr(x9));
+      cmn(w12, 1);
+      b(NE, contended);
+    } else {
+      L(retry);
+      ldaxr(w12, ptr(x9));
+      cmn(w12, 1);
+      b(NE, contended);
+      stlxr(w13, wzr, ptr(x9));
+      cbnz(w13, retry);
+    }
+    str(w11, ptr(x8, static_cast<uint32_t>(XE_GUEST_LOCK_RECURSION)));
+    str(w10, ptr(x8, static_cast<uint32_t>(XE_GUEST_LOCK_OWNER)));
+    b(done);
+  } else {
+    ldr(w12, ptr(x8, static_cast<uint32_t>(XE_GUEST_LOCK_RECURSION)));
+    cmp(w12, w11);
+    b(NE, contended);
+    ldr(w12, ptr(x8, static_cast<uint32_t>(XE_GUEST_LOCK_OWNER)));
+    cmp(w12, w10);
+    b(NE, contended);
+    // Nobody's before it is free, as the next owner writes its own.
+    str(wzr, ptr(x8, static_cast<uint32_t>(XE_GUEST_LOCK_RECURSION)));
+    str(wzr, ptr(x8, static_cast<uint32_t>(XE_GUEST_LOCK_OWNER)));
+    mov(w14, -1);
+    if (IsFeatureEnabled(kA64EmitLSE)) {
+      mov(w12, 0);
+      casal(w12, w14, ptr(x9));
+      cbz(w12, done);
+    } else {
+      Label waited_for;
+      L(retry);
+      ldaxr(w12, ptr(x9));
+      cbnz(w12, waited_for);
+      stlxr(w13, w14, ptr(x9));
+      cbnz(w13, retry);
+      b(done);
+      L(waited_for);
+    }
+    // Somebody waits: still this thread's, and the export wakes them.
+    str(w11, ptr(x8, static_cast<uint32_t>(XE_GUEST_LOCK_RECURSION)));
+    str(w10, ptr(x8, static_cast<uint32_t>(XE_GUEST_LOCK_OWNER)));
+  }
+  L(contended);
 }
 
 void A64Emitter::EmitDynamicCallLookup(bool tail) {
@@ -1323,6 +1414,38 @@ void A64Emitter::EmitPreemptCheck(uint32_t guest_address) {
   L(after);
 }
 
+void A64Emitter::EmitIdleTurn() {
+  Label& after = NewCachedLabel();
+  static_assert(offsetof(ppc::PPCContext, idle_turns) < 4096);
+  const uint32_t turns_offset =
+      static_cast<uint32_t>(offsetof(ppc::PPCContext, idle_turns));
+  // The thunk returns in Fpu, while the hot path may hold a VMX mode.
+  const FPCRMode held_mode = fpcr_mode_;
+  Label& enough =
+      AddToTail([&after, turns_offset, held_mode](A64Emitter& e, Label&) {
+        // The next ones come sooner.
+        e.mov(e.w8, 256 - hir::kIdleTurnsBetweenOffers);
+        e.strb(e.w8, ptr(e.x20, turns_offset));
+        e.isb(SY);
+        e.mov(e.x0,
+              reinterpret_cast<uint64_t>(&xe::cpu::backend::idle_turn_handler));
+        e.ldr(e.x0, ptr(e.x0));
+        e.ldr(e.x9, e.BackendCtxPtr(offsetof(A64BackendContext,
+                                             guest_to_host_thunk_address)));
+        e.blr(e.x9);
+        e.NoteCallClobbersRemapBound();
+        if (held_mode != FPCRMode::Unknown && held_mode != FPCRMode::Fpu) {
+          e.ReloadFpcrMode(held_mode);
+        }
+        e.b(after);
+      });
+  ldrb(w8, ptr(x20, turns_offset));
+  add(w8, w8, 1);
+  strb(w8, ptr(x20, turns_offset));
+  tbnz(w8, 8, enough);
+  L(after);
+}
+
 Label& A64Emitter::GetLabel(uint32_t label_id) {
   auto it = label_map_.find(label_id);
   if (it != label_map_.end()) {
@@ -1406,9 +1529,12 @@ void A64Emitter::HandleStackpointOverflowError(ppc::PPCContext* context) {
 }
 
 void A64Emitter::PushStackpoint() {
-  if (!has_stackpoint_) {
-    return;
+  if (has_stackpoint_) {
+    EmitPushStackpoint();
   }
+}
+
+void A64Emitter::EmitPushStackpoint() {
   // x8 = stackpoints array, w9 = current depth
   ldr(x8, ptr(x19,
               static_cast<uint32_t>(offsetof(A64BackendContext, stackpoints))));
@@ -1449,9 +1575,12 @@ void A64Emitter::PushStackpoint() {
 }
 
 void A64Emitter::PopStackpoint() {
-  if (!has_stackpoint_) {
-    return;
+  if (has_stackpoint_) {
+    EmitPopStackpoint();
   }
+}
+
+void A64Emitter::EmitPopStackpoint() {
   // Decrement current_stackpoint_depth.
   ldr(w8, ptr(x19, static_cast<uint32_t>(
                        offsetof(A64BackendContext, current_stackpoint_depth))));

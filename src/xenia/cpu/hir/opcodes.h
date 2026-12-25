@@ -51,6 +51,14 @@ enum FpExceptionFlags {
   FP_EXCEPTION_ALL = 0x1F,
 };
 
+enum CheckPreemptFlags {
+  // At the head of a loop that can go round with nothing changed but what
+  // another thread changes: counted, see PreemptCheckInjectionPass.
+  CHECK_PREEMPT_IDLE_TURN = 1 << 0,
+};
+// Idle turns between two offers of the processor, after a first 256.
+constexpr int kIdleTurnsBetweenOffers = 16;
+
 enum CacheControlType {
   CACHE_CONTROL_TYPE_DATA_TOUCH,
   CACHE_CONTROL_TYPE_DATA_TOUCH_FOR_STORE,

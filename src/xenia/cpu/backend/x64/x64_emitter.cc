@@ -1079,8 +1079,16 @@ bool X64Emitter::NeedsStackpoint(const HIRBuilder* builder) const {
             return true;
           }
           break;
-        // Host code can run guest code, or look at the guest's stack.
+        // Host code can run guest code, or look at the guest's stack. Of a
+        // critical section that is only the way into the kernel, which makes a
+        // record of its own.
         case hir::OPCODE_CALL_EXTERN:
+          if (i->src1.symbol->is_guest() &&
+              static_cast<const GuestFunction*>(i->src1.symbol)
+                  ->lock_operation()) {
+            break;
+          }
+          return true;
         case hir::OPCODE_TRAP:
         case hir::OPCODE_TRAP_TRUE:
         case hir::OPCODE_DEBUG_BREAK:
@@ -1418,12 +1426,15 @@ void X64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
     if (extern_function->extern_handler()) {
       undefined = false;
       Xbyak::Label lock_done;
-      const Export* export_data = extern_function->export_data();
-      const bool takes_lock =
-          export_data &&
-          (export_data->tags & (ExportTag::kLockEnter | ExportTag::kLockLeave));
-      if (takes_lock) {
-        EmitFreeLock(!!(export_data->tags & ExportTag::kLockEnter), lock_done);
+      const int lock_operation = extern_function->lock_operation();
+      const bool own_stackpoint =
+          lock_operation && !has_stackpoint_ &&
+          cvars::enable_host_guest_stack_synchronization;
+      if (lock_operation) {
+        EmitFreeLock(lock_operation == 1, lock_done);
+        if (own_stackpoint) {
+          EmitPushStackpoint();
+        }
       }
       if (cvars::guest_scheduler) {
         mov(eax, dword[GetContextReg() + offsetof(ppc::PPCContext, checkpoint_export_pc)]);
@@ -1450,7 +1461,10 @@ void X64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
         mov(ecx, dword[rsp + StackLayout::GUEST_CHECKPOINT_PC]);
         mov(dword[GetContextReg() + offsetof(ppc::PPCContext, checkpoint_export_pc)], ecx);
       }
-      if (takes_lock) {
+      if (lock_operation) {
+        if (own_stackpoint) {
+          EmitPopStackpoint();
+        }
         L(lock_done);
       }
       // rax = host return
@@ -2467,6 +2481,36 @@ void X64Emitter::EmitPreemptCheck(uint32_t guest_address) {
   L(after);
 }
 
+void X64Emitter::EmitIdleTurn() {
+  Xbyak::Label& after = NewCachedLabel();
+  Xbyak::Address turns =
+      byte[GetContextReg() + offsetof(ppc::PPCContext, idle_turns)];
+  add(turns, 1);
+  Xbyak::Label& enough =
+      AddToTail([&after, turns](X64Emitter& e, Xbyak::Label& tail) {
+        e.L(tail);
+        // The next ones come sooner.
+        e.mov(turns, uint32_t(uint8_t(-hir::kIdleTurnsBetweenOffers)));
+        e.mov(e.qword[e.rsp + StackLayout::GUEST_PREEMPT_SAVE + 0], e.rax);
+        e.mov(e.qword[e.rsp + StackLayout::GUEST_PREEMPT_SAVE + 8], e.rcx);
+        e.mov(e.qword[e.rsp + StackLayout::GUEST_PREEMPT_SAVE + 16], e.rdx);
+        // For the core's other thread, if it has one.
+        for (int i = 0; i < 4; ++i) {
+          e.pause();
+        }
+        e.mov(e.rax,
+              reinterpret_cast<uint64_t>(&xe::cpu::backend::idle_turn_handler));
+        e.mov(e.rcx, e.qword[e.rax]);
+        e.call(e.backend()->guest_to_host_thunk());
+        e.mov(e.rax, e.qword[e.rsp + StackLayout::GUEST_PREEMPT_SAVE + 0]);
+        e.mov(e.rcx, e.qword[e.rsp + StackLayout::GUEST_PREEMPT_SAVE + 8]);
+        e.mov(e.rdx, e.qword[e.rsp + StackLayout::GUEST_PREEMPT_SAVE + 16]);
+        e.jmp(after, X64Emitter::T_NEAR);
+      });
+  jz(enough, T_NEAR);
+  L(after);
+}
+
 static void LoadMxcsrDirectForMode(X64Emitter& e, MXCSRMode mode) {
   if (mode == MXCSRMode::Fpu) {
     e.LoadFpuMxcsrDirect();
@@ -2618,9 +2662,12 @@ void X64Emitter::HandleStackpointOverflowError(ppc::PPCContext* context) {
 }
 
 void X64Emitter::PushStackpoint() {
-  if (!has_stackpoint_) {
-    return;
+  if (has_stackpoint_) {
+    EmitPushStackpoint();
   }
+}
+
+void X64Emitter::EmitPushStackpoint() {
   // push the current host and guest stack pointers
   // this runs once the frame is allocated and before any guest instructions
   // execute, and is probably the most intrusive part of the stackpoint
@@ -2708,9 +2755,12 @@ void X64Emitter::EmitDropCallingFrame() {
 }
 
 void X64Emitter::PopStackpoint() {
-  if (!has_stackpoint_) {
-    return;
+  if (has_stackpoint_) {
+    EmitPopStackpoint();
   }
+}
+
+void X64Emitter::EmitPopStackpoint() {
   // todo: maybe verify that rsp and r1 == the stackpoint?
   Xbyak::Address stackpoint_pos_pointer =
       GetBackendCtxPtr(offsetof(X64BackendContext, current_stackpoint_depth));
