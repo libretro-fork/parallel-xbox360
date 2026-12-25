@@ -52,6 +52,14 @@ runs them as a step that reports without blocking until it has passed there.
 None of these tests runs a game or a frontend upscaler; see `upscaler_results.txt`
 for what was measured and what was not.
 
+## Direct3D 9 bytecode to Xenos microcode
+
+`run_xenos_shader_tests.sh` builds `tools/xenos_shader` as strict C89 and
+compares its microcode, run by Xenia's interpreter, with the Direct3D 9
+program it came from; `tools/xenos_shader/README.md` has what is covered and
+what is not. Texture fetches read as zero on both sides, so only their
+encoding is checked. There is no Windows runner yet.
+
 ## Segment page lists
 
 `run_segment_pages_tests.sh` / `.cmd` build `libretro/core_segment_pages.h`

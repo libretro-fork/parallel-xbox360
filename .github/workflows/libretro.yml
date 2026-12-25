@@ -70,6 +70,7 @@ jobs:
           sh tools/tests/run_state_control_tests.sh
           sh tools/tests/run_vblank_tests.sh
           sh tools/tests/run_upscaler_tests.sh
+          sh tools/tests/run_xenos_shader_tests.sh
           sh tools/tests/run_segment_pages_tests.sh
           sh tools/tests/run_sweep_tests.sh
           sh tools/tests/run_base_tests.sh
