@@ -24,7 +24,6 @@
 #include "xenia/config.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/graphics_system.h"
-#include "xenia/gpu/packet_disassembler.h"
 #include "xenia/gpu/shader.h"
 #include "xenia/gpu/texture_info.h"
 #include "xenia/gpu/xenos_zpd_report.h"
@@ -42,11 +41,6 @@ DEFINE_bool(
     "register done by a guest. Does not log writes that are done by the CP on "
     "its own, just ones the guest makes or instructs it to make.",
     "Logging");
-
-DEFINE_bool(disassemble_pm4, false,
-            "Only does anything in debug builds, if set will disassemble and "
-            "log all PM4 packets sent to the CP.",
-            "Logging");
 
 DEFINE_bool(
     log_ringbuffer_kickoff_initiator_bts, false,

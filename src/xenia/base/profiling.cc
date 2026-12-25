@@ -131,34 +131,6 @@ void Profiler::Initialize() {
   MicroProfileSetForceMetaCounters(false);
 }
 
-namespace {
-std::mutex dump_sections_mutex;
-std::vector<std::pair<uintptr_t, Profiler::DumpSectionWriter>> dump_sections;
-uintptr_t next_dump_section_id = 1;
-}  // namespace
-
-uintptr_t Profiler::RegisterDumpSection(DumpSectionWriter writer) {
-  std::lock_guard<std::mutex> lock(dump_sections_mutex);
-  uintptr_t id = next_dump_section_id++;
-  dump_sections.emplace_back(id, std::move(writer));
-  return id;
-}
-
-void Profiler::UnregisterDumpSection(uintptr_t id) {
-  std::lock_guard<std::mutex> lock(dump_sections_mutex);
-  for (auto it = dump_sections.begin(); it != dump_sections.end(); ++it) {
-    if (it->first == id) {
-      dump_sections.erase(it);
-      return;
-    }
-  }
-}
-
-void Profiler::ResetAggregation() {
-  // Zero also asks microprofile to clear the accumulators at the next flip.
-  MicroProfileSetAggregateFrames(0);
-}
-
 void Profiler::Dump() {
   const int max_frames =
       MICROPROFILE_MAX_FRAME_HISTORY - MICROPROFILE_GPU_FRAME_DELAY - 3;
@@ -172,12 +144,6 @@ void Profiler::Dump() {
     MicroProfileDumpHtml(MicroProfileWriteFile, f, max_frames, nullptr);
   } else {
     MicroProfileDumpCsv(MicroProfileWriteFile, f, max_frames);
-    // Extra tables only make sense in the CSV, appending them to the HTML
-    // would corrupt the document.
-    std::lock_guard<std::mutex> lock(dump_sections_mutex);
-    for (auto& section : dump_sections) {
-      section.second(f);
-    }
   }
   fclose(f);
   XELOGI("Profiler dump written to {}", path);
@@ -232,9 +198,6 @@ bool Profiler::is_enabled() { return false; }
 bool Profiler::is_visible() { return false; }
 void Profiler::Initialize() {}
 void Profiler::Dump() {}
-void Profiler::ResetAggregation() {}
-uintptr_t Profiler::RegisterDumpSection(DumpSectionWriter writer) { return 0; }
-void Profiler::UnregisterDumpSection(uintptr_t id) {}
 void Profiler::Shutdown() {}
 uint32_t Profiler::GetColor(const char* str) { return 0; }
 void Profiler::ThreadEnter(const char* name) {}

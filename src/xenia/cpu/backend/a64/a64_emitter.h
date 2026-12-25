@@ -75,7 +75,6 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   A64Backend* backend() const { return backend_; }
 
   bool Emit(GuestFunction* function, hir::HIRBuilder* builder,
-            uint32_t debug_info_flags, FunctionDebugInfo* debug_info,
             void** out_code_address, size_t* out_code_size,
             std::vector<SourceMapEntry>* out_source_map);
 
@@ -115,15 +114,9 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
 
   Xbyak_aarch64::Label& epilog_label() { return *epilog_label_; }
 
-  FunctionDebugInfo* debug_info() const { return debug_info_; }
   size_t stack_size() const { return stack_size_; }
 
   void MarkSourceOffset(const hir::Instr* i);
-
-  // Called from SelectSequence once a sequence has emitted. Cheap no-op unless
-  // this function is being counted.
-  void RecordSequenceSample(const hir::Instr* i, uint32_t backend_key,
-                            uint32_t host_bytes);
 
   void DebugBreak();
   void Trap(uint16_t trap_type = 0);
@@ -364,9 +357,7 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
   }
 
   // SOURCE_OFFSET, CONTEXT_BARRIER and NOP emit no code that touches NZCV
-  // or a register a required handoff names (SOURCE_OFFSET's coverage
-  // counter uses add, not adds, and only x0/x1). COMMENT does not pass: it
-  // calls TraceString when instruction tracing is on.
+  // or a register a required handoff names.
   static bool PassesHandoffs(const hir::Instr* instr) {
     switch (instr->GetOpcodeNum()) {
       case hir::OPCODE_SOURCE_OFFSET:
@@ -433,14 +424,6 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
 
   hir::Instr* current_instr_ = nullptr;
 
-  FunctionDebugInfo* debug_info_ = nullptr;
-  uint32_t debug_info_flags_ = 0;
-  size_t coverage_offset_ = 0;
-  uint32_t coverage_start_address_ = 0;
-  uint32_t coverage_instruction_count_ = 0;
-  uint32_t coverage_current_index_ = UINT32_MAX;
-  bool coverage_out_of_range_ = false;
-  std::vector<SequenceSample> sequence_samples_;
   Arena source_map_arena_;
 
   size_t stack_size_ = 0;

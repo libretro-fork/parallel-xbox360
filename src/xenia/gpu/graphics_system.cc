@@ -160,7 +160,6 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
             return 0;
           },
           kernel_state->GetIdleProcess()));
-  vblank_worker_thread_->set_can_debugger_suspend(true);
   vblank_worker_thread_->set_name("Guest vblank");
   vblank_worker_thread_->Create();
   vblank_worker_thread_->thread()->set_priority(threading::ThreadPriority::kLowest);

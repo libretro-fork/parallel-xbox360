@@ -38,7 +38,7 @@ bool PPCScanner::IsRestGprLr(uint32_t address) {
   return function && function->behavior() == Function::Behavior::kEpilogReturn;
 }
 
-bool PPCScanner::Scan(GuestFunction* function, FunctionDebugInfo* debug_info) {
+bool PPCScanner::Scan(GuestFunction* function) {
   // This is a simple basic block analyizer. It walks the start address to the
   // end address looking for branches. Each span of instructions between
   // branches is considered a basic block. When the last blr (that has no
@@ -293,84 +293,8 @@ bool PPCScanner::Scan(GuestFunction* function, FunctionDebugInfo* debug_info) {
   // - if present, flag function as needing a stack
   // - record prolog/epilog lengths/stack size/etc
 
-  if (debug_info) {
-    debug_info->set_address_reference_count(address_reference_count);
-    debug_info->set_instruction_result_count(instruction_result_count);
-  }
-
   LOGPPC("Finished analyzing {:08X}", start_address);
   return true;
-}
-
-std::vector<BlockInfo> PPCScanner::FindBlocks(GuestFunction* function) {
-  Module* module = function->module();
-
-  std::map<uint32_t, BlockInfo> block_map;
-
-  uint32_t start_address = function->address();
-  uint32_t end_address = function->end_address();
-  bool in_block = false;
-  uint32_t block_start = 0;
-  for (uint32_t address = start_address; address <= end_address; address += 4) {
-    uint32_t code = xe::load_and_swap<uint32_t>(module->TranslateCode(address));
-    if (!code) {
-      continue;
-    }
-    auto opcode = xe::cpu::ppc::LookupOpcode(code);
-
-    if (!in_block) {
-      in_block = true;
-      block_start = address;
-    }
-
-    bool ends_block = false;
-    if (code == 0x4E800020) {
-      // blr -- unconditional branch to LR.
-      ends_block = true;
-    } else if (code == 0x4E800420) {
-      // bctr -- unconditional branch to CTR.
-      // This is almost always a jump table.
-      // TODO(benvanik): decode jump tables.
-      ends_block = true;
-    } else if (opcode == PPCOpcode::bx) {
-      // b/ba/bl/bla
-      // uint32_t target =
-      //    (uint32_t)XEEXTS26(i.I.LI << 2) + (i.I.AA ? 0 : (int32_t)address);
-      ends_block = true;
-    } else if (opcode == PPCOpcode::bcx) {
-      // bc/bca/bcl/bcla
-      // uint32_t target =
-      //    (uint32_t)XEEXTS16(i.B.BD << 2) + (i.B.AA ? 0 : (int32_t)address);
-      ends_block = true;
-    } else if (opcode == PPCOpcode::bclrx) {
-      // bclr/bclrl
-      ends_block = true;
-    } else if (opcode == PPCOpcode::bcctrx) {
-      // bcctr/bcctrl
-      ends_block = true;
-    }
-
-    if (ends_block) {
-      in_block = false;
-      block_map[block_start] = {
-          block_start,
-          address,
-      };
-    }
-  }
-
-  if (in_block) {
-    block_map[block_start] = {
-        block_start,
-        end_address,
-    };
-  }
-
-  std::vector<BlockInfo> blocks;
-  for (auto it = block_map.begin(); it != block_map.end(); ++it) {
-    blocks.push_back(it->second);
-  }
-  return blocks;
 }
 
 }  // namespace ppc

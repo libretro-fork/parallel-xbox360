@@ -10,15 +10,15 @@
 #ifndef XENIA_CPU_BACKEND_BACKEND_H_
 #define XENIA_CPU_BACKEND_BACKEND_H_
 
+#include <map>
 #include <memory>
 #include <string>
 
 #include "xenia/cpu/backend/machine_info.h"
-#include "xenia/cpu/thread_debug_info.h"
+#include "xenia/cpu/thread_state.h"
 
 namespace xe {
 namespace cpu {
-class Breakpoint;
 class Function;
 class GuestFunction;
 class Module;
@@ -42,14 +42,6 @@ class CodeCache;
 using GuestTrampolineProc = void (*)(ppc::PPCContext* context, void* userarg1,
                                      void* userarg2);
 using SimpleGuestTrampolineProc = void (*)(ppc::PPCContext*);
-// One emitted HIR instruction: which sequence the backend selected for it, how
-// much host code that produced, and which guest instruction of the function it
-// belongs to, so the coverage counters can weight it.
-struct SequenceSample {
-  uint64_t key;
-  uint32_t guest_index;
-  uint32_t host_bytes;
-};
 
 class Backend {
  public:
@@ -75,15 +67,6 @@ class Backend {
   virtual std::unique_ptr<GuestFunction> CreateGuestFunction(
       Module* module, uint32_t address) = 0;
 
-  // Calculates the next host instruction based on the current thread state and
-  // current PC. This will look for branches and other control flow
-  // instructions.
-  virtual uint64_t CalculateNextHostInstruction(ThreadDebugInfo* thread_info,
-                                                uint64_t current_pc) = 0;
-
-  virtual void InstallBreakpoint(Breakpoint* breakpoint) {}
-  virtual void InstallBreakpoint(Breakpoint* breakpoint, Function* fn) {}
-  virtual void UninstallBreakpoint(Breakpoint* breakpoint) {}
   // ctx points to the start of a ppccontext, ctx - page_allocation_granularity
   // up until the start of ctx may be used by the backend to store whatever data
   // they want
@@ -154,23 +137,6 @@ class Backend {
                                uint32_t value);
   virtual bool ReservedStore64(ppc::PPCContext* context, uint32_t address,
                                uint64_t value);
-
-  // JIT tracing runtime controls. "available" reflects whether the trace hooks
-  // were compiled into emitted code (XENIA_ENABLE_ITRACE / XENIA_ENABLE_DTRACE
-  // build options); when unavailable the enable flags have no effect.
-  virtual bool trace_instr_available() const { return false; }
-  virtual bool trace_data_available() const { return false; }
-  virtual bool trace_func_available() const { return false; }
-  virtual bool trace_instr_enabled() const { return false; }
-  virtual void set_trace_instr_enabled(bool value) {}
-  virtual bool trace_data_enabled() const { return false; }
-  virtual void set_trace_data_enabled(bool value) {}
-  virtual bool trace_func_enabled() const { return false; }
-  virtual void set_trace_func_enabled(bool value) {}
-
-  // Renders a sequence selection key as "OPCODE_NAME dest src1 src2 src3" for
-  // the profiler dump. The key layout is private to each backend.
-  virtual std::string FormatSequenceKey(uint64_t key) const { return ""; }
 
  protected:
   Processor* processor_ = nullptr;

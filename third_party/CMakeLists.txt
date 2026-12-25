@@ -56,48 +56,6 @@ if(WIN32)
 endif()
 
 # ==============================================================================
-# capstone
-# ==============================================================================
-add_library(capstone STATIC
-  capstone/cs.c
-  capstone/MCInst.c
-  capstone/MCInstPrinter.c
-  capstone/MCInstrDesc.c
-  capstone/MCRegisterInfo.c
-  capstone/SStream.c
-  capstone/utils.c
-  capstone/Mapping.c
-)
-# Architecture-specific capstone files
-if(XE_TARGET_AARCH64)
-  file(GLOB _capstone_arch_c "capstone/arch/AArch64/*.c")
-  file(GLOB _capstone_arch_h "capstone/arch/AArch64/*.h")
-  file(GLOB _capstone_arch_inc "capstone/arch/AArch64/*.inc")
-  target_sources(capstone PRIVATE ${_capstone_arch_c} ${_capstone_arch_h} ${_capstone_arch_inc})
-  target_compile_definitions(capstone PRIVATE
-    CAPSTONE_HAS_ARM64
-    CAPSTONE_HAS_AARCH64
-    CAPSTONE_USE_SYS_DYN_MEM
-  )
-else()
-  file(GLOB _capstone_x86_c "capstone/arch/X86/*.c")
-  file(GLOB _capstone_x86_h "capstone/arch/X86/*.h")
-  file(GLOB _capstone_x86_inc "capstone/arch/X86/*.inc")
-  list(FILTER _capstone_x86_c EXCLUDE REGEX "X86ATTInstPrinter\\.c$")
-  list(FILTER _capstone_x86_inc EXCLUDE REGEX "reduce\\.inc$")
-  target_sources(capstone PRIVATE ${_capstone_x86_c} ${_capstone_x86_h} ${_capstone_x86_inc})
-  target_compile_definitions(capstone PRIVATE
-    CAPSTONE_X86_ATT_DISABLE
-    CAPSTONE_HAS_X86
-    CAPSTONE_USE_SYS_DYN_MEM
-  )
-endif()
-target_include_directories(capstone PUBLIC capstone/include PRIVATE capstone)
-# Force all capstone sources to compile as C
-file(GLOB_RECURSE _capstone_all_c "capstone/*.c")
-set_source_files_properties(${_capstone_all_c} PROPERTIES LANGUAGE C)
-
-# ==============================================================================
 # tomlplusplus (header-only)
 # ==============================================================================
 add_library(tomlplusplus INTERFACE)

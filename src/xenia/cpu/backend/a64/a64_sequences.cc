@@ -24,7 +24,6 @@
 #include "xenia/cpu/backend/a64/a64_op.h"
 #include "xenia/cpu/backend/a64/a64_seq_util.h"
 #include "xenia/cpu/backend/a64/a64_stack_layout.h"
-#include "xenia/cpu/backend/a64/a64_tracers.h"
 #include "xenia/cpu/cpu_flags.h"
 #include "xenia/cpu/hir/instr.h"
 #include "xenia/cpu/ppc/ppc_context.h"
@@ -79,21 +78,6 @@ static void EmitBinaryConstLhs(A64Emitter& e, const REG& dest,
     op_fn(e, dest, XReg(17), src2);
   }
 }
-
-// ============================================================================
-// OPCODE_COMMENT
-// ============================================================================
-struct COMMENT : Sequence<COMMENT, I<OPCODE_COMMENT, VoidOp, OffsetOp>> {
-  static void Emit(A64Emitter& e, const EmitArgType& i) {
-    if (IsTracingInstr()) {
-      auto str = reinterpret_cast<const char*>(i.src1.value);
-      auto str_copy = strdup(str);
-      e.mov(e.x1, reinterpret_cast<uint64_t>(str_copy));
-      e.CallNative(reinterpret_cast<void*>(TraceString));
-    }
-  }
-};
-EMITTER_OPCODE_TABLE(OPCODE_COMMENT, COMMENT);
 
 // ============================================================================
 // OPCODE_NOP
@@ -1759,7 +1743,7 @@ struct AND_I64 : Sequence<AND_I64, I<OPCODE_AND, I64Op, I64Op, I64Op>> {
   static bool TryFuseAddressMask(A64Emitter& e, const EmitArgType& i) {
     // Without the remap the access indexes memory off the source register
     // directly, and the data tracers recompute the address after the access.
-    if (!NeedsPhysicalRemap() || IsTracingData()) {
+    if (!NeedsPhysicalRemap()) {
       return false;
     }
     if (!i.src2.is_constant || i.src1.is_constant) {
@@ -5179,59 +5163,6 @@ static int anchor_vector_dest = anchor_vector;
 // ============================================================================
 // SelectSequence — dispatch an instruction to its sequence handler
 // ============================================================================
-static const char* KeyTypeName(uint32_t type) {
-  switch (type) {
-    case KEY_TYPE_X:
-      return "-";
-    case KEY_TYPE_L:
-      return "label";
-    case KEY_TYPE_O:
-      return "offset";
-    case KEY_TYPE_S:
-      return "symbol";
-    case KEY_TYPE_V_I8:
-      return "i8";
-    case KEY_TYPE_V_I16:
-      return "i16";
-    case KEY_TYPE_V_I32:
-      return "i32";
-    case KEY_TYPE_V_I64:
-      return "i64";
-    case KEY_TYPE_V_F32:
-      return "f32";
-    case KEY_TYPE_V_F64:
-      return "f64";
-    case KEY_TYPE_V_V128:
-      return "v128";
-    default:
-      return "?";
-  }
-}
-
-std::string FormatSequenceKey(uint64_t key) {
-  const InstrKey decoded(hir::SequenceSampleBackendKey(key));
-  std::string result = GetOpcodeName(static_cast<Opcode>(decoded.opcode));
-  // Space separated so the rendered label stays free of commas and the CSV
-  // column can be split naively.
-  result += ' ';
-  result += KeyTypeName(decoded.dest);
-  const uint32_t srcs[3] = {decoded.src1, decoded.src2, decoded.src3};
-  for (uint32_t n = 0; n < 3; ++n) {
-    result += ' ';
-    if (hir::SequenceSampleSrcIsConstant(key, n)) {
-      result += 'c';
-    }
-    result += KeyTypeName(srcs[n]);
-  }
-  const uint16_t flags = hir::SequenceSampleFlags(key);
-  if (flags) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), " f%X",
-                  static_cast<unsigned int>(flags));
-    result += buffer;
-  }
-  return result;
-}
 
 bool SelectSequence(A64Emitter* e, const hir::Instr* i,
                     const hir::Instr** new_tail) {
@@ -5239,17 +5170,7 @@ bool SelectSequence(A64Emitter* e, const hir::Instr* i,
   auto& sequence_table = SequenceTable();
   auto it = sequence_table.find(key);
   if (it != sequence_table.end()) {
-    const size_t size_before = e->getSize();
     if (it->second(*e, i, InstrKeyValue(key))) {
-      // Skip the bookkeeping opcodes: they carry no guest work, and
-      // SOURCE_OFFSET would otherwise charge the coverage counter's own
-      // code to the instruction it is counting.
-      const Opcode num = i->GetOpcodeNum();
-      if (num != OPCODE_SOURCE_OFFSET && num != OPCODE_COMMENT &&
-          num != OPCODE_NOP) {
-        e->RecordSequenceSample(
-            i, key.value, static_cast<uint32_t>(e->getSize() - size_before));
-      }
       *new_tail = i->next;
       return true;
     }

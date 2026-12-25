@@ -14,7 +14,6 @@
 #include <string>
 #include <vector>
 
-#include "xenia/base/string_buffer.h"
 #include "xenia/cpu/ppc/ppc_opcode_info.h"
 
 namespace xe {

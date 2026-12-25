@@ -13,7 +13,6 @@
 #include <memory>
 #include <vector>
 
-#include "xenia/base/string_buffer.h"
 #include "xenia/cpu/backend/assembler.h"
 #include "xenia/cpu/function.h"
 
@@ -35,22 +34,12 @@ class X64Assembler : public Assembler {
 
   void Reset() override;
 
-  bool Assemble(GuestFunction* function, hir::HIRBuilder* builder,
-                uint32_t debug_info_flags,
-                std::unique_ptr<FunctionDebugInfo> debug_info) override;
-
- private:
-  void DumpMachineCode(void* machine_code, size_t code_size,
-                       const std::vector<SourceMapEntry>& source_map,
-                       StringBuffer* str);
+  bool Assemble(GuestFunction* function, hir::HIRBuilder* builder) override;
 
  private:
   X64Backend* x64_backend_;
   std::unique_ptr<X64Emitter> emitter_;
   std::unique_ptr<XbyakAllocator> allocator_;
-  uintptr_t capstone_handle_;
-
-  StringBuffer string_buffer_;
 };
 
 }  // namespace x64

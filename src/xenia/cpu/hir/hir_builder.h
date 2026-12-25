@@ -14,7 +14,6 @@
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/arena.h"
-#include "xenia/base/string_buffer.h"
 
 #include "xenia/base/simple_freelist.h"
 #include "xenia/cpu/hir/block.h"
@@ -56,7 +55,6 @@ class HIRBuilder {
 
   virtual bool Finalize();
 
-  void Dump(StringBuffer* str);
   void AssertNoCycles();
 
   Arena* arena() const { return arena_; }
@@ -97,21 +95,6 @@ class HIRBuilder {
   }
   // static allocations:
   // Value* AllocStatic(size_t length);
-
-  void Comment(const std::string_view value);
-  void Comment(const StringBuffer& value);
-
-  template <typename... Args>
-  void CommentFormat(const std::string_view format, const Args&... args) {
-    static const uint32_t kMaxCommentSize = 1024;
-    char* p = reinterpret_cast<char*>(arena_->Alloc(kMaxCommentSize, 1));
-    auto result =
-        fmt::format_to_n(p, kMaxCommentSize - 1, fmt::runtime(format), args...);
-    p[result.size] = '\0';
-    size_t rewind = kMaxCommentSize - 1 - result.size;
-    arena_->Rewind(rewind);
-    CommentBuffer(p);
-  }
 
   void Nop();
 
@@ -317,16 +300,11 @@ class HIRBuilder {
 
   void SetNJM(Value* value);
 
- protected:
-  void DumpValue(StringBuffer* str, Value* value);
-  void DumpOp(StringBuffer* str, OpcodeSignatureType sig_type, Instr::Op* op);
-
  private:
   Block* AppendBlock();
   void EndBlock();
   bool IsUnconditionalJump(Instr* instr);
   Instr* AppendInstr(const OpcodeInfo& opcode, uint16_t flags, Value* dest = 0);
-  void CommentBuffer(const char* p);
   Value* CompareXX(const OpcodeInfo& opcode, Value* value1, Value* value2);
   Value* VectorCompareXX(const OpcodeInfo& opcode, Value* value1, Value* value2,
                          TypeName part_type);

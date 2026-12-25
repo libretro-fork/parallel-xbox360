@@ -13,7 +13,6 @@
 #include <vector>
 
 #include "xenia/cpu/function.h"
-#include "xenia/cpu/function_debug_info.h"
 
 namespace xe {
 namespace cpu {
@@ -31,9 +30,7 @@ class PPCScanner {
   explicit PPCScanner(PPCFrontend* frontend);
   ~PPCScanner();
 
-  bool Scan(GuestFunction* function, FunctionDebugInfo* debug_info);
-
-  std::vector<BlockInfo> FindBlocks(GuestFunction* function);
+  bool Scan(GuestFunction* function);
 
  private:
   bool IsRestGprLr(uint32_t address);

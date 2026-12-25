@@ -268,8 +268,6 @@ endif
 ifneq ($(OS),windows)
 $(addprefix $(BUILD_DIR)/obj/,$(addsuffix .o,$(filter third_party/libretro-common/%,$(SOURCES_C)))): CPPFLAGS += -DHAVE_MMAP
 endif
-$(addprefix $(BUILD_DIR)/obj/,$(addsuffix .o,$(filter third_party/capstone/%,$(SOURCES_C)))): CPPFLAGS += $(CAPSTONE_DEFS) -DCAPSTONE_USE_SYS_DYN_MEM -Ithird_party/capstone
-$(addprefix $(BUILD_DIR)/obj/,$(addsuffix .o,$(filter src/xenia/cpu/backend/%,$(SOURCES_CXX)))): CPPFLAGS += $(CAPSTONE_DEFS) -DCAPSTONE_USE_SYS_DYN_MEM
 $(addprefix $(BUILD_DIR)/obj/,$(addsuffix .o,$(filter third_party/mspack/%,$(SOURCES_C) $(SOURCES_CXX)))): CPPFLAGS += -DHAVE_CONFIG_H
 $(addprefix $(BUILD_DIR)/obj/,$(addsuffix .o,$(filter third_party/libusb/%,$(SOURCES_C)))): CPPFLAGS := -Ithird_party/libusb/$(if $(filter msvc,$(WINDOWS_ABI)),msvc,mingw) $(CPPFLAGS) -w
 ifneq ($(strip $(FFMPEG_SOURCES)),)

@@ -12,7 +12,6 @@
 
 #include <initializer_list>
 
-#include "xenia/base/string_buffer.h"
 #include "xenia/cpu/function.h"
 #include "xenia/cpu/hir/hir_builder.h"
 
@@ -36,11 +35,7 @@ class PPCHIRBuilder : public hir::HIRBuilder {
 
   void Reset() override;
 
-  enum EmitFlags {
-    // Emit comment nodes.
-    EMIT_DEBUG_COMMENTS = 1 << 0,
-  };
-  bool Emit(GuestFunction* function, uint32_t flags);
+  bool Emit(GuestFunction* function);
 
   GuestFunction* function() const { return function_; }
   Function* LookupFunction(uint32_t address);
@@ -115,18 +110,12 @@ class PPCHIRBuilder : public hir::HIRBuilder {
   void SetReturnAddress(Value* value);
 
  private:
-  void MaybeBreakOnInstruction(uint32_t address);
-  void AnnotateLabel(uint32_t address, Label* label);
   void StoreFPSCRSummary(Value* raised, bool update_cr1);
   Value* FpInvalidFromOperands(std::initializer_list<Value*> operands);
 
   PPCFrontend* frontend_;
 
-  // Reset whenever needed:
-  StringBuffer comment_buffer_;
-
   // Reset each Emit:
-  bool with_debug_info_;
   GuestFunction* function_;
   uint64_t start_address_;
   uint64_t instr_count_;

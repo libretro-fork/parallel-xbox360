@@ -33,7 +33,6 @@
 #include "xenia/base/threading.h"
 #include "xenia/cpu/backend/x64/x64_emitter.h"
 #include "xenia/cpu/backend/x64/x64_op.h"
-#include "xenia/cpu/backend/x64/x64_tracers.h"
 // Needed for MXCSR scratch storage.
 #include "xenia/cpu/backend/x64/x64_stack_layout.h"
 #include "xenia/cpu/backend/x64/x64_util.h"
@@ -82,23 +81,6 @@ std::unordered_map<uint32_t, SequenceSelectFn>& SequenceTable() {
   static auto* table = new std::unordered_map<uint32_t, SequenceSelectFn>();
   return *table;
 }
-
-// ============================================================================
-// OPCODE_COMMENT
-// ============================================================================
-struct COMMENT : Sequence<COMMENT, I<OPCODE_COMMENT, VoidOp, OffsetOp>> {
-  static void Emit(X64Emitter& e, const EmitArgType& i) {
-    if (IsTracingInstr()) {
-      auto str = reinterpret_cast<const char*>(i.src1.value);
-      // TODO(benvanik): pass through.
-      // TODO(benvanik): don't just leak this memory.
-      auto str_copy = strdup(str);
-      e.mov(e.rdx, reinterpret_cast<uint64_t>(str_copy));
-      e.CallNative(reinterpret_cast<void*>(TraceString));
-    }
-  }
-};
-EMITTER_OPCODE_TABLE(OPCODE_COMMENT, COMMENT);
 
 // ============================================================================
 // OPCODE_NOP
@@ -1129,9 +1111,6 @@ go_further:
 }
 
 static bool HasPrecedingCmpOfSameValues(const hir::Instr* i) {
-  if (IsTracingData()) {
-    return false;  // no cmp elim if tracing
-  }
   auto prev = GetFirstPrecedingInstrWithPossibleFlagEffects(i);
 
   if (prev == nullptr) {
@@ -1149,9 +1128,6 @@ static bool HasPrecedingCmpOfSameValues(const hir::Instr* i) {
 }
 static bool MayCombineSetxWithFollowingCtxStore(const hir::Instr* setx_insn,
                                                 unsigned& out_offset) {
-  if (IsTracingData()) {
-    return false;
-  }
   hir::Value* defed = setx_insn->dest;
 
   if (!defed->HasSingleUse()) {
@@ -3808,60 +3784,6 @@ static int anchor_memory_dest = anchor_memory;
 extern volatile int anchor_vector;
 static int anchor_vector_dest = anchor_vector;
 
-static const char* KeyTypeName(uint32_t type) {
-  switch (type) {
-    case KEY_TYPE_X:
-      return "-";
-    case KEY_TYPE_L:
-      return "label";
-    case KEY_TYPE_O:
-      return "offset";
-    case KEY_TYPE_S:
-      return "symbol";
-    case KEY_TYPE_V_I8:
-      return "i8";
-    case KEY_TYPE_V_I16:
-      return "i16";
-    case KEY_TYPE_V_I32:
-      return "i32";
-    case KEY_TYPE_V_I64:
-      return "i64";
-    case KEY_TYPE_V_F32:
-      return "f32";
-    case KEY_TYPE_V_F64:
-      return "f64";
-    case KEY_TYPE_V_V128:
-      return "v128";
-    default:
-      return "?";
-  }
-}
-
-std::string FormatSequenceKey(uint64_t key) {
-  const InstrKey decoded(hir::SequenceSampleBackendKey(key));
-  std::string result = GetOpcodeName(static_cast<Opcode>(decoded.opcode));
-  // Space separated so the rendered label stays free of commas and the CSV
-  // column can be split naively.
-  result += ' ';
-  result += KeyTypeName(decoded.dest);
-  const uint32_t srcs[3] = {decoded.src1, decoded.src2, decoded.src3};
-  for (uint32_t n = 0; n < 3; ++n) {
-    result += ' ';
-    if (hir::SequenceSampleSrcIsConstant(key, n)) {
-      result += 'c';
-    }
-    result += KeyTypeName(srcs[n]);
-  }
-  const uint16_t flags = hir::SequenceSampleFlags(key);
-  if (flags) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), " f%X",
-                  static_cast<unsigned int>(flags));
-    result += buffer;
-  }
-  return result;
-}
-
 // The emitted code reads a stale register in place of the constant.
 static void ReportConstantReadAsReg(const X64Emitter& e, const Instr* i,
                                     const InstrKey& key) {
@@ -3903,22 +3825,12 @@ bool SelectSequence(X64Emitter* e, const Instr* i, const Instr** new_tail) {
     auto& table = SequenceTable();
     auto it = table.find(key);
     if (it != table.end()) {
-      const size_t size_before = e->getSize();
       constant_read_as_reg = false;
       const bool emitted = it->second(*e, i, key);
       if (constant_read_as_reg) {
         ReportConstantReadAsReg(*e, i, key);
       }
       if (emitted) {
-        // Skip the bookkeeping opcodes: they carry no guest work, and
-        // SOURCE_OFFSET would otherwise charge the coverage counter's own
-        // code to the instruction it is counting.
-        const Opcode num = i->GetOpcodeNum();
-        if (num != OPCODE_SOURCE_OFFSET && num != OPCODE_COMMENT &&
-            num != OPCODE_NOP) {
-          e->RecordSequenceSample(
-              i, key.value, static_cast<uint32_t>(e->getSize() - size_before));
-        }
         *new_tail = i->next;
         return true;
       }

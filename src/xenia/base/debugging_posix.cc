@@ -18,8 +18,6 @@
 #include <csignal>
 #include <cstdarg>
 
-#include "xenia/base/string_buffer.h"
-
 namespace xe {
 namespace debugging {
 

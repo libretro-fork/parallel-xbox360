@@ -23,7 +23,6 @@ class Label {
   Label* prev;
 
   uint32_t id;
-  char* name;
 
   void* tag;
   // just use stringification of label id

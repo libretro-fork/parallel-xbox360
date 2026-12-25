@@ -17,7 +17,6 @@ virtual void ExecutePacket(uint32_t ptr, uint32_t count) PM4_OVERRIDE;
 
 protected:
 XE_NOINLINE
-void DisassembleCurrentPacket() XE_RESTRICT;
 XE_NOINLINE
 bool ExecutePacketType0(uint32_t packet) XE_RESTRICT;
 XE_NOINLINE

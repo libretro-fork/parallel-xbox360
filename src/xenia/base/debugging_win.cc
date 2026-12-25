@@ -10,14 +10,18 @@
 #include "xenia/base/debugging.h"
 
 #include "xenia/base/platform_win.h"
-#include "xenia/base/string_buffer.h"
 
 namespace xe {
 namespace debugging {
 
 bool IsDebuggerAttached() { return ::IsDebuggerPresent() != 0; }
 
-void Break() { __debugbreak(); }
+void Break() {
+  // With no debugger to take it, the exception would end the process.
+  if (IsDebuggerAttached()) {
+    __debugbreak();
+  }
+}
 
 namespace internal {
 void DebugPrint(const char* s) { OutputDebugStringA(s); }

@@ -548,7 +548,6 @@ object_ref<XThread> KernelState::LaunchModule(object_ref<UserModule> module) {
   }
 
   // Waits for a debugger client, if desired.
-  emulator()->processor()->PreLaunch();
 
   return thread;
 }
@@ -648,8 +647,6 @@ void KernelState::SetExecutableModule(object_ref<UserModule> module) {
     dispatch_thread_ = object_ref<XHostThread>(new XHostThread(
         this, 128 * 1024, 0,
         [this]() {
-          // As we run guest callbacks the debugger must be able to suspend us.
-          dispatch_thread_->set_can_debugger_suspend(true);
 
           while (true) {
             std::function<void()> fn;
@@ -1068,7 +1065,6 @@ void KernelState::OnThreadExit(XThread* thread) {
     }
   }
 
-  emulator()->processor()->OnThreadExit(thread->thread_id());
 }
 
 object_ref<XThread> KernelState::GetThreadByID(uint32_t thread_id) {
@@ -1455,7 +1451,6 @@ void KernelState::StartProcessorDpcThread(uint8_t cpu) {
         return 0;
       },
       GetSystemProcess(), true));
-  dpcs.thread->set_can_debugger_suspend(true);
   dpcs.thread->set_name(fmt::format("DPC Processor {}", cpu));
   if (XFAILED(dpcs.thread->Create())) {
     dpcs.thread.reset();

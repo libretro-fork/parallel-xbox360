@@ -6,7 +6,6 @@
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/gpu_flags.h"
-#include "xenia/gpu/packet_disassembler.h"
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/shader_interpreter.h"
 #include "xenia/gpu/spirv_shader.h"

@@ -48,27 +48,8 @@ using xe::cpu::hir::Label;
 using xe::cpu::hir::TypeName;
 using xe::cpu::hir::Value;
 
-// The number of times each opcode has been translated.
-// Accumulated across the entire run.
-uint32_t opcode_translation_counts[static_cast<int>(PPCOpcode::kInvalid)] = {0};
-
-void DumpAllOpcodeCounts() {
-  StringBuffer sb;
-  sb.Append("Instruction translation counts:\n");
-  for (size_t i = 0; i < xe::countof(opcode_translation_counts); ++i) {
-    auto opcode = static_cast<PPCOpcode>(i);
-    auto& opcode_info = GetOpcodeInfo(opcode);
-    auto& disasm_info = GetOpcodeDisasmInfo(opcode);
-    auto translation_count = opcode_translation_counts[i];
-    if (translation_count) {
-      sb.AppendFormat("{:8d} : {}\n", translation_count, disasm_info.name);
-    }
-  }
-  XELOGI("{}", sb.to_string());
-}
-
 PPCHIRBuilder::PPCHIRBuilder(PPCFrontend* frontend)
-    : HIRBuilder(), frontend_(frontend), comment_buffer_(4096) {}
+    : HIRBuilder(), frontend_(frontend) {}
 
 PPCHIRBuilder::~PPCHIRBuilder() = default;
 
@@ -80,11 +61,10 @@ void PPCHIRBuilder::Reset() {
   instr_count_ = 0;
   instr_offset_list_ = NULL;
   label_list_ = NULL;
-  with_debug_info_ = false;
   HIRBuilder::Reset();
 }
 
-bool PPCHIRBuilder::Emit(GuestFunction* function, uint32_t flags) {
+bool PPCHIRBuilder::Emit(GuestFunction* function) {
   SCOPE_profile_cpu_f("cpu");
 
   Module* module = function->module();
@@ -99,13 +79,6 @@ bool PPCHIRBuilder::Emit(GuestFunction* function, uint32_t flags) {
   // the same...
   assert_true(function_->address() <= function_->end_address());
   instr_count_ = (function_->end_address() - function_->address()) / 4 + 1;
-
-  with_debug_info_ = (flags & EMIT_DEBUG_COMMENTS) == EMIT_DEBUG_COMMENTS;
-  if (with_debug_info_) {
-    CommentFormat("{} fn {:08X}-{:08X} {}", function_->module()->name().c_str(),
-                  function_->address(), function_->end_address(),
-                  function_->name().c_str());
-  }
 
   // Allocate offset list.
   // This is used to quickly map labels to instructions.
@@ -139,19 +112,6 @@ bool PPCHIRBuilder::Emit(GuestFunction* function, uint32_t flags) {
     }
 
     Instr* first_instr = 0;
-    if (with_debug_info_) {
-      if (label) {
-        AnnotateLabel(address, label);
-      }
-      comment_buffer_.Reset();
-      comment_buffer_.AppendHexUInt32(address);
-      comment_buffer_.Append(' ');
-      comment_buffer_.AppendHexUInt32(code);
-      comment_buffer_.Append(' ');
-      DisasmPPC(address, code, &comment_buffer_);
-      Comment(comment_buffer_);
-      first_instr = last_instr();
-    }
 
     // Mark source offset for debugging.
     // We could omit this if we never wanted to debug.
@@ -160,16 +120,14 @@ bool PPCHIRBuilder::Emit(GuestFunction* function, uint32_t flags) {
       first_instr = last_instr();
     }
 
-    // Stash instruction offset. It's either the SOURCE_OFFSET or the COMMENT.
+    // Stash instruction offset.
     instr_offset_list_[offset] = first_instr;
 
     if (opcode == PPCOpcode::kInvalid) {
       XELOGE("Invalid instruction {:08X} {:08X}", address, code);
-      Comment("INVALID!");
       // TraceInvalidInstruction(i);
       continue;
     }
-    ++opcode_translation_counts[static_cast<int>(opcode)];
 
     // Synchronize the PPC context as required.
     // This will ensure all registers are saved to the PPC context before this
@@ -178,117 +136,23 @@ bool PPCHIRBuilder::Emit(GuestFunction* function, uint32_t flags) {
       ContextBarrier();
     }
 
-    MaybeBreakOnInstruction(address);
-
     InstrData i;
     i.address = address;
     i.code = code;
     i.opcode = opcode;
     i.opcode_info = &opcode_info;
     if (!opcode_info.emit || opcode_info.emit(*this, i)) {
-      auto& disasm_info = GetOpcodeDisasmInfo(opcode);
       XELOGE(
           "Unimplemented instr {:08X} {:08X} {} - report the game to Xenia "
           "developers; to skip, disable break_on_unimplemented_instructions",
-          address, code, disasm_info.name);
-      Comment("UNIMPLEMENTED!");
+          address, code, opcode_info.name);
       if (cvars::break_on_unimplemented_instructions) {
         DebugBreak();
       }
     }
   }
 
-  if (false) {
-    DumpAllOpcodeCounts();
-  }
-
   return Finalize();
-}
-
-static const std::vector<uint32_t>& LogLrAddresses() {
-  static const std::vector<uint32_t> addresses = []() {
-    std::vector<uint32_t> out;
-    const std::string& spec = cvars::log_lr_at_instruction;
-    size_t pos = 0;
-    while (pos < spec.size()) {
-      size_t end = spec.find(',', pos);
-      if (end == std::string::npos) {
-        end = spec.size();
-      }
-      std::string token = spec.substr(pos, end - pos);
-      try {
-        out.push_back(uint32_t(std::stoull(token, nullptr, 0)));
-      } catch (const std::exception&) {
-        XELOGW("log_lr_at_instruction: ignoring '{}'", token);
-      }
-      pos = end + 1;
-    }
-    return out;
-  }();
-  return addresses;
-}
-
-void PPCHIRBuilder::MaybeBreakOnInstruction(uint32_t address) {
-  const auto& log_lr_addresses = LogLrAddresses();
-  if (std::find(log_lr_addresses.begin(), log_lr_addresses.end(), address) !=
-      log_lr_addresses.end()) {
-    Comment("--log-lr-at-instruction target");
-    CallExtern(builtins()->log_lr_handler);
-  }
-
-  if (address != cvars::break_on_instruction) {
-    return;
-  }
-
-  Comment("--break-on-instruction target");
-
-  if (cvars::break_condition_gpr < 0) {
-    DebugBreak();
-    return;
-  }
-
-  auto left = LoadGPR(cvars::break_condition_gpr);
-  auto right = LoadConstantUint64(cvars::break_condition_value);
-  if (cvars::break_condition_truncate) {
-    left = Truncate(left, INT32_TYPE);
-    right = Truncate(right, INT32_TYPE);
-  }
-
-  auto op = cvars::break_condition_op.c_str();
-  // TODO(rick): table?
-  if (xe_strcasecmp(op, "eq") == 0) {
-    TrapTrue(CompareEQ(left, right));
-  } else if (xe_strcasecmp(op, "ne") == 0) {
-    TrapTrue(CompareNE(left, right));
-  } else if (xe_strcasecmp(op, "slt") == 0) {
-    TrapTrue(CompareSLT(left, right));
-  } else if (xe_strcasecmp(op, "sle") == 0) {
-    TrapTrue(CompareSLE(left, right));
-  } else if (xe_strcasecmp(op, "sgt") == 0) {
-    TrapTrue(CompareSGT(left, right));
-  } else if (xe_strcasecmp(op, "sge") == 0) {
-    TrapTrue(CompareSGE(left, right));
-  } else if (xe_strcasecmp(op, "ult") == 0) {
-    TrapTrue(CompareULT(left, right));
-  } else if (xe_strcasecmp(op, "ule") == 0) {
-    TrapTrue(CompareULE(left, right));
-  } else if (xe_strcasecmp(op, "ugt") == 0) {
-    TrapTrue(CompareUGT(left, right));
-  } else if (xe_strcasecmp(op, "uge") == 0) {
-    TrapTrue(CompareUGE(left, right));
-  } else {
-    assert_always();
-  }
-}
-
-void PPCHIRBuilder::AnnotateLabel(uint32_t address, Label* label) {
-  // chrispy: label->name is unused, it would be nice to be able to remove the
-  // field and this code
-  char name_buffer[13];
-  auto format_result = fmt::format_to_n(name_buffer, 12, "loc_{:08X}", address);
-  name_buffer[format_result.size] = '\0';
-  label->name = (char*)arena_->Alloc(sizeof(name_buffer), 1);
-  memcpy(label->name, name_buffer, sizeof(name_buffer));
 }
 
 Function* PPCHIRBuilder::LookupFunction(uint32_t address) {
@@ -322,10 +186,6 @@ Label* PPCHIRBuilder::LookupLabel(uint32_t address) {
       MarkLabel(label, instr->block);
     }
 
-    // Annotate the label, as we won't do it later.
-    if (with_debug_info_) {
-      AnnotateLabel(address, label);
-    }
   }
   return label;
 }

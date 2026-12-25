@@ -202,7 +202,6 @@ bool Instr::IsFake() const {
   Opcode num = opcode->num;
   switch (num) {
     case OPCODE_NOP:
-    case OPCODE_COMMENT:
     case OPCODE_CONTEXT_BARRIER:
     case OPCODE_SOURCE_OFFSET:
       return true;

@@ -95,7 +95,6 @@ XThread::~XThread() {
   kernel_state_->UnregisterThread(this);
 
   // Notify processor of our impending destruction.
-  emulator()->processor()->OnThreadDestroyed(thread_id_);
 
   thread_.reset();
 
@@ -557,7 +556,6 @@ X_STATUS XThread::Create() {
   SetActiveCpu(cpu_index);
 
   // Notify processor of our creation.
-  emulator()->processor()->OnThreadCreated(handle(), thread_state_, this);
 
   if ((creation_params_.creation_flags & X_CREATE_SUSPENDED) == 0) {
     // Start the thread now that we're all setup.
@@ -622,7 +620,6 @@ X_STATUS XThread::Exit(int exit_code) {
   kernel_state()->OnThreadExit(this);
 
   // Notify processor of our exit.
-  emulator()->processor()->OnThreadExit(thread_id_);
 
   if (fiber_) {
     // On a fiber, Thread::Exit() would kill the shared dispatch thread. Wake
@@ -693,7 +690,6 @@ X_STATUS XThread::Terminate(int exit_code) {
   XMutant::AbandonAllOwnedByThread(kernel_state(), this);
 
   // Notify processor of our exit.
-  emulator()->processor()->OnThreadExit(thread_id_);
 
   running_ = false;
   if (XThread::IsInThread(this)) {
@@ -1558,13 +1554,8 @@ bool XThread::Save(ByteStream* stream) {
       if (!pc) return false;
     }
   } else if (running_) {
-    pc = emulator()->processor()->StepToGuestSafePoint(thread_id_);
-    if (!pc) {
-      XELOGE("XThread {:08X} failed to save: could not step to a safe point!",
-             handle());
-      assert_always();
-      return false;
-    }
+    // Only the scheduler's threads stop at a point they can go on from.
+    return false;
   }
 
   if (!SaveObject(stream)) {
@@ -1737,7 +1728,6 @@ object_ref<XThread> XThread::Restore(KernelState* kernel_state,
         if (!thread->fiber_) return nullptr;
         thread->scheduler_links_.profiler_log = xe::Profiler::CreateThreadLog(thread->thread_name_.c_str());
       }
-      thread->emulator()->processor()->OnThreadCreated(thread->handle(), thread->thread_state_, thread);
       return object_ref<XThread>(thread);
     }
     if (!state.is_running) return object_ref<XThread>(thread);
@@ -1785,8 +1775,6 @@ object_ref<XThread> XThread::Restore(KernelState* kernel_state,
     assert_not_null(thread->thread_);
 
     // Notify processor we were recreated.
-    thread->emulator()->processor()->OnThreadCreated(
-        thread->handle(), thread->thread_state(), thread);
   }
 
   return object_ref<XThread>(thread);
@@ -1801,7 +1789,6 @@ XHostThread::XHostThread(KernelState* kernel_state, uint32_t stack_size,
       on_fiber_(on_fiber) {
   // By default host threads are not debugger suspendable. If the thread runs
   // any guest code this must be overridden.
-  can_debugger_suspend_ = false;
 }
 
 void XHostThread::Execute() {

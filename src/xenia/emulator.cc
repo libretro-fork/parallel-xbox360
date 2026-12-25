@@ -1219,14 +1219,9 @@ bool Emulator::ExceptionCallback(Exception* ex) {
   auto code_base = code_cache->execute_base_address();
   auto code_end = code_base + code_cache->total_size();
 
-  if (!processor()->is_debugger_attached() && debugging::IsDebuggerAttached()) {
-    // If Xenia's debugger isn't attached but another one is, pass it to that
-    // debugger.
+  if (debugging::IsDebuggerAttached()) {
+    // The host's debugger takes it.
     return false;
-  } else if (processor()->is_debugger_attached()) {
-    // Let the debugger handle this exception. It may decide to continue past
-    // it (if it was a stepping breakpoint, etc).
-    return processor()->OnUnhandledException(ex);
   }
 
   if (!(ex->pc() >= code_base && ex->pc() < code_end)) {
@@ -1516,9 +1511,6 @@ void Emulator::ResetTitleState() {
 
 X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
                                  const std::string_view module_path) {
-  // Per-title config has been applied by now and no guest code has been
-  // translated yet, which is the only window where this can be picked up.
-  processor_->RefreshTraceCountsEnabled();
 
   // Expose the HDD content partition. Games that resolve saves/DLC to a raw
   // \Device\Harddisk0\Partition1\Content path via XamContentResolve open it

@@ -13,7 +13,6 @@
 #include <memory>
 #include <vector>
 
-#include "xenia/cpu/function_debug_info.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/symbol.h"
 #include "xenia/cpu/thread_state.h"
@@ -129,17 +128,6 @@ class GuestFunction : public Function {
   virtual uint8_t* machine_code() const = 0;
   virtual size_t machine_code_length() const = 0;
 
-  FunctionDebugInfo* debug_info() const { return debug_info_.get(); }
-  void set_debug_info(std::unique_ptr<FunctionDebugInfo> debug_info) {
-    debug_info_ = std::move(debug_info);
-  }
-  // Byte offset of this function's instruction execution counters inside each
-  // per-thread coverage arena, or kInvalidCoverageOffset when the function is
-  // not being counted.
-  static constexpr size_t kInvalidCoverageOffset = ~size_t(0);
-  size_t coverage_offset() const { return coverage_offset_; }
-  void set_coverage_offset(size_t offset) { coverage_offset_ = offset; }
-
   std::vector<SourceMapEntry>& source_map() { return source_map_; }
 
   ExternHandler extern_handler() const { return extern_handler_; }
@@ -161,8 +149,6 @@ class GuestFunction : public Function {
   virtual bool CallImpl(ThreadState* thread_state, uint32_t return_address) = 0;
 
  protected:
-  std::unique_ptr<FunctionDebugInfo> debug_info_;
-  size_t coverage_offset_ = kInvalidCoverageOffset;
   std::vector<SourceMapEntry> source_map_;
   ExternHandler extern_handler_ = nullptr;
   Export* export_data_ = nullptr;

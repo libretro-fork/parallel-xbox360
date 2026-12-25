@@ -215,12 +215,6 @@ class A64Backend : public Backend {
   std::unique_ptr<GuestFunction> CreateGuestFunction(Module* module,
                                                      uint32_t address) override;
 
-  uint64_t CalculateNextHostInstruction(ThreadDebugInfo* thread_info,
-                                        uint64_t current_pc) override;
-
-  void InstallBreakpoint(Breakpoint* breakpoint) override;
-  void InstallBreakpoint(Breakpoint* breakpoint, Function* fn) override;
-  void UninstallBreakpoint(Breakpoint* breakpoint) override;
   void InitializeBackendContext(void* ctx) override;
   void DeinitializeBackendContext(void* ctx) override;
   void PrepareForReentry(void* ctx) override;
@@ -247,24 +241,11 @@ class A64Backend : public Backend {
   bool ReservedStore64(ppc::PPCContext* context, uint32_t address,
                        uint64_t value) override;
 
-  bool trace_instr_available() const override;
-  bool trace_data_available() const override;
-  bool trace_func_available() const override;
-  bool trace_instr_enabled() const override;
-  void set_trace_instr_enabled(bool value) override;
-  bool trace_data_enabled() const override;
-  void set_trace_data_enabled(bool value) override;
-  bool trace_func_enabled() const override;
-  void set_trace_func_enabled(bool value) override;
-  std::string FormatSequenceKey(uint64_t key) const override;
-
   void RecordMMIOExceptionForGuestInstruction(void* host_address);
 
  private:
   static bool ExceptionCallbackThunk(Exception* ex, void* data);
   bool ExceptionCallback(Exception* ex);
-
-  uintptr_t capstone_handle_ = 0;
 
   std::unique_ptr<A64CodeCache> code_cache_;
   uintptr_t emitter_data_ = 0;

@@ -17,7 +17,6 @@
 #include "xenia/cpu/backend/a64/a64_op.h"
 #include "xenia/cpu/backend/a64/a64_seq_util.h"
 #include "xenia/cpu/backend/a64/a64_stack_layout.h"
-#include "xenia/cpu/backend/a64/a64_tracers.h"
 #include "xenia/cpu/hir/instr.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/processor.h"
@@ -298,12 +297,6 @@ static void EmitStoreScalar(A64Emitter& e, const hir::Instr* instr,
 static void EmitLoadI8(A64Emitter& e, const WReg& dest,
                        const GuestAddress& addr) {
   EmitAccess(e, addr, [&](const auto& adr) { e.ldrb(dest, adr); });
-  if (IsTracingData()) {
-    auto trace_addr = ComputeTraceAddress(e, addr);
-    e.mov(e.w2, dest);
-    e.mov(e.w1, WReg(trace_addr.getIdx()));
-    e.CallNative(reinterpret_cast<void*>(TraceMemoryLoadI8));
-  }
 }
 
 static void EmitLoadI16(A64Emitter& e, const hir::Instr* instr,
@@ -311,12 +304,6 @@ static void EmitLoadI16(A64Emitter& e, const hir::Instr* instr,
   EmitAccess(e, addr, [&](const auto& adr) { e.ldrh(dest, adr); });
   if (instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
     e.rev16(dest, dest);
-  }
-  if (IsTracingData()) {
-    auto trace_addr = ComputeTraceAddress(e, addr);
-    e.mov(e.w2, dest);
-    e.mov(e.w1, WReg(trace_addr.getIdx()));
-    e.CallNative(reinterpret_cast<void*>(TraceMemoryLoadI16));
   }
 }
 
@@ -335,7 +322,7 @@ static void EmitLoadI32(A64Emitter& e, const hir::Instr* instr,
       e.rev(dest, dest);
     }
   };
-  if (cvars::emit_inline_mmio_checks && !IsTracingData()) {
+  if (cvars::emit_inline_mmio_checks) {
     MoveGuestAddressToW(e, e.w17, addr);
     EmitInlineMmioCheck(
         e,
@@ -347,12 +334,6 @@ static void EmitLoadI32(A64Emitter& e, const hir::Instr* instr,
         load);
   } else {
     load();
-    if (IsTracingData()) {
-      auto trace_addr = ComputeTraceAddress(e, addr);
-      e.mov(e.w2, dest);
-      e.mov(e.w1, WReg(trace_addr.getIdx()));
-      e.CallNative(reinterpret_cast<void*>(TraceMemoryLoadI32));
-    }
   }
 }
 
@@ -361,12 +342,6 @@ static void EmitLoadI64(A64Emitter& e, const hir::Instr* instr,
   EmitAccess(e, addr, [&](const auto& adr) { e.ldr(dest, adr); });
   if (instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
     e.rev(dest, dest);
-  }
-  if (IsTracingData()) {
-    auto trace_addr = ComputeTraceAddress(e, addr);
-    e.mov(e.x2, dest);
-    e.mov(e.w1, WReg(trace_addr.getIdx()));
-    e.CallNative(reinterpret_cast<void*>(TraceMemoryLoadI64));
   }
 }
 
@@ -380,12 +355,6 @@ static void EmitStoreI8(A64Emitter& e, const GuestAddress& addr,
       e.strb(value, adr);
     }
   });
-  if (IsTracingData()) {
-    auto trace_addr = ComputeTraceAddress(e, addr);
-    e.ldrb(e.w2, ptr(e.GetMembaseReg(), trace_addr));
-    e.mov(e.w1, WReg(trace_addr.getIdx()));
-    e.CallNative(reinterpret_cast<void*>(TraceMemoryStoreI8));
-  }
 }
 
 static void EmitStoreI16(A64Emitter& e, const hir::Instr* instr,
@@ -397,12 +366,6 @@ static void EmitStoreI16(A64Emitter& e, const hir::Instr* instr,
         [&] { e.rev16(e.w17, value); },
         [&](const auto& reg) { e.strh(reg, adr); });
   });
-  if (IsTracingData()) {
-    auto trace_addr = ComputeTraceAddress(e, addr);
-    e.ldrh(e.w2, ptr(e.GetMembaseReg(), trace_addr));
-    e.mov(e.w1, WReg(trace_addr.getIdx()));
-    e.CallNative(reinterpret_cast<void*>(TraceMemoryStoreI16));
-  }
 }
 
 static void EmitStoreI32(A64Emitter& e, const hir::Instr* instr,
@@ -423,7 +386,7 @@ static void EmitStoreI32(A64Emitter& e, const hir::Instr* instr,
           [&](const auto& reg) { e.str(reg, adr); });
     });
   };
-  if (cvars::emit_inline_mmio_checks && !IsTracingData()) {
+  if (cvars::emit_inline_mmio_checks) {
     MoveGuestAddressToW(e, e.w17, addr);
     EmitInlineMmioCheck(
         e,
@@ -436,12 +399,6 @@ static void EmitStoreI32(A64Emitter& e, const hir::Instr* instr,
         store);
   } else {
     store();
-    if (IsTracingData()) {
-      auto trace_addr = ComputeTraceAddress(e, addr);
-      e.ldr(e.w2, ptr(e.GetMembaseReg(), trace_addr));
-      e.mov(e.w1, WReg(trace_addr.getIdx()));
-      e.CallNative(reinterpret_cast<void*>(TraceMemoryStoreI32));
-    }
   }
 }
 
@@ -454,12 +411,6 @@ static void EmitStoreI64(A64Emitter& e, const hir::Instr* instr,
         [&] { e.rev(e.x17, value); },
         [&](const auto& reg) { e.str(reg, adr); });
   });
-  if (IsTracingData()) {
-    auto trace_addr = ComputeTraceAddress(e, addr);
-    e.ldr(e.x2, ptr(e.GetMembaseReg(), trace_addr));
-    e.mov(e.w1, WReg(trace_addr.getIdx()));
-    e.CallNative(reinterpret_cast<void*>(TraceMemoryStoreI64));
-  }
 }
 
 static void EmitStoreF32(A64Emitter& e, const hir::Instr* instr,
@@ -474,12 +425,6 @@ static void EmitStoreF32(A64Emitter& e, const hir::Instr* instr,
         },
         [&](const auto& reg) { e.str(reg, adr); });
   });
-  if (IsTracingData()) {
-    auto trace_addr = ComputeTraceAddress(e, addr);
-    e.ldr(e.s0, ptr(e.GetMembaseReg(), trace_addr));
-    e.mov(e.w1, WReg(trace_addr.getIdx()));
-    e.CallNative(reinterpret_cast<void*>(TraceMemoryStoreF32));
-  }
 }
 
 static void EmitStoreF64(A64Emitter& e, const hir::Instr* instr,
@@ -494,12 +439,6 @@ static void EmitStoreF64(A64Emitter& e, const hir::Instr* instr,
         },
         [&](const auto& reg) { e.str(reg, adr); });
   });
-  if (IsTracingData()) {
-    auto trace_addr = ComputeTraceAddress(e, addr);
-    e.ldr(e.d0, ptr(e.GetMembaseReg(), trace_addr));
-    e.mov(e.w1, WReg(trace_addr.getIdx()));
-    e.CallNative(reinterpret_cast<void*>(TraceMemoryStoreF64));
-  }
 }
 
 // ============================================================================
@@ -536,12 +475,6 @@ struct LOAD_F32 : Sequence<LOAD_F32, I<OPCODE_LOAD, F32Op, I64Op>> {
         e.ldr(i.dest, adr);
       }
     });
-    if (IsTracingData()) {
-      auto addr = ComputeMemoryAddress(e, i.src1);
-      e.mov(VReg(0).b16, VReg(i.dest.reg().getIdx()).b16);
-      e.mov(e.w1, WReg(addr.getIdx()));
-      e.CallNative(reinterpret_cast<void*>(TraceMemoryLoadF32));
-    }
   }
 };
 struct LOAD_F64 : Sequence<LOAD_F64, I<OPCODE_LOAD, F64Op, I64Op>> {
@@ -555,12 +488,6 @@ struct LOAD_F64 : Sequence<LOAD_F64, I<OPCODE_LOAD, F64Op, I64Op>> {
         e.ldr(i.dest, adr);
       }
     });
-    if (IsTracingData()) {
-      auto addr = ComputeMemoryAddress(e, i.src1);
-      e.mov(VReg(0).b16, VReg(i.dest.reg().getIdx()).b16);
-      e.mov(e.w1, WReg(addr.getIdx()));
-      e.CallNative(reinterpret_cast<void*>(TraceMemoryLoadF64));
-    }
   }
 };
 struct LOAD_V128 : Sequence<LOAD_V128, I<OPCODE_LOAD, V128Op, I64Op>> {
@@ -570,12 +497,6 @@ struct LOAD_V128 : Sequence<LOAD_V128, I<OPCODE_LOAD, V128Op, I64Op>> {
       // Reverse bytes within each 32-bit word (PPC BE -> ARM64 LE).
       auto idx = i.dest.reg().getIdx();
       e.rev32(VReg16B(idx), VReg16B(idx));
-    }
-    if (IsTracingData()) {
-      auto addr = ComputeMemoryAddress(e, i.src1);
-      e.add(e.x2, e.GetMembaseReg(), addr);
-      e.mov(e.w1, WReg(addr.getIdx()));
-      e.CallNative(reinterpret_cast<void*>(TraceMemoryLoadV128));
     }
   }
 };
@@ -626,12 +547,6 @@ struct STORE_V128
     }
     EmitGuestMemAccess(e, i.src1,
                        [&](const auto& adr) { e.str(QReg(src_idx), adr); });
-    if (IsTracingData()) {
-      auto trace_addr = ComputeMemoryAddress(e, i.src1);
-      e.add(e.x2, e.GetMembaseReg(), trace_addr);
-      e.mov(e.w1, WReg(trace_addr.getIdx()));
-      e.CallNative(reinterpret_cast<void*>(TraceMemoryStoreV128));
-    }
   }
 };
 EMITTER_OPCODE_TABLE(OPCODE_STORE, STORE_I8, STORE_I16, STORE_I32, STORE_I64,
@@ -799,13 +714,6 @@ struct MEMSET_I64
       e.strb(e.wzr, AdrPostImm(e.x0, 1));
     }
 
-    if (IsTracingData()) {
-      auto trace_addr = ComputeMemoryAddress(e, i.src1);
-      e.mov(e.w3, static_cast<uint64_t>(i.src3.constant()));
-      e.mov(e.w2, static_cast<uint64_t>(i.src2.constant()));
-      e.mov(e.w1, WReg(trace_addr.getIdx()));
-      e.CallNative(reinterpret_cast<void*>(TraceMemset));
-    }
   }
 };
 EMITTER_OPCODE_TABLE(OPCODE_MEMSET, MEMSET_I64);

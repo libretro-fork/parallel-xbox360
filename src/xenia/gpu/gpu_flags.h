@@ -47,8 +47,6 @@ uint32_t GetGuestVblankRateHz();
 
 DECLARE_int32(anisotropic_override);
 
-DECLARE_bool(disassemble_pm4);
-
 DECLARE_bool(gpu_debug_markers);
 
 // Returns true if GPU debug markers should be enabled.

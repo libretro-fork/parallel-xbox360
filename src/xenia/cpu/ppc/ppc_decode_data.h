@@ -13,7 +13,6 @@
 #include <cstdint>
 
 #include "xenia/base/math.h"
-#include "xenia/base/string_buffer.h"
 #include "xenia/cpu/ppc/ppc_instr.h"
 #include "xenia/cpu/ppc/ppc_opcode_info.h"
 

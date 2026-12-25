@@ -147,187 +147,6 @@ void HIRBuilder::DeallocateValue(Value* value) {
 void HIRBuilder::DeallocateUse(Value::Use* use) {
   // free_uses_.DeleteEntry(use);
 }
-void HIRBuilder::DumpValue(StringBuffer* str, Value* value) {
-  if (value->IsConstant()) {
-    switch (value->type) {
-      case INT8_TYPE:
-        str->AppendFormat("{:X}", value->constant.i8);
-        break;
-      case INT16_TYPE:
-        str->AppendFormat("{:X}", value->constant.i16);
-        break;
-      case INT32_TYPE:
-        str->AppendFormat("{:X}", value->constant.i32);
-        break;
-      case INT64_TYPE:
-        str->AppendFormat("{:X}", value->constant.i64);
-        break;
-      case FLOAT32_TYPE:
-        str->AppendFormat("{:F}", value->constant.f32);
-        break;
-      case FLOAT64_TYPE:
-        str->AppendFormat("{:F}", value->constant.f64);
-        break;
-      case VEC128_TYPE:
-        str->AppendFormat("({:F},{:F},{:F},{:F})", value->constant.v128.x,
-                          value->constant.v128.y, value->constant.v128.z,
-                          value->constant.v128.w);
-        break;
-      default:
-        assert_always();
-        break;
-    }
-  } else {
-    static const char* type_names[] = {
-        "i8", "i16", "i32", "i64", "f32", "f64", "v128",
-    };
-    str->AppendFormat("v{}.{}", value->ordinal, type_names[value->type]);
-  }
-  if (value->reg.index != -1) {
-    str->AppendFormat("<{}{}>", value->reg.set->name, value->reg.index);
-  }
-}
-
-void HIRBuilder::DumpOp(StringBuffer* str, OpcodeSignatureType sig_type,
-                        Instr::Op* op) {
-  switch (sig_type) {
-    case OPCODE_SIG_TYPE_X:
-      break;
-    case OPCODE_SIG_TYPE_L:
-      if (op->label->name) {
-        str->Append(op->label->name);
-      } else {
-        str->AppendFormat("label{}", op->label->id);
-      }
-      break;
-    case OPCODE_SIG_TYPE_O:
-      str->AppendFormat("+{}", op->offset);
-      break;
-    case OPCODE_SIG_TYPE_S:
-      if (true) {
-        auto target = op->symbol;
-        if (!target->name().empty()) {
-          str->Append(target->name());
-        } else {
-          str->AppendFormat("sub_{:08X}", target->address());
-        }
-      }
-      break;
-    case OPCODE_SIG_TYPE_V:
-      DumpValue(str, op->value);
-      break;
-  }
-}
-
-void HIRBuilder::Dump(StringBuffer* str) {
-  if (attributes_) {
-    str->AppendFormat("; attributes = {:08X}\n", attributes_);
-  }
-
-  for (auto it = locals_.begin(); it != locals_.end(); ++it) {
-    auto local = *it;
-    str->Append("  ; local ");
-    DumpValue(str, local);
-    str->Append('\n');
-  }
-
-  uint32_t block_ordinal = 0;
-  Block* block = block_head_;
-  while (block) {
-    if (block == block_head_) {
-      str->Append("<entry>:\n");
-    } else if (!block->label_head) {
-      str->AppendFormat("<block{}>:\n", block_ordinal);
-    }
-    block_ordinal++;
-
-    Label* label = block->label_head;
-    while (label) {
-      if (label->name) {
-        str->AppendFormat("{}:\n", label->name);
-      } else {
-        str->AppendFormat("label{}:\n", label->id);
-      }
-      label = label->next;
-    }
-
-    Edge* incoming_edge = block->incoming_edge_head;
-    while (incoming_edge) {
-      auto src_label = incoming_edge->src->label_head;
-      if (src_label && src_label->name) {
-        str->AppendFormat("  ; in: {}", src_label->name);
-      } else if (src_label) {
-        str->AppendFormat("  ; in: label{}", src_label->id);
-      } else {
-        str->AppendFormat("  ; in: <block{}>", incoming_edge->src->ordinal);
-      }
-      str->AppendFormat(", dom:{}, uncond:{}\n",
-                        (incoming_edge->flags & Edge::DOMINATES) ? 1 : 0,
-                        (incoming_edge->flags & Edge::UNCONDITIONAL) ? 1 : 0);
-      incoming_edge = incoming_edge->incoming_next;
-    }
-    Edge* outgoing_edge = block->outgoing_edge_head;
-    while (outgoing_edge) {
-      auto dest_label = outgoing_edge->dest->label_head;
-      if (dest_label && dest_label->name) {
-        str->AppendFormat("  ; out: {}", dest_label->name);
-      } else if (dest_label) {
-        str->AppendFormat("  ; out: label{}", dest_label->id);
-      } else {
-        str->AppendFormat("  ; out: <block{}>", outgoing_edge->dest->ordinal);
-      }
-      str->AppendFormat(", dom:{}, uncond:{}\n",
-                        (outgoing_edge->flags & Edge::DOMINATES) ? 1 : 0,
-                        (outgoing_edge->flags & Edge::UNCONDITIONAL) ? 1 : 0);
-      outgoing_edge = outgoing_edge->outgoing_next;
-    }
-
-    Instr* i = block->instr_head;
-    while (i) {
-      if (i->opcode->flags & OPCODE_FLAG_HIDE) {
-        i = i->next;
-        continue;
-      }
-      if (i->opcode == &OPCODE_COMMENT_info) {
-        str->AppendFormat("  ; {}\n", reinterpret_cast<char*>(i->src1.offset));
-        i = i->next;
-        continue;
-      }
-
-      const OpcodeInfo* info = i->opcode;
-      OpcodeSignatureType dest_type = GET_OPCODE_SIG_TYPE_DEST(info->signature);
-      OpcodeSignatureType src1_type = GET_OPCODE_SIG_TYPE_SRC1(info->signature);
-      OpcodeSignatureType src2_type = GET_OPCODE_SIG_TYPE_SRC2(info->signature);
-      OpcodeSignatureType src3_type = GET_OPCODE_SIG_TYPE_SRC3(info->signature);
-      str->Append("  ");
-      if (dest_type) {
-        DumpValue(str, i->dest);
-        str->Append(" = ");
-      }
-      if (i->flags) {
-        str->AppendFormat("{}.{}", GetOpcodeName(info), i->flags);
-      } else {
-        str->Append(GetOpcodeName(info));
-      }
-      if (src1_type) {
-        str->Append(' ');
-        DumpOp(str, src1_type, &i->src1);
-      }
-      if (src2_type) {
-        str->Append(", ");
-        DumpOp(str, src2_type, &i->src2);
-      }
-      if (src3_type) {
-        str->Append(", ");
-        DumpOp(str, src3_type, &i->src3);
-      }
-      str->Append('\n');
-      i = i->next;
-    }
-
-    block = block->next;
-  }
-}
 
 void HIRBuilder::AssertNoCycles() {
   Block* hare = block_head_;
@@ -368,7 +187,6 @@ Label* HIRBuilder::NewLabel() {
   label->next = label->prev = NULL;
   label->block = NULL;
   label->id = next_label_id_++;
-  label->name = NULL;
   label->tag = NULL;
   return label;
 }
@@ -614,22 +432,9 @@ void HIRBuilder::MergeAdjacentBlocks(Block* left, Block* right) {
     instr->block = left;
   }
 
-  // Move/remove labels.
-  // We only need to preserve named labels.
+  // Nothing jumps to the right block any more: its labels go.
   while (right->label_head) {
     auto label = right->label_head;
-    if (label->name) {
-      // Label is named - move it.
-      label->block = left;
-      label->prev = left->label_tail;
-      if (left->label_tail) {
-        left->label_tail->next = label;
-      }
-      left->label_tail = label;
-      if (!left->label_head) {
-        left->label_head = label;
-      }
-    }
     right->label_head = label->next;
     if (right->label_tail == label) {
       right->label_tail = nullptr;
@@ -762,38 +567,6 @@ Value* HIRBuilder::CloneValue(Value* source) {
   value->reg.set = NULL;
   value->reg.index = -1;
   return value;
-}
-
-void HIRBuilder::Comment(std::string_view value) {
-  if (value.empty()) {
-    return;
-  }
-  auto size = value.size();
-  auto p = reinterpret_cast<char*>(arena_->Alloc(size + 1, 1));
-  std::memcpy(p, value.data(), size);
-  p[size] = '\0';
-  Instr* i = AppendInstr(OPCODE_COMMENT_info, 0);
-  i->src1.offset = (uint64_t)p;
-  i->src2.value = i->src3.value = NULL;
-}
-
-void HIRBuilder::Comment(const StringBuffer& value) {
-  if (!value.length()) {
-    return;
-  }
-  auto size = value.length();
-  auto p = reinterpret_cast<char*>(arena_->Alloc(size + 1, 1));
-  std::memcpy(p, value.buffer(), size);
-  p[size] = '\0';
-  Instr* i = AppendInstr(OPCODE_COMMENT_info, 0);
-  i->src1.offset = (uint64_t)p;
-  i->src2.value = i->src3.value = NULL;
-}
-
-void HIRBuilder::CommentBuffer(const char* p) {
-  Instr* i = AppendInstr(OPCODE_COMMENT_info, 0);
-  i->src1.offset = (uint64_t)p;
-  i->src2.value = i->src3.value = NULL;
 }
 
 void HIRBuilder::Nop() {

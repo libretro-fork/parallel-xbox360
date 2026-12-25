@@ -11,13 +11,9 @@ CORE_DIRS += $(shell find src/xenia/kernel src/xenia/patcher src/xenia/vfs -type
 ifeq ($(ARCH),aarch64)
 CORE_DIRS += src/xenia/cpu/backend/a64
 ARCH_SUFFIXES := arm64
-CAPSTONE_ARCH := AArch64
-CAPSTONE_DEFS := -DCAPSTONE_HAS_ARM64 -DCAPSTONE_HAS_AARCH64
 else
 CORE_DIRS += src/xenia/cpu/backend/x64
 ARCH_SUFFIXES := amd64 x64
-CAPSTONE_ARCH := X86
-CAPSTONE_DEFS := -DCAPSTONE_HAS_X86 -DCAPSTONE_X86_ATT_DISABLE
 endif
 ifeq ($(OS),windows)
 SOURCES_C += libretro/core_d3d12_fence.c libretro/core_d3d12_video.c libretro/core_d3d12_share.c libretro/core_transfer_uint_d3d12.c libretro/core_transfer_identity_d3d12.c
@@ -54,7 +50,7 @@ SOURCES_C += third_party/libusb/libusb/core.c third_party/libusb/libusb/descript
 endif
 
 INCLUDE_DIRS := $(GEN) $(GEN)/generated \
- . src libretro third_party third_party/capstone/include third_party/fmt/include \
+ . src libretro third_party third_party/fmt/include \
  third_party/stb \
  third_party/libretro-common/include third_party/mspack \
  third_party/asio/include third_party/tomlplusplus/include third_party/llvm/include \
@@ -62,12 +58,7 @@ INCLUDE_DIRS := $(GEN) $(GEN)/generated \
  third_party/zarchive/include
 
 SOURCES_C += third_party/aes_128/unroll/aes.c \
- third_party/mspack/lzxd.c third_party/mspack/system.c \
- third_party/capstone/cs.c third_party/capstone/MCInst.c \
- third_party/capstone/MCInstPrinter.c third_party/capstone/MCInstrDesc.c \
- third_party/capstone/MCRegisterInfo.c third_party/capstone/SStream.c \
- third_party/capstone/utils.c third_party/capstone/Mapping.c
-SOURCES_C += $(filter-out %/X86ATTInstPrinter.c,$(wildcard third_party/capstone/arch/$(CAPSTONE_ARCH)/*.c))
+ third_party/mspack/lzxd.c third_party/mspack/system.c
 SOURCES_CXX += third_party/fmt/src/format.cc third_party/fmt/src/os.cc \
  third_party/mspack/logging.cc \
  third_party/zarchive/src/zarchivewriter.cpp

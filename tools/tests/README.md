@@ -140,6 +140,14 @@ file it was before the codec was a C module, for both keys, and a file as
 long as the record alone is refused. A setting of each
 of the 256 types a file can give is read as a number only when it is one.
 
+## Breakpoints
+
+`run_breakpoint_tests.sh` / `.cmd` build `breakpoint_test.cc` with the core's
+exception handler for the system: with no debugger attached `Break()` raises
+nothing, and a compiled breakpoint comes to the handlers as an illegal
+instruction. `CXX=x86_64-w64-mingw32-g++ RUN=wine` runs the Windows side
+elsewhere.
+
 ## Base containers
 
 `run_base_tests.sh` / `.cmd` build `core_base_test.c` with

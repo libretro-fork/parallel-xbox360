@@ -129,33 +129,6 @@ class CodeCacheBase : public CodeCache {
   }
   size_t total_size() const override { return kGeneratedCodeSize; }
 
-  bool PatchCode(void* execute_address, const void* data,
-                 size_t size) override {
-    auto* addr = reinterpret_cast<uint8_t*>(execute_address);
-    if (!generated_code_execute_base_ || !generated_code_write_base_ ||
-        addr < generated_code_execute_base_ || size > kGeneratedCodeSize ||
-        addr > generated_code_execute_base_ + (kGeneratedCodeSize - size)) {
-      return false;
-    }
-    uint8_t* write_address =
-        generated_code_write_base_ + (addr - generated_code_execute_base_);
-#if XE_PLATFORM_MAC && XE_ARCH_ARM64
-    const bool jit_write_toggle =
-        generated_code_execute_base_ == generated_code_write_base_;
-    if (jit_write_toggle) {
-      pthread_jit_write_protect_np(0);
-    }
-#endif
-    std::copy_n(static_cast<const uint8_t*>(data), size, write_address);
-#if XE_PLATFORM_MAC && XE_ARCH_ARM64
-    if (jit_write_toggle) {
-      pthread_jit_write_protect_np(1);
-    }
-#endif
-    self().FlushCodeRange(write_address, size);
-    return true;
-  }
-
   bool has_indirection_table() { return indirection_table_base_ != nullptr; }
 
   // The guest addresses that have indirection slots.
@@ -288,7 +261,7 @@ class CodeCacheBase : public CodeCache {
     if (wx_preferred) {
 #if XE_PLATFORM_MAC
       // macOS allows RWX only on anonymous MAP_JIT regions; the W^X gate
-      // happens via pthread_jit_write_protect_np in PlaceGuestCode/PatchCode.
+      // happens via pthread_jit_write_protect_np in PlaceGuestCode.
       generated_code_execute_base_ = reinterpret_cast<uint8_t*>(
           xe::memory::AllocFixed(nullptr, kGeneratedCodeSize,
                                  xe::memory::AllocationType::kReserveCommit,

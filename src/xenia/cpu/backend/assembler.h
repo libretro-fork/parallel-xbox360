@@ -15,7 +15,6 @@
 
 namespace xe {
 namespace cpu {
-class FunctionDebugInfo;
 class GuestFunction;
 namespace hir {
 class HIRBuilder;
@@ -38,9 +37,7 @@ class Assembler {
 
   virtual void Reset();
 
-  virtual bool Assemble(GuestFunction* function, hir::HIRBuilder* builder,
-                        uint32_t debug_info_flags,
-                        std::unique_ptr<FunctionDebugInfo> debug_info) = 0;
+  virtual bool Assemble(GuestFunction* function, hir::HIRBuilder* builder) = 0;
 
  protected:
   Backend* backend_;

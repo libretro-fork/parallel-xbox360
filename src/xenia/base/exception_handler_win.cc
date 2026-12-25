@@ -96,6 +96,7 @@ LONG CALLBACK ExceptionHandlerCallback(PEXCEPTION_POINTERS ex_info) {
   // https://msdn.microsoft.com/en-us/library/aa363082(v=vs.85).aspx
   Exception ex;
   switch (ex_info->ExceptionRecord->ExceptionCode) {
+    case STATUS_BREAKPOINT:
     case STATUS_ILLEGAL_INSTRUCTION:
       ex.InitializeIllegalInstruction(&thread_context);
       break;

@@ -30,7 +30,6 @@ class PPCTranslator;
 
 struct PPCBuiltins {
   Function* syscall_handler;
-  Function* log_lr_handler;
 };
 
 class PPCFrontend {
@@ -44,7 +43,7 @@ class PPCFrontend {
   PPCBuiltins* builtins() { return &builtins_; }
 
   bool DeclareFunction(GuestFunction* function);
-  bool DefineFunction(GuestFunction* function, uint32_t debug_info_flags);
+  bool DefineFunction(GuestFunction* function);
 
  private:
   Processor* processor_;

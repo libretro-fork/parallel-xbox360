@@ -20,7 +20,6 @@
 #include "xenia/base/math.h"
 #include "xenia/base/profiling.h"
 #include "xenia/base/ring_buffer.h"
-#include "xenia/base/string_buffer.h"
 #include "xenia/base/threading.h"
 #include "xenia/cpu/thread_state.h"
 #include "xenia/kernel/kernel_state.h"
@@ -106,8 +105,6 @@ X_STATUS AudioSystem::Setup(kernel::KernelState* kernel_state) {
             return 0;
           },
           kernel_state->GetSystemProcess()));
-  // As we run audio callbacks the debugger must be able to suspend us.
-  worker_thread_->set_can_debugger_suspend(true);
   worker_thread_->set_name("Audio Worker");
   worker_thread_->Create();
   // Set high priority for this thread for better pacing.

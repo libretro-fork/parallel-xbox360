@@ -12,7 +12,6 @@
 
 #include <memory>
 
-#include "xenia/base/string_buffer.h"
 #include "xenia/cpu/backend/assembler.h"
 #include "xenia/cpu/compiler/compiler.h"
 #include "xenia/cpu/function.h"
@@ -30,20 +29,15 @@ class PPCTranslator {
   explicit PPCTranslator(PPCFrontend* frontend);
   ~PPCTranslator();
 
-  bool Translate(GuestFunction* function, uint32_t debug_info_flags);
-  void DumpHIR(GuestFunction* function, PPCHIRBuilder* builder);
+  bool Translate(GuestFunction* function);
   void Reset();
 
  private:
-  void DumpSource(GuestFunction* function, StringBuffer* string_buffer);
-
   PPCFrontend* frontend_;
   std::unique_ptr<PPCScanner> scanner_;
   std::unique_ptr<PPCHIRBuilder> builder_;
   std::unique_ptr<compiler::Compiler> compiler_;
   std::unique_ptr<backend::Assembler> assembler_;
-
-  StringBuffer string_buffer_;
 };
 
 }  // namespace ppc

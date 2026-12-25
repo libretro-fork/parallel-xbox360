@@ -20,14 +20,6 @@
 #include "xenia/base/mutex.h"
 #include "xenia/cpu/backend/backend.h"
 
-#if XE_PLATFORM_WIN32 == 1
-// we use KUSER_SHARED's systemtime field, which is at a fixed address and
-// obviously windows specific, to get the start/end time for a function using
-// rdtsc would be too slow and skew the results by consuming extra cpu time, so
-// we have lower time precision but better overall accuracy
-#define XE_X64_PROFILER_AVAILABLE 1
-#endif
-
 DECLARE_int64(x64_extension_mask);
 DECLARE_int64(max_stackpoints);
 DECLARE_bool(enable_host_guest_stack_synchronization);
@@ -211,12 +203,6 @@ class X64Backend : public Backend {
   std::unique_ptr<GuestFunction> CreateGuestFunction(Module* module,
                                                      uint32_t address) override;
 
-  uint64_t CalculateNextHostInstruction(ThreadDebugInfo* thread_info,
-                                        uint64_t current_pc) override;
-
-  void InstallBreakpoint(Breakpoint* breakpoint) override;
-  void InstallBreakpoint(Breakpoint* breakpoint, Function* fn) override;
-  void UninstallBreakpoint(Breakpoint* breakpoint) override;
   virtual void InitializeBackendContext(void* ctx) override;
   virtual void DeinitializeBackendContext(void* ctx) override;
   virtual void PrepareForReentry(void* ctx) override;
@@ -237,17 +223,6 @@ class X64Backend : public Backend {
   virtual void SetGuestRoundingMode(void* ctx, unsigned int mode) override;
   virtual bool PopulatePseudoStacktrace(GuestPseudoStackTrace* st) override;
 
-  bool trace_instr_available() const override;
-  bool trace_data_available() const override;
-  bool trace_func_available() const override;
-  bool trace_instr_enabled() const override;
-  void set_trace_instr_enabled(bool value) override;
-  bool trace_data_enabled() const override;
-  void set_trace_data_enabled(bool value) override;
-  bool trace_func_enabled() const override;
-  void set_trace_func_enabled(bool value) override;
-  std::string FormatSequenceKey(uint64_t key) const override;
-
   void RecordMMIOExceptionForGuestInstruction(void* host_address);
 
   uint32_t LookupXMMConstantAddress32(unsigned index) {
@@ -263,14 +238,9 @@ class X64Backend : public Backend {
                        uint32_t value) override;
   bool ReservedStore64(ppc::PPCContext* context, uint32_t address,
                        uint64_t value) override;
-#if XE_X64_PROFILER_AVAILABLE == 1
-  uint64_t* GetProfilerRecordForFunction(uint32_t guest_address);
-#endif
  private:
   static bool ExceptionCallbackThunk(Exception* ex, void* data);
   bool ExceptionCallback(Exception* ex);
-
-  uintptr_t capstone_handle_ = 0;
 
   // Every live guest context, so code the guest overwrites can be forgotten on
   // the threads that cached it rather than only on the one that wrote it.
@@ -295,9 +265,6 @@ class X64Backend : public Backend {
   void* frsqrtefp_helper = nullptr;
 
  private:
-#if XE_X64_PROFILER_AVAILABLE == 1
-  GuestProfilerData profiler_data_;
-#endif
 
   alignas(64) ReserveHelper reserve_helper_;
   // allocates 8-byte aligned addresses in a normally not executable guest

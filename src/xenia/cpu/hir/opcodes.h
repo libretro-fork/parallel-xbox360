@@ -144,7 +144,6 @@ inline bool IsPackOutSaturate(uint32_t flags) {
 }
 
 enum Opcode {
-  OPCODE_COMMENT,
   OPCODE_NOP,
   OPCODE_SOURCE_OFFSET,
   OPCODE_DEBUG_BREAK,

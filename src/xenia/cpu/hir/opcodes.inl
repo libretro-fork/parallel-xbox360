@@ -10,12 +10,6 @@
 // clang-format off
 
 DEFINE_OPCODE(
-    OPCODE_COMMENT,
-    "comment",
-    OPCODE_SIG_X_O,
-    OPCODE_FLAG_IGNORE)
-
-DEFINE_OPCODE(
     OPCODE_NOP,
     "nop",
     OPCODE_SIG_X,
