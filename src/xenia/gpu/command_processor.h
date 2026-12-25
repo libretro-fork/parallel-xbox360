@@ -673,6 +673,10 @@ class CommandProcessor {
   std::vector<uint32_t> me_bin_;
 
   uint32_t counter_ = 0;
+  // Another number whenever the title may have written memory for the commands
+  // from here on: see SharedMemory::RequestUnwatchedRange.
+  uint32_t guest_write_batch_ = 0;
+  uint32_t guest_swap_count_ = 0;
 
   uint32_t primary_buffer_ptr_ = 0;
   uint32_t primary_buffer_size_ = 0;

@@ -3410,6 +3410,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
                                        uint32_t index_count,
                                        IndexBufferInfo* index_buffer_info,
                                        bool major_mode_explicit) {
+  shared_memory_->SetGuestWriteBatch(guest_write_batch_, guest_swap_count_);
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
@@ -4145,8 +4146,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           global_critical_region::Acquire();
 
       for (uint32_t i = 0; i < vfetch_current_queued; ++i) {
-        if (!shared_memory_->RequestRange(vfetch_addresses[i] << 2,
-                                          vfetch_sizes[i] << 2)) {
+        if (!shared_memory_->RequestUnwatchedRange(vfetch_addresses[i] << 2,
+                                                   vfetch_sizes[i] << 2)) {
           XELOGE(
               "Failed to request vertex buffer at 0x{:08X} (size {}) in the "
               "shared memory",

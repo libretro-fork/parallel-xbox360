@@ -340,6 +340,13 @@ in the build directory: positions, renames, completion waits, bad handles, and f
 deleted, overwritten, resized and dated while others have them open.
 `core_file_time_test.c` covers `core_file_time.h`.
 
+`core_compared_pages_test.c` covers `core_compared_pages.h` with a title that
+writes at random and a GPU whose copy has to be the title's whenever a draw reads
+it, and counts the protections and faults of a ring filled every frame with and
+without it. `compared_memory_test.cc` (`run_guest_heap_tests`) does the same with
+`SharedMemory`, guest memory and real faults: watches, writes of the GPU, uploads
+that fail, memory that is freed, and `Protect` where nothing changes.
+
 `core_texture_memo_test.c` covers `core_texture_memo.h`: a texture is found under
 its own key only, not after it is forgotten, and textures one after the other in
 memory spread over the places.

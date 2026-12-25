@@ -13,6 +13,7 @@
 #include "xenia/base/bit_range.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
+#include "xenia/base/xxhash.h"
 
 namespace xe {
 namespace gpu {
@@ -29,6 +30,12 @@ bool SharedMemory::InitializeCommon() {
   if (page_size_log2_ < 12 || page_size_log2_ > kBufferSizeLog2 ||
       !xe_upload_scan_init(&upload_ranges_, kBufferSize >> page_size_log2_)) {
     return false;
+  }
+  // Without memory for it every page is protected.
+  if (!xe_upload_scan_init(&compared_ranges_, kBufferSize >> page_size_log2_) ||
+      !xe_compared_pages_init(&compared_pages_, kBufferSize >> page_size_log2_,
+                              page_size_log2_)) {
+    XELOGW("SharedMemory: No memory to compare pages in");
   }
   size_t num_system_page_flags_entries =
       ((kBufferSize >> page_size_log2_) + 63) / 64;
@@ -114,10 +121,14 @@ void SharedMemory::ShutdownCommon() {
   system_page_flags_valid_and_gpu_written_ = nullptr;
   num_system_page_flags_ = 0;
   xe_upload_scan_destroy(&upload_ranges_);
+  xe_upload_scan_destroy(&compared_ranges_);
+  xe_compared_pages_free(&compared_pages_);
 }
 
 void SharedMemory::InvalidateAllPages() {
   auto global_lock = global_critical_region_.Acquire();
+
+  xe_compared_pages_clear(&compared_pages_);
 
   xe_page_valid_clear(system_page_flags_valid_, num_system_page_flags_);
   if (system_page_flags_valid_and_gpu_written_) {
@@ -131,6 +142,7 @@ void SharedMemory::InvalidateAllPages() {
 }
 
 void SharedMemory::ClearCache() {
+  xe_compared_pages_clear(&compared_pages_);
   // Keeping GPU-written data, so "invalidated by GPU".
   FireWatches(0, (kBufferSize - 1) >> page_size_log2_, true);
   // No watches now, so no references to the pools accessible by guest threads -
@@ -344,6 +356,9 @@ void SharedMemory::RangeWrittenByGpu(uint32_t start, uint32_t length,
   uint32_t page_first = start >> page_size_log2_;
   uint32_t page_last = end >> page_size_log2_;
 
+  // Written by the GPU they have to be protected.
+  xe_compared_pages_drop(&compared_pages_, page_first, page_last);
+
   // Trigger modification callbacks so, for instance, resolved data is loaded to
   // the texture.
   FireWatches(page_first, page_last, true);
@@ -371,8 +386,19 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length,
   }
   length = std::min(length, kBufferSize - start);
   uint32_t last = start + length - 1;
-  uint32_t valid_page_first = start >> page_size_log2_;
-  uint32_t valid_page_last = last >> page_size_log2_;
+  uint32_t page_first = start >> page_size_log2_;
+  const uint32_t page_last = last >> page_size_log2_;
+  // The compared ones among them are not valid for longer than now.
+  while (uint32_t count = xe_compared_pages_others(&compared_pages_,
+                                                   &page_first, page_last)) {
+    MakePagesValid(page_first, page_first + count - 1, written_by_gpu);
+    page_first += count;
+  }
+}
+
+void SharedMemory::MakePagesValid(uint32_t valid_page_first,
+                                  uint32_t valid_page_last,
+                                  bool written_by_gpu) {
   uint32_t valid_block_first = valid_page_first >> 6;
   uint32_t valid_block_last = valid_page_last >> 6;
 
@@ -456,6 +482,8 @@ bool SharedMemory::RequestRange(uint32_t start, uint32_t length) {
           system_page_flags_valid_, page_first, page_last)) {
     return true;
   }
+  // Whoever asks here may watch the range, for which it must become valid.
+  xe_compared_pages_drop(&compared_pages_, page_first, page_last);
   {
     auto global_lock = global_critical_region_.Acquire();
     if (!xe_upload_scan_collect(&upload_ranges_, system_page_flags_valid_,
@@ -465,6 +493,69 @@ bool SharedMemory::RequestRange(uint32_t start, uint32_t length) {
     return true;
   }
   return UploadRanges(upload_ranges_.data, upload_ranges_.count);
+}
+
+bool SharedMemory::RequestUnwatchedRange(uint32_t start, uint32_t length) {
+  if (!length) {
+    return true;
+  }
+  if (start > kBufferSize || (kBufferSize - start) < length) {
+    return false;
+  }
+  if (ReadsGuestMemory()) {
+    return true;
+  }
+  if (!compared_pages_.page_count) {
+    return RequestRange(start, length);
+  }
+
+  SCOPE_profile_cpu_f("gpu");
+
+  if (!EnsureHostGpuMemoryAllocated(start, length)) {
+    return false;
+  }
+
+  const uint32_t page_first = start >> page_size_log2_;
+  const uint32_t page_last = (start + length - 1) >> page_size_log2_;
+  if (xe_upload_all_valid_unchecked(system_page_flags_valid_, page_first,
+                                    page_last)) {
+    return true;
+  }
+  {
+    auto global_lock = global_critical_region_.Acquire();
+    if (!xe_upload_scan_collect(&upload_ranges_, system_page_flags_valid_,
+                                page_first, page_last)) {
+      return false;
+    }
+  }
+  if (!upload_ranges_.count) {
+    return true;
+  }
+  // Something the title has freed cannot be read. What to do with it is known
+  // where it is uploaded.
+  if (memory_.GetPhysicalHeap()->QueryRangeAccess(
+          page_first << page_size_log2_,
+          (page_last << page_size_log2_) +
+              ((uint32_t(1) << page_size_log2_) - 1)) ==
+      memory::PageAccess::kNoAccess) {
+    xe_compared_pages_drop(&compared_pages_, page_first, page_last);
+    return UploadRanges(upload_ranges_.data, upload_ranges_.count);
+  }
+  const uint32_t count = xe_compared_pages_filter(
+      &compared_pages_, upload_ranges_.data, upload_ranges_.count,
+      memory_.TranslatePhysical<const uint8_t*>(0), guest_write_batch_,
+      guest_frame_,
+      [](const void* data, size_t size) { return XXH3_64bits(data, size); },
+      compared_ranges_.data);
+  if (!count) {
+    return true;
+  }
+  if (!UploadRanges(compared_ranges_.data, count)) {
+    // Which of them the GPU has now is not known.
+    xe_compared_pages_clear(&compared_pages_);
+    return false;
+  }
+  return true;
 }
 
 bool SharedMemory::IsRangeValid(uint32_t start, uint32_t length) const {

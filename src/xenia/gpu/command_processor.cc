@@ -387,6 +387,7 @@ void CommandProcessor::WorkerThreadMain() {
     assert_true(read_ptr_index_ != write_ptr_index);
 
     // Execute. Note that we handle wraparound transparently.
+    ++guest_write_batch_;
     read_ptr_index_ = ExecutePrimaryBuffer(read_ptr_index_, write_ptr_index);
 
     // ExecutePrimaryBuffer republishes this every read_ptr_update_freq_ dwords

@@ -2092,6 +2092,16 @@ bool BaseHeap::ApplyHostProtect(uint32_t start_page_number,
 #endif
 }
 
+bool BaseHeap::HasAccess(uint32_t first, uint32_t last,
+                         xe::memory::PageAccess access) const {
+  for (uint32_t i = first; i <= last; ++i) {
+    if (ToPageAccess(xe_page_protect(table_.pages[i])) != access) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool BaseHeap::CommitHostPages(uint32_t start_page_number, uint32_t page_count,
                                uint32_t protect) {
   const uint32_t xe_page_size = static_cast<uint32_t>(xe::memory::page_size());
@@ -2163,7 +2173,13 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
         "uncommitted page");
     return false;
   }
-  if (!ApplyHostProtect(first, last, protect, old_protect)) {
+  // Titles say that they are about to write, for each buffer they fill, where
+  // they could all along. The host has to change nothing then.
+  if (HasAccess(first, last, ToPageAccess(protect))) {
+    if (old_protect) {
+      *old_protect = xe_page_protect(table_.pages[first]);
+    }
+  } else if (!ApplyHostProtect(first, last, protect, old_protect)) {
     return false;
   }
   xe_page_heap_protect(&table_, first, last, protect);
@@ -2522,8 +2538,14 @@ bool PhysicalHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
   // and would otherwise stay stale for as long as the guest keeps it read-only
   // outside of its own writes.
   if (IsWritableProtect(protect)) {
-    TriggerCallbacks(std::move(global_lock), address, size, true, true, false,
-                     true);
+    // Pages that are writable already are not protected again below, so the
+    // watched ones among them are here.
+    uint32_t first, last;
+    const bool is_writable =
+        PageRange(address, size, &first, &last) &&
+        HasAccess(first, last, xe::memory::PageAccess::kReadWrite);
+    TriggerCallbacks(std::move(global_lock), address, size, true, true,
+                     is_writable, true);
   }
 
   if (!parent_heap_->Protect(GetPhysicalAddress(address), size, protect,

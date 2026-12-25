@@ -262,6 +262,11 @@ class BaseHeap {
   bool ApplyHostProtect(uint32_t start_page_number, uint32_t end_page_number,
                         uint32_t protect, uint32_t* old_protect);
 
+  // Whether the pages have that access for the title, and for the host as well
+  // wherever no watch is armed.
+  bool HasAccess(uint32_t first, uint32_t last,
+                 xe::memory::PageAccess access) const;
+
   // Rounds a request up to whole pages. False when the heap has not as much.
   bool RoundRequest(uint32_t* size, uint32_t* alignment) const;
 

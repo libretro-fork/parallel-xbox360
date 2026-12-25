@@ -121,6 +121,8 @@ class D3D12SharedMemory : public SharedMemory {
 
 
  protected:
+  bool ReadsGuestMemory() const override { return zero_copy_; }
+
   bool AllocateSparseHostGpuMemoryRange(uint32_t offset_allocations,
                                         uint32_t length_allocations) override;
 

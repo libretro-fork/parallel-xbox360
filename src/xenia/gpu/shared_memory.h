@@ -10,8 +10,9 @@
 #ifndef XENIA_GPU_SHARED_MEMORY_H_
 #define XENIA_GPU_SHARED_MEMORY_H_
 
-#include "xenia/memory.h"
+#include "libretro/core_compared_pages.h"
 #include "libretro/core_upload_scan.h"
+#include "xenia/memory.h"
 
 namespace xe {
 namespace gpu {
@@ -76,6 +77,18 @@ class SharedMemory {
   // ensures the host GPU memory backing the range are resident. Returns true if
   // the range has been fully updated and is usable.
   bool RequestRange(uint32_t start, uint32_t length);
+  // The same for data that draws only read from the buffer, with no watch on
+  // it, as vertices and indices. Pages of it that the title keeps writing are
+  // compared with what was uploaded last and not protected, and never become
+  // valid. GPU thread only, as RequestRange.
+  bool RequestUnwatchedRange(uint32_t start, uint32_t length);
+  // Before the requests of a draw. `batch` is another number whenever the title
+  // may have written something the commands from here on are to see: with each
+  // part of the ring it submits, and after each wait in it.
+  void SetGuestWriteBatch(uint32_t batch, uint32_t frame) {
+    guest_write_batch_ = batch;
+    guest_frame_ = frame;
+  }
   // Returns whether every page in the range is currently valid in the host GPU
   // memory copy. Hold the global critical region if relying on this for state
   // transitions such as watch installation.
@@ -117,6 +130,9 @@ class SharedMemory {
   static_assert(kHostGpuMemoryOptimalSparseAllocationLog2 <= kBufferSizeLog2);
 
   Memory& memory() const { return memory_; }
+
+  // Whether the GPU reads guest memory itself, so nothing is ever uploaded.
+  virtual bool ReadsGuestMemory() const { return false; }
 
   uint32_t page_size_log2() const { return page_size_log2_; }
 
@@ -168,6 +184,16 @@ class SharedMemory {
   // GPU-thread range scratch, borrowed exclusively by the synchronous backend
   // upload call. Filtering reuses this storage; no second range array is needed.
   xe_upload_scan_owner upload_ranges_;
+
+  // See RequestUnwatchedRange. GPU thread only.
+  xe_compared_pages compared_pages_ = {};
+  uint32_t guest_write_batch_ = 0;
+  uint32_t guest_frame_ = 0;
+  // What is left of upload_ranges_ after the comparison.
+  xe_upload_scan_owner compared_ranges_;
+
+  void MakePagesValid(uint32_t valid_page_first, uint32_t valid_page_last,
+                      bool written_by_gpu);
 
   // Mutex between the guest memory subsystem and the command processor, to be
   // locked when checking or updating validity of pages/ranges and when firing

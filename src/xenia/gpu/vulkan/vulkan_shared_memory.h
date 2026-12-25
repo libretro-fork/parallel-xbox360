@@ -64,8 +64,9 @@ class VulkanSharedMemory : public SharedMemory {
   // are then unnecessary.
   bool is_zero_copy() const { return zero_copy_; }
 
-
  protected:
+  bool ReadsGuestMemory() const override { return zero_copy_; }
+
   bool AllocateSparseHostGpuMemoryRange(uint32_t offset_allocations,
                                         uint32_t length_allocations) override;
 
