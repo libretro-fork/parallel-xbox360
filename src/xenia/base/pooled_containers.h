@@ -23,6 +23,7 @@
 #include <unordered_set>
 
 #include "libretro/core_node_pool.h"
+#include "xenia/base/thread_object.h"
 
 namespace xe {
 namespace pooled {
@@ -38,10 +39,7 @@ struct NodePool {
     ended = true;
   }
 
-  static NodePool& OfThisThread() {
-    static thread_local NodePool pool;
-    return pool;
-  }
+  static NodePool& OfThisThread() { return xe::ThreadObject<NodePool>(); }
 };
 
 // Blocks small enough for the pool come from and go back to the thread's:

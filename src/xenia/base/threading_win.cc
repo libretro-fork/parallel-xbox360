@@ -8,10 +8,12 @@
  */
 
 #include <winternl.h>
+
 #include "xenia/base/assert.h"
 #include "xenia/base/chrono_steady_cast.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform_win.h"
+#include "xenia/base/thread_object.h"
 #include "xenia/base/threading.h"
 #include "xenia/base/threading_timer_queue.h"
 #if defined(__clang__) || defined(__GNUC__)
@@ -616,13 +618,15 @@ class Win32Thread : public Win32Handle<Thread> {
   }
 };
 
-thread_local std::unique_ptr<Win32Thread> current_thread_ = nullptr;
+static std::unique_ptr<Win32Thread>& CurrentThread() {
+  return xe::ThreadObject<std::unique_ptr<Win32Thread>>();
+}
 
 struct ThreadStartData {
   std::function<void()> start_routine;
 };
 DWORD WINAPI ThreadStartRoutine(LPVOID parameter) {
-  current_thread_ = std::make_unique<Win32Thread>(::GetCurrentThread());
+  CurrentThread() = std::make_unique<Win32Thread>(::GetCurrentThread());
 
   auto start_data = reinterpret_cast<ThreadStartData*>(parameter);
   start_data->start_routine();
@@ -646,8 +650,9 @@ std::unique_ptr<Thread> Thread::Create(CreationParameters params,
 }
 
 Thread* Thread::GetCurrentThread() {
-  if (current_thread_) {
-    return current_thread_.get();
+  std::unique_ptr<Win32Thread>& current_thread = CurrentThread();
+  if (current_thread) {
+    return current_thread.get();
   }
 
   HANDLE handle = ::GetCurrentThread();
@@ -655,8 +660,8 @@ Thread* Thread::GetCurrentThread() {
     return nullptr;
   }
 
-  current_thread_ = std::make_unique<Win32Thread>(handle);
-  return current_thread_.get();
+  current_thread = std::make_unique<Win32Thread>(handle);
+  return current_thread.get();
 }
 
 void Thread::Exit(int exit_code) { ExitThread(exit_code); }

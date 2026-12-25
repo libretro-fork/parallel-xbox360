@@ -8,14 +8,16 @@
  */
 
 #include "xenia/kernel/util/shim_utils.h"
+
+#include "xenia/base/thread_object.h"
 #include "xenia/kernel/xthread.h"
 namespace xe {
 namespace kernel {
 namespace shim {
 
-thread_local StringBuffer string_buffer_;
-
-StringBuffer* thread_local_string_buffer() { return &string_buffer_; }
+StringBuffer* thread_local_string_buffer() {
+  return &xe::ThreadObject<StringBuffer>();
+}
 
 XThread* ContextParam::CurrentXThread() const {
   return XThread::GetCurrentThread();

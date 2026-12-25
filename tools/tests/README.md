@@ -148,6 +148,16 @@ nothing, and a compiled breakpoint comes to the handlers as an illegal
 instruction. `CXX=x86_64-w64-mingw32-g++ RUN=wine` runs the Windows side
 elsewhere.
 
+## Thread objects
+
+`run_thread_object_tests.sh` builds `thread_object_test.cc` as a library and as
+the program that loads it. What was made with `ThreadObject` is destroyed once,
+with its thread or when that unloads the library, and not at the end of the
+process. `CXX=x86_64-w64-mingw32-g++ RUN=wine` runs it with MinGW, whose own
+`thread_local` fails it (`DEFS=-DPLAIN_THREAD_LOCAL`): it destroys the main
+thread's objects a second time. The script also looks for `thread_local`
+objects of library types in what is built for Windows.
+
 ## Base containers
 
 `run_base_tests.sh` / `.cmd` build `core_base_test.c` with

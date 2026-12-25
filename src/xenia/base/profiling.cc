@@ -36,10 +36,10 @@
 #define MICROPROFILE_MAX_TIMERS 1024
 #define MICROPROFILE_META_MAX 1
 #include "third_party/microprofile/microprofile.h"
-
 #include "xenia/base/assert.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/profiling.h"
+#include "xenia/base/thread_object.h"
 
 #if XE_OPTION_PROFILING
 #include <cstdio>
@@ -71,7 +71,7 @@ MicroProfileToken GetGuestFunctionToken(uint32_t guest_address) {
   // Thread-local cache keeps the hot path lock-free. This is called per guest
   // function under FTrace, so the global lock is hit only on the first lookup
   // of an address on each thread.
-  thread_local std::unordered_map<uint32_t, MicroProfileToken> local;
+  auto& local = ThreadObject<std::unordered_map<uint32_t, MicroProfileToken>>();
   auto local_it = local.find(guest_address);
   if (local_it != local.end()) {
     return local_it->second;

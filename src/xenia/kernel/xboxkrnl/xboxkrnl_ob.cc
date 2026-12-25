@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "xenia/base/logging.h"
+#include "xenia/base/thread_object.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
@@ -31,8 +32,9 @@ struct PendingGuestObjectDelete {
   uint32_t body;
   uint32_t type_ptr;
 };
-static thread_local std::vector<PendingGuestObjectDelete>
-    pending_guest_object_deletes;
+static std::vector<PendingGuestObjectDelete>& PendingGuestObjectDeletes() {
+  return xe::ThreadObject<std::vector<PendingGuestObjectDelete>>();
+}
 
 // An object of a type the title defines itself, which has no dispatch header
 // for a host object to keep its handle in. The handle table only names it.
@@ -53,7 +55,7 @@ class XGuestObject : public XObject {
     // A host thread can't run guest code. At teardown that is fine and
     // elsewhere the guest memory leaks.
     if (XThread::IsInThread()) {
-      pending_guest_object_deletes.push_back({body_, type_ptr_});
+      PendingGuestObjectDeletes().push_back({body_, type_ptr_});
     }
   }
 
@@ -78,8 +80,8 @@ static void RunPendingGuestObjectDeletes() {
   // The procedures can block and resume on another host thread. Take the queue
   // before running any. Objects they release are run by the nested call.
   std::vector<PendingGuestObjectDelete> pending_deletes =
-      std::move(pending_guest_object_deletes);
-  pending_guest_object_deletes.clear();
+      std::move(PendingGuestObjectDeletes());
+  PendingGuestObjectDeletes().clear();
   auto thread_state = cpu::ThreadState::Get();
   for (const PendingGuestObjectDelete& pending : pending_deletes) {
     // An object inserted with no type in its header has no procedures to
