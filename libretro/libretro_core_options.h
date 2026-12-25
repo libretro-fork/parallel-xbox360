@@ -59,6 +59,7 @@ struct xenia_core_state;
 #define XENIA_OPT_CLEAR_MEMORY_PAGE     "xenia_clear_memory_page_state"
 #define XENIA_OPT_OCCLUSION_QUERY       "xenia_occlusion_query"
 #define XENIA_OPT_OCCLUSION_FULL        "xenia_occlusion_query_full_counters"
+#define XENIA_OPT_OCCLUSION_VIZ         "xenia_occlusion_query_viz"
 #define XENIA_OPT_OCCLUSION_FAKE_LOWER  "xenia_occlusion_query_fake_lower_threshold"
 #define XENIA_OPT_OCCLUSION_FAKE_UPPER  "xenia_occlusion_query_fake_upper_threshold"
 #define XENIA_OPT_RENDER_TARGET_PATH    "xenia_render_target_path"
@@ -701,6 +702,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         "Occlusion Query Full Counters (Restart)",
         "Full Counters (Restart)",
         "Emulate the ZFail, StencilFail and Total occlusion counters in shaders. Some games need them; costs performance.",
+        NULL,
+        "Compatibility",
+        {
+            { "disabled", NULL },
+            { "enabled", NULL },
+            { NULL, NULL }
+        },
+        "disabled"
+    },
+    {
+        "xenia_occlusion_query_viz",
+        "Conditional Rendering",
+        "Conditional Rendering",
+        "Test the visibility queries (VIZ) with which some games skip what is hidden. Can save GPU work or slow a game down. When off, everything is drawn.",
         NULL,
         "Compatibility",
         {

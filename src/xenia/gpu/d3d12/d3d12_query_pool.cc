@@ -117,8 +117,7 @@ bool D3D12QueryPool::EnsureInitialized(const ui::d3d12::D3D12Provider& provider,
 
   D3D12_RESOURCE_DESC counter_buffer_desc;
   ui::d3d12::util::FillBufferResourceDesc(
-      counter_buffer_desc,
-      XenosZPDReport::kCounterSizeBytes * requested_capacity,
+      counter_buffer_desc, XE_ZPD_SLOT_BYTES * requested_capacity,
       D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   if (FAILED(device->CreateCommittedResource(
           &ui::d3d12::util::kHeapPropertiesDefault,
@@ -136,8 +135,7 @@ bool D3D12QueryPool::EnsureInitialized(const ui::d3d12::D3D12Provider& provider,
 
   D3D12_RESOURCE_DESC readback_buffer_desc;
   ui::d3d12::util::FillBufferResourceDesc(
-      readback_buffer_desc,
-      XenosZPDReport::kCounterSizeBytes * requested_capacity,
+      readback_buffer_desc, XE_ZPD_SLOT_BYTES * requested_capacity,
       D3D12_RESOURCE_FLAG_NONE);
   if (FAILED(device->CreateCommittedResource(
           &ui::d3d12::util::kHeapPropertiesReadback,
@@ -154,7 +152,7 @@ bool D3D12QueryPool::EnsureInitialized(const ui::d3d12::D3D12Provider& provider,
 
   D3D12_RANGE read_range = {};
   read_range.Begin = 0;
-  read_range.End = XenosZPDReport::kCounterSizeBytes * requested_capacity;
+  read_range.End = XE_ZPD_SLOT_BYTES * requested_capacity;
 
   void* mapping = nullptr;
   if (FAILED(counter_readback_buffer_->Map(0, &read_range, &mapping))) {
@@ -295,8 +293,8 @@ void D3D12QueryPool::ClearCounter(DeferredCommandList& deferred_command_list,
   // Only the selected slot needs to be reset.
   D3D12_GPU_VIRTUAL_ADDRESS counter_address =
       counter_buffer_->GetGPUVirtualAddress() +
-      static_cast<uint64_t>(query_index) * XenosZPDReport::kCounterSizeBytes;
-  for (uint32_t i = 0; i < XenosZPDReport::kCount; ++i) {
+      static_cast<uint64_t>(query_index) * XE_ZPD_SLOT_BYTES;
+  for (uint32_t i = 0; i < XE_ZPD_SLOT_WORDS; ++i) {
     deferred_command_list.D3DWriteBufferImmediate(
         counter_address + i * sizeof(uint32_t), 0u);
   }
@@ -367,10 +365,8 @@ void D3D12QueryPool::FlushResolveBatch(
 
   build_ranges(counter_resolve_batch_indices_);
   for (const ResolveRange& range : resolve_batch_ranges_) {
-    uint64_t offset =
-        static_cast<uint64_t>(range.start) * XenosZPDReport::kCounterSizeBytes;
-    uint64_t size =
-        static_cast<uint64_t>(range.count) * XenosZPDReport::kCounterSizeBytes;
+    uint64_t offset = static_cast<uint64_t>(range.start) * XE_ZPD_SLOT_BYTES;
+    uint64_t size = static_cast<uint64_t>(range.count) * XE_ZPD_SLOT_BYTES;
     deferred_command_list.D3DCopyBufferRegion(counter_readback_buffer_.Get(),
                                               offset, counter_buffer_.Get(),
                                               offset, size);
@@ -380,25 +376,24 @@ void D3D12QueryPool::FlushResolveBatch(
                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 }
 
-XenosZPDReport D3D12QueryPool::GetQueryReadbackValue(uint32_t query_index,
-                                                     bool counter,
-                                                     bool hybrid) const {
+xe_zpd_counts D3D12QueryPool::GetQueryReadbackValue(uint32_t query_index,
+                                                    bool counter,
+                                                    bool hybrid) const {
   assert_true(query_index < capacity_ && readback_mapping_);
   const uint32_t* counter_slot =
       counter_readback_mapping_
-          ? counter_readback_mapping_ + query_index * XenosZPDReport::kCount
+          ? counter_readback_mapping_ + query_index * XE_ZPD_SLOT_WORDS
           : nullptr;
   if (counter) {
     assert_not_null(counter_slot);
-    return XenosZPDReport::FromCounterSlot(counter_slot);
+    return xe_zpd_slot(counter_slot);
   }
   uint64_t passed = readback_mapping_[query_index];
   if (hybrid) {
     assert_not_null(counter_slot);
-    return XenosZPDReport::FromNativeQueryAndTotal(
-        passed, counter_slot[XenosZPDReport::kTotal]);
+    return xe_zpd_passed_of(passed, counter_slot[XE_ZPD_SLOT_TOTAL]);
   }
-  return XenosZPDReport::FromNativeQuery(passed);
+  return xe_zpd_passed(passed);
 }
 
 }  // namespace d3d12

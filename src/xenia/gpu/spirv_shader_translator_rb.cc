@@ -17,7 +17,7 @@
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/render_target_cache.h"
 #include "xenia/gpu/spirv_compatibility.h"
-#include "xenia/gpu/xenos_zpd_report.h"
+#include "libretro/core_zpd.h"
 
 namespace xe {
 namespace gpu {
@@ -1995,7 +1995,7 @@ void SpirvShaderTranslator::FSI_AddMSAASamplesToZPD(bool count_passed,
   // One slot holds every ZPD counter.
   spv::Id counter_base =
       builder_->createBinOp(spv::OpIMul, type_uint_, counter_index,
-                            builder_->makeUintConstant(XenosZPDReport::kCount));
+                            builder_->makeUintConstant(XE_ZPD_SLOT_WORDS));
 
   // For VIZ, an atomic store of 1 replaces the atomic add since the survey's
   // ID consumer only cares about zero vs non-zero.
@@ -2035,11 +2035,11 @@ void SpirvShaderTranslator::FSI_AddMSAASamplesToZPD(bool count_passed,
     add_lane(builder_->createBinOp(
                  spv::OpBitwiseAnd, type_uint_, main_fsi_sample_mask_,
                  builder_->makeUintConstant((uint32_t(1) << 4) - 1)),
-             XenosZPDReport::kZPass, is_viz_survey_fragment_shader_);
+             XE_ZPD_SLOT_Z_PASS, is_viz_survey_fragment_shader_);
   }
   if (count_failed && !is_viz_survey_fragment_shader_) {
-    add_lane(main_fsi_z_fail_sample_mask_, XenosZPDReport::kZFail, false);
-    add_lane(main_fsi_stencil_fail_sample_mask_, XenosZPDReport::kStencilFail,
+    add_lane(main_fsi_z_fail_sample_mask_, XE_ZPD_SLOT_Z_FAIL, false);
+    add_lane(main_fsi_stencil_fail_sample_mask_, XE_ZPD_SLOT_STENCIL_FAIL,
              false);
   }
 
@@ -2084,7 +2084,7 @@ void SpirvShaderTranslator::FBO_AddMSAASamplesToZPDTotal() {
   // Total is the slot's first counter.
   spv::Id counter_offset =
       builder_->createBinOp(spv::OpIMul, type_uint_, counter_index,
-                            builder_->makeUintConstant(XenosZPDReport::kCount));
+                            builder_->makeUintConstant(XE_ZPD_SLOT_WORDS));
   id_scratch_.count = 0;
   ScratchPush(&id_scratch_, const_int_0_);
   ScratchPush(&id_scratch_,

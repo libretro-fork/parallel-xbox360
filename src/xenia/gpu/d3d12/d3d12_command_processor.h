@@ -611,23 +611,21 @@ class D3D12CommandProcessor final : public CommandProcessor {
   bool CanOpenQuery() const override;
 
   QueryOpenResult OpenQuery(bool can_close_submission) override;
-  bool CloseQuery(ReportHandle report_handle, const VIZQueryHandle& viz,
+  bool CloseQuery(uint64_t report_handle, const xe_viz_handle& viz,
                   uint64_t& out_submission) override;
   void PumpQueryResolves() override;
-  bool AwaitQueryResolve(ReportHandle report_handle,
+  bool AwaitQueryResolve(uint64_t report_handle,
                          uint64_t wait_for_submission) override;
 
-  bool EnsureVIZPredicateBuffer();
+  void CreateVIZPredicateBuffer();
   // The tracked transition without recording it, so it can batch with other
   // barriers. False when none is needed.
   bool GetVIZPredicateBufferBarrier(D3D12_RESOURCE_STATES new_state,
                                     D3D12_RESOURCE_BARRIER& barrier_out);
-  void AwaitVIZQueryResolve(uint64_t wait_for_submission) override;
   void ShutdownVIZQueryResources() {
     viz_predicate_buffer_.Reset();
     viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_COMMON;
     viz_predicate_buffer_state_submission_ = UINT64_MAX;
-    viz_predicate_buffer_failed_ = false;
   }
 
   bool device_removed_ = false;
@@ -641,8 +639,8 @@ class D3D12CommandProcessor final : public CommandProcessor {
     uint32_t scale_area = 1;
     bool rov = false;
     bool hybrid = false;
-    ReportHandle report_handle = kInvalidReportHandle;
-    VIZQueryHandle viz;
+    uint64_t report_handle = 0;
+    xe_viz_handle viz = {};
   };
   uint32_t active_query_index_ = UINT32_MAX;
   uint32_t active_query_generation_ = 0;
@@ -711,7 +709,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
   D3D12_RESOURCE_STATES viz_predicate_buffer_state_ =
       D3D12_RESOURCE_STATE_COMMON;
   uint64_t viz_predicate_buffer_state_submission_ = UINT64_MAX;
-  bool viz_predicate_buffer_failed_ = false;
 
   std::unique_ptr<ui::d3d12::D3D12UploadBufferPool> constant_buffer_pool_;
 

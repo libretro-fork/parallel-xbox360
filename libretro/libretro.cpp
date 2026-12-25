@@ -99,6 +99,7 @@ DECLARE_bool(protect_zero);
 DECLARE_bool(clear_memory_page_state);
 DECLARE_string(occlusion_query);
 DECLARE_bool(occlusion_query_full_counters);
+DECLARE_bool(occlusion_query_viz);
 DECLARE_int32(occlusion_query_fake_lower_threshold);
 DECLARE_int32(occlusion_query_fake_upper_threshold);
 DECLARE_string(render_target_path);
@@ -1281,6 +1282,8 @@ static void apply_core_options(void) {
         cvars::occlusion_query = v;
     if ((v = opt_get(XENIA_OPT_OCCLUSION_FULL)))
         cvars::occlusion_query_full_counters = (strcmp(v, "enabled") == 0);
+    if ((v = opt_get(XENIA_OPT_OCCLUSION_VIZ)))
+        cvars::occlusion_query_viz = (strcmp(v, "enabled") == 0);
     if ((v = opt_get(XENIA_OPT_OCCLUSION_FAKE_LOWER)))
         cvars::occlusion_query_fake_lower_threshold = atoi(v);
     if ((v = opt_get(XENIA_OPT_OCCLUSION_FAKE_UPPER)))

@@ -1,9 +1,12 @@
 /* The GPU's command stream as a title writes it, through the packet
  * interpreter of a processor that draws nothing: packets that are cut short,
  * registers and memory there are none of, buffers that call themselves, and
- * shaders that point outside themselves. */
+ * shaders that point outside themselves. Also what is drawn of the draws that
+ * go by a visibility query, and what a title reads of its occlusion queries,
+ * with a host GPU that answers when it is told to. */
 #include "guest_export_harness.h"
 #include "xenia/gpu/command_processor.h"
+#include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/registers.h"
@@ -21,6 +24,15 @@ static unsigned swaps;
 
 static bool past_registers;
 
+// The host GPU's side of the queries. The samples each draw passes with, what
+// became of the draws, and the segments it has not answered.
+enum Drawn { kAll, kPredicated, kSurvey };
+struct Segment { uint64_t report; xe_viz_handle viz; uint64_t samples; bool armed; };
+static std::vector<Drawn> drawn;
+static std::vector<Segment> segments;
+static uint64_t samples, open_samples;
+static bool predicates = true, answers, measures = true;
+
 class TestProcessor final : public CommandProcessor {
  protected:
 #define OVERRIDING_BASE_CMDPROCESSOR
@@ -37,6 +49,44 @@ class TestProcessor final : public CommandProcessor {
     loads.push_back({type, count, count ? xe::byte_swap(words[0]) : 0,
                      count ? xe::byte_swap(words[count - 1]) : 0});
     return nullptr;
+  }
+  bool IsQueryPoolReady() const override { return true; }
+  QueryOpenResult OpenQuery(bool) override {
+    open_samples = 0;
+    return QueryOpenResult::kOpened;
+  }
+  bool CloseQuery(uint64_t report, const xe_viz_handle& viz, uint64_t& submission) override {
+    submission = 1;
+    segments.push_back({report, viz, open_samples, viz.generation && xe_viz_arm(&viz_, viz, predicates)});
+    return true;
+  }
+  void PumpQueryResolves() override {
+    if (!answers) return;
+    for (const Segment& segment : segments)
+      OnQueryResolved(segment.report, segment.viz, xe_zpd_passed(segment.samples), 1);
+    segments.clear();
+  }
+  void PollCompletedSubmission() override {
+    PumpQueryResolves();
+    PumpPendingRetire();
+  }
+  void PrepareForWait() override {
+    CommandProcessor::PrepareForWait();
+    PollCompletedSubmission();
+  }
+  bool IssueDraw(xenos::PrimitiveType, uint32_t, IndexBufferInfo*, bool) override {
+    const bool survey = draw_util::IsVIZSurveyDraw(*register_file_);
+    if (!measures) {
+      OnVIZSurveyDraw(false);
+      return true;
+    }
+    // The backends leave these out.
+    if (!survey && register_file_->Get<reg::PA_SC_VIZ_QUERY>().kill_pix_post_hi_z) return true;
+    UpdateQuerySegment(1, false, survey);
+    OnVIZSurveyDraw(true);
+    open_samples += samples;
+    drawn.push_back(survey ? kSurvey : IsVIZPredicated() ? kPredicated : kAll);
+    return true;
   }
   // D3D12's writers of many registers look at none of their numbers.
   static void Watch(uint32_t index, uint32_t count) {
@@ -198,6 +248,99 @@ static void TestRing() {
   CHECK(Reaches(position) && RunMarked({}));
 }
 
+static uint32_t Packet0(uint32_t index) { return index; }
+static const uint32_t kAuto = 4 | 2 << 6 | 3 << 16;  // a triangle, not indexed
+// A box drawn for a query only, and then a draw that goes by it.
+static bool Survey(uint32_t id, uint64_t passed) {
+  samples = passed;
+  return RunMarked({Packet3(0x23, 1), id,
+                    Packet0(XE_GPU_REG_PA_SC_VIZ_QUERY), 1 | id << 1 | 1 << 7,
+                    Packet3(0x36, 1), kAuto,
+                    Packet0(XE_GPU_REG_PA_SC_VIZ_QUERY), 0,
+                    Packet3(0x23, 1), 0x100 | id});
+}
+static bool Consumer(uint32_t id) {
+  samples = 1;
+  return RunMarked({Packet3(0x22, 2), 0x100 | id, kAuto});
+}
+static bool Drew(std::vector<Drawn> expected) {
+  const bool same = drawn == expected;
+  drawn.clear();
+  return same;
+}
+static void TestVisibility() {
+  const uint32_t mode[] = {Packet0(XE_GPU_REG_RB_MODECONTROL), uint32_t(xenos::EdramMode::kColorDepth)};
+  CHECK(RunMarked({mode[0], mode[1]}));
+  // Not switched on: the box is for nothing, and the rest is drawn.
+  cvars::occlusion_query_viz = false;
+  answers = false;
+  CHECK(Survey(3, 0) && Consumer(3) && Drew({kAll}) && segments.empty());
+  // While the answer is out, the GPU decides.
+  cvars::occlusion_query_viz = true;
+  CHECK(Survey(3, 0) && Consumer(3) && Drew({kSurvey, kPredicated}));
+  CHECK(segments.size() == 1 && segments[0].armed && segments[0].viz.id == 3 && !segments[0].samples);
+  CHECK(Consumer(4) && Drew({kAll}));
+  answers = true;
+  CHECK(Consumer(3) && Drew({}));
+  CHECK(Survey(3, 9) && Consumer(3) && Drew({kSurvey, kAll}));
+  CHECK(Survey(63, 0) && Consumer(63) && Consumer(3) && Drew({kSurvey, kAll}));
+  // A host that cannot decide draws. It does not wait for the answer.
+  answers = predicates = false;
+  CHECK(Survey(3, 0) && Consumer(3) && Drew({kSurvey, kAll}));
+  answers = predicates = true;
+  CHECK(Consumer(3) && Drew({}));
+  // A box that was not drawn, for a pipeline still being made or such.
+  measures = false;
+  CHECK(Survey(3, 0));
+  measures = true;
+  CHECK(Consumer(3) && Drew({kAll}));
+  // No box at all is nothing to see.
+  CHECK(RunMarked({Packet3(0x23, 1), 3, Packet3(0x23, 1), 0x103}) && Consumer(3) && Drew({}));
+  // Resolves are made even so.
+  CHECK(RunMarked({mode[0], uint32_t(xenos::EdramMode::kCopy)}) && Consumer(3) && Drew({kAll}));
+  CHECK(RunMarked({mode[0], mode[1]}));
+  // Off in a game, and on again: nothing is hidden by what was.
+  cvars::occlusion_query_viz = false;
+  CHECK(Consumer(3) && Drew({kAll}));
+  cvars::occlusion_query_viz = true;
+  CHECK(Consumer(3) && Drew({kAll}));
+  // Also in the middle of one, with its segment open.
+  CHECK(RunMarked({Packet3(0x23, 1), 3, Packet0(XE_GPU_REG_PA_SC_VIZ_QUERY), 1 | 3 << 1 | 1 << 7,
+                   Packet3(0x36, 1), kAuto}));
+  cvars::occlusion_query_viz = false;
+  CHECK(RunMarked({Packet3(0x36, 1), kAuto, Packet0(XE_GPU_REG_PA_SC_VIZ_QUERY), 0,
+                   Packet3(0x23, 1), 0x103}));
+  CHECK(Consumer(3) && Drew({kSurvey, kAll}));
+}
+
+// What the Direct3D library makes of two reports.
+static uint32_t Passed(uint32_t begin, uint32_t end) {
+  auto* reports = reinterpret_cast<xenos::xe_gpu_depth_sample_counts*>(Physical(memory + 0x100));
+  return reports[end].ZPass_A + reports[end].ZPass_B - reports[begin].ZPass_A - reports[begin].ZPass_B;
+}
+static bool Report(uint32_t index) {
+  return RunMarked({Packet0(XE_GPU_REG_RB_SAMPLE_COUNT_ADDR), memory + 0x100 + index * 32,
+                    Packet3(0x5B, 1), 0x15});
+}
+static bool Draw(uint64_t passed) {
+  samples = passed;
+  return RunMarked({Packet3(0x36, 1), kAuto});
+}
+static void TestReports() {
+  segments.clear();
+  answers = false;
+  CHECK(Report(0) && Draw(40) && Draw(2) && Report(1) && Draw(7) && Report(2) && Report(3));
+  // Seen, until it is known.
+  CHECK(Passed(0, 1) == 1 && Passed(1, 2) == 1 && Passed(2, 3) == 1);
+  CHECK(segments.size() == 2 && segments[0].samples == 42);
+  answers = true;
+  CHECK(RunMarked({}));
+  for (unsigned i = 0; i < 1000 && (Passed(0, 1) != 42 || Passed(2, 3)); ++i)
+    xe::threading::Sleep(std::chrono::milliseconds(1));
+  CHECK(Passed(0, 1) == 42 && Passed(1, 2) == 7 && Passed(2, 3) == 0);
+  drawn.clear();
+}
+
 // A pair of control flow instructions in three words.
 static void Pair(std::vector<uint32_t>& code, uint64_t a, uint64_t b) {
   code.push_back(uint32_t(a));
@@ -279,6 +422,8 @@ static void Test(const fs::path&) {
   if (Group("indirect")) TestIndirect();
   if (Group("ring")) TestRing();
   if (Group("programs")) TestPrograms();
+  if (Group("visibility")) TestVisibility();
+  if (Group("reports")) TestReports();
   if (Group("wait")) {
     // A wait for what never comes, with no time between its looks, ends when
     // the GPU does.

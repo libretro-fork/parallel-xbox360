@@ -1371,6 +1371,7 @@ bool D3D12CommandProcessor::SetupContext() {
   // Initialize the occlusion query pool and resources.
   host_query_pool_ = std::make_unique<D3D12QueryPool>();
   EnsureQueryResources();
+  CreateVIZPredicateBuffer();
 
   retro_atomic_store_relaxed_int(&pix_capture_requested_, 0);
   pix_capturing_ = false;
@@ -2612,6 +2613,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     // Doesn't actually draw.
     // TODO(Triang3l): Do something so memexport still works in this case maybe?
     // Unlikely that zero would even really be legal though.
+    OnVIZSurveyDraw(false);
     return true;
   }
 
@@ -2644,6 +2646,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       }
     }
   } else {
+    // The console may still have measured it, as the scan converter is before
+    // what makes it have no effect.
+    OnVIZSurveyDraw(false);
     // Disabling pixel shader for this case is also required by the pipeline
     // cache.
     if (!memexport_used_vertex) {
@@ -2861,7 +2866,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
         return false;
       }
     }
-    if (active_segment_.report_measuring()) {
+    if (viz_survey) {
+      // Counts for no report, and as seen if it is left out below.
+    } else if (active_segment_.report_measuring()) {
       // Occlusion-query draws need the real pixel shader - the no-op
       // placeholder skips the guest shader's pixel kills and would miscount.
       // Wait for it.
@@ -2880,7 +2887,6 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       }
     } else if (!stand_in_allowed &&
                pipeline_cache_->IsPipelineCreationPending(pipeline_handle)) {
-
       pipeline_cache_->AwaitRealD3D12PipelineByHandle(pipeline_handle);
     }
     if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
@@ -3195,9 +3201,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   // EQUAL_ZERO skips the draw only when the survey saw nothing.
   ID3D12Resource* predicate_buffer = nullptr;
   uint64_t predicate_offset = 0;
-  if (viz_predicate_buffer_ && IsVIZPredicateArmed()) {
+  if (viz_predicate_buffer_ && IsVIZPredicated()) {
     predicate_buffer = viz_predicate_buffer_.Get();
-    predicate_offset = uint64_t(viz_draw_predicate_.id) * sizeof(uint64_t);
+    predicate_offset = uint64_t(viz_.predicate.id) * sizeof(uint64_t);
   }
   if (predicate_buffer) {
     D3D12_RESOURCE_BARRIER& predicate_barrier =
@@ -3208,7 +3214,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
 
   // Draw.
-  OnVIZSurveyDraw(true);
+  // A placeholder does not cover what the real pipeline would.
+  OnVIZSurveyDraw(!placeholder_pipeline);
   if (primitive_processing_result.index_buffer_type ==
       PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
     if (!memexport_used) {
@@ -4831,17 +4838,17 @@ bool D3D12CommandProcessor::SwitchToNewBindlessSamplerHeap() {
 }
 
 void D3D12CommandProcessor::EnsureQueryResources() {
-  // VIZ surveys need the pool even when ZPD reports are faked.
-  if ((zpd_mode_ == ZPDMode::kFake && !cvars::occlusion_query_viz) ||
-      !host_query_pool_) {
+  // Also when reports are faked: VIZ surveys may be switched on later, and
+  // nothing is made while a title draws.
+  if (!host_query_pool_) {
     return;
   }
 
-  bool can_recreate =
-      zpd_current_report_.handle == kInvalidReportHandle &&
-      !active_segment_.segment_active && active_query_index_ == UINT32_MAX &&
-      !active_query_is_rov_ && !host_query_pool_->has_pending_resolve_batch() &&
-      query_resolves_in_flight_.empty();
+  bool can_recreate = !zpd_.current.handle && !active_segment_.segment_active &&
+                      active_query_index_ == UINT32_MAX &&
+                      !active_query_is_rov_ &&
+                      !host_query_pool_->has_pending_resolve_batch() &&
+                      query_resolves_in_flight_.empty();
   bool rov_path = render_target_cache_ &&
                   render_target_cache_->GetPath() ==
                       RenderTargetCache::Path::kPixelShaderInterlock;
@@ -4970,8 +4977,8 @@ CommandProcessor::QueryOpenResult D3D12CommandProcessor::OpenQuery(
   return QueryOpenResult::kOpened;
 }
 
-bool D3D12CommandProcessor::CloseQuery(ReportHandle report_handle,
-                                       const VIZQueryHandle& viz,
+bool D3D12CommandProcessor::CloseQuery(uint64_t report_handle,
+                                       const xe_viz_handle& viz,
                                        uint64_t& out_submission) {
   if (active_query_is_rov_) {
     host_query_pool_->QueueQueryResolve(active_query_index_, true);
@@ -4985,9 +4992,8 @@ bool D3D12CommandProcessor::CloseQuery(ReportHandle report_handle,
 
   // SetPredication can't read the query heap or the counter, so also stage
   // the count into the ID's predicate for draws still waiting on an answer.
-  if (viz.generation != kInvalidVIZGeneration) {
-    if (CanArmVIZPredicate(viz.id, viz.generation) &&
-        EnsureVIZPredicateBuffer()) {
+  if (viz.generation) {
+    if (xe_viz_arm(&viz_, viz, viz_predicate_buffer_ != nullptr)) {
       const uint64_t predicate_offset = uint64_t(viz.id) * sizeof(uint64_t);
       D3D12_RESOURCE_BARRIER& predicate_barrier =
           deferred_command_list_.AppendResourceBarrier();
@@ -5007,8 +5013,8 @@ bool D3D12CommandProcessor::CloseQuery(ReportHandle report_handle,
         deferred_command_list_.D3DCopyBufferRegion(
             viz_predicate_buffer_.Get(), predicate_offset,
             host_query_pool_->counter_buffer(),
-            uint64_t(active_query_index_) * XenosZPDReport::kCounterSizeBytes +
-                XenosZPDReport::kZPass * sizeof(uint32_t),
+            uint64_t(active_query_index_) * XE_ZPD_SLOT_BYTES +
+                XE_ZPD_SLOT_Z_PASS * sizeof(uint32_t),
             sizeof(uint32_t));
         host_query_pool_->TransitionCounterBuffer(
             deferred_command_list_, submission,
@@ -5019,9 +5025,6 @@ bool D3D12CommandProcessor::CloseQuery(ReportHandle report_handle,
             active_query_index_, 1, viz_predicate_buffer_.Get(),
             predicate_offset);
       }
-      ArmVIZPredicate(viz.id, viz.generation);
-    } else {
-      BlockVIZPredicate(viz.id, viz.generation);
     }
   }
 
@@ -5059,21 +5062,16 @@ void D3D12CommandProcessor::PumpQueryResolves() {
                                              resolve.query_generation)) {
       continue;
     }
-    XenosZPDReport raw_counts = host_query_pool_->GetQueryReadbackValue(
+    const xe_zpd_counts raw_counts = host_query_pool_->GetQueryReadbackValue(
         resolve.query_index, resolve.rov, resolve.hybrid);
     host_query_pool_->ReleaseQueryIndex(resolve.query_index,
                                         resolve.query_generation);
-    if (resolve.report_handle != kInvalidReportHandle) {
-      OnZPDQueryResolved(resolve.report_handle, raw_counts, resolve.scale_area);
-    }
-    if (resolve.viz.generation != kInvalidVIZGeneration) {
-      OnVIZQueryResolved(resolve.viz.id, resolve.viz.generation,
-                         raw_counts.z_pass != 0);
-    }
+    OnQueryResolved(resolve.report_handle, resolve.viz, raw_counts,
+                    resolve.scale_area);
   }
 }
 
-bool D3D12CommandProcessor::AwaitQueryResolve(ReportHandle report_handle,
+bool D3D12CommandProcessor::AwaitQueryResolve(uint64_t report_handle,
                                               uint64_t wait_for_submission) {
   assert_not_zero(wait_for_submission);
 
@@ -5097,23 +5095,14 @@ bool D3D12CommandProcessor::AwaitQueryResolve(ReportHandle report_handle,
 
   PumpQueryResolves();
 
-  const ZPDReport* report = FindZPDReport(report_handle);
-  return !report || !report->pending_segments;
+  const xe_zpd_report* report = xe_zpd_find(&zpd_, report_handle);
+  return !report || !report->segments;
 }
 
-bool D3D12CommandProcessor::EnsureVIZPredicateBuffer() {
-  if (viz_predicate_buffer_) {
-    return true;
-  }
-  if (viz_predicate_buffer_failed_) {
-    // Don't retry and relog on every close.
-    return false;
-  }
-
+void D3D12CommandProcessor::CreateVIZPredicateBuffer() {
   D3D12_RESOURCE_DESC buffer_desc;
   ui::d3d12::util::FillBufferResourceDesc(
-      buffer_desc, sizeof(uint64_t) * viz_queries_.size(),
-      D3D12_RESOURCE_FLAG_NONE);
+      buffer_desc, sizeof(uint64_t) * XE_VIZ_QUERIES, D3D12_RESOURCE_FLAG_NONE);
   // Created zeroed, not with the usual not-zeroed flag. The counter staging
   // path only writes the low dword of a predicate, and predication compares
   // all 64 bits.
@@ -5122,13 +5111,11 @@ bool D3D12CommandProcessor::EnsureVIZPredicateBuffer() {
           &buffer_desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
           IID_PPV_ARGS(&viz_predicate_buffer_)))) {
     XELOGE("VIZ/D3D12: Failed to create the predicate buffer");
-    viz_predicate_buffer_failed_ = true;
-    return false;
+    return;
   }
 
   viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_COMMON;
   viz_predicate_buffer_state_submission_ = UINT64_MAX;
-  return true;
 }
 
 bool D3D12CommandProcessor::GetVIZPredicateBufferBarrier(
@@ -5150,19 +5137,6 @@ bool D3D12CommandProcessor::GetVIZPredicateBufferBarrier(
   barrier_out.Transition.StateAfter = new_state;
   viz_predicate_buffer_state_ = new_state;
   return true;
-}
-
-void D3D12CommandProcessor::AwaitVIZQueryResolve(uint64_t wait_for_submission) {
-  if (wait_for_submission >= GetCurrentSubmission()) {
-    return;
-  }
-
-  if (wait_for_submission > GetCompletedSubmission()) {
-    completion_timeline_->AwaitSubmissionAndUpdateCompleted(
-        wait_for_submission);
-  }
-
-  PumpQueryResolves();
 }
 
 void D3D12CommandProcessor::WriteGammaRampSRV(
@@ -5192,7 +5166,7 @@ void D3D12CommandProcessor::WriteZPDCounterRawUAVDescriptor(
   if (host_query_pool_ && host_query_pool_->counter_initialized()) {
     ui::d3d12::util::CreateBufferRawUAV(
         device, handle, host_query_pool_->counter_buffer(),
-        XenosZPDReport::kCounterSizeBytes * host_query_pool_->capacity());
+        XE_ZPD_SLOT_BYTES * host_query_pool_->capacity());
     return;
   }
 

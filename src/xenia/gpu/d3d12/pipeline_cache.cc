@@ -95,7 +95,7 @@ bool PipelineCache::Initialize() {
     options.system_constants_bytes = sizeof(SpirvShaderTranslator::SystemConstants);
     options.counter_index_word = offsetof(SpirvShaderTranslator::SystemConstants,
                                           zpd_fsi_counter_index) / sizeof(uint32_t);
-    options.counter_stride_bytes = XenosZPDReport::kCounterSizeBytes;
+    options.counter_stride_bytes = XE_ZPD_SLOT_BYTES;
     if (!xe_dxil_build_depth_only_set(
             &options, render_target_cache_.depth_float24_convert_in_pixel_shader(),
             zpd_hybrid_supported_, native_depth_only_pixel_shaders_)) {
@@ -748,7 +748,7 @@ const XeDxilShaderBinary* PipelineCache::GetGuestNativePixelDxil(
   options.back_offset_word = offsetof(SpirvShaderTranslator::SystemConstants, edram_poly_offset_back_offset) / 4;
   options.count_coverage = !edram_rov_used && zpd_hybrid_supported_ && mod.pixel.zpd_total();
   options.counter_word = offsetof(SpirvShaderTranslator::SystemConstants, zpd_fsi_counter_index) / 4;
-  options.counter_stride_bytes = XenosZPDReport::kCounterSizeBytes;
+  options.counter_stride_bytes = XE_ZPD_SLOT_BYTES;
   if (edram_rov_used) {
     options.rop = &rop_options;
     rop_options.color_mask = options.color_mask;
@@ -903,8 +903,12 @@ bool PipelineCache::ConfigurePipeline(
   // When enabled, defer shader translation and pipeline creation to background.
   // Only use async when there's a pixel shader - VS-only pipelines are fast
   // to compile and don't benefit from async (vertex shaders are small).
+  // A VIZ survey is an exception: it can be left out without being missed, and
+  // is until the pipeline is there, with no placeholder.
+  bool defer_survey = viz_survey && bindless_resources_used_;
   bool use_async = cvars::async_shader_compilation &&
-                   creation_queue_.has_threads() && pixel_shader != nullptr &&
+                   creation_queue_.has_threads() &&
+                   (pixel_shader != nullptr || defer_survey) &&
                    xe_pipeline_retire_available(retirement_pool_) != 0;
   // An immediate hot-swap placeholder pipeline needs the real vertex shader and
   // a root signature that does not depend on the (not-yet-translated) pixel
@@ -953,15 +957,17 @@ bool PipelineCache::ConfigurePipeline(
   // instead of translating it here it rasterizes with the interpreter VS while
   // the creation thread builds both real shaders. Plain vertex shaders only
   // (the interpreter does not tessellate).
-  bool make_interpreter = use_interpreter && use_placeholder &&
-                          host_vs_type == Shader::HostVertexShaderType::kVertex &&
-                          description.geometry_shader == PipelineGeometryShader::kNone;
+  bool make_interpreter =
+      use_interpreter && use_placeholder && !viz_survey &&
+      host_vs_type == Shader::HostVertexShaderType::kVertex &&
+      description.geometry_shader == PipelineGeometryShader::kNone;
   // A draw the interpreter can't stand in for whose VS isn't translated yet has
   // no placeholder. With async_shader_skip_draws, defer both shaders to the
   // creation thread and skip the draw until the real pipeline is ready, instead
   // of translating the VS inline on the draw thread.
-  bool defer_without_placeholder = use_placeholder && !make_interpreter &&
-                                   !IsGuestVertexReady(*vertex_shader);
+  bool defer_without_placeholder =
+      use_placeholder && !make_interpreter &&
+      (defer_survey || !IsGuestVertexReady(*vertex_shader));
   // Both cases build both shaders on the creation thread (the interpreter
   // behind a placeholder, the skip case behind nothing).
   bool defer_both = make_interpreter || defer_without_placeholder;

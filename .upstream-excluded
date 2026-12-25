@@ -326,6 +326,7 @@ src/xenia/cpu/compiler/passes/validation_pass.h
 src/xenia/gpu/shaders/bytecode/d3d12_dxil/placeholder_color_ps.dxil
 src/xenia/gpu/shaders/bytecode/vulkan_spirv/placeholder_color_ps.spv
 src/xenia/gpu/shaders/placeholder_color.ps.slang
+src/xenia/gpu/xenos_zpd_report.h
 src/xenia/kernel/xboxkrnl/cert_monitor.cc
 src/xenia/kernel/xboxkrnl/cert_monitor.h
 src/xenia/kernel/xboxkrnl/debug_monitor.cc

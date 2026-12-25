@@ -960,10 +960,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_ZPD(
           ? static_cast<uint32_t>(cvars::occlusion_query_fake_upper_threshold)
           : fake_zpd_sample_count_ - 1;
 
-  zpd_speculative_sample_counter_ +=
-      XenosZPDReport::FromNativeQuery(fake_zpd_sample_count_);
-  zpd_sample_counter_ = zpd_speculative_sample_counter_;
-  COMMAND_PROCESSOR::WriteZPDReport(report_address, zpd_sample_counter_);
+  xe_zpd_fake(&zpd_, report_address, fake_zpd_sample_count_);
   return true;
 }
 
@@ -1068,7 +1065,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3Draw(
           is_indexed ? &index_buffer_info : nullptr,
           xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode,
                                      vgt_draw_initiator.prim_type));
-      viz_draw_predicate_ = {};
+      viz_.predicate = {};
 
       // Pop PM4 command marker.
       if (COMMAND_PROCESSOR::debug_markers_enabled()) {
@@ -1429,15 +1426,22 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_VIZ_QUERY(
 
   if (!end) {
     COMMAND_PROCESSOR::WriteEventInitiator(VIZQUERY_START);
-    COMMAND_PROCESSOR::SyncVIZEnabled();
-    if (viz_enabled_) {
-      COMMAND_PROCESSOR::BeginVIZQuery(id);
+    if (viz_.enabled) {
+      if (active_segment_.viz.generation) {
+        COMMAND_PROCESSOR::CloseQuerySegment();
+        active_segment_.viz = {};
+      }
+      xe_viz_begin(&viz_, id);
     }
   } else {
     COMMAND_PROCESSOR::WriteEventInitiator(VIZQUERY_END);
-    COMMAND_PROCESSOR::SyncVIZEnabled();
-    if (viz_enabled_) {
-      COMMAND_PROCESSOR::EndVIZQuery(id);
+    if (viz_.enabled) {
+      if (xe_viz_is(&viz_, active_segment_.viz) &&
+          active_segment_.viz.id == id) {
+        COMMAND_PROCESSOR::CloseQuerySegment();
+        active_segment_.viz = {};
+      }
+      xe_viz_end(&viz_, id);
     }
   }
 

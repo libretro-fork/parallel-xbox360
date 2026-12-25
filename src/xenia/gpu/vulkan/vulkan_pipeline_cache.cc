@@ -713,7 +713,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
   // a pixel shader, create a placeholder pipeline immediately (fast compile)
   // and queue the real pipeline creation in the background. This reduces
   // stutter from pipeline compilation.
-  bool use_async = CanCreatePipelineAsync(pixel_shader != nullptr);
+  bool use_async = CanCreatePipelineAsync(pixel_shader || viz_survey);
 
   // The interpreter can only stand in via the async placeholder path.
   use_interpreter =
@@ -727,10 +727,12 @@ bool VulkanPipelineCache::ConfigurePipeline(
     // non-interpretable draw whose shaders aren't translated yet gets NO
     // placeholder; the caller skips it until the real pipeline is ready. The
     // pipeline layout starts minimal (0 texture counts from untranslated
-    // shaders) and is upgraded to the real one on the creation thread.
+    // shaders) and is upgraded to the real one on the creation thread. A VIZ
+    // survey never gets a placeholder, it is not needed for anything seen.
     xe_pipeline_flag_store(&pipeline_pair.second.publication, XE_PIPELINE_INTERPRETER,
         use_interpreter);
-    bool make_placeholder = use_interpreter || vertex_shader->is_translated();
+    bool make_placeholder =
+        !viz_survey && (use_interpreter || vertex_shader->is_translated());
     if (make_placeholder) {
       pipeline_pair.second.retirement =
           xe_pipeline_retire_reserve(retirement_pool_);

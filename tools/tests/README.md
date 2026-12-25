@@ -420,6 +420,12 @@ processor that draws nothing and feed it a ring and buffers as a title would:
 packets cut short, registers and memory there are none of, a shader over the end of
 the ring, a buffer that calls itself, a wait that never ends, and shaders that point
 outside themselves. `core_pm4_test.c` covers the bounds in `core_pm4.h`.
+It also runs visibility and occlusion queries as packets against a host GPU
+that answers when it is told to: what is drawn, left out or left to the GPU,
+the option switched in the middle of a query, and what the Direct3D library
+makes of two reports. `core_viz_test.c` and `core_zpd_test.c` cover
+`core_viz.h` and `core_zpd.h` by themselves, answers in any order, late, lost
+or for an earlier use of a query among them.
 
 `run_guest_xam_tests.sh` and `.cmd` do the same for XAM and for the thread and wait
 exports: streams and datagrams on the loopback, waits, tasks, threads that cannot be

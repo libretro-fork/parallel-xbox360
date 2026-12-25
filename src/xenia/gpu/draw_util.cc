@@ -65,9 +65,14 @@ bool IsRasterizationPotentiallyDone(const RegisterFile& regs,
   return true;
 }
 
+// The GPU thread's, for its draws.
+static bool viz_surveys = false;
+
+void SetVIZSurveys(bool enabled) { viz_surveys = enabled; }
+
 bool IsVIZSurveyDraw(const RegisterFile& regs) {
   auto pa_sc_viz_query = regs.Get<reg::PA_SC_VIZ_QUERY>();
-  return cvars::occlusion_query_viz && pa_sc_viz_query.viz_query_ena &&
+  return viz_surveys && pa_sc_viz_query.viz_query_ena &&
          pa_sc_viz_query.kill_pix_post_hi_z;
 }
 

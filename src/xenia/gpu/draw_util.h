@@ -124,6 +124,8 @@ bool IsRasterizationPotentiallyDone(const RegisterFile& regs,
 // VIZ_QUERY survey geometry, killed after hi-Z on real hardware. Drawn only to
 // count coverage for its ID: no pixel shader, no color, depth/stencil writes.
 bool IsVIZSurveyDraw(const RegisterFile& regs);
+// Whether there are any, by CommandProcessor::SyncVIZEnabled.
+void SetVIZSurveys(bool enabled);
 
 // Direct3D 10.1+ standard sample positions, also used in Vulkan, for
 // calculations related to host MSAA, in 1/16th of a pixel.

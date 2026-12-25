@@ -37,7 +37,7 @@ DEFINE_string(spirv_version_override, "1.0",
               " 1.6: SPIR-V 1.6 (Vulkan 1.3+)\n"
               " auto: Test for SPIR-V 1.5 support, fall back to 1.0",
               "GPU");
-#include "xenia/gpu/xenos_zpd_report.h"
+#include "libretro/core_zpd.h"
 
 namespace xe {
 namespace gpu {

@@ -568,7 +568,7 @@ bool VulkanCommandProcessor::SetupContext() {
   zpd_draw_resolution_scale_y_ = draw_resolution_scale_y;
 
   const VkDeviceSize zpd_counter_sink_range =
-      XenosZPDReport::kCounterSizeBytes * kQueryPoolCapacity;
+      XE_ZPD_SLOT_BYTES * kQueryPoolCapacity;
   if (zpd_counter_binding_used &&
       !ui::vulkan::util::CreateDedicatedAllocationBuffer(
           vulkan_device, zpd_counter_sink_range,
@@ -1441,6 +1441,7 @@ bool VulkanCommandProcessor::SetupContext() {
   // Initialize the occlusion query pool and resources.
   host_query_pool_ = std::make_unique<VulkanQueryPool>();
   EnsureQueryResources();
+  CreateVIZPredicateBuffer();
 #if XE_OPTION_PROFILING
   CreateGpuTimeQueryPool();
 #endif  // XE_OPTION_PROFILING
@@ -3427,6 +3428,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // Doesn't actually draw. Matches the Direct3D 12 backend.
     // TODO(Triang3l): Do something so memexport still works in this case maybe?
     // Unlikely that zero would even really be legal though.
+    OnVIZSurveyDraw(false);
     return true;
   }
 
@@ -3472,6 +3474,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       }
     }
   } else {
+    // The console may still have measured it, as the scan converter is before
+    // what makes it have no effect.
+    OnVIZSurveyDraw(false);
     // Disabling pixel shader for this case is also required by the pipeline
     // cache.
     if (!memexport_used_vertex) {
@@ -3619,8 +3624,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // or memory export, on a device matching the interpreter's assumptions
     // (single shared-memory binding, full 32-bit indices). When eligible, VS
     // translation is deferred to the background creation thread.
+    // Not for a survey: a draw that is left out of it counts as seen, so it is
+    // skipped, and nothing compiled or waited for here, until its pipeline is.
     use_interpreter =
-        !vertex_shader_translation->is_translated() &&
+        !viz_survey && !vertex_shader_translation->is_translated() &&
         active_vertex_shader_ucode_address_ != 0 &&
         device_properties.fullDrawIndexUint32 &&
         SpirvShaderTranslator::GetSharedMemoryStorageBufferCountLog2(
@@ -3638,7 +3645,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         vertex_shader->memexport_eM_written() == 0 &&
         vertex_shader->constant_register_map().loop_bitmap == 0;
     bool async_available =
-        pipeline_cache_->CanCreatePipelineAsync(pixel_shader != nullptr);
+        pipeline_cache_->CanCreatePipelineAsync(pixel_shader || viz_survey);
     // Shaders are translated here only when nothing can do it in the background.
     // A draw that has no placeholder yet either, neither the interpreter's nor
     // one with its translated vertex shader, is then skipped.
@@ -3758,7 +3765,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // pipeline will be swapped in by the creation thread when ready.
   VkPipeline current_pipeline =
       (VkPipeline)xe_pipeline_handle_load(&pipeline->publication);
-  if (!stand_in_allowed &&
+  if (!stand_in_allowed && !viz_survey &&
       xe_pipeline_flag_load(&pipeline->publication, XE_PIPELINE_PENDING)) {
     pipeline_cache_->AwaitPipelineCompletion(pipeline);
     current_pipeline = (VkPipeline)xe_pipeline_handle_load(&pipeline->publication);
@@ -4205,7 +4212,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       render_target_cache_->last_update_render_pass_key().key;
 
   // Draw.
-  OnVIZSurveyDraw(true);
+  // A placeholder does not cover what the real pipeline would.
+  OnVIZSurveyDraw(!bound_is_placeholder);
   if (primitive_processing_result.index_buffer_type ==
           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
       shader_32bit_index_dma) {
@@ -4694,17 +4702,17 @@ bool VulkanCommandProcessor::IssueCopy() {
 }
 
 void VulkanCommandProcessor::EnsureQueryResources() {
-  // VIZ surveys need the pool even when ZPD reports are faked.
-  if ((zpd_mode_ == ZPDMode::kFake && !cvars::occlusion_query_viz) ||
-      !host_query_pool_) {
+  // Also when reports are faked: VIZ surveys may be switched on later, and
+  // nothing is made while a title draws.
+  if (!host_query_pool_) {
     return;
   }
 
-  bool can_recreate =
-      zpd_current_report_.handle == kInvalidReportHandle &&
-      !active_segment_.segment_active && active_query_index_ == UINT32_MAX &&
-      !active_query_is_fsi_ && !host_query_pool_->has_pending_resolve_batch() &&
-      query_resolves_in_flight_.empty();
+  bool can_recreate = !zpd_.current.handle && !active_segment_.segment_active &&
+                      active_query_index_ == UINT32_MAX &&
+                      !active_query_is_fsi_ &&
+                      !host_query_pool_->has_pending_resolve_batch() &&
+                      query_resolves_in_flight_.empty();
 
   bool fsi_path = render_target_cache_ &&
                   render_target_cache_->GetPath() ==
@@ -4718,7 +4726,7 @@ void VulkanCommandProcessor::EnsureQueryResources() {
       host_query_pool_->counter_initialized()) {
     VkBuffer counter_buffer = host_query_pool_->counter_buffer();
     VkDeviceSize counter_range =
-        XenosZPDReport::kCounterSizeBytes * host_query_pool_->capacity();
+        XE_ZPD_SLOT_BYTES * host_query_pool_->capacity();
     if (zpd_counter_descriptor_buffer_ != counter_buffer ||
         zpd_counter_descriptor_range_ != counter_range) {
       VkDescriptorBufferInfo counter_descriptor_buffer_info;
@@ -4775,8 +4783,7 @@ bool VulkanCommandProcessor::IsQueryPoolReady() const {
   if (!zpd_fsi_path_) {
     return true;
   }
-  VkDeviceSize counter_range =
-      XenosZPDReport::kCounterSizeBytes * host_query_pool_->capacity();
+  VkDeviceSize counter_range = XE_ZPD_SLOT_BYTES * host_query_pool_->capacity();
   return host_query_pool_->counter_initialized() &&
          zpd_counter_descriptor_buffer_ == host_query_pool_->counter_buffer() &&
          zpd_counter_descriptor_range_ == counter_range;
@@ -4929,8 +4936,8 @@ CommandProcessor::QueryOpenResult VulkanCommandProcessor::OpenQuery(
   return QueryOpenResult::kOpened;
 }
 
-bool VulkanCommandProcessor::CloseQuery(ReportHandle report_handle,
-                                        const VIZQueryHandle& viz,
+bool VulkanCommandProcessor::CloseQuery(uint64_t report_handle,
+                                        const xe_viz_handle& viz,
                                         uint64_t& out_submission) {
   if (!active_query_is_fsi_ && !in_render_pass_) {
     XELOGW("ZPD: Split segment requested outside render pass");
@@ -4947,9 +4954,8 @@ bool VulkanCommandProcessor::CloseQuery(ReportHandle report_handle,
     }
   }
 
-  if (viz.generation != kInvalidVIZGeneration) {
-    if (CanArmVIZPredicate(viz.id, viz.generation) &&
-        EnsureVIZPredicateBuffer()) {
+  if (viz.generation) {
+    if (xe_viz_arm(&viz_, viz, viz_predicate_buffer_ != VK_NULL_HANDLE)) {
       // The copy into the ID's predicate waits for a pass boundary, or for a
       // consumer draw that can't. A newer survey on the same ID replaces the
       // queued copy, so the older generation can't be consumed.
@@ -4966,9 +4972,6 @@ bool VulkanCommandProcessor::CloseQuery(ReportHandle report_handle,
       }
       queued->query_index = active_query_index_;
       queued->fsi = active_query_is_fsi_;
-      ArmVIZPredicate(viz.id, viz.generation);
-    } else {
-      BlockVIZPredicate(viz.id, viz.generation);
     }
   }
 
@@ -5016,21 +5019,16 @@ void VulkanCommandProcessor::PumpQueryResolves() {
                                              resolve.query_generation)) {
       continue;
     }
-    XenosZPDReport raw_counts = host_query_pool_->GetQueryReadbackValue(
+    const xe_zpd_counts raw_counts = host_query_pool_->GetQueryReadbackValue(
         resolve.query_index, resolve.fsi, resolve.hybrid);
     host_query_pool_->ReleaseQueryIndex(resolve.query_index,
                                         resolve.query_generation);
-    if (resolve.report_handle != kInvalidReportHandle) {
-      OnZPDQueryResolved(resolve.report_handle, raw_counts, resolve.scale_area);
-    }
-    if (resolve.viz.generation != kInvalidVIZGeneration) {
-      OnVIZQueryResolved(resolve.viz.id, resolve.viz.generation,
-                         raw_counts.z_pass != 0);
-    }
+    OnQueryResolved(resolve.report_handle, resolve.viz, raw_counts,
+                    resolve.scale_area);
   }
 }
 
-bool VulkanCommandProcessor::AwaitQueryResolve(ReportHandle report_handle,
+bool VulkanCommandProcessor::AwaitQueryResolve(uint64_t report_handle,
                                                uint64_t wait_for_submission) {
   assert_not_zero(wait_for_submission);
 
@@ -5055,26 +5053,18 @@ bool VulkanCommandProcessor::AwaitQueryResolve(ReportHandle report_handle,
 
   PumpQueryResolves();
 
-  const ZPDReport* report = FindZPDReport(report_handle);
-  return !report || !report->pending_segments;
+  const xe_zpd_report* report = xe_zpd_find(&zpd_, report_handle);
+  return !report || !report->segments;
 }
 
-bool VulkanCommandProcessor::EnsureVIZPredicateBuffer() {
-  if (viz_predicate_buffer_ != VK_NULL_HANDLE) {
-    return true;
-  }
-  if (viz_predicate_buffer_failed_) {
-    // Don't retry and relog on every close.
-    return false;
-  }
-
+void VulkanCommandProcessor::CreateVIZPredicateBuffer() {
   const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
   if (!vulkan_device->properties().conditionalRendering) {
-    return false;
+    return;
   }
 
   if (!ui::vulkan::util::CreateDedicatedAllocationBuffer(
-          vulkan_device, sizeof(uint32_t) * uint32_t(viz_queries_.size()),
+          vulkan_device, sizeof(uint32_t) * XE_VIZ_QUERIES,
           VK_BUFFER_USAGE_TRANSFER_DST_BIT |
               VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT,
           ui::vulkan::util::MemoryPurpose::kDeviceLocal, viz_predicate_buffer_,
@@ -5082,11 +5072,10 @@ bool VulkanCommandProcessor::EnsureVIZPredicateBuffer() {
     XELOGE("VIZ/Vulkan: Failed to create the predicate buffer");
     viz_predicate_buffer_ = VK_NULL_HANDLE;
     viz_predicate_buffer_memory_ = VK_NULL_HANDLE;
-    viz_predicate_buffer_failed_ = true;
-    return false;
+    return;
   }
-
-  return true;
+  // At most one for each.
+  viz_pending_copies_.reserve(XE_VIZ_QUERIES);
 }
 
 void VulkanCommandProcessor::RecordVIZPredicateCopies() {
@@ -5141,9 +5130,8 @@ void VulkanCommandProcessor::RecordVIZPredicateCopies() {
         VkDeviceSize(copy.id) * sizeof(uint32_t);
     if (copy.fsi) {
       VkBufferCopy region;
-      region.srcOffset =
-          VkDeviceSize(copy.query_index) * XenosZPDReport::kCounterSizeBytes +
-          XenosZPDReport::kZPass * sizeof(uint32_t);
+      region.srcOffset = VkDeviceSize(copy.query_index) * XE_ZPD_SLOT_BYTES +
+                         XE_ZPD_SLOT_Z_PASS * sizeof(uint32_t);
       region.dstOffset = predicate_offset;
       region.size = sizeof(uint32_t);
       deferred_command_buffer_.CmdVkCopyBuffer(
@@ -5172,12 +5160,12 @@ void VulkanCommandProcessor::RecordVIZPredicateCopies() {
 }
 
 VkBuffer VulkanCommandProcessor::BindVIZPredicate(VkDeviceSize& offset_out) {
-  if (viz_predicate_buffer_ == VK_NULL_HANDLE || !IsVIZPredicateArmed()) {
+  if (viz_predicate_buffer_ == VK_NULL_HANDLE || !IsVIZPredicated()) {
     return VK_NULL_HANDLE;
   }
 
   for (const PendingVIZCopy& copy : viz_pending_copies_) {
-    if (copy.id == viz_draw_predicate_.id) {
+    if (copy.id == viz_.predicate.id) {
       // The value is still queued and this draw needs it, even at the cost of
       // splitting the pass. Everything queued rides the same split.
       RecordVIZPredicateCopies();
@@ -5185,21 +5173,8 @@ VkBuffer VulkanCommandProcessor::BindVIZPredicate(VkDeviceSize& offset_out) {
     }
   }
 
-  offset_out = VkDeviceSize(viz_draw_predicate_.id) * sizeof(uint32_t);
+  offset_out = VkDeviceSize(viz_.predicate.id) * sizeof(uint32_t);
   return viz_predicate_buffer_;
-}
-
-void VulkanCommandProcessor::AwaitVIZQueryResolve(
-    uint64_t wait_for_submission) {
-  if (wait_for_submission >= GetCurrentSubmission()) {
-    return;
-  }
-
-  if (wait_for_submission > GetCompletedSubmission()) {
-    completion_timeline_.AwaitSubmissionAndUpdateCompleted(wait_for_submission);
-  }
-
-  PumpQueryResolves();
 }
 
 void VulkanCommandProcessor::LogRecentSubmissions(const char* context) {

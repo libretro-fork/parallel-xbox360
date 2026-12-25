@@ -105,8 +105,8 @@ class VulkanQueryPool {
 
   void InvalidateReadback();
 
-  XenosZPDReport GetQueryReadbackValue(uint32_t query_index, bool counter,
-                                       bool hybrid) const;
+  xe_zpd_counts GetQueryReadbackValue(uint32_t query_index, bool counter,
+                                      bool hybrid) const;
 
  private:
   const ui::vulkan::VulkanDevice* vulkan_device_ = nullptr;

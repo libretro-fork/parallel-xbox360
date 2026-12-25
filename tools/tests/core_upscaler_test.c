@@ -499,6 +499,44 @@ static void test_motion(void)
    xe_upscaler_tracker_free(tracker);
 }
 
+/* Which way it goes, in numbers and not by the shader's own arithmetic: from
+ * where a surface is to where it was (libretro.h, motion_vectors). The whole
+ * scene moves right by 2 pixels and up by 3. */
+static void test_direction(void)
+{
+   xe_upscaler_tracker *tracker = xe_upscaler_tracker_new();
+   xe_upscaler_capture capture;
+   xe_upscaler_resolve resolve;
+   double a[16], b[16], move[16], map[16];
+   float motion[2];
+   int x, y;
+   CHECK(tracker != NULL);
+   if (!tracker) return;
+   make_scene(0);
+   camera(a, 0.0, 0.0, 0.0);
+   /* of 2560 x 1440 pixels, with NDC y up */
+   translate(move, 2.0 * 2.0 / 2560.0, 2.0 * 3.0 / 1440.0, 0.0);
+   mul(move, a, b);
+   draw_frame(tracker, a, 0, 400, 0, 0.0, 0);
+   xe_upscaler_tracker_next_frame(tracker, 0);
+   draw_frame(tracker, b, 0, 400, 0, 0.0, 0);
+   CHECK(xe_upscaler_tracker_solve(tracker, 0.25, map, NULL, NULL) == XE_UPSCALER_SOLVED);
+   memset(&resolve, 0, sizeof(resolve));
+   resolve.x1 = 1280; resolve.y1 = 720;
+   resolve.picture_width = 1280; resolve.picture_height = 720;
+   resolve.scale_x = resolve.scale_y = 2;
+   resolve.source_width = 2560; resolve.source_height = 1440;
+   resolve.output_width = 2560; resolve.output_height = 1440;
+   CHECK(xe_upscaler_capture_setup(&capture, &resolve, map, 0.3f, -0.2f, 0, 1.f, NULL, NULL));
+   for (y = 100; y < 1440; y += 400)
+      for (x = 100; x < 2560; x += 400)
+      {
+         shader_motion(&capture, x, y, 0.99f, motion);
+         CHECK(fabs(motion[0] + 2.0) < 0.05 && fabs(motion[1] - 3.0) < 0.05);
+      }
+   xe_upscaler_tracker_free(tracker);
+}
+
 /* The same draws as a backend whose NDC y runs up gives them (Direct3D 12):
  * the scale and offset of y the other way, and the same places. */
 static void test_y_up(void)
@@ -660,6 +698,7 @@ int main(void)
    test_map();
    test_capture();
    test_motion();
+   test_direction();
    test_y_up();
    test_camera();
    test_follow();

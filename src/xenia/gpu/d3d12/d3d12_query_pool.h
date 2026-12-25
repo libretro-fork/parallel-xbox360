@@ -92,8 +92,8 @@ class D3D12QueryPool {
   void FlushResolveBatch(DeferredCommandList& deferred_command_list,
                          uint64_t submission, bool submission_open);
 
-  XenosZPDReport GetQueryReadbackValue(uint32_t query_index, bool counter,
-                                       bool hybrid) const;
+  xe_zpd_counts GetQueryReadbackValue(uint32_t query_index, bool counter,
+                                      bool hybrid) const;
 
   // Transitions counter_buffer_ to new_state through the tracked state,
   // starting from COMMON on the first use in each submission (buffers decay to

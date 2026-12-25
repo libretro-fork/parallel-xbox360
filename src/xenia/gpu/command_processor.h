@@ -21,15 +21,16 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
-#include "libretro/core_pm4.h"
-#include "libretro/core_pause_gate.h"
-#include "libretro/core_gpu_tasks.h"
 
+#include "libretro/core_gpu_tasks.h"
+#include "libretro/core_pause_gate.h"
+#include "libretro/core_pm4.h"
+#include "libretro/core_viz.h"
+#include "libretro/core_zpd.h"
 #include "xenia/base/math.h"
 #include "xenia/base/ring_buffer.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/xenos.h"
-#include "xenia/gpu/xenos_zpd_report.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/memory.h"
 #include "xenia/ui/presenter.h"
@@ -74,12 +75,6 @@ constexpr uint64_t kStrictZPDRetireDeadlineMs = 2;
 // The fast modes only need to keep queue growth in check.
 constexpr uint64_t kFastZPDRetireDeadlineMs = 250;
 
-// Cap for the fast-mode cached delta map.  Games reuse a small set of report
-// addresses so this should never be hit, but prevents unbounded growth if a
-// title cycles through unique addresses.  Clearing the cache has no
-// correctness impact — it only removes speculative writeback hints.
-constexpr size_t kFastZPDCacheMaxEntries = 1024;
-
 class GraphicsSystem;
 class Shader;
 
@@ -111,10 +106,6 @@ enum class GammaRampType {
 };
 
 class CommandProcessor {
- public:
-  using ReportHandle = uint32_t;
-  static constexpr ReportHandle kInvalidReportHandle = 0;
-
  protected:
   RingBuffer
       reader_;  // chrispy: instead of having ringbuffer on stack, have it near
@@ -341,35 +332,6 @@ class CommandProcessor {
     kFailed,
   };
 
-  // One EVENT_WRITE_ZPD. Measures the host query segments since the previous
-  // report and owes the guest one write of the running counter. Reports
-  // retire strictly in stream order.
-  struct ZPDReport {
-    ReportHandle handle = kInvalidReportHandle;
-    // Set by the event that ends the measurement.
-    uint32_t address = 0;
-    // Guest sample counts. Each segment is normalized by its own scale area
-    // when it resolves.
-    XenosZPDReport delta;
-    // Submission containing the most recently closed segment's resolve.
-    uint64_t last_segment_end_submission = 0;
-    uint32_t pending_segments = 0;
-    // Fast modes write a guess at event time and correct it on retire.
-    // The guessed delta is kept so later guesses can be re-based.
-    XenosZPDReport speculative_value;
-    XenosZPDReport speculative_delta;
-    bool speculative = false;
-    // For strict, when a report holds the D3D sentinel.
-    // Only these are worth blocking a wait for.
-    bool awaited = false;
-  };
-
-  static constexpr uint64_t kInvalidVIZGeneration = 0;
-  struct VIZQueryHandle {
-    uint32_t id = 0;
-    uint64_t generation = kInvalidVIZGeneration;
-  };
-
   // Host query segment open for the ZPD report and/or VIZ ID currently being
   // measured. Both read the same resolve.
   struct ActiveQuerySegment {
@@ -379,7 +341,7 @@ class CommandProcessor {
     bool count_total = false;
     bool hybrid = false;
     bool report = false;
-    VIZQueryHandle viz;
+    xe_viz_handle viz = {};
     bool survey = false;
     bool report_measuring() const {
       return segment_pending_begin || (segment_active && report);
@@ -400,15 +362,14 @@ class CommandProcessor {
   // Backend records EndQuery, queues a resolve for the active slot and the
   // VIZ predicate if there's a VIZ consumer. report_handle is invalid without
   // a report consumer.
-  virtual bool CloseQuery(ReportHandle report_handle, const VIZQueryHandle& viz,
+  virtual bool CloseQuery(uint64_t report_handle, const xe_viz_handle& viz,
                           uint64_t& out_submission) {
     return false;
   }
-  // Backend drains completed resolves and calls OnZPDQueryResolved and
-  // OnVIZQueryResolved for each.
+  // Backend drains completed resolves and calls OnQueryResolved for each.
   virtual void PumpQueryResolves() {}
   // Backend waits for all pending segments of report_handle to resolve.
-  virtual bool AwaitQueryResolve(ReportHandle report_handle,
+  virtual bool AwaitQueryResolve(uint64_t report_handle,
                                  uint64_t wait_for_submission) {
     return false;
   }
@@ -431,118 +392,33 @@ class CommandProcessor {
   // segment, once per draw.
   void UpdateQuerySegment(uint32_t scale_area, bool count_total, bool survey);
 
-  // Called by backends when a host query resolve completes.
-  // Accumulates the normalized sample counts into the report.
-  void OnZPDQueryResolved(ReportHandle report_handle,
-                          const XenosZPDReport& raw_counts,
-                          uint32_t scale_area);
-  // Queued or current report, nullptr once retired. Handles are issued in
-  // order, so the queue is indexed by the front handle.
-  ZPDReport* FindZPDReport(ReportHandle report_handle);
+  // Called by backends when a host query resolve completes, with the consumers
+  // CloseQuery was given.
+  void OnQueryResolved(uint64_t report_handle, const xe_viz_handle& viz,
+                       const xe_zpd_counts& raw_counts, uint32_t scale_area);
   // Handles a strict report the guest is waiting on while the ring is empty.
   void PrepareZPDForWait();
   // Called from PrepareForWait and submission boundaries so retired reports
-  // reach the guest before it loops again. Fast modes give up on a stuck front
-  // report after kFastZPDRetireDeadlineMs.
+  // reach the guest before it loops again.
   void PumpPendingRetire();
-  // Guest writeback.
-  void WriteZPDReport(uint32_t report_address, const XenosZPDReport& value) {
-    value.WriteTo(
-        memory_->TranslatePhysical<xenos::xe_gpu_depth_sample_counts*>(
-            report_address));
-  }
-  void ResetZPDState() {
-    zpd_mode_ = GetZPDMode();
-    active_segment_ = {};
-    zpd_next_report_handle_ = 1;
-    zpd_current_report_ = {};
-    zpd_reports_.clear();
-    zpd_awaited_report_count_ = 0;
-    fast_zpd_report_cached_deltas_.clear();
-    zpd_sample_counter_ = {};
-    zpd_speculative_sample_counter_ = {};
-    fake_zpd_sample_count_ = 0;
-    zpd_pending_retire_start_ms_ = 0;
-    zpd_force_fake_fallback_ = false;
-  }
+  void ResetZPDState();
 
-  // VIZ_QUERY has the scan converter track 64 query IDs. An ID is visible when
-  // its geometry is still potentially visible after hi-Z. Without any
-  // hierarchical state, we get answers from the survey's query segment instead.
-  // Draws carrying a VIZ token then get predicated on the GPU. Anything
-  // unmeasured, for whatever reason, stays visible.
-  struct VIZQuery {
-    uint64_t generation = kInvalidVIZGeneration;
-    uint32_t pending_segments = 0;
-    bool resolved = true;
-    bool visible = true;
-    bool active = false;
-    // Survey reached the backend during this generation.
-    bool surveyed = false;
-    // OR of the resolved segments for this generation.
-    bool accumulated_visible = false;
-    // Something went wrong while measuring; this doesn't mean not-visible.
-    bool fallback = false;
-    uint64_t last_segment_end_submission = 0;
-    // The backend has a survey result ready to use for predication.
-    bool predicate_armed = false;
-    // Once the predicate no longer covers the full unresolved query,
-    // later segments can't make it exact again.
-    bool predicate_blocked = false;
-  };
-
-  // Surveys ride the query segments as a consumer, see ActiveQuerySegment.
-  void BeginVIZQuery(uint32_t id);
-  void EndVIZQuery(uint32_t id);
-  // Backend calls this for every draw under an active ID. Measured only if it
-  // ran inside a segment carrying the ID.
+  // Surveys ride the query segments as a consumer, see ActiveQuerySegment and
+  // libretro/core_viz.h. Backend calls this for every draw that may be under
+  // an active ID, or left out while it is. Measured only if it ran inside a
+  // segment carrying the ID.
   void OnVIZSurveyDraw(bool measured);
-  // Backend reports a resolved segment here.
-  void OnVIZQueryResolved(uint32_t id, uint64_t generation, bool visible);
-  // Whether a draw with a VIZ token runs. If it does, viz_draw_predicate_
-  // is set when the backend has to predicate it. Memexport and copy draws
-  // pass through untouched, since a cull or a predicate would lose their side
+  // Whether a draw with a VIZ token runs. If it does, viz_.predicate is set
+  // when the backend has to predicate it. Memexport and copy draws pass
+  // through untouched, since a cull or a predicate would lose their side
   // effects.
   bool PrepareVIZDraw(uint32_t token);
-  // Drops every answer when occlusion_query_viz was switched since the last
-  // call, since those from before the switch are stale either way.
+  // Takes occlusion_query_viz, which the core options may have switched,
+  // between two bursts of commands: no draw sees it change halfway.
   void SyncVIZEnabled();
-  // Backend waits for the submission holding a VIZ segment's resolve.
-  virtual void AwaitVIZQueryResolve(uint64_t wait_for_submission) {}
-
-  // The backend stages a survey's result into its predicate buffer while the
-  // generation can still use it, and arms or blocks the ID accordingly.
-  bool CanArmVIZPredicate(uint32_t id, uint64_t generation) const {
-    const VIZQuery& query = viz_queries_[id];
-    return query.generation == generation && !query.predicate_armed &&
-           !query.predicate_blocked;
-  }
-  void ArmVIZPredicate(uint32_t id, uint64_t generation) {
-    VIZQuery& query = viz_queries_[id];
-    assert_true(query.generation == generation);
-    assert_false(query.predicate_armed);
-    assert_false(query.predicate_blocked);
-    query.predicate_armed = true;
-  }
-  void BlockVIZPredicate(uint32_t id, uint64_t generation) {
-    VIZQuery& query = viz_queries_[id];
-    assert_true(query.generation == generation);
-    query.predicate_armed = false;
-    query.predicate_blocked = true;
-  }
-  // Whether the draw being issued runs under an armed predicate.
-  bool IsVIZPredicateArmed() const {
-    return viz_draw_predicate_.generation != kInvalidVIZGeneration &&
-           viz_queries_[viz_draw_predicate_.id].predicate_armed;
-  }
-  void ResetVIZState() {
-    active_segment_.viz = {};
-    viz_draw_predicate_ = {};
-    viz_pending_resolves_ = 0;
-    for (VIZQuery& query : viz_queries_) {
-      query = {};
-    }
-  }
+  // Whether the draw being issued runs under a predicate.
+  bool IsVIZPredicated() const { return viz_.predicate.generation != 0; }
+  void ResetVIZState();
 
 #include "pm4_command_processor_declare.h"
 
@@ -578,32 +454,16 @@ class CommandProcessor {
 
   ZPDMode zpd_mode_ = ZPDMode::kFast;
 
-  ReportHandle zpd_next_report_handle_ = 1;
-  // The report the next event will end. No handle means nothing is measuring.
-  ZPDReport zpd_current_report_;
+  // Reports owed to the guest and the one being measured.
+  xe_zpd zpd_ = {};
   ActiveQuerySegment active_segment_{};
   bool query_segment_opening_ = false;
-  // Reports owed to the guest, in stream order.
-  std::deque<ZPDReport> zpd_reports_;
-  // Strict reports containing the D3D sentinel the guest polls.
-  uint32_t zpd_awaited_report_count_ = 0;
-
-  // The retired counter advances as intervals retire. The speculative counter
-  // tracks the latest queued report so fast modes can monotonically write
-  // increasing values at EVENT_WRITE_ZPD, using each report's last retired
-  // delta as its next speculative prediction.
-  XenosZPDReport zpd_sample_counter_;
-  XenosZPDReport zpd_speculative_sample_counter_;
-  std::unordered_map<uint32_t, XenosZPDReport> fast_zpd_report_cached_deltas_;
 
   // Sticky after host pool init failure. Forces EVENT_WRITE_ZPD onto the fake
   // path so guests don't stall waiting on a pending sentinel that will never
   // be written. Cleared by ResetZPDState.
   bool zpd_force_fake_fallback_ = false;
   uint32_t fake_zpd_sample_count_ = 0;
-
-  // Uptime in ms when the current retire backstop was armed.
-  uint64_t zpd_pending_retire_start_ms_ = 0;
 
   // Set by the backend when resolution scale changes.
   uint32_t zpd_draw_resolution_scale_x_ = 1;
@@ -616,14 +476,8 @@ class CommandProcessor {
                : zpd_draw_resolution_scale_x_ * zpd_draw_resolution_scale_y_;
   }
 
-  // Represents the 64 slots of SC_VIZ_QUERY_STATUS_0/1.
-  std::array<VIZQuery, 64> viz_queries_{};
-  // Predicate for the draw being issued, set by PM4.
-  VIZQueryHandle viz_draw_predicate_{};
-  // Segments with an unresolved VIZ consumer.
-  uint32_t viz_pending_resolves_ = 0;
-  // occlusion_query_viz as of the last SyncVIZEnabled.
-  bool viz_enabled_ = false;
+  // The 64 slots of SC_VIZ_QUERY_STATUS_0/1.
+  xe_viz viz_ = {};
 
   retro_atomic_int_t worker_running_;
   kernel::object_ref<kernel::XHostThread> worker_thread_;

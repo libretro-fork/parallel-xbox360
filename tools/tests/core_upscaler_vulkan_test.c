@@ -557,6 +557,23 @@ int main(int argc, char **argv)
    printf("multisampled: worst motion error %.4f px\n", worst);
    CHECK(worst < 0.04f);
 
+   /* 4: which way it goes, in numbers: from where a surface is to where it
+    * was (libretro.h, motion_vectors). All moved right by 2 and up by 3. */
+   {
+      double moved[16];
+      memcpy(moved, still, sizeof(moved));
+      moved[3] = -2.0; moved[7] = 3.0;
+      resolve.x0 = resolve.y0 = 0; resolve.x1 = W; resolve.y1 = H;
+      resolve.window_y = 0;
+      resolve.picture_width = W; resolve.picture_height = H;
+      resolve.scale_x = resolve.scale_y = 1;
+      CHECK(xe_upscaler_capture_setup(&capture, &resolve, moved, 0.f, 0.f,
+          XE_UPSCALER_CAPTURE_FILL, 1.f, NULL, NULL));
+      RUN(0, 0)
+      CHECK(half_to_float(motion_pixels[(4 * W + 4) * 2 + 0]) == -2.f && half_to_float(motion_pixels[(4 * W + 4) * 2 + 1]) == 3.f);
+      CHECK(half_to_float(motion_pixels[(20 * W + 30) * 2 + 0]) == -2.f && half_to_float(motion_pixels[(20 * W + 30) * 2 + 1]) == 3.f);
+   }
+
    for (i = 0; i < 2; i++)
    {
       vkDestroyPipeline_(device, pipelines[i], NULL);

@@ -547,18 +547,17 @@ class VulkanCommandProcessor final : public CommandProcessor {
   bool CanOpenQuery() const override;
 
   QueryOpenResult OpenQuery(bool can_close_submission) override;
-  bool CloseQuery(ReportHandle report_handle, const VIZQueryHandle& viz,
+  bool CloseQuery(uint64_t report_handle, const xe_viz_handle& viz,
                   uint64_t& out_submission) override;
   void PumpQueryResolves() override;
-  bool AwaitQueryResolve(ReportHandle report_handle,
+  bool AwaitQueryResolve(uint64_t report_handle,
                          uint64_t wait_for_submission) override;
 
-  bool EnsureVIZPredicateBuffer();
+  void CreateVIZPredicateBuffer();
   // Drains the queued predicate copies.
   void RecordVIZPredicateCopies();
   // Drains the queued copies if the draw's predicate is among them.
   VkBuffer BindVIZPredicate(VkDeviceSize& offset_out);
-  void AwaitVIZQueryResolve(uint64_t wait_for_submission) override;
   void ShutdownVIZQueryResources() {
     viz_pending_copies_.clear();
     const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
@@ -568,7 +567,6 @@ class VulkanCommandProcessor final : public CommandProcessor {
                                            viz_predicate_buffer_);
     ui::vulkan::util::DestroyAndNullHandle(dfn.vkFreeMemory, device,
                                            viz_predicate_buffer_memory_);
-    viz_predicate_buffer_failed_ = false;
   }
 
   void UpdateDynamicState(const draw_util::ViewportInfo& viewport_info,
@@ -642,8 +640,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
     uint32_t scale_area = 1;
     bool fsi = false;
     bool hybrid = false;
-    ReportHandle report_handle = kInvalidReportHandle;
-    VIZQueryHandle viz;
+    uint64_t report_handle = 0;
+    xe_viz_handle viz = {};
   };
   uint32_t active_query_index_ = UINT32_MAX;
   uint32_t active_query_generation_ = 0;
@@ -770,7 +768,6 @@ class VulkanCommandProcessor final : public CommandProcessor {
 
   VkBuffer viz_predicate_buffer_ = VK_NULL_HANDLE;
   VkDeviceMemory viz_predicate_buffer_memory_ = VK_NULL_HANDLE;
-  bool viz_predicate_buffer_failed_ = false;
   struct PendingVIZCopy {
     uint32_t id;
     uint32_t query_index;
