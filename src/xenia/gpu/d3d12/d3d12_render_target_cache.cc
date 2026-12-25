@@ -39,12 +39,6 @@
 #include "xenia/ui/d3d12/d3d12_provider.h"
 #include "xenia/ui/d3d12/d3d12_util.h"
 
-DEFINE_bool(
-    native_stencil_value_output_d3d12_intel, false,
-    "Allow stencil reference output usage on Direct3D 12 on Intel GPUs - not "
-    "working on UHD Graphics 630 as of March 2021 (driver 27.20.0100.8336).",
-    "GPU.Debug");
-
 namespace xe {
 namespace gpu {
 namespace d3d12 {
@@ -403,10 +397,8 @@ bool D3D12RenderTargetCache::Initialize() {
   // Using the cvar on emulator initialization so used pipelines are consistent
   // across different titles launched in one emulator instance.
   use_stencil_reference_output_ =
-      cvars::native_stencil_value_output &&
       provider.IsPSSpecifiedStencilReferenceSupported() &&
       (provider.IsIntelArcGpu() ||
-       cvars::native_stencil_value_output_d3d12_intel ||
        provider.GetAdapterVendorID() !=
            ui::GraphicsProvider::GpuVendorID::kIntel);
 
@@ -415,47 +407,45 @@ bool D3D12RenderTargetCache::Initialize() {
 
     gamma_render_target_as_unorm16_ = cvars::gamma_render_target_as_unorm16;
 
-    depth_float24_round_ = cvars::depth_float24_round;
-    depth_float24_convert_in_pixel_shader_ =
-        cvars::depth_float24_convert_in_pixel_shader;
+    depth_float24_round_ = false;
+    depth_float24_convert_in_pixel_shader_ = false;
 
     // Check if 2x MSAA is supported or needs to be emulated with 4x MSAA
     // instead.
-    if (!cvars::debug_msaa_2x_as_4x) {
-      msaa_2x_supported_ = true;
-      static constexpr DXGI_FORMAT kRenderTargetDXGIFormats[] = {
-          DXGI_FORMAT_R16G16B16A16_FLOAT,
-          DXGI_FORMAT_R16G16B16A16_SNORM,
-          DXGI_FORMAT_R32G32_FLOAT,
-          DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
-          DXGI_FORMAT_R10G10B10A2_UNORM,
-          DXGI_FORMAT_R8G8B8A8_UNORM,
-          DXGI_FORMAT_R16G16_FLOAT,
-          DXGI_FORMAT_R16G16_SNORM,
-          DXGI_FORMAT_R32_FLOAT,
-          DXGI_FORMAT_D24_UNORM_S8_UINT,
-          // For ownership transfer.
-          DXGI_FORMAT_R16G16B16A16_UINT,
-          DXGI_FORMAT_R32G32_UINT,
-          DXGI_FORMAT_R16G16_UINT,
-          DXGI_FORMAT_R32_UINT,
-      };
-      D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS multisample_quality_levels;
-      multisample_quality_levels.SampleCount = 2;
-      multisample_quality_levels.Flags =
-          D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
-      for (size_t i = 0; i < xe::countof(kRenderTargetDXGIFormats); ++i) {
-        multisample_quality_levels.Format = kRenderTargetDXGIFormats[i];
-        multisample_quality_levels.NumQualityLevels = 0;
-        if (FAILED(device->CheckFeatureSupport(
-                D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
-                &multisample_quality_levels,
-                sizeof(multisample_quality_levels))) ||
-            !multisample_quality_levels.NumQualityLevels) {
-          msaa_2x_supported_ = false;
-          break;
-        }
+    msaa_2x_supported_ = true;
+    static constexpr DXGI_FORMAT kRenderTargetDXGIFormats[] = {
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R16G16B16A16_SNORM,
+        DXGI_FORMAT_R32G32_FLOAT,
+        DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+        DXGI_FORMAT_R10G10B10A2_UNORM,
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_R16G16_FLOAT,
+        DXGI_FORMAT_R16G16_SNORM,
+        DXGI_FORMAT_R32_FLOAT,
+        DXGI_FORMAT_D24_UNORM_S8_UINT,
+        // For ownership transfer.
+        DXGI_FORMAT_R16G16B16A16_UINT,
+        DXGI_FORMAT_R32G32_UINT,
+        DXGI_FORMAT_R16G16_UINT,
+        DXGI_FORMAT_R32_UINT,
+    };
+    D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS multisample_quality_levels;
+    multisample_quality_levels.SampleCount = 2;
+    multisample_quality_levels.Flags =
+        D3D12_MULTISAMPLE_QUALITY_LEVELS_FLAG_NONE;
+    for (size_t i = 0; i < xe::countof(kRenderTargetDXGIFormats); ++i) {
+      multisample_quality_levels.Format = kRenderTargetDXGIFormats[i];
+      multisample_quality_levels.NumQualityLevels = 0;
+      if (FAILED(device->CheckFeatureSupport(
+              D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
+              &multisample_quality_levels,
+              sizeof(multisample_quality_levels))) ||
+          !multisample_quality_levels.NumQualityLevels) {
+        msaa_2x_supported_ = false;
+        break;
       }
+    }
       if (msaa_2x_supported_ && gamma_render_target_as_unorm16_) {
         multisample_quality_levels.Format = DXGI_FORMAT_R16G16B16A16_UNORM;
         multisample_quality_levels.NumQualityLevels = 0;
@@ -467,9 +457,6 @@ bool D3D12RenderTargetCache::Initialize() {
           msaa_2x_supported_ = false;
         }
       }
-    } else {
-      msaa_2x_supported_ = false;
-    }
     if (!msaa_2x_supported_) {
       XELOGW(
           "2x MSAA is not supported, emulated via top-left and bottom-right "
@@ -1301,11 +1288,9 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
   bool draw_resolution_scaled = IsDrawResolutionScaled();
 
   draw_util::ResolveInfo resolve_info;
-  bool fixed_16_truncated_to_minus_1_to_1 = IsFixed16TruncatedToMinus1To1();
   if (!draw_util::GetResolveInfo(
           register_file(), memory, draw_resolution_scale_x(),
-          draw_resolution_scale_y(), fixed_16_truncated_to_minus_1_to_1,
-          fixed_16_truncated_to_minus_1_to_1, resolve_info)) {
+          draw_resolution_scale_y(), false, false, resolve_info)) {
     return false;
   }
 
@@ -1324,7 +1309,7 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
   // Copying.
   bool copied = false;
   if (resolve_info.copy_dest_extent_length) {
-    if (command_processor_.debug_markers_enabled() || cvars::log_resolves) {
+    if (command_processor_.debug_markers_enabled()) {
       char label[draw_util::kDebugMarkerLabelMaxLength];
       draw_util::FormatResolveCopyDebugMarker(label, sizeof(label),
                                               resolve_info);
@@ -1349,9 +1334,8 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
       if (copy_native) {
         // Redo the resolve info at 1x1 so the scale-dependent fields match
         // what the unscaled copy shaders expect.
-        if (!draw_util::GetResolveInfo(register_file(), memory, 1, 1, fixed_16_truncated_to_minus_1_to_1,
-                                       fixed_16_truncated_to_minus_1_to_1,
-                                       resolve_info)) {
+        if (!draw_util::GetResolveInfo(register_file(), memory, 1, 1, false,
+                                       false, resolve_info)) {
           return false;
         }
       }
@@ -1371,9 +1355,9 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
       // Read the render targets straight into shared memory where the copy
       // wouldn't have converted anything, otherwise dump the current contents
       // of the ones owning the affected range to edram_buffer_ for it.
-      if (cvars::direct_host_resolve &&
-          GetDirectResolveEligibility(resolve_info, copy_shader, resolve_scan) ==
-              DirectResolveEligibility::kEligible) {
+      if (GetDirectResolveEligibility(resolve_info, copy_shader,
+                                      resolve_scan) ==
+          DirectResolveEligibility::kEligible) {
         resolved_directly = DirectResolveRenderTargets(
             resolve_info, copy_shader_constants, dump_base,
             dump_row_length_used, dump_rows, dump_pitch, copy_dest_scaled,
@@ -1496,7 +1480,7 @@ bool D3D12RenderTargetCache::Resolve(const Memory& memory,
   bool clear_depth = resolve_info.IsClearingDepth();
   bool clear_color = resolve_info.IsClearingColor();
   if (clear_depth || clear_color) {
-    if (command_processor_.debug_markers_enabled() || cvars::log_resolves) {
+    if (command_processor_.debug_markers_enabled()) {
       char label[draw_util::kDebugMarkerLabelMaxLength];
       draw_util::FormatResolveClearDebugMarker(
           label, sizeof(label), resolve_info, clear_depth, clear_color);
@@ -2264,7 +2248,7 @@ D3D12RenderTargetCache::GetOrCreateTransferPipelines(
   options.stencil_reference = use_stencil_reference_output_;
   options.round_depth = depth_float24_round();
   options.depth_converted_in_pixel_shader = depth_float24_convert_in_pixel_shader();
-  options.no_discard_stencil = cvars::no_discard_stencil_in_transfer_pipelines;
+  options.no_discard_stencil = false;
   options.value_convert = key.value_convert;
   options.source_space = root_info.space_source;
   options.host_depth_space = root_info.space_host_depth;
@@ -2358,16 +2342,14 @@ D3D12RenderTargetCache::GetOrCreateTransferPipelines(
       pipeline_desc.DepthStencilState.DepthWriteMask =
           D3D12_DEPTH_WRITE_MASK_ALL;
       pipeline_desc.DepthStencilState.DepthFunc =
-          cvars::depth_transfer_not_equal_test ? D3D12_COMPARISON_FUNC_NOT_EQUAL
-                                               : D3D12_COMPARISON_FUNC_ALWAYS;
+          D3D12_COMPARISON_FUNC_NOT_EQUAL;
       if (use_stencil_reference_output_) {
         pipeline_desc.DepthStencilState.StencilEnable = true;
         pipeline_desc.DepthStencilState.StencilWriteMask = UINT8_MAX;
         pipeline_desc.DepthStencilState.FrontFace.StencilFailOp =
             D3D12_STENCIL_OP_KEEP;
         pipeline_desc.DepthStencilState.FrontFace.StencilDepthFailOp =
-            cvars::depth_transfer_not_equal_test ? D3D12_STENCIL_OP_REPLACE
-                                                 : D3D12_STENCIL_OP_KEEP;
+            D3D12_STENCIL_OP_REPLACE;
         pipeline_desc.DepthStencilState.FrontFace.StencilPassOp =
             D3D12_STENCIL_OP_REPLACE;
         // Using ALWAYS, not NOT_EQUAL, so depth writing is unaffected by
@@ -2467,9 +2449,6 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
   if (!has_transfers) {
     return;
   }
-
-  LogTransfers(render_target_count, render_targets, render_target_transfers,
-               resolve_clear_needed ? resolve_clear_rectangle : nullptr);
 
   command_processor_.PushDebugMarker("PerformTransfersAndResolveClears");
 

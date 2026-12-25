@@ -17,9 +17,6 @@
 #include "libretro/core_format_field.h"
 #include "libretro/core_user_data.h"
 
-DEFINE_bool(log_string_format_kernel_calls, false,
-            "Log usage of print formatters like sprintf.", "Logging");
-
 namespace xe {
 namespace kernel {
 namespace xboxkrnl {
@@ -652,11 +649,6 @@ dword_result_t _snprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
     return -1;
   }
 
-  if (cvars::log_string_format_kernel_calls) {
-    XELOGD("_snprintf({:08X}, {}, {:08X}({}), ...)", buffer_ptr.value(),
-           buffer_count.value(), format.guest_address(), format.value());
-  }
-
   StackArgList args(ctx, 3);
   auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
@@ -689,11 +681,6 @@ dword_result_t sprintf_entry(dword_t buffer_ptr, lpstring_t format,
     return -1;
   }
 
-  if (cvars::log_string_format_kernel_calls) {
-    XELOGD("sprintf({:08X}, {:08X}({}), ...)", buffer_ptr.value(),
-           format.guest_address(), format.value());
-  }
-
   StackArgList args(ctx, 2);
   auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
@@ -719,12 +706,6 @@ dword_result_t _snwprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
                                 const ppc_context_t& ctx) {
   if (!buffer_ptr || buffer_count <= 0 || !format) {
     return -1;
-  }
-
-  if (cvars::log_string_format_kernel_calls) {
-    XELOGD("_snwprintf({:08X}, {}, {:08X}({}), ...)", buffer_ptr.value(),
-           buffer_count.value(), format.guest_address(),
-           xe::to_utf8(format.value()));
   }
 
   StackArgList args(ctx, 3);
@@ -759,11 +740,6 @@ dword_result_t swprintf_entry(dword_t buffer_ptr, lpu16string_t format,
     return -1;
   }
 
-  if (cvars::log_string_format_kernel_calls) {
-    XELOGD("swprintf({:08X}, {:08X}({}), ...)", buffer_ptr.value(),
-           format.guest_address(), xe::to_utf8(format.value()));
-  }
-
   StackArgList args(ctx, 2);
   char16_t* buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
@@ -789,12 +765,6 @@ dword_result_t _vsnprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
                                 const ppc_context_t& ctx) {
   if (!buffer_ptr || buffer_count <= 0 || !format) {
     return -1;
-  }
-
-  if (cvars::log_string_format_kernel_calls) {
-    XELOGD("_vsnprintf({:08X}, {}, {:08X}({}), {:08X})", buffer_ptr.value(),
-           buffer_count.value(), format.guest_address(), format.value(),
-           arg_ptr.value());
   }
 
   ArrayArgList args(ctx, arg_ptr.guest_address());
@@ -833,12 +803,6 @@ dword_result_t _vsnwprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
     return -1;
   }
 
-  if (cvars::log_string_format_kernel_calls) {
-    XELOGD("_vsnwprintf({:08X}, {}, {:08X}({}), {:08X})", buffer_ptr.value(),
-           buffer_count.value(), format.guest_address(),
-           xe::to_utf8(format.value()), arg_ptr.guest_address());
-  }
-
   ArrayArgList args(ctx, arg_ptr.guest_address());
   char16_t* buffer = kernel_memory()->TranslateVirtual<char16_t*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
@@ -873,11 +837,6 @@ dword_result_t vsprintf_entry(dword_t buffer_ptr, lpstring_t format,
     return -1;
   }
 
-  if (cvars::log_string_format_kernel_calls) {
-    XELOGD("vsprintf({:08X}, {:08X}({}), {:08X})", buffer_ptr.value(),
-           format.guest_address(), format.value(), arg_ptr.guest_address());
-  }
-
   ArrayArgList args(ctx, arg_ptr.guest_address());
   auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
   // Written where the guest wants it, as it is formatted.
@@ -904,11 +863,6 @@ dword_result_t _vscwprintf_entry(lpu16string_t format, lpdword_t arg_ptr,
     return -1;
   }
 
-  if (cvars::log_string_format_kernel_calls) {
-    XELOGD("_vscwprintf({:08X}({}), {:08X})", format.guest_address(),
-           xe::to_utf8(format.value()), arg_ptr.guest_address());
-  }
-
   ArrayArgList args(ctx, arg_ptr.guest_address());
   WideCountFormatData data(
       reinterpret_cast<const uint16_t*>(format.host_address()));
@@ -922,12 +876,6 @@ dword_result_t vswprintf_entry(dword_t buffer_ptr, lpu16string_t format,
                                lpdword_t arg_ptr, const ppc_context_t& ctx) {
   if (!buffer_ptr || !format) {
     return -1;
-  }
-
-  if (cvars::log_string_format_kernel_calls) {
-    XELOGD("vswprintf({:08X}, {:08X}({}), {:08X})", buffer_ptr.value(),
-           format.guest_address(), xe::to_utf8(format.value()),
-           arg_ptr.guest_address());
   }
 
   ArrayArgList args(ctx, arg_ptr.guest_address());

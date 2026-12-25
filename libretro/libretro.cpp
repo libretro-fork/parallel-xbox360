@@ -72,7 +72,6 @@
 // CVars declared in .cc files - DECLARE for direct assignment.
 DECLARE_bool(use_50Hz_mode);
 #ifdef _WIN32
-DECLARE_path(d3d12_runtime_path);
 #endif
 DECLARE_bool(apply_title_update);
 DECLARE_string(xma_decoder);
@@ -194,20 +193,10 @@ static struct {
 // gpu are the emulator's own now (emulator.cc); the core sets gpu itself.
 DECLARE_string(apu);
 DECLARE_string(gpu);
-DEFINE_string(hid, "nop", "Input system.", "HID");
-
-DEFINE_path(storage_root, "", "Root path for persistent internal data storage.",
-            "Storage");
-DEFINE_path(content_root, "", "Root path for guest content storage.",
-            "Storage");
-DEFINE_path(cache_root, "", "Root path for cache files.", "Storage");
 
 DECLARE_bool(mount_scratch);
 DECLARE_bool(mount_cache);
 
-
-DEFINE_transient_bool(portable, false, "Portable mode.", "General");
-DEFINE_bool(discord, false, "Enable Discord rich presence", "General");
 
 /* ================================================================== */
 /*  Core state                                                         */

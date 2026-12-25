@@ -30,8 +30,6 @@
 #include "xenia/vfs/devices/xcontent_container_device.h"
 #include "xenia/xbox.h"
 
-DECLARE_bool(in_process_title_relaunch);
-
 DEFINE_int32(
     license_mask, 0,
     "Set license mask for activated content.\n"
@@ -857,18 +855,16 @@ dword_result_t XamContentLaunchImageFromFileInternal_entry(
 
   // In-process relaunch is disabled on macOS — see XamLoaderLaunchTitle.
 #if !XE_PLATFORM_MAC
-  if (cvars::in_process_title_relaunch) {
-    auto* emulator = kernel_state()->emulator();
-    auto host_path_utf8 = xe::path_to_utf8(host_path);
-    std::thread([emulator, host_path_utf8, module = xex_name_]() mutable {
-      emulator->RelaunchTitle(host_path_utf8, module, 0, {});
-    }).detach();
-    // Park off guest code until RelaunchTitle terminates us (Suspend can return
-    // on POSIX).
-    XThread::GetCurrentThread()->Suspend(nullptr);
-    while (true) {
-      xe::threading::NanoSleep(int64_t(1'000'000'000));
-    }
+  auto* emulator = kernel_state()->emulator();
+  auto host_path_utf8 = xe::path_to_utf8(host_path);
+  std::thread([emulator, host_path_utf8, module = xex_name_]() mutable {
+    emulator->RelaunchTitle(host_path_utf8, module, 0, {});
+  }).detach();
+  // Park off guest code until RelaunchTitle terminates us (Suspend can return
+  // on POSIX).
+  XThread::GetCurrentThread()->Suspend(nullptr);
+  while (true) {
+    xe::threading::NanoSleep(int64_t(1'000'000'000));
   }
 #endif  // !XE_PLATFORM_MAC
 
@@ -909,19 +905,16 @@ dword_result_t XamContentLaunchImageInternal_entry(lpvoid_t content_data_ptr,
 
   // In-process relaunch is disabled on macOS — see XamLoaderLaunchTitle.
 #if !XE_PLATFORM_MAC
-  if (cvars::in_process_title_relaunch) {
-    auto* emulator = kernel_state()->emulator();
-    auto host_path_utf8 = xe::path_to_utf8(host_path);
-    std::thread([emulator, host_path_utf8,
-                 module = xex_path.value()]() mutable {
-      emulator->RelaunchTitle(host_path_utf8, module, 0, {});
-    }).detach();
-    // Park off guest code until RelaunchTitle terminates us (Suspend can return
-    // on POSIX).
-    XThread::GetCurrentThread()->Suspend(nullptr);
-    while (true) {
-      xe::threading::NanoSleep(int64_t(1'000'000'000));
-    }
+  auto* emulator = kernel_state()->emulator();
+  auto host_path_utf8 = xe::path_to_utf8(host_path);
+  std::thread([emulator, host_path_utf8, module = xex_path.value()]() mutable {
+    emulator->RelaunchTitle(host_path_utf8, module, 0, {});
+  }).detach();
+  // Park off guest code until RelaunchTitle terminates us (Suspend can return
+  // on POSIX).
+  XThread::GetCurrentThread()->Suspend(nullptr);
+  while (true) {
+    xe::threading::NanoSleep(int64_t(1'000'000'000));
   }
 #endif  // !XE_PLATFORM_MAC
 

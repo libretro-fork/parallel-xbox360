@@ -202,10 +202,6 @@ class CommandProcessor {
 
   void UpdateWritePointer(uint32_t value);
 
-  void LogRegisterSet(uint32_t register_index, uint32_t value);
-  void LogRegisterSets(uint32_t base_register_index, const uint32_t* values,
-                       uint32_t n_values);
-
   bool is_paused() const { return xe_pause_gate_is_paused(pause_gate_.get()) != 0; }
   void Pause();
   bool PauseForState(int64_t timeout_us);
@@ -387,26 +383,6 @@ class CommandProcessor {
     bool survey = false;
     bool report_measuring() const {
       return segment_pending_begin || (segment_active && report);
-    }
-  };
-
-  // Logged by the backend every 100 frames if ZPD logging cvar is true.
-  struct ZPDStats {
-    uint64_t reports_queued = 0;
-    uint64_t reports_retired = 0;
-    uint64_t segments_begun = 0;
-    uint64_t segments_ended = 0;
-    uint64_t pool_exhausted = 0;
-    uint64_t failed = 0;
-    // Speculative writes the real delta later disagreed with.
-    uint64_t speculative_corrections = 0;
-    // Reports force-retired on the backstop deadline with segments unresolved.
-    uint64_t retires_abandoned = 0;
-    uint64_t last_log_frame = 0;
-
-    void Reset(uint64_t current_frame) {
-      *this = {};
-      last_log_frame = current_frame;
     }
   };
 
@@ -640,8 +616,6 @@ class CommandProcessor {
                : zpd_draw_resolution_scale_x_ * zpd_draw_resolution_scale_y_;
   }
 
-  ZPDStats zpd_stats_;
-
   // Represents the 64 slots of SC_VIZ_QUERY_STATUS_0/1.
   std::array<VIZQuery, 64> viz_queries_{};
   // Predicate for the draw being issued, set by PM4.
@@ -715,7 +689,6 @@ class CommandProcessor {
   reg::DC_LUT_PWL_DATA gamma_ramp_pwl_rgb_[128][3] = {};
   uint32_t gamma_ramp_rw_component_ = 0;
 
-  XE_NOINLINE XE_COLD void LogKickoffInitator(uint32_t value);
 };
 
 }  // namespace gpu

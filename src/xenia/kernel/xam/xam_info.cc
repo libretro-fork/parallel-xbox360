@@ -37,27 +37,6 @@
 #include "third_party/fmt/include/fmt/format.h"
 #include "third_party/fmt/include/fmt/xchar.h"
 
-DEFINE_int32(avpack, 8,
-             "Video modes\n"
-             " 0 = PAL-60 Component (SD)\n"
-             " 1 = Unused\n"
-             " 2 = PAL-60 SCART\n"
-             " 3 = 480p Component (HD)\n"
-             " 4 = HDMI+A\n"
-             " 5 = PAL-60 Composite/S-Video\n"
-             " 6 = VGA\n"
-             " 7 = TV PAL-60\n"
-             " 8 = HDMI (default)",
-             "Video");
-DEFINE_bool(staging_mode, 0,
-            "Enables preview mode in dashboards to render debug information.",
-            "Kernel");
-
-DEFINE_bool(in_process_title_relaunch, true,
-            "Handle title-to-title launches in-process via full "
-            "Shutdown/Setup cycle instead of spawning a new emulator process.",
-            "Kernel");
-
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -72,7 +51,7 @@ dword_result_t XamFeatureEnabled_entry(qword_t feature_bit) {
 }
 DECLARE_XAM_EXPORT1(XamFeatureEnabled, kNone, kImplemented);
 
-dword_result_t XamGetStagingMode_entry() { return cvars::staging_mode; }
+dword_result_t XamGetStagingMode_entry() { return 0; }
 DECLARE_XAM_EXPORT1(XamGetStagingMode, kNone, kStub);
 
 // Empty stub schema binary.
@@ -384,7 +363,7 @@ dword_result_t XGetAVPack_entry() {
   // Other likely values are 3/4/8 for HDMI or something.
   // Games seem to use this as a PAL check - if the result is not 3/4/6/8
   // they explode with errors if not in PAL mode.
-  return (cvars::avpack);
+  return (kAvPack);
 }
 DECLARE_XAM_EXPORT1(XGetAVPack, kNone, kStub);
 
@@ -631,33 +610,31 @@ static void LaunchTitle(std::string path, std::string_view d_drive_path,
     // force-terminated guest threads leak locks and deadlock teardown; spawn a
     // fresh process instead.
 #if !XE_PLATFORM_MAC
-    if (cvars::in_process_title_relaunch) {
-      auto emulator = kernel_state()->emulator();
+    auto emulator = kernel_state()->emulator();
 
-      XELOGI("XamLoaderLaunchTitle: in-process relaunch to '{}'",
-             xe::path_to_utf8(host_path));
+    XELOGI("XamLoaderLaunchTitle: in-process relaunch to '{}'",
+           xe::path_to_utf8(host_path));
 
-      auto new_host_path = xe::path_to_utf8(host_path);
-      auto new_launch_module = launch_path;
-      auto new_flags = loader_data.launch_flags;
-      auto new_data = loader_data.launch_data;
-      auto current_thread = XThread::GetCurrentThread();
+    auto new_host_path = xe::path_to_utf8(host_path);
+    auto new_launch_module = launch_path;
+    auto new_flags = loader_data.launch_flags;
+    auto new_data = loader_data.launch_data;
+    auto current_thread = XThread::GetCurrentThread();
 
-      // Must dispatch from a non-guest thread — RelaunchTitle terminates
-      // all guest threads including the caller.
-      std::thread([emulator, new_host_path = std::move(new_host_path),
-                   new_launch_module = std::move(new_launch_module), new_flags,
-                   new_data = std::move(new_data)]() mutable {
-        emulator->RelaunchTitle(new_host_path, new_launch_module, new_flags,
-                                std::move(new_data));
-      }).detach();
+    // Must dispatch from a non-guest thread — RelaunchTitle terminates
+    // all guest threads including the caller.
+    std::thread([emulator, new_host_path = std::move(new_host_path),
+                 new_launch_module = std::move(new_launch_module), new_flags,
+                 new_data = std::move(new_data)]() mutable {
+      emulator->RelaunchTitle(new_host_path, new_launch_module, new_flags,
+                              std::move(new_data));
+    }).detach();
 
-      // Stop running guest code; RelaunchTitle terminates us. Suspend can
-      // return on POSIX, so park rather than fall through to spawn.
-      current_thread->Suspend(nullptr);
-      while (true) {
-        xe::threading::NanoSleep(int64_t(1'000'000'000));
-      }
+    // Stop running guest code; RelaunchTitle terminates us. Suspend can
+    // return on POSIX, so park rather than fall through to spawn.
+    current_thread->Suspend(nullptr);
+    while (true) {
+      xe::threading::NanoSleep(int64_t(1'000'000'000));
     }
 #endif  // !XE_PLATFORM_MAC
 
@@ -976,7 +953,7 @@ dword_result_t lstrlenW_entry(lpu16string_t string) {
 DECLARE_XAM_EXPORT1(lstrlenW, kNone, kImplemented);
 
 dword_result_t XGetAudioFlags_entry() {
-  if (cvars::avpack == 2) {
+  if (kAvPack == 2) {
     return 2;
   }
 

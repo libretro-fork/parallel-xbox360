@@ -15,20 +15,6 @@
 #include "xenia/kernel/xam/achievement_backends/gpd_achievement_backend.h"
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
 
-DEFINE_bool(show_achievement_notification, true,
-            "Show achievement notification on screen.", "UI");
-
-DEFINE_bool(achievement_notification_position_by_game, false,
-            "Use game-specified notification position for achievements. "
-            "When disabled, achievements always appear at center-bottom.",
-            "UI");
-
-DEFINE_string(
-    default_achievements_backend, "GPD",
-    "Defines which achievements backend should be used as an default. "
-    "Possible options: GPD.",
-    "Kernel");
-
 DECLARE_int32(user_language);
 
 namespace xe {
@@ -74,10 +60,6 @@ void AchievementManager::EarnAchievement(const uint64_t xuid,
 
   default_achievements_backend_->EarnAchievement(xuid, title_id,
                                                  achievement_id);
-
-  if (!cvars::show_achievement_notification) {
-    return;
-  }
 
   const auto achievement = default_achievements_backend_->GetAchievementInfo(
       xuid, title_id, achievement_id);

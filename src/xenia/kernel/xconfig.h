@@ -11,8 +11,9 @@
 #define XENIA_KERNEL_XCONFIG_H_
 
 #include <concepts>
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
+#include <filesystem>
 
 #include "xenia/base/byte_order.h"
 
@@ -379,6 +380,11 @@ concept XConfigValidValueType =
 
 class XConfig {
  public:
+  // The folder that keeps what titles changed of the console's settings, and
+  // the settings that a title starts with: once it is known, before it runs.
+  static void SetTitleFolder(const std::filesystem::path& folder);
+  static void LoadTitleSettings(uint32_t title_id);
+
   XConfig() = default;
   ~XConfig() = default;
 
@@ -398,8 +404,8 @@ class XConfig {
   }
 
   // Writes a setting's raw (guest big-endian) bytes from the |buffer_size|
-  // bytes at |buffer|. Settings backed by a cvar update the running title's
-  // per-game override when the value is a new one; the rest, a write shorter
+  // bytes at |buffer|. Settings backed by a cvar change it, and those that are
+  // no core option are kept for the title's next run; the rest, a write shorter
   // than the setting and a value the setting does not take are ignored.
   void WriteSetting(const X_CONFIG_CATEGORY category, const uint16_t setting_id,
                     const void* buffer, size_t buffer_size);

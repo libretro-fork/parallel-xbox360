@@ -40,14 +40,6 @@
 #include <lrc_hash.h>
 
 DEFINE_bool(apply_title_update, true, "Apply title updates.", "Kernel");
-DEFINE_bool(allow_incompatible_title_update, false,
-            "Allow title updates with mismatched signatures to be applied.",
-            "Kernel");
-
-DEFINE_uint32(kernel_build_version, 1888, "Define current kernel version",
-              "Kernel");
-
-DECLARE_string(cl);
 
 namespace xe {
 namespace kernel {
@@ -82,7 +74,7 @@ KernelState::KernelState(Emulator* emulator)
   xconfig_ = std::make_unique<XConfig>();
 
   InitializeKernelGuestGlobals();
-  kernel_version_ = KernelVersion(cvars::kernel_build_version);
+  kernel_version_ = KernelVersion(1888);
 
   auto hc_loc_heap = memory_->LookupHeap(strange_hardcoded_page_);
   bool fixed_alloc_worked = hc_loc_heap->AllocFixed(
@@ -627,9 +619,6 @@ void KernelState::SetExecutableModule(object_ref<UserModule> module) {
 
     std::string module_name =
         fmt::format("\"{}.xex\"", executable_module_->name());
-    if (!cvars::cl.empty()) {
-      module_name += " " + cvars::cl;
-    }
 
     xe::string_util::copy_truncating(
         variable_ptr, module_name,
@@ -768,9 +757,12 @@ X_RESULT KernelState::FinishLoadingUserModule(
   if (before_title_patches) {
     before_title_patches(module->title_id(), module->hash());
   }
-  emulator_->patcher()->ApplyPatchesForTitle(memory_, module->title_id(),
-                                             module->hash());
+  const bool writable_code = emulator_->patcher()->ApplyPatchesForTitle(
+      memory_, module->title_id(), module->hash());
   if (module->xex_module()) {
+    if (writable_code) {
+      module->xex_module()->KeepCodeWritable();
+    }
     module->xex_module()->Precompile();
   }
 
@@ -809,22 +801,11 @@ X_RESULT KernelState::ApplyTitleUpdate(
   }
 
   if (!IsPatchSignatureProper(title_module, patch_module)) {
-    if (!cvars::allow_incompatible_title_update) {
-      XELOGW(
-          "Skipping incompatible title update for {} due to signature mismatch",
-          title_module->name());
-
-      return X_STATUS_SUCCESS;
-    }
-
     XELOGW(
-        "Applying incompatible title update for {} due to enabled "
-        "allow_incompatible_title_update config option!",
+        "Skipping incompatible title update for {} due to signature mismatch",
         title_module->name());
 
-    // First module that is loaded is always main executable. That way we can
-    // prevent random message spam in case of loading/unloading.
-
+    return X_STATUS_SUCCESS;
   }
 
   return ApplyTitleUpdate(title_module, patch_module);
@@ -1434,8 +1415,7 @@ void KernelState::QueueDpc(uint32_t dpc_ptr, uint32_t arg1, uint32_t arg2) {
 
 void KernelState::StartProcessorDpcThread(uint8_t cpu) {
   auto& dpcs = processor_dpcs_[cpu];
-  if (dpcs.started.load(std::memory_order_acquire) ||
-      !GuestScheduler::enabled()) {
+  if (dpcs.started.load(std::memory_order_acquire)) {
     return;
   }
   auto global_lock = global_critical_region_.Acquire();
@@ -1545,7 +1525,7 @@ void KernelState::EmulateCPInterruptDPC(uint32_t interrupt_callback,
                                         uint32_t source, uint32_t cpu) {
   // Source 0 is vblank, where the console's graphics DPC enters background
   // mode. Before the callback check, which the console also does without one.
-  if (source == 0 && GuestScheduler::enabled()) {
+  if (source == 0) {
     guest_scheduler()->EnterBackgroundMode();
   }
   if (!interrupt_callback) {

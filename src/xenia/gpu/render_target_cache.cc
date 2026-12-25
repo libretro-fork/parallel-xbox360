@@ -25,139 +25,6 @@
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/xenos.h"
 
-DEFINE_bool(log_transfers, false,
-            "Log every EDRAM ownership transfer with its source and "
-            "destination render target and tile range.",
-            "GPU.Debug");
-DEFINE_bool(
-    debug_msaa_2x_as_4x, false,
-    "Use 4x MSAA with 2 samples instead of native 2x MSAA when available. "
-    "For scalability testing on host GPU APIs where 2x is not mandatory. MSAA "
-    "will be of a similar or worse quality and use more memory.",
-    "GPU.Debug");
-DEFINE_bool(
-    depth_transfer_not_equal_test, true,
-    "When transferring data between depth render targets, use the \"not "
-    "equal\" test to avoid writing rewriting depth via shader depth output if "
-    "it's the same as the one currently in the depth buffer in case of round "
-    "trips of the data.\n"
-    "Settings this to true may make transfer round trips more friendly to "
-    "depth compression depending on how the GPU implements it (as arbitrary "
-    "depth output may result in it being disabled completely), which is "
-    "beneficial to subsequent rendering, while setting this to false may "
-    "reduce bandwidth usage during transfers as the previous depth won't need "
-    "to be read.",
-    "GPU.Debug");
-// Lossless round trip: 545407F2.
-// Lossy round trip with the "greater or equal" test afterwards: 4D530919.
-// Lossy round trip with the "equal" test afterwards: 535107F5, 565507EF.
-DEFINE_bool(
-    depth_float24_round, false,
-    "Whether to round to the nearest even, rather than truncating (rounding "
-    "towards zero), the depth when converting it to 24-bit floating-point "
-    "(20e4) from the host precision (32-bit floating point) when using a host "
-    "depth buffer.\n"
-    "false:\n"
-    " Recommended.\n"
-    " The conversion may move the depth values farther away from the camera.\n"
-    " Without depth_float24_convert_in_pixel_shader:\n"
-    "  The \"greater or equal\" depth test function continues to work fine if "
-    "the full host precision depth data is lost, it's still possible to draw "
-    "another pass of the same geometry with it.\n"
-    "  (See the description of depth_float24_convert_in_pixel_shader for more "
-    "information about full precision depth data loss.)\n"
-    " With depth_float24_convert_in_pixel_shader:\n"
-    "  Faster - the pixel shader for hidden surfaces may still be skipped "
-    "(using conservative depth output).\n"
-    "true:\n"
-    " Only for special cases of issues caused by minor 32-bit floating-point "
-    "rounding errors, for instance, when the game tries to draw something at "
-    "the camera plane by setting Z of the vertex position to W.\n"
-    " The conversion may move the depth values closer or farther.\n"
-    " Using the same rounding mode as in the Direct3D 9 reference rasterizer.\n"
-    " Without depth_float24_convert_in_pixel_shader:\n"
-    "  Not possible to recover from a full host precision depth data loss - in "
-    "subsequent passes of rendering the same geometry, half of the samples "
-    "will be failing the depth test with the \"greater or equal\" depth test "
-    "function.\n"
-    " With depth_float24_convert_in_pixel_shader:\n"
-    "  Slower - depth rejection before the pixel shader is not possible.\n"
-    "When the depth buffer is emulated in software (via the fragment shader "
-    "interlock / rasterizer-ordered view), this is ignored, and rounding to "
-    "the nearest even is always done.",
-    "GPU");
-// With MSAA, when converting the depth in pixel shaders, they must run at
-// sample frequency - otherwise, if the depth is the same for the entire pixel,
-// intersections of polygons cannot be antialiased.
-//
-// Important usage note: When using this mode, bounds of the fixed-function
-// viewport must be converted to and back from float24 too (preferably using
-// rounding to the nearest even regardless of whether truncation was requested
-// for the values, to reduce the error already caused by truncation rather than
-// to amplify it). This ensures that clamping to the viewport bounds, which
-// happens after the pixel shader even if it overwrites the resulting depth, is
-// never done to a value not representable as float24 (for example, if the
-// minimum Z is a number too small to be represented as float24, but not zero,
-// it won't be possible to write what should become 0x000000 to the depth
-// buffer). Note that this may add some error to the depth values from the
-// rasterizer; however, modifying Z in the vertex shader to make interpolated
-// depth values would cause clipping to be done to different bounds, which may
-// be more undesirable, especially in cases when Z is explicitly set to a value
-// like 0 or W (in such cases, the adjusted polygon may go outside 0...W in clip
-// space and disappear).
-//
-// If false, doing the depth test at the host precision, converting to 20e4 to
-// support reinterpretation, but keeping track of both the last color (or
-// non-20e4 depth) value (let's call it stored_f24) and the last host depth
-// value (stored_host) for each EDRAM pixel, reloading the last host depth value
-// if stored_f24 == to_f24(stored_host) (otherwise it was overwritten by
-// something else, like clearing, or an actually used color buffer; this is
-// inexact though, and will incorrectly load pixels that were overwritten by
-// something else in the EDRAM, but turned out to have the same value on the
-// guest as before - an outdated host-precision value will be loaded in these
-// cases instead).
-DEFINE_bool(
-    depth_float24_convert_in_pixel_shader, false,
-    "Whether to convert the depth values to 24-bit floating-point (20e4) from "
-    "the host precision (32-bit floating point) directly in the pixel shaders "
-    "of guest draws when using a host depth buffer.\n"
-    "This prevents visual artifacts (interleaved stripes of parts of surfaces "
-    "rendered and parts not rendered, having either the same width in case of "
-    "the \"greater or equal\" depth test function, or the former being much "
-    "thinner than the latter with the \"equal\" function) if the full host "
-    "precision depth data is lost.\n"
-    "This issue may happen if the game reloads the depth data previously "
-    "evicted from the EDRAM to the RAM back to the EDRAM, but the EDRAM region "
-    "that previously contained that depth buffer was overwritten by another "
-    "depth buffer, or the game loads it to a different location in the EDRAM "
-    "than it was previously placed at, thus Xenia is unable to restore the "
-    "depth data with the original precision, and instead falls back to "
-    "converting the lower-precision values, so in subsequent rendering passes "
-    "for the same geometry, the actual depth values of the surfaces don't "
-    "match those stored in the depth buffer anymore.\n"
-    "This is a costly option because it makes the GPU unable to use depth "
-    "buffer compression, and also with MSAA, forces the pixel shader to run "
-    "for every subpixel sample rather than for the entire pixel, making pixel "
-    "shading 2 or 4 times heavier depending on the MSAA sample count.\n"
-    "The rounding direction is controlled by the depth_float24_round "
-    "configuration variable.\n"
-    "Note that with depth_float24_round = true, this becomes even more costly "
-    "because pixel shaders must be executed regardless of whether the surface "
-    "is behind the previously drawn surfaces. With depth_float24_round = "
-    "false, conservative depth output is used, however, so depth rejection "
-    "before the pixel shader may still work.\n"
-    "If sample-rate shading is not supported by the host GPU, the conversion "
-    "in the pixel shader is done only when MSAA is not used.\n"
-    "When the depth buffer is emulated in software (via the fragment shader "
-    "interlock / rasterizer-ordered view), this is ignored because 24-bit "
-    "depth is always used directly.",
-    "GPU");
-DEFINE_bool(
-    draw_resolution_scaled_texture_offsets, true,
-    "Apply offsets from texture fetch instructions taking resolution scale "
-    "into account for render-to-texture, for more correct shadow filtering, "
-    "bloom, etc., in some cases.",
-    "GPU");
 DEFINE_uint32(
     draw_resolution_scale_threshold, 0,
     "Surface pitch in pixels at or below render targets skip being upscaled "
@@ -177,67 +44,6 @@ DEFINE_bool(
     "Greatly increases accuracy for this format, but may result in render "
     "target copying costs if the game switches between 8_8_8_8_GAMMA and "
     "8_8_8_8 views for the same EDRAM render target.",
-    "GPU.Debug");
-DEFINE_bool(
-    mrt_edram_used_range_clamp_to_min, true,
-    "With host render targets, if multiple render targets are bound, estimate "
-    "the EDRAM range modified in any of them to be not bigger than the "
-    "distance between any two render targets in the EDRAM, rather than "
-    "allowing the last one claim the rest of the EDRAM.\n"
-    "Has effect primarily on draws without viewport clipping.\n"
-    "Setting this to false results in higher accuracy in rare cases, but may "
-    "increase the amount of copying that needs to be done sometimes.",
-    "GPU.Debug");
-DEFINE_bool(
-    native_stencil_value_output, true,
-    "Use pixel shader stencil reference output where available for purposes "
-    "like copying between render targets. Can be disabled for scalability "
-    "testing, in this case, much more expensive drawing of 8 quads will be "
-    "done.",
-    "GPU");
-DEFINE_bool(
-    snorm16_render_target_full_range, true,
-    "When the host can only support 16_16 and 16_16_16_16 render targets as "
-    "-1...1, remap -32...32 to -1...1 to use the full possible range of "
-    "values, at the expense of multiplicative blending correctness.",
-    "GPU.Debug");
-DEFINE_bool(
-    value_convert_7e3_8888_reuse, true,
-    "Decode (HDR float to LDR unorm) instead of bit-reinterpreting when a 7e3 "
-    "(2_10_10_10_FLOAT) EDRAM tile is reused in place as 8_8_8_8 and the "
-    "reusing draw blends over it, so the background is not colored garbage "
-    "(e.g. Deadly Premonition foliage).\n"
-    "On by default. Set to false to force bit-exact reinterpretation if a "
-    "title regresses.",
-    "GPU");
-UPDATE_from_bool(value_convert_7e3_8888_reuse, 2026, 6, 28, 12, false);
-// Enabled by default as the GPU is overall usually the bottleneck when the
-// pixel shader interlock render backend implementation is used, anything that
-// may improve GPU performance is favorable.
-DEFINE_bool(
-    execute_unclipped_draw_vs_on_cpu_for_psi_render_backend, true,
-    "If execute_unclipped_draw_vs_on_cpu is enabled, execute the vertex shader "
-    "for unclipped draws on the CPU even when using the pixel shader interlock "
-    "(rasterizer-ordered view) implementation of the render backend on the "
-    "host, for which no expensive copying between host render targets is "
-    "needed when the ownership of a EDRAM range is changed.\n"
-    "If this is enabled, excessive barriers may be eliminated when switching "
-    "between different render targets in separate EDRAM locations.",
-    "GPU.Debug");
-DEFINE_bool(
-    direct_host_resolve, true,
-    "Resolve host render targets straight into shared memory where the copy "
-    "needs no format conversion, instead of dumping them into the EDRAM buffer "
-    "and copying back out of it. Saves a compute pass and its barrier per "
-    "resolve.\n"
-    "Set to false to always take the EDRAM path.",
-    "GPU");
-DEFINE_bool(
-    aliased_depth_read_only, true,
-    "Matches interlock behavior by handling disjoint color and depth aliases "
-    "for host render targets, keeping read-only depth bound when color writes "
-    "only the unused stencil bits. May slightly increase overhead from keeping "
-    "both host targets live and bound.",
     "GPU.Debug");
 
 namespace xe {
@@ -862,8 +668,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   // current depth target is kept bound as read-only as long as the write ranges
   // don't overlap.
   bool keep_aliased_depth = false;
-  if (!interlock_barrier_only && cvars::aliased_depth_read_only &&
-      (depth_and_color_rts_used_bits & 1) &&
+  if (!interlock_barrier_only && (depth_and_color_rts_used_bits & 1) &&
       normalized_depth_control.z_enable &&
       !normalized_depth_control.z_write_enable &&
       !normalized_depth_control.stencil_enable) {
@@ -970,13 +775,9 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
 
   // Estimate height used by render targets (for color for writes, for depth /
   // stencil for both reads and writes) from various sources.
-  uint32_t height_used = std::min(
-      GetRenderTargetHeight(pitch_tiles_at_32bpp, msaa_samples),
-      draw_extent_estimator_.EstimateMaxY(
-          interlock_barrier_only
-              ? cvars::execute_unclipped_draw_vs_on_cpu_for_psi_render_backend
-              : true,
-          vertex_shader));
+  uint32_t height_used =
+      std::min(GetRenderTargetHeight(pitch_tiles_at_32bpp, msaa_samples),
+               draw_extent_estimator_.EstimateMaxY(true, vertex_shader));
 
   RenderTargetKey rt_keys[1 + xenos::kMaxColorRenderTargets] = {};
   RenderTarget* rts[1 + xenos::kMaxColorRenderTargets] = {};
@@ -1023,8 +824,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   // tiles, and a 64bpp color buffer at 675 requiring 1350 tiles, but the
   // smallest distance between two render target bases is 675 tiles).
   uint32_t rt_max_distance_tiles_at_64bpp = xenos::kEdramTileCount * 2;
-  if (cvars::mrt_edram_used_range_clamp_to_min &&
-      edram_bases_sorted_count >= 2) {
+  if (edram_bases_sorted_count >= 2) {
     for (uint32_t i = 1; i < edram_bases_sorted_count; ++i) {
       const std::pair<uint32_t, uint32_t>& rt_base_prev =
           edram_bases_sorted[i - 1];
@@ -1883,8 +1683,8 @@ RenderTargetCache::RenderTarget* RenderTargetCache::FindReusableRenderTarget(
 bool RenderTargetCache::IsTransferValueConverted7e3And8888(
     RenderTargetKey source, RenderTargetKey dest) const {
   // Matched in-place reuse only.
-  if (!cvars::value_convert_7e3_8888_reuse || source.is_depth ||
-      dest.is_depth || source.base_tiles != dest.base_tiles ||
+  if (source.is_depth || dest.is_depth ||
+      source.base_tiles != dest.base_tiles ||
       source.pitch_tiles_at_32bpp != dest.pitch_tiles_at_32bpp ||
       source.msaa_samples != dest.msaa_samples) {
     return false;
@@ -1906,39 +1706,6 @@ bool RenderTargetCache::IsTransferValueConverted7e3And8888(
     }
   }
   return false;
-}
-
-void RenderTargetCache::LogTransfers(
-    uint32_t render_target_count, RenderTarget* const* render_targets,
-    const xe_gpu_worklist* render_target_transfers,
-    const Transfer::Rectangle* resolve_clear_rectangle) const {
-  if (!cvars::log_transfers) {
-    return;
-  }
-  if (resolve_clear_rectangle) {
-    XELOGI("log_transfers: resolve clear {}x{} at {},{}",
-           resolve_clear_rectangle->width_pixels,
-           resolve_clear_rectangle->height_pixels,
-           resolve_clear_rectangle->x_pixels,
-           resolve_clear_rectangle->y_pixels);
-  }
-  for (uint32_t i = 0; i < render_target_count; ++i) {
-    const RenderTarget* dest = render_targets[i];
-    if (!dest) {
-      continue;
-    }
-    std::string dest_name = dest->key().GetDebugName();
-    for (const Transfer& transfer : Transfers(render_target_transfers[i])) {
-      std::string host_depth_name;
-      if (transfer.host_depth_source) {
-        host_depth_name = ", host depth from " +
-                          transfer.host_depth_source->key().GetDebugName();
-      }
-      XELOGI("log_transfers: slot {}, {} <= {}, tiles [{}, {}){}", i, dest_name,
-             transfer.source->key().GetDebugName(), transfer.start_tiles,
-             transfer.end_tiles, host_depth_name);
-    }
-  }
 }
 
 bool RenderTargetCache::WouldOwnershipChangeRequireTransfers(

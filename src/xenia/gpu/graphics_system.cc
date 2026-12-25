@@ -19,7 +19,6 @@
 #include "xenia/base/math.h"
 #include "xenia/base/profiling.h"
 #include "xenia/base/threading.h"
-#include "xenia/config.h"
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/kernel/kernel_state.h"
@@ -47,15 +46,8 @@ DEFINE_uint32(internal_display_resolution, 8,
               "   14=1680x1050\n"
               "   15=1920x540\n"
               "   16=1920x1080\n"
-              "   17=internal_display_resolution_x/y",
+              "   17=1280x720",
               "Console");
-DEFINE_uint32(internal_display_resolution_x, 1280,
-              "Custom width. See internal_display_resolution. Range 1-1920.",
-              "Video");
-DEFINE_uint32(internal_display_resolution_y, 720,
-              "Custom height. See internal_display_resolution. Range 1-1080.\n",
-              "Video");
-
 DEFINE_bool(
     store_shaders, true,
     "Store shaders persistently and load them when loading games to avoid "
@@ -111,23 +103,6 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
 
   scaled_aspect_x_ = 16;
   scaled_aspect_y_ = 9;
-
-  auto custom_res_x = cvars::internal_display_resolution_x;
-  auto custom_res_y = cvars::internal_display_resolution_y;
-  if (!custom_res_x || custom_res_x > 1920 || !custom_res_y ||
-      custom_res_y > 1080) {
-    OVERRIDE_PERSIST_uint32(internal_display_resolution_x,
-                            internal_display_resolution_entries[8].first);
-    OVERRIDE_PERSIST_uint32(internal_display_resolution_y,
-                            internal_display_resolution_entries[8].second);
-    // Carried on with the resolution just set in its place.
-    XELOGE(
-        "Invalid custom resolution specified: {}x{}. Width must be between "
-        "1-1920, height between 1-1080.",
-        custom_res_x, custom_res_y);
-    custom_res_x = cvars::internal_display_resolution_x;
-    custom_res_y = cvars::internal_display_resolution_y;
-  }
 
   if (with_presentation && provider_) {
     presenter_ = provider_->CreatePresenter();
@@ -416,8 +391,7 @@ bool GraphicsSystem::Restore(ByteStream* stream) {
 std::pair<uint16_t, uint16_t> GraphicsSystem::GetInternalDisplayResolution() {
   if (cvars::internal_display_resolution >=
       internal_display_resolution_entries.size()) {
-    return {cvars::internal_display_resolution_x,
-            cvars::internal_display_resolution_y};
+    return {1280, 720};
   }
   return internal_display_resolution_entries
       [cvars::internal_display_resolution];

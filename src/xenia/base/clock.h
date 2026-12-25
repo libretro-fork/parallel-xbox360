@@ -20,7 +20,6 @@
 #define XE_CLOCK_RAW_AVAILABLE 1
 #endif
 
-DECLARE_bool(clock_no_scaling);
 DECLARE_bool(clock_source_raw);
 
 namespace xe {

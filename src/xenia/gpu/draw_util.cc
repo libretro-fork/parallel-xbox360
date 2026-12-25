@@ -19,25 +19,6 @@
 #include "xenia/gpu/texture_cache.h"
 #include "xenia/ui/graphics_util.h"
 
-// Very prominent in 545407F2.
-DEFINE_bool(log_draws, false,
-            "Log every draw with its primitive type, vertex count and "
-            "shader hashes.",
-            "GPU.Debug");
-
-DEFINE_bool(log_resolves, false,
-            "Log every resolve copy with its destination, size and sample "
-            "count.",
-            "GPU.Debug");
-
-DEFINE_bool(
-    resolve_resolution_scale_fill_half_pixel_offset, true,
-    "When using resolution scaling, apply the hack that stretches the first "
-    "surely covered host pixel in the left and top sides of render target "
-    "resolve areas to eliminate the gap caused by the half-pixel offset (this "
-    "is necessary for certain games to display the scene graphics).",
-    "GPU");
-
 DEFINE_bool(
     depth_bias_shader_offset, false,
     "Route decal host render target draws with polygon offset through shader "
@@ -1363,7 +1344,6 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
   // Write the color/depth EDRAM info.
   bool fill_half_pixel_offset =
       (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) &&
-      cvars::resolve_resolution_scale_fill_half_pixel_offset &&
       cvars::half_pixel_offset &&
       regs.Get<reg::PA_SU_VTX_CNTL>().pix_center ==
           xenos::PixelCenter::kD3DZero;

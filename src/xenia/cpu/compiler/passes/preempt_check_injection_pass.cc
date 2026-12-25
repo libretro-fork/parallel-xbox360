@@ -19,18 +19,6 @@
 #include "xenia/cpu/hir/label.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 
-DECLARE_bool(guest_scheduler);
-
-// Defined here rather than in a backend: the backends are mutually exclusive by
-// target arch, and both emitters read this.
-DEFINE_bool(
-    log_safepoint_pc, false,
-    "Record the guest address of every JIT safepoint a fiber passes, so the "
-    "cooperative scheduler's no-progress report can name where a wedged "
-    "fiber last checked in rather than only its link register. Costs a "
-    "store on every loop back-edge; diagnostic only.",
-    "CPU");
-
 namespace xe {
 namespace cpu {
 namespace compiler {
@@ -279,9 +267,7 @@ PreemptCheckInjectionPass::~PreemptCheckInjectionPass() {}
 bool PreemptCheckInjectionPass::Run(HIRBuilder* builder) {
   // The bool return is pass success, not whether anything changed, and Compile
   // aborts the whole function on false.
-  //
-  // Read the cvar here, not in the ctor, so a per-title override applies.
-  if (!cvars::guest_scheduler || !builder->first_block()) {
+  if (!builder->first_block()) {
     return true;
   }
   // Blocks are laid out in guest address order, so every intra-function cycle

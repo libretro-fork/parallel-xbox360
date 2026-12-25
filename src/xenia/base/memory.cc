@@ -16,18 +16,11 @@
 #include <arm_neon.h>
 #endif
 
-DEFINE_bool(
-    writable_executable_memory, true,
-    "Allow mapping memory with both write and execute access, for simulating "
-    "behavior on platforms where that's not supported",
-    "Memory");
-
 namespace xe {
 namespace memory {
 
 bool IsWritableExecutableMemoryPreferred() {
-  return IsWritableExecutableMemorySupported() &&
-         cvars::writable_executable_memory;
+  return IsWritableExecutableMemorySupported();
 }
 
 using xe::swcache::CacheLine;

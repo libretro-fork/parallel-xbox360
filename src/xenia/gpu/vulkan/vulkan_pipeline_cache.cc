@@ -60,21 +60,8 @@ namespace shaders {
 // Placeholder pixel shader for pipeline hot-swap.
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/placeholder_ps.h"
 // Ucode interpreter VS placeholder + its debug color pixel shader.
-#include "xenia/gpu/shaders/bytecode/vulkan_spirv/placeholder_color_ps.h"
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/ucode_interpreter_vs.h"
 }  // namespace shaders
-
-DEFINE_int32(
-    vulkan_pipeline_creation_threads, -1,
-    "Number of threads used for graphics pipeline creation. -1 to calculate "
-    "automatically (75% of logical CPU cores), a positive number to specify "
-    "the number of threads explicitly (up to the number of logical CPU cores), "
-    "0 to disable multithreaded pipeline creation.",
-    "Vulkan");
-
-DECLARE_bool(vulkan_dynamic_rendering);
-DECLARE_bool(spirv_disable_rounding_mode_rte);
-DECLARE_bool(precise_interpolation);
 
 namespace xe {
 namespace gpu {
@@ -111,9 +98,8 @@ std::unique_ptr<SpirvShaderTranslator> VulkanPipelineCache::CreateTranslator()
 }
 
 bool VulkanPipelineCache::precise_interpolation_supported() const {
-  // The translator gates emission on the device barycentric feature, so the
-  // cvar is the only extra control here.
-  return cvars::precise_interpolation;
+  // The translator gates emission on the device barycentric feature.
+  return true;
 }
 
 bool VulkanPipelineCache::Initialize() {
@@ -138,8 +124,7 @@ bool VulkanPipelineCache::Initialize() {
   signed_zero_inf_nan_preserve_float32_ =
       features.signed_zero_inf_nan_preserve_float32;
   denorm_flush_to_zero_float32_ = features.denorm_flush_to_zero_float32;
-  rounding_mode_rte_float32_ = features.rounding_mode_rte_float32 &&
-                               !cvars::spirv_disable_rounding_mode_rte;
+  rounding_mode_rte_float32_ = features.rounding_mode_rte_float32;
 
   bool edram_fragment_shader_interlock =
       render_target_cache_.GetPath() ==
@@ -345,9 +330,6 @@ bool VulkanPipelineCache::Initialize() {
         "VulkanPipelineCache: Failed to create the ucode interpreter vertex "
         "shader - the VS interpreter placeholder will not be available");
   }
-  placeholder_color_pixel_shader_ = ui::vulkan::util::CreateShaderModule(
-      vulkan_device, shaders::placeholder_color_ps,
-      sizeof(shaders::placeholder_color_ps));
 
   // Create Vulkan pipeline cache for faster pipeline creation.
   VkPipelineCacheCreateInfo pipeline_cache_create_info = {};
@@ -381,18 +363,10 @@ bool VulkanPipelineCache::Initialize() {
         return new CreationContext{static_cast<VulkanPipelineCache*>(opaque)->guest_shader_cache_
             .CreateWorkerTranslator()};
       });
-  if (cvars::vulkan_pipeline_creation_threads != 0) {
-    size_t creation_thread_count;
-    if (cvars::vulkan_pipeline_creation_threads < 0) {
-      creation_thread_count =
-          std::max(logical_processor_count * 3 / 4, uint32_t(1));
-    } else {
-      creation_thread_count =
-          std::min(uint32_t(cvars::vulkan_pipeline_creation_threads),
-                   logical_processor_count);
-    }
-    creation_queue_.SetThreadCount(creation_thread_count);
-  }
+  size_t creation_thread_count;
+  creation_thread_count =
+      std::max(logical_processor_count * 3 / 4, uint32_t(1));
+  creation_queue_.SetThreadCount(creation_thread_count);
 
   return true;
 }
@@ -458,8 +432,6 @@ void VulkanPipelineCache::Shutdown() {
                                          placeholder_pixel_shader_);
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
                                          ucode_interpreter_vs_);
-  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
-                                         placeholder_color_pixel_shader_);
   // Destroy tessellation shaders.
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
                                          tessellation_indexed_vs_);
@@ -933,25 +905,11 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(
       }
     }
     if (should_translate) {
-      bool profile = cvars::shader_profiling;
       std::chrono::steady_clock::time_point spirv_gen_start;
-      if (profile) {
-        spirv_gen_start = std::chrono::steady_clock::now();
-      }
       if (!translator.TranslateAnalyzedShader(translation)) {
         XELOGE("Shader {:016X} translation failed; marking as ignored",
                shader.ucode_data_hash());
         return false;
-      }
-      if (profile) {
-        XELOGI(
-            "shader_profiling: {} {:016X} ucode->SPIR-V/module {:.3f} ms {} B SPIR-V",
-            shader.type() == xenos::ShaderType::kVertex ? "vertex" : "pixel",
-            shader.ucode_data_hash(),
-            std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - spirv_gen_start)
-                .count(),
-            translation.translated_binary().size());
       }
     }
   }
@@ -1041,17 +999,10 @@ void VulkanPipelineCache::TranslateShadersForStorage(
       };
 
   size_t thread_count = 0;
-  if (cvars::vulkan_pipeline_creation_threads != 0) {
-    uint32_t logical_processor_count =
-        std::max(uint32_t(1), xe::threading::logical_processor_count());
-    if (cvars::vulkan_pipeline_creation_threads < 0) {
-      thread_count = std::max(logical_processor_count * 3 / 4, uint32_t(1));
-    } else {
-      thread_count = std::min(uint32_t(cvars::vulkan_pipeline_creation_threads),
-                              logical_processor_count);
-    }
-    thread_count = std::min(thread_count, translations_to_do.count - 1);
-  }
+  uint32_t logical_processor_count =
+      std::max(uint32_t(1), xe::threading::logical_processor_count());
+  thread_count = std::max(logical_processor_count * 3 / 4, uint32_t(1));
+  thread_count = std::min(thread_count, translations_to_do.count - 1);
 
   RunBulkWork(work, thread_count, translate_function, "Shader Translation");
 
@@ -1571,8 +1522,7 @@ VkShaderModule VulkanPipelineCache::GetTessellationVertexShader(
 }
 
 VkShaderModule VulkanPipelineCache::GetPlaceholderFragmentShader(
-    const PipelineCreationArguments& creation_arguments,
-    bool allow_debug_color) const {
+    const PipelineCreationArguments& creation_arguments) const {
   if (render_target_cache_.GetPath() ==
       RenderTargetCache::Path::kPixelShaderInterlock) {
     // Depth goes through the pixel shader here, so write it like a depth-only
@@ -1583,23 +1533,16 @@ VkShaderModule VulkanPipelineCache::GetPlaceholderFragmentShader(
     if (depth_only_fragment_shader != VK_NULL_HANDLE) {
       return depth_only_fragment_shader;
     }
-    // Not null - creating_placeholder is derived from this being non-null.
-    return placeholder_pixel_shader_;
   }
-  if (allow_debug_color && cvars::async_shader_vs_interpreter_debug_color &&
-      placeholder_color_pixel_shader_ != VK_NULL_HANDLE) {
-    return placeholder_color_pixel_shader_;
-  }
+  // Not null - creating_placeholder is derived from this being non-null.
   return placeholder_pixel_shader_;
 }
 
 bool VulkanPipelineCache::EnsurePipelineCreatedWithInterpreterPlaceholder(
     const PipelineCreationArguments& creation_arguments) {
-  return EnsurePipelineCreated(
-      creation_arguments,
-      GetPlaceholderFragmentShader(creation_arguments,
-                                   /*allow_debug_color=*/true),
-      ucode_interpreter_vs_);
+  return EnsurePipelineCreated(creation_arguments,
+                               GetPlaceholderFragmentShader(creation_arguments),
+                               ucode_interpreter_vs_);
 }
 
 bool VulkanPipelineCache::EnsurePipelineCreated(
@@ -2149,8 +2092,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
   // Dynamic rendering support (VK_KHR_dynamic_rendering / Vulkan 1.3).
   VkPipelineRenderingCreateInfo pipeline_rendering_create_info = {};
   VkFormat color_attachment_formats[xenos::kMaxColorRenderTargets] = {};
-  bool use_dynamic_rendering = cvars::vulkan_dynamic_rendering &&
-                               vulkan_device->properties().dynamicRendering;
+  bool use_dynamic_rendering = vulkan_device->properties().dynamicRendering;
 
   if (use_dynamic_rendering) {
     pipeline_rendering_create_info.sType =
@@ -2213,28 +2155,10 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
 
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
-  bool profile = cvars::shader_profiling;
   std::chrono::steady_clock::time_point pso_create_start;
-  if (profile) {
-    pso_create_start = std::chrono::steady_clock::now();
-  }
   VkPipeline pipeline;
   VkResult result = XE_DRAW_CALL((fragment_shader_override != VK_NULL_HANDLE || vertex_shader_override != VK_NULL_HANDLE ? XE_DRAW_PLACEHOLDER : XE_DRAW_GUEST_PIPELINE), XE_DRAW_GRAPHICS_PSO, dfn.vkCreateGraphicsPipelines(
       device, vk_pipeline_cache_, 1, &pipeline_create_info, nullptr, &pipeline));
-  if (result == VK_SUCCESS && profile) {
-    // Driver SPIR-V->ISA compile + link time.
-    XELOGI(
-        "shader_profiling: pipeline create ({}) VS {:016X} PS {:016X} {:.3f} "
-        "ms",
-        creating_placeholder ? "placeholder" : "real",
-        creation_arguments.vertex_shader->shader().ucode_data_hash(),
-        creation_arguments.pixel_shader
-            ? creation_arguments.pixel_shader->shader().ucode_data_hash()
-            : 0,
-        std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - pso_create_start)
-            .count());
-  }
   if (result != VK_SUCCESS) {
     if (creation_arguments.pixel_shader) {
       XELOGE(

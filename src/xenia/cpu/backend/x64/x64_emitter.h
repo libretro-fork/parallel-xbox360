@@ -344,8 +344,8 @@ class X64Emitter : public Xbyak::CodeGenerator {
 
   // Emits a cooperative-scheduler preemption safepoint: yields the fiber once
   // the context's preempt_requested flag is raised. Only valid at a block head.
-  // guest_address is stamped into the context for wedge diagnosis when
-  // log_safepoint_pc is on. 0 means unknown.
+  // guest_address is stamped into the context when it yields, for the log of a
+  // thread that is stuck. 0 means unknown.
   void EmitPreemptCheck(uint32_t guest_address = 0);
   // Counts a turn of a loop that only waits, and once there have been enough in
   // a row lets idle_turn_handler offer the processor, or LookAtIdleTurn see

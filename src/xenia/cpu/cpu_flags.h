@@ -13,15 +13,4 @@
 
 DECLARE_string(cpu);
 
-DECLARE_string(load_module_map);
-
-DECLARE_bool(accurate_vmx_denormal_flush);
-
-DECLARE_bool(no_round_to_single);
-DECLARE_bool(validate_hir);
-
-DECLARE_uint64(pvr);
-
-DECLARE_bool(break_on_debugbreak);
-
 #endif  // XENIA_CPU_CPU_FLAGS_H_

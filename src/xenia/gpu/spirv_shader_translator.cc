@@ -39,80 +39,6 @@ DEFINE_string(spirv_version_override, "1.0",
               "GPU");
 #include "xenia/gpu/xenos_zpd_report.h"
 
-DEFINE_bool(
-    spirv_disable_rounding_mode_rte, false,
-    "Disable RoundingModeRTE capability in SPIR-V shaders. Enable this to "
-    "allow shader debugging in RenderDoc, which doesn't support this "
-    "capability.",
-    "GPU");
-
-DEFINE_string(shader_bisect_ps_hash, "",
-              "Ucode hash (hex) of the pixel shader to bisect. Empty disables "
-              "the bisect entirely.",
-              "GPU.Debug");
-
-DEFINE_int32(shader_bisect_instruction, -1,
-             "Guest instruction of the bisected shader to snapshot a register "
-             "at, counted in translation order from 0. -1 disables.",
-             "GPU.Debug");
-
-DEFINE_int32(shader_bisect_register, -1,
-             "Guest register to write to color output 0 at the end of the "
-             "bisected shader, so an intermediate value can be read back. -1 "
-             "leaves the shader's own output alone.",
-             "GPU.Debug");
-
-DEFINE_int32(shader_bisect_probe, 0,
-             "What to write to color 0 for the bisected register, since an 8 "
-             "bit target hides the values that matter most.\n"
-             " 0: the register itself (default)\n"
-             " 1: 1.0 per component that is NaN\n"
-             " 2: 1.0 per component that is infinite\n"
-             " 3: 1.0 per component whose magnitude is at least 1",
-             "GPU.Debug");
-
-DEFINE_bool(shader_bisect_cut, false,
-            "Stop emitting the bisected shader after "
-            "shader_bisect_instruction instead of only snapshotting the "
-            "register there. Cutting also drops the shader's own color and "
-            "depth exports, which changes what the render backend does with "
-            "the pixel.",
-            "GPU.Debug");
-
-DEFINE_bool(spirv_pixel_interlock_only, false,
-            "Use PixelInterlockOrderedEXT even where the device offers sample "
-            "interlock, matching what the D3D12 backend always does. Sample "
-            "granularity asks for the shader to be invoked per sample, which "
-            "changes what every position-dependent value in it sees.",
-            "GPU.Debug");
-
-DEFINE_bool(spirv_disable_signed_zero_inf_nan_preserve, false,
-            "Drop the SignedZeroInfNanPreserve capability from SPIR-V "
-            "shaders, which the D3D12 backend never requests. It governs what "
-            "reciprocal, logarithm and the min/max clamps do with infinities "
-            "and NaNs.",
-            "GPU.Debug");
-
-DEFINE_bool(spirv_fine_derivatives, false,
-            "Compute texture LOD gradients and the guest's getGradients with "
-            "fine derivatives rather than coarse. Which pixels of the quad a "
-            "coarse derivative uses is left to the implementation, so the "
-            "same shader can pick a different LOD on different drivers.",
-            "GPU.Debug");
-
-DEFINE_bool(spirv_no_contraction_all, false,
-            "Decorate every float arithmetic result with NoContraction, "
-            "removing the driver's freedom to fuse a multiply and add into "
-            "one rounding.",
-            "GPU.Debug");
-
-DEFINE_bool(
-    spirv_moltenvk_allow_contraction, true,
-    "When translating SPIR-V for MoltenVK, omit NoContraction decorations so "
-    "SPIRV-Cross doesn't emit MSL NoContraction helper wrappers with "
-    "[[clang::optnone]]. Other Vulkan drivers keep NoContraction enabled.",
-    "GPU");
-
 namespace xe {
 namespace gpu {
 
@@ -197,9 +123,8 @@ SpirvShaderTranslator::Features::Features(
           vulkan_device->properties().shaderDemoteToHelperInvocation),
       fragment_shader_barycentric(
           vulkan_device->properties().fragmentShaderBarycentric),
-      allow_float_contraction(cvars::spirv_moltenvk_allow_contraction &&
-                              vulkan_device->properties().driverID ==
-                                  VK_DRIVER_ID_MOLTENVK) {
+      allow_float_contraction(vulkan_device->properties().driverID ==
+                              VK_DRIVER_ID_MOLTENVK) {
   // Check for SPIR-V version override from CVAR.
   const std::string& override_version = cvars::spirv_version_override;
   if (override_version == "1.0") {
@@ -322,10 +247,6 @@ void SpirvShaderTranslator::Reset() {
   texture_bindings_.count=0;
 
   main_interface_.count = 0;
-  bisect_instruction_index_ = 0;
-  bisect_current_instruction_ = UINT32_MAX;
-  bisect_snapshot_emitted_ = false;
-  var_main_bisect_snapshot_ = spv::NoResult;
   var_main_registers_ = spv::NoResult;
   main_interpolators_unmodified_ = 0;
   var_main_interpolator_guest_center_deltas_.fill(spv::NoResult);
@@ -368,107 +289,12 @@ uint32_t SpirvShaderTranslator::GetModificationRegisterCount() const {
              : modification.pixel.dynamic_addressable_register_count;
 }
 
-bool SpirvShaderTranslator::BisectTargetsCurrentShader() const {
-  if (cvars::shader_bisect_ps_hash.empty()) {
-    return false;
-  }
-  uint64_t hash =
-      std::strtoull(cvars::shader_bisect_ps_hash.c_str(), nullptr, 16);
-  return hash && hash == current_shader().ucode_data_hash();
-}
-
-bool SpirvShaderTranslator::BisectSkipsInstruction() {
-  if (!BisectTargetsCurrentShader()) {
-    return false;
-  }
-  bisect_current_instruction_ = bisect_instruction_index_++;
-  return cvars::shader_bisect_cut && cvars::shader_bisect_instruction >= 0 &&
-         bisect_current_instruction_ >
-             uint32_t(cvars::shader_bisect_instruction);
-}
-
-void SpirvShaderTranslator::BisectSnapshotAfterInstruction() {
-  if (var_main_bisect_snapshot_ == spv::NoResult ||
-      cvars::shader_bisect_instruction < 0 ||
-      bisect_current_instruction_ !=
-          uint32_t(cvars::shader_bisect_instruction)) {
-    return;
-  }
-  BisectStoreSnapshot();
-}
-
-void SpirvShaderTranslator::BisectStoreSnapshot() {
-  EnsureBuildPointAvailable();
-  id_scratch_.count = 0;
-  ScratchPush(&id_scratch_,
-      builder_->makeIntConstant(cvars::shader_bisect_register));
-  builder_->createStore(
-      builder_->createLoad(
-          builder_->createAccessChainView(spv::StorageClassFunction,
-                                      var_main_registers_, xe_spv_scratch_view(&id_scratch_)),
-          spv::NoPrecision),
-      var_main_bisect_snapshot_);
-  bisect_snapshot_emitted_ = true;
-}
-
-void SpirvShaderTranslator::BisectOverrideColorOutput() {
-  if (var_main_bisect_snapshot_ == spv::NoResult ||
-      output_or_var_fragment_data_[0] == spv::NoResult) {
-    return;
-  }
-  EnsureBuildPointAvailable();
-  // Past the last instruction the snapshot is the register's final value.
-  if (!bisect_snapshot_emitted_) {
-    BisectStoreSnapshot();
-  }
-  spv::Id value =
-      builder_->createLoad(var_main_bisect_snapshot_, spv::NoPrecision);
-  spv::Id classified = spv::NoResult;
-  switch (cvars::shader_bisect_probe) {
-    case 1:
-      classified = builder_->createUnaryOp(spv::OpIsNan, type_bool4_, value);
-      break;
-    case 2:
-      classified = builder_->createUnaryOp(spv::OpIsInf, type_bool4_, value);
-      break;
-    case 3:
-      classified = builder_->createBinOp(
-          spv::OpFOrdGreaterThanEqual, type_bool4_,
-          builder_->createUnaryBuiltinCall(type_float4_, ext_inst_glsl_std_450_,
-                                           GLSLstd450FAbs, value),
-          const_float4_1_);
-      break;
-    default:
-      break;
-  }
-  if (classified != spv::NoResult) {
-    value = builder_->createTriOp(spv::OpSelect, type_float4_, classified,
-                                  const_float4_1_, const_float4_0_);
-  }
-  builder_->createStore(value, output_or_var_fragment_data_[0]);
-  // The FSI path writes only the colors the shader marked as written.
-  if (var_main_fsi_color_written_ != spv::NoResult) {
-    builder_->createStore(
-        builder_->createBinOp(
-            spv::OpBitwiseOr, type_uint_,
-            builder_->createLoad(var_main_fsi_color_written_, spv::NoPrecision),
-            builder_->makeUintConstant(uint32_t(1))),
-        var_main_fsi_color_written_);
-  }
-  XELOGI("shader_bisect: shader {:016X} {} instruction {} of {}, r{} to oC0",
-         current_shader().ucode_data_hash(),
-         cvars::shader_bisect_cut ? "cut after" : "snapshot after",
-         cvars::shader_bisect_instruction, bisect_instruction_index_,
-         cvars::shader_bisect_register);
-}
-
 void SpirvShaderTranslator::StartTranslation() {
   // TODO(Triang3l): Logger.
   builder_ = std::make_unique<SpirvBuilder>(
       features_.spirv_version, (kSpirvMagicToolId << 16) | 1, nullptr,
       instruction_arena_.get());
   builder_->SetAllowContraction(features_.allow_float_contraction && !is_vertex_shader());
-  builder_->SetNoContractionAll(cvars::spirv_no_contraction_all);
 
   builder_->addCapability(IsSpirvTessEvalShader() ? spv::CapabilityTessellation
                                                   : spv::CapabilityShader);
@@ -895,13 +721,6 @@ void SpirvShaderTranslator::StartTranslation() {
       var_main_registers_ =
           builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
                                    type_register_array, "xe_var_registers");
-      if (is_pixel_shader() && BisectTargetsCurrentShader() &&
-          cvars::shader_bisect_register >= 0 &&
-          uint32_t(cvars::shader_bisect_register) < register_count()) {
-        var_main_bisect_snapshot_ = builder_->createVariable(
-            spv::NoPrecision, spv::StorageClassFunction, type_float4_,
-            "xe_var_bisect_snapshot", const_float4_0_);
-      }
     }
     if (memexport_used) {
       var_main_memexport_address_ = builder_->createVariable(
@@ -1223,8 +1042,7 @@ ShaderBinary SpirvShaderTranslator::CompleteTranslation() {
     if (edram_fragment_shader_interlock_) {
       // Accessing per-sample values, so interlocking just when there's common
       // coverage is enough if the device exposes that.
-      if (features_.fragment_shader_sample_interlock &&
-          !cvars::spirv_pixel_interlock_only) {
+      if (features_.fragment_shader_sample_interlock) {
         builder_->addCapability(
             spv::CapabilityFragmentShaderSampleInterlockEXT);
         builder_->addExecutionMode(function_main_,
@@ -1290,8 +1108,7 @@ ShaderBinary SpirvShaderTranslator::CompleteTranslation() {
     builder_->addExecutionMode(function_main_,
                                spv::ExecutionModeDenormFlushToZero, 32);
   }
-  if (features_.signed_zero_inf_nan_preserve_float32 &&
-      !cvars::spirv_disable_signed_zero_inf_nan_preserve) {
+  if (features_.signed_zero_inf_nan_preserve_float32) {
     // Signed zero used to get VFACE from ps_param_gen, also special behavior
     // for infinity in certain instructions (such as logarithm, reciprocal,
     // muls_prev2).
@@ -1302,8 +1119,7 @@ ShaderBinary SpirvShaderTranslator::CompleteTranslation() {
   if (is_vertex_shader() && features_.rounding_mode_rtz_float32) {
     builder_->addCapability(spv::Capability::RoundingModeRTZ);
     builder_->addExecutionMode(function_main_, spv::ExecutionMode::RoundingModeRTZ, 32);
-  } else if (features_.rounding_mode_rte_float32 &&
-             !cvars::spirv_disable_rounding_mode_rte) {
+  } else if (features_.rounding_mode_rte_float32) {
     builder_->addCapability(spv::CapabilityRoundingModeRTE);
     builder_->addExecutionMode(function_main_,
                                spv::ExecutionModeRoundingModeRTE, 32);

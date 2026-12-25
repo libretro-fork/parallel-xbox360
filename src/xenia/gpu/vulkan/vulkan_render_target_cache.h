@@ -186,20 +186,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       VkRenderingAttachmentInfo* depth_attachment,
       VkRenderingAttachmentInfo* stencil_attachment) const;
 
-  // Using R16G16[B16A16]_SNORM, which are -1...1, not the needed -32...32.
-  // Persistent data doesn't depend on this, so can be overriden by per-game
-  // configuration.
-  bool IsFixedRG16TruncatedToMinus1To1() const {
-    // TODO(Triang3l): Not float16 condition.
-    return GetPath() == Path::kHostRenderTargets &&
-           !cvars::snorm16_render_target_full_range;
-  }
-  bool IsFixedRGBA16TruncatedToMinus1To1() const {
-    // TODO(Triang3l): Not float16 condition.
-    return GetPath() == Path::kHostRenderTargets &&
-           !cvars::snorm16_render_target_full_range;
-  }
-
   bool depth_unorm24_vulkan_format_supported() const {
     return depth_unorm24_vulkan_format_supported_;
   }

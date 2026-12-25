@@ -7,6 +7,8 @@
  ******************************************************************************
  */
 
+#include <cassert>
+
 #include "xenia/base/clock.h"
 #include "xenia/base/platform.h"
 

@@ -11,10 +11,9 @@
 #include <cstdlib>
 
 #include "libretro/core_utf8.h"
-#include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
-#include "xenia/config.h"
+#include "xenia/kernel/xconfig.h"
 #include "xenia/patcher/patch_db.h"
 #include "xenia/patcher/patch_file_editor.h"
 #include "xenia/vfs/iso_metadata.h"
@@ -43,18 +42,68 @@ static void install(const fs::path &path, const unsigned char *data,
 
 void install_files(const fs::path &root) {
   // Before a game's title id is read, which loads the game's own settings.
-  config::config_folder = root;
+  xe::kernel::XConfig::SetTitleFolder(root / "config");
   std::error_code ec;
   fs::create_directories(root, ec);
   install(root / kUnlockFile, xenia_libretro_framerate_unlock,
           xenia_libretro_framerate_unlock_size);
 }
 
-uint32_t title_id_of(const fs::path &game) {
-  // Standalone's own: reads the ISO, XEX, STFS, ZAR or XBE header, and drops
-  // the previous title's game config values
-  uint32_t title_id = config::LoadGameConfigForFile(game);
-  if (title_id) return title_id;
+// By the ISO, XEX, STFS, ZAR or XBE header, as the extension says.
+static uint32_t title_id_by_extension(const fs::path &game_path) {
+  std::string ext = xe::path_to_utf8(game_path.extension());
+  std::transform(ext.begin(), ext.end(), ext.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+
+  uint32_t title_id = 0;
+
+  if (ext == ".iso") {
+    if (auto metadata = xe::vfs::ExtractIsoMetadata(game_path)) {
+      title_id = metadata->title_id;
+    } else if (auto xbe = xe::vfs::ExtractXbeMetadata(game_path)) {
+      // An original Xbox disc.
+      title_id = xbe->title_id;
+    }
+  } else if (ext == ".xbe") {
+    if (auto metadata = xe::vfs::ExtractXbeMetadata(game_path)) {
+      title_id = metadata->title_id;
+    }
+  } else if (ext == ".zar") {
+    if (auto metadata = xe::vfs::ExtractZarMetadata(game_path)) {
+      title_id = metadata->title_id;
+    }
+  } else if (ext == ".xex") {
+    if (auto metadata = xe::vfs::ExtractXexMetadata(game_path)) {
+      title_id = metadata->title_id;
+    }
+  } else {
+    // Unknown extension: every kind.
+    if (auto metadata = xe::vfs::ExtractStfsMetadata(game_path)) {
+      title_id = metadata->title_id;
+      // An Xbox Original package is configured as the game its executable
+      // names, as the library lists it, or not at all.
+      if (metadata->content_type == uint32_t(xe::XContentType::kXboxTitle)) {
+        const auto xbe = xe::vfs::ExtractXbeMetadata(game_path);
+        title_id = xbe ? xbe->title_id : 0;
+      }
+    } else if (auto metadata = xe::vfs::ExtractXexMetadata(game_path)) {
+      title_id = metadata->title_id;
+    } else if (auto metadata = xe::vfs::ExtractZarMetadata(game_path)) {
+      title_id = metadata->title_id;
+    } else if (auto metadata = xe::vfs::ExtractIsoMetadata(game_path)) {
+      title_id = metadata->title_id;
+    } else if (auto metadata = xe::vfs::ExtractXbeMetadata(game_path)) {
+      // An original Xbox disc, which launches whatever its extension.
+      title_id = metadata->title_id;
+    }
+  }
+  return title_id;
+}
+
+static uint32_t find_title_id(const fs::path &game) {
+  std::error_code ec;
+  if (!fs::exists(game, ec)) return 0;
+  if (uint32_t title_id = title_id_by_extension(game)) return title_id;
   // It goes by the extension, and an XBLA package renamed to .xex (to get
   // past RetroArch's file filter) is read as an XEX and gives nothing: every
   // kind then, whatever the name (Minecraft, NNshi)
@@ -64,6 +113,12 @@ uint32_t title_id_of(const fs::path &game) {
   if (auto m = xe::vfs::ExtractIsoMetadata(game)) return m->title_id;
   if (auto m = xe::vfs::ExtractXbeMetadata(game)) return m->title_id;
   return 0;
+}
+
+uint32_t title_id_of(const fs::path &game) {
+  const uint32_t title_id = find_title_id(game);
+  xe::kernel::XConfig::LoadTitleSettings(title_id);
+  return title_id;
 }
 
 // ---- Unlock Framerate -----------------------------------------------------

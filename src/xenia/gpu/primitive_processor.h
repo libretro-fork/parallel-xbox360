@@ -50,7 +50,6 @@
 // therefore this is supposed to be checked only by the host if it supports
 // indirection. It's pretty pointless to do only half of this on backends that
 // support full 32-bit indices unconditionally.
-DECLARE_bool(ignore_32bit_vertex_index_support);
 
 namespace xe {
 namespace gpu {
@@ -230,7 +229,7 @@ class PrimitiveProcessor {
   //     - If the host doesn't support full 32-bit indices (but supports at
   //       least 24-bit indices), pass `false`.
   //     - If the host supports 32-bit indices, but the backend can handle both
-  //       cases, pass `cvars::ignore_32bit_vertex_index_support`, and
+  //       cases, pass `false`, and
   //       afterwards, check `AreFull32BitVertexIndicesUsed()` externally to see
   //       if indirection may be needed.
   //     - When full 32-bit indices are not supported, the host must be using

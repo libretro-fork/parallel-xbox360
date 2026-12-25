@@ -29,12 +29,6 @@
 
 #endif
 
-DEFINE_bool(
-    vulkan_log_debug_messages, true,
-    "Write Vulkan VK_EXT_debug_utils messages to the Xenia log, as opposed to "
-    "the OS debug output.",
-    "Vulkan");
-
 namespace xe {
 namespace ui {
 namespace vulkan {
@@ -516,8 +510,7 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
 
   // Create the debug messenger if requested and available.
 
-  if (vulkan_instance->extensions_.ext_EXT_debug_utils &&
-      cvars::vulkan_log_debug_messages) {
+  if (vulkan_instance->extensions_.ext_EXT_debug_utils) {
     VkDebugUtilsMessengerCreateInfoEXT debug_utils_messenger_create_info = {
         VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
     if (xe::logging::ShouldLog(xe::LogLevel::Debug)) {

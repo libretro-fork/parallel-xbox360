@@ -396,17 +396,14 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   // The pixel shader a placeholder pipeline rasterizes with. The no-op one
   // draws nothing on the FSI path, where depth goes through the pixel shader.
   VkShaderModule GetPlaceholderFragmentShader(
-      const PipelineCreationArguments& creation_arguments,
-      bool allow_debug_color) const;
+      const PipelineCreationArguments& creation_arguments) const;
 
   // Creates a placeholder pipeline using the placeholder pixel shader.
   // Used for pipeline hot-swap to reduce stutter.
   bool EnsurePipelineCreatedWithPlaceholder(
       const PipelineCreationArguments& creation_arguments) {
     return EnsurePipelineCreated(
-        creation_arguments,
-        GetPlaceholderFragmentShader(creation_arguments,
-                                     /*allow_debug_color=*/false));
+        creation_arguments, GetPlaceholderFragmentShader(creation_arguments));
   }
 
   // Creates a placeholder pipeline that rasterizes the guest geometry via the
@@ -424,7 +421,6 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   unsigned int spirv_version_;
   bool signed_zero_inf_nan_preserve_float32_;
   bool denorm_flush_to_zero_float32_;
-  // Already combined with the spirv_disable_rounding_mode_rte cvar.
   bool rounding_mode_rte_float32_;
 
   // Temporary storage for AnalyzeUcode calls on the processor thread.
@@ -477,9 +473,6 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   // Ucode interpreter vertex shader - interprets a guest VS's ucode to render
   // its real geometry while the real VS translates+compiles in the background.
   VkShaderModule ucode_interpreter_vs_ = VK_NULL_HANDLE;
-  // Flat grey debug pixel shader for interpreter placeholders, so the interim
-  // geometry is visible (host-render-target path only).
-  VkShaderModule placeholder_color_pixel_shader_ = VK_NULL_HANDLE;
 
   // Tessellation shaders.
   // Vertex shaders for tessellation - pass indices/factors to TCS.

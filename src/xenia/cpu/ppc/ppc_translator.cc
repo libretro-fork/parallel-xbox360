@@ -49,8 +49,6 @@ PPCTranslator::PPCTranslator(PPCFrontend* frontend) : frontend_(frontend) {
   assembler_ = backend->CreateAssembler();
   assembler_->Initialize();
 
-  bool validate = cvars::validate_hir;
-
   // Merge blocks early. This will let us use more context in other passes.
   // The CFG is required for simplification and dirtied by it.
   compiler_->AddPass(std::make_unique<passes::ControlFlowAnalysisPass>());
@@ -75,27 +73,13 @@ PPCTranslator::PPCTranslator(PPCFrontend* frontend) : frontend_(frontend) {
     }
   }
   if (!cvars::disable_context_promotion) {
-    if (validate) {
-      compiler_->AddPass(std::make_unique<passes::ValidationPass>());
-    }
-
     compiler_->AddPass(std::make_unique<passes::ContextPromotionPass>());
-
-    if (validate) {
-      compiler_->AddPass(std::make_unique<passes::ValidationPass>());
-    }
   }
   // Grouped simplification + constant propagation.
   // Loops until no changes are made.
   auto sap = std::make_unique<passes::ConditionalGroupPass>();
   sap->AddPass(std::make_unique<passes::SimplificationPass>());
-  if (validate) {
-    sap->AddPass(std::make_unique<passes::ValidationPass>());
-  }
   sap->AddPass(std::make_unique<passes::ConstantPropagationPass>());
-  if (validate) {
-    sap->AddPass(std::make_unique<passes::ValidationPass>());
-  }
   compiler_->AddPass(std::move(sap));
 
   if (backend->machine_info()->supports_extended_load_store) {
@@ -103,28 +87,15 @@ PPCTranslator::PPCTranslator(PPCFrontend* frontend) : frontend_(frontend) {
     // These will save us a lot of HIR opcodes.
     compiler_->AddPass(
         std::make_unique<passes::MemorySequenceCombinationPass>());
-    if (validate) {
-      compiler_->AddPass(std::make_unique<passes::ValidationPass>());
-    }
   }
   compiler_->AddPass(std::make_unique<passes::SimplificationPass>());
-  if (validate) {
-    compiler_->AddPass(std::make_unique<passes::ValidationPass>());
-  }
-  // compiler_->AddPass(std::make_unique<passes::DeadStoreEliminationPass>());
-  // if (validate)
-  // compiler_->AddPass(std::make_unique<passes::ValidationPass>());
   // After context promotion, which turned same-block CR loads into SSA uses,
   // so only reads that cross blocks keep a CR store live.
   compiler_->AddPass(std::make_unique<passes::DeadCRStoreEliminationPass>());
   compiler_->AddPass(std::make_unique<passes::DeadCodeEliminationPass>());
-  if (validate) {
-    compiler_->AddPass(std::make_unique<passes::ValidationPass>());
-  }
 
   //// Removes all unneeded variables. Try not to add new ones after this.
   // (A value reduction pass ran here upstream, disabled.)
-  // if (validate) compiler_->AddPass(new passes::ValidationPass());
 
   // Register allocation for the target backend.
   // Will modify the HIR to add loads/stores.
@@ -132,9 +103,6 @@ PPCTranslator::PPCTranslator(PPCFrontend* frontend) : frontend_(frontend) {
   // registers are assigned and ready to be emitted.
   compiler_->AddPass(std::make_unique<passes::RegisterAllocationPass>(
       backend->machine_info()));
-  if (validate) {
-    compiler_->AddPass(std::make_unique<passes::ValidationPass>());
-  }
 
   // Must come last. The HIR is not really HIR after this.
   compiler_->AddPass(std::make_unique<passes::FinalizationPass>());

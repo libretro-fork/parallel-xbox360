@@ -22,14 +22,6 @@
 #include "xenia/cpu/processor.h"
 #include "xenia/cpu/xex_module.h"
 
-DECLARE_bool(emit_mmio_aware_stores_for_recorded_exception_addresses);
-DECLARE_bool(emit_inline_mmio_checks);
-
-DEFINE_bool(inline_loadclock, false,
-            "Directly read cached guest clock without calling the LoadClock "
-            "method (it gets repeatedly updated by calls from other threads)",
-            "CPU");
-
 namespace xe {
 namespace cpu {
 namespace backend {
@@ -38,9 +30,6 @@ namespace a64 {
 volatile int anchor_memory = 0;
 
 static bool IsPossibleMMIOInstruction(A64Emitter& e, const hir::Instr* i) {
-  if (!cvars::emit_mmio_aware_stores_for_recorded_exception_addresses) {
-    return false;
-  }
   uint32_t guest_address = i->GuestAddressFor();
   if (!guest_address) {
     return false;
@@ -191,14 +180,6 @@ static T MMIOAwareLoad(void* _ctx, unsigned int guestaddr) {
   return value;
 }
 
-// MMIO is the top 4 MiB of guest space: top ten address bits 0111111111.
-static void EmitMmioRangeTest(A64Emitter& e,
-                              Xbyak_aarch64::Label& normal_access) {
-  e.lsr(e.w0, e.w17, 22);
-  e.cmp(e.w0, 0x1FFu);
-  e.b_near(Xbyak_aarch64::NE, normal_access);
-}
-
 struct GuestAddress {
   const I64Op& base;
   const I64Op* displacement;  // nullptr for the plain forms.
@@ -259,19 +240,6 @@ static void* MmioAwareStore32(const hir::Instr* instr) {
              : (void*)&MMIOAwareStore<uint32_t, false>;
 }
 
-template <typename MmioFn, typename AccessFn>
-static void EmitInlineMmioCheck(A64Emitter& e, MmioFn&& emit_mmio,
-                                AccessFn&& emit_access) {
-  auto& normal_access = e.NewCachedLabel();
-  auto& done = e.NewCachedLabel();
-  EmitMmioRangeTest(e, normal_access);
-  emit_mmio();
-  e.b(done);
-  e.L(normal_access);
-  emit_access();
-  e.L(done);
-}
-
 template <typename T, typename SrcOp, typename ScratchReg, typename ConstantFn,
           typename SwapFn, typename StoreFn>
 static void EmitStoreScalar(A64Emitter& e, const hir::Instr* instr,
@@ -322,19 +290,7 @@ static void EmitLoadI32(A64Emitter& e, const hir::Instr* instr,
       e.rev(dest, dest);
     }
   };
-  if (cvars::emit_inline_mmio_checks) {
-    MoveGuestAddressToW(e, e.w17, addr);
-    EmitInlineMmioCheck(
-        e,
-        [&] {
-          e.mov(e.w1, e.w17);
-          e.CallNativeSafe(mmio_fn);
-          e.mov(dest, e.w0);
-        },
-        load);
-  } else {
-    load();
-  }
+  load();
 }
 
 static void EmitLoadI64(A64Emitter& e, const hir::Instr* instr,
@@ -386,20 +342,7 @@ static void EmitStoreI32(A64Emitter& e, const hir::Instr* instr,
           [&](const auto& reg) { e.str(reg, adr); });
     });
   };
-  if (cvars::emit_inline_mmio_checks) {
-    MoveGuestAddressToW(e, e.w17, addr);
-    EmitInlineMmioCheck(
-        e,
-        [&] {
-          // The value goes to w2 before w1 in case it lives in w1.
-          MoveToW(e, e.w2, value);
-          e.mov(e.w1, e.w17);
-          e.CallNativeSafe(mmio_fn);
-        },
-        store);
-  } else {
-    store();
-  }
+  store();
 }
 
 static void EmitStoreI64(A64Emitter& e, const hir::Instr* instr,
@@ -557,42 +500,6 @@ EMITTER_OPCODE_TABLE(OPCODE_STORE, STORE_I8, STORE_I16, STORE_I32, STORE_I64,
 // ============================================================================
 struct LOAD_CLOCK : Sequence<LOAD_CLOCK, I<OPCODE_LOAD_CLOCK, I64Op>> {
   static void Emit(A64Emitter& e, const EmitArgType& i) {
-    if (cvars::inline_loadclock) {
-      // Read the cached guest tick count maintained by the other subsystems
-      // that call Clock::QueryGuestTickCount (same tradeoff as the x64
-      // backend's inline_loadclock: consecutive mftb reads may observe the
-      // same value between updates).
-      e.ldr(e.x0, ptr(e.GetBackendCtxReg(),
-                      static_cast<uint32_t>(
-                          offsetof(A64BackendContext, guest_tick_count))));
-      e.ldr(i.dest, ptr(e.x0));
-      return;
-    }
-    if (cvars::clock_no_scaling && cvars::clock_source_raw) {
-      // Mirror of the x64 backend's inline rdtsc path: with no scaling and
-      // the raw source, Clock::QueryGuestTickCount is exactly
-      // host_ticks * num / den. CNTVCT_EL0 is EL0-readable on the supported
-      // hosts. The multiply is done in 64 bits, which is exact as long as
-      // host_ticks * num cannot overflow; the bound below keeps that true for
-      // centuries of typical (tens-of-MHz) counter uptime, and the reduced
-      // ratio numerator is tiny on real hosts (e.g. 133/64 for a 49.875 MHz
-      // guest clock over Apple's 24 MHz counter). Hosts with an oversized
-      // numerator fall back to the helper call.
-      const auto ratio = Clock::guest_tick_ratio();
-      if (ratio.first <= (uint64_t(1) << 20)) {
-        e.mrs(e.x0, 3, 3, 14, 0, 2);  // mrs x0, CNTVCT_EL0
-        if (ratio.first != 1) {
-          e.mov(e.x1, ratio.first);
-          e.mul(e.x0, e.x0, e.x1);
-        }
-        if (ratio.second != 1) {
-          e.mov(e.x1, ratio.second);
-          e.udiv(e.x0, e.x0, e.x1);
-        }
-        e.mov(i.dest, e.x0);
-        return;
-      }
-    }
     // Call QueryGuestTickCount which updates the clock from host ticks.
     // Reading the cached pointer directly would return stale values for
     // consecutive mftb instructions.

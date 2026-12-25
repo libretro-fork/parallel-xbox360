@@ -17,36 +17,6 @@
 #define XBYAK_NO_OP_NAMES
 #endif
 #include "xenia/base/xbyak.h"
-DEFINE_int64(x64_extension_mask, -1LL,
-             "Bitmask of the instruction set features the x64 recompiler may "
-             "use. A feature is used only if the CPU reports it and its bit is "
-             "set here, so clearing a bit forces the fallback path.\n"
-             "        1 = AVX2\n"
-             "        2 = FMA\n"
-             "        4 = LZCNT (ABM, includes POPCNT)\n"
-             "        8 = BMI1\n"
-             "       16 = BMI2\n"
-             "       32 = PREFETCHW\n"
-             "       64 = MOVBE\n"
-             "      128 = GFNI\n"
-             "      256 = AVX512F\n"
-             "      512 = AVX512VL\n"
-             "     1024 = AVX512BW\n"
-             "     2048 = AVX512DQ\n"
-             "     4096 = AVX512VBMI\n"
-             "     8192 = fast JRCXZ (AMD)\n"
-             "    16384 = fast LOOP (AMD)\n"
-             "    32768 = independent EFLAGS renaming (Zen and newer)\n"
-             "    65536 = XOP\n"
-             "   131072 = FMA4\n"
-             "   262144 = TBM\n"
-             "   524288 = MOVDIR64B\n"
-             "  1048576 = fast REP MOVSB (ERMS)\n"
-             "       -1 = use every feature the CPU reports\n"
-             "Every AVX512 path also requires AVX512F and AVX512VL, so -257 "
-             "turns all of them off at once. The features actually in use are "
-             "written to the log at startup.\n",
-             "x64");
 namespace xe {
 namespace amd64 {
 static uint64_t g_feature_flags = 0U;
@@ -63,7 +33,6 @@ struct X64FeatureName {
   const char* name;
 };
 
-// Names match the values documented on x64_extension_mask.
 static constexpr X64FeatureName kX64FeatureNames[] = {
     {kX64EmitAVX2, "AVX2"},
     {kX64EmitFMA, "FMA"},
@@ -107,13 +76,11 @@ static void LogFeatureFlags(uint64_t detected, uint64_t active) {
   for (const X64FeatureName& feature : kX64FeatureNames) {
     known |= feature.bit;
   }
-  XELOGI("X64 features: detected 0x{:X}, x64_extension_mask {}, active 0x{:X}",
-         detected, cvars::x64_extension_mask, active);
+  XELOGI("X64 features: detected 0x{:X}, active 0x{:X}", detected, active);
   XELOGI("X64 features in use: {}", FormatFeatureList(active));
   uint64_t masked_off = detected & ~active;
   if (masked_off) {
-    XELOGW("X64 features disabled by x64_extension_mask: {}",
-           FormatFeatureList(masked_off));
+    XELOGW("X64 features not used: {}", FormatFeatureList(masked_off));
   }
   XELOGI("X64 features absent from this CPU: {}",
          FormatFeatureList(known & ~detected));
@@ -188,7 +155,7 @@ void InitFeatureFlags() {
     // but doesn't always advertise them via CPUID, so Xbyak misses them. Our
     // bundle's LSMinimumSystemVersion is 15.0, and every Intel Mac that can
     // run Sequoia natively (Coffee Lake / Ice Lake / Skylake-W) has AVX2
-    // anyway, so force the bits on here, still subject to the cvar mask.
+    // anyway, so force the bits on here.
     constexpr uint64_t kX64MacForceMask =
         kX64EmitAVX2 | kX64EmitFMA | kX64EmitBMI1 | kX64EmitBMI2;
     detected_flags_ |= kX64MacForceMask;
@@ -206,8 +173,7 @@ void InitFeatureFlags() {
       detected_flags_ |= kX64FastRepMovs;
     }
   }
-  g_feature_flags =
-      detected_flags_ & static_cast<uint64_t>(cvars::x64_extension_mask);
+  g_feature_flags = detected_flags_;
   g_did_initialize_feature_flags = true;
   LogFeatureFlags(detected_flags_, g_feature_flags);
 }

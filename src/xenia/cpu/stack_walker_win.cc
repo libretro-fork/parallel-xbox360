@@ -18,9 +18,6 @@
 #include "xenia/cpu/backend/code_cache.h"
 #include "xenia/cpu/processor.h"
 
-DEFINE_bool(debug_symbol_loader, false,
-            "Enable dbghelp debug logging and validation.", "CPU");
-
 // Must be included after platform_win.h:
 #pragma warning(push)
 #pragma warning(disable : 4091)
@@ -97,9 +94,6 @@ bool InitializeStackWalker() {
 
   // Initialize the symbol lookup services.
   DWORD options = sym_get_options_();
-  if (cvars::debug_symbol_loader) {
-    options |= SYMOPT_DEBUG;
-  }
   options |= SYMOPT_DEFERRED_LOADS;
   options |= SYMOPT_LOAD_LINES;
   options |= SYMOPT_FAIL_CRITICAL_ERRORS;

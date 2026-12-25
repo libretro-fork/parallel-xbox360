@@ -21,15 +21,7 @@
 #include "xenia/ui/vulkan/vulkan_util.h"
 
 DECLARE_bool(gpu_allow_invalid_upload_range);
-DECLARE_bool(enable_host_buffer);
 DECLARE_bool(shared_memory_zero_copy);
-
-DEFINE_bool(vulkan_sparse_shared_memory, true,
-            "Enable sparse binding for shared memory emulation. Disabling it "
-            "increases video memory usage - a 512 MB buffer is created - but "
-            "allows graphics debuggers that don't support sparse binding to "
-            "work.",
-            "Vulkan");
 
 namespace xe {
 namespace gpu {
@@ -96,8 +88,7 @@ bool VulkanSharedMemory::Initialize() {
     buffer_create_info.queueFamilyIndexCount = 0;
     buffer_create_info.pQueueFamilyIndices = nullptr;
   }
-  if (cvars::vulkan_sparse_shared_memory &&
-      vulkan_device->properties().sparseResidencyBuffer) {
+  if (vulkan_device->properties().sparseResidencyBuffer) {
     if (dfn.vkCreateBuffer(device, &buffer_create_info, nullptr, &buffer_) ==
         VK_SUCCESS) {
       VkMemoryRequirements buffer_memory_requirements;
@@ -378,9 +369,6 @@ bool VulkanSharedMemory::TryInitializeZeroCopy() {
 }
 
 void VulkanSharedMemory::TryInitializeHostBuffer() {
-  if (!cvars::enable_host_buffer) {
-    return;
-  }
   // A second, host-imported (guest RAM) buffer written by memexport-touching
   // draws and resolve readback while the main buffer stays fast device-local.
   // Non-sparse, so it can accept host memory where the sparse buffer can't.

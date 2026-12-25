@@ -38,8 +38,6 @@
 #include "xenia/gpu/xenos.h"
 #include "xenia/ui/vulkan/vulkan_util.h"
 
-DECLARE_bool(vulkan_dynamic_rendering);
-
 namespace xe {
 namespace gpu {
 namespace vulkan {
@@ -211,26 +209,21 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
   // 2x MSAA support.
   // TODO(Triang3l): Handle sampledImageIntegerSampleCounts 4 not supported in
   // transfers.
-  if (!cvars::debug_msaa_2x_as_4x) {
-    // Multisampled integer sampled images are optional in Vulkan and in Xenia.
-    msaa_2x_attachments_supported_ =
-        (device_properties.framebufferColorSampleCounts &
-         device_properties.framebufferDepthSampleCounts &
-         device_properties.framebufferStencilSampleCounts &
-         device_properties.sampledImageColorSampleCounts &
-         device_properties.sampledImageDepthSampleCounts &
-         device_properties.sampledImageStencilSampleCounts &
-         VK_SAMPLE_COUNT_2_BIT) &&
-        (device_properties.sampledImageIntegerSampleCounts &
-         (VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT)) !=
-            VK_SAMPLE_COUNT_4_BIT;
-    msaa_2x_no_attachments_supported_ =
-        (device_properties.framebufferNoAttachmentsSampleCounts &
-         VK_SAMPLE_COUNT_2_BIT) != 0;
-  } else {
-    msaa_2x_attachments_supported_ = false;
-    msaa_2x_no_attachments_supported_ = false;
-  }
+  // Multisampled integer sampled images are optional in Vulkan and in Xenia.
+  msaa_2x_attachments_supported_ =
+      (device_properties.framebufferColorSampleCounts &
+       device_properties.framebufferDepthSampleCounts &
+       device_properties.framebufferStencilSampleCounts &
+       device_properties.sampledImageColorSampleCounts &
+       device_properties.sampledImageDepthSampleCounts &
+       device_properties.sampledImageStencilSampleCounts &
+       VK_SAMPLE_COUNT_2_BIT) &&
+      (device_properties.sampledImageIntegerSampleCounts &
+       (VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT)) !=
+          VK_SAMPLE_COUNT_4_BIT;
+  msaa_2x_no_attachments_supported_ =
+      (device_properties.framebufferNoAttachmentsSampleCounts &
+       VK_SAMPLE_COUNT_2_BIT) != 0;
   if (!msaa_2x_attachments_supported_) {
     XELOGW(
         "2x MSAA is not supported, emulated via top-left and bottom-right "
@@ -525,13 +518,11 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
         (gamma_unorm16_properties.optimalTilingFeatures &
          kGammaUnorm16Features) == kGammaUnorm16Features;
 
-    depth_float24_round_ = cvars::depth_float24_round;
+    depth_float24_round_ = false;
     // In-PS conversion requires per-sample shading under MSAA for intersections
     // to antialias; without sampleRateShading, fall back to transfer-time
     // conversion so the host/PS encoding stays consistent across all draws.
-    depth_float24_convert_in_pixel_shader_ =
-        cvars::depth_float24_convert_in_pixel_shader &&
-        device_properties.sampleRateShading;
+    depth_float24_convert_in_pixel_shader_ = false;
 
     // Host depth storing pipeline layout.
     VkDescriptorSetLayout host_depth_store_descriptor_set_layouts[] = {
@@ -1181,8 +1172,7 @@ bool VulkanRenderTargetCache::Resolve(
   draw_util::ResolveInfo resolve_info;
   if (!draw_util::GetResolveInfo(
           register_file(), memory, draw_resolution_scale_x(),
-          draw_resolution_scale_y(), IsFixedRG16TruncatedToMinus1To1(),
-          IsFixedRGBA16TruncatedToMinus1To1(), resolve_info)) {
+          draw_resolution_scale_y(), false, false, resolve_info)) {
     XELOGE("Resolve: GetResolveInfo failed");
     return false;
   }
@@ -1206,7 +1196,7 @@ bool VulkanRenderTargetCache::Resolve(
   // Copying.
   bool copied = false;
   if (resolve_info.copy_dest_extent_length) {
-    if (command_processor_.debug_markers_enabled() || cvars::log_resolves) {
+    if (command_processor_.debug_markers_enabled()) {
       char label[draw_util::kDebugMarkerLabelMaxLength];
       draw_util::FormatResolveCopyDebugMarker(label, sizeof(label),
                                               resolve_info);
@@ -1231,9 +1221,8 @@ bool VulkanRenderTargetCache::Resolve(
       if (copy_native) {
         // Redo the resolve info at 1x1 so the scale-dependent fields match
         // what the unscaled copy shaders expect.
-        if (!draw_util::GetResolveInfo(register_file(), memory, 1, 1, IsFixedRG16TruncatedToMinus1To1(),
-                                       IsFixedRGBA16TruncatedToMinus1To1(),
-                                       resolve_info)) {
+        if (!draw_util::GetResolveInfo(register_file(), memory, 1, 1, false,
+                                       false, resolve_info)) {
           return false;
         }
       }
@@ -1254,9 +1243,9 @@ bool VulkanRenderTargetCache::Resolve(
       // Read the render targets straight into shared memory where the copy
       // wouldn't have converted anything, otherwise dump the current contents
       // of the ones owning the affected range to edram_buffer_ for it.
-      if (cvars::direct_host_resolve &&
-          GetDirectResolveEligibility(resolve_info, copy_shader, resolve_scan) ==
-              DirectResolveEligibility::kEligible) {
+      if (GetDirectResolveEligibility(resolve_info, copy_shader,
+                                      resolve_scan) ==
+          DirectResolveEligibility::kEligible) {
         resolved_directly = DirectResolveRenderTargets(
             resolve_info, copy_shader_constants, dump_base,
             dump_row_length_used, dump_rows, dump_pitch, copy_dest_scaled,
@@ -1471,7 +1460,7 @@ bool VulkanRenderTargetCache::Resolve(
   bool clear_depth = resolve_info.IsClearingDepth();
   bool clear_color = resolve_info.IsClearingColor();
   if (clear_depth || clear_color) {
-    if (command_processor_.debug_markers_enabled() || cvars::log_resolves) {
+    if (command_processor_.debug_markers_enabled()) {
       char label[draw_util::kDebugMarkerLabelMaxLength];
       draw_util::FormatResolveClearDebugMarker(
           label, sizeof(label), resolve_info, clear_depth, clear_color);
@@ -2548,8 +2537,7 @@ bool VulkanRenderTargetCache::InitializeUintTransferPipelines() {
   config.sample_shading = device->properties().sampleRateShading ? 1 : 0;
   config.scale_x = draw_resolution_scale_x();
   config.scale_y = draw_resolution_scale_y();
-  config.dynamic_rendering =
-      cvars::vulkan_dynamic_rendering && device->properties().dynamicRendering;
+  config.dynamic_rendering = device->properties().dynamicRendering;
   // The transfer pass also asks this cache for its framebuffer metadata when
   // dynamic rendering is enabled. Warm all raw integer compatibility classes.
   for (unsigned f = 0; f < 4; ++f) {
@@ -2599,8 +2587,7 @@ bool VulkanRenderTargetCache::InitializeIdentityTransferPipelines() {
   config.sample_shading = device->properties().sampleRateShading;
   config.scale_x = draw_resolution_scale_x();
   config.scale_y = draw_resolution_scale_y();
-  config.dynamic_rendering =
-      cvars::vulkan_dynamic_rendering && device->properties().dynamicRendering;
+  config.dynamic_rendering = device->properties().dynamicRendering;
   for (unsigned f = 0; f < 4; ++f) {
     if (f == XE_TRANSFER_IDENTITY_RGBA16 && !gamma_render_target_as_unorm16_)
       continue;
@@ -2676,8 +2663,7 @@ bool VulkanRenderTargetCache::InitializeColorTransferPipelines() {
   config.address.scale_x = draw_resolution_scale_x();
   config.address.scale_y = draw_resolution_scale_y();
   config.address.native2 = msaa_2x_attachments_supported_;
-  config.dynamic_rendering =
-      cvars::vulkan_dynamic_rendering && device->properties().dynamicRendering;
+  config.dynamic_rendering = device->properties().dynamicRendering;
   for (unsigned f = 0; f < 8; ++f) {
     if (f == 1 && !gamma_render_target_as_unorm16_) continue;
     const auto format = static_cast<xenos::ColorRenderTargetFormat>(formats[f]);
@@ -2735,7 +2721,7 @@ bool VulkanRenderTargetCache::BuildTransferShader(EdramTransferShaderKey key) {
   options.depth_float24_round = depth_float24_round();
   options.depth_float24_convert_in_pixel_shader =
       depth_float24_convert_in_pixel_shader();
-  options.no_discard_stencil = cvars::no_discard_stencil_in_transfer_pipelines;
+  options.no_discard_stencil = false;
 
   return BuildEdramTransferShaderSpirv(key, options, helper_shader_code_,
                                        &helper_instruction_arena_);
@@ -2802,8 +2788,7 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
   const ui::vulkan::VulkanDevice::Properties& device_properties =
       vulkan_device->properties();
 
-  bool use_dynamic_rendering =
-      cvars::vulkan_dynamic_rendering && device_properties.dynamicRendering;
+  bool use_dynamic_rendering = device_properties.dynamicRendering;
 
   VkRenderPass render_pass = VK_NULL_HANDLE;
   if (!use_dynamic_rendering) {
@@ -2944,9 +2929,7 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
   if (mode.output == EdramTransferOutput::kDepth) {
     depth_stencil_state.depthTestEnable = VK_TRUE;
     depth_stencil_state.depthWriteEnable = VK_TRUE;
-    depth_stencil_state.depthCompareOp = cvars::depth_transfer_not_equal_test
-                                             ? VK_COMPARE_OP_NOT_EQUAL
-                                             : VK_COMPARE_OP_ALWAYS;
+    depth_stencil_state.depthCompareOp = VK_COMPARE_OP_NOT_EQUAL;
   }
   if ((mode.output == EdramTransferOutput::kDepth &&
        vulkan_device->extensions().ext_EXT_shader_stencil_export) ||
@@ -3122,9 +3105,6 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
   if (!has_transfers) {
     return;
   }
-
-  LogTransfers(render_target_count, render_targets, render_target_transfers,
-               resolve_clear_needed ? resolve_clear_rectangle : nullptr);
 
   command_processor_.PushDebugMarker("PerformTransfersAndResolveClears");
 

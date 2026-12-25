@@ -36,21 +36,6 @@
 
 DEFINE_bool(protect_zero, true, "Protect the zero page from reads and writes.",
             "Memory");
-DEFINE_bool(emit_inline_mmio_checks, false,
-            "Emit inline MMIO range checks for all I32 loads/stores instead "
-            "of relying on exception-based MMIO detection.",
-            "CPU");
-DEFINE_bool(emit_mmio_aware_stores_for_recorded_exception_addresses, true,
-            "Uses info gathered via record_mmio_access_exceptions to emit "
-            "special stores that are faster than trapping the exception",
-            "CPU");
-DEFINE_bool(record_mmio_access_exceptions, true,
-            "For guest addresses records whether we caught any mmio accesses "
-            "for them. This info can then be used on a subsequent run to "
-            "instruct the recompiler to emit checks",
-            "CPU");
-DEFINE_bool(protect_on_release, false,
-            "Protect released memory to prevent accesses.", "Memory");
 DEFINE_bool(scribble_heap, false,
             "Scribble specific or random value into all allocated heap memory.",
             "Memory");
@@ -1971,20 +1956,6 @@ bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
     *out_region_size = size;
   }
 
-  // Release from host not needed as mapping reserves the range for us.
-  // Instead, we just protect it, if we can.
-  // TODO(benvanik): figure out why games are using memory after releasing
-  // it. It's possible this is some virtual/physical stuff where the GPU
-  // still can access it.
-  if (cvars::protect_on_release && !skip_host_protect_ &&
-      (page_size_ == xe::memory::page_size() ||
-       (size % xe::memory::page_size() == 0 &&
-        (first << page_size_shift_) % xe::memory::page_size() == 0))) {
-    if (!xe::memory::Protect(TranslateRelative(first << page_size_shift_), size,
-                             xe::memory::PageAccess::kNoAccess, nullptr)) {
-      XELOGW("BaseHeap::Release failed due to host VirtualProtect failure");
-    }
-  }
   return true;
 }
 

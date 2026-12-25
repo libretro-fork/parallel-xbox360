@@ -28,17 +28,6 @@
 #include "xenia/cpu/processor.h"
 #include "xenia/cpu/xex_module.h"
 
-DECLARE_bool(record_mmio_access_exceptions);
-
-DEFINE_int64(max_stackpoints, 65536,
-             "Max number of host->guest stack mappings we can record.", "x64");
-
-DEFINE_bool(enable_host_guest_stack_synchronization, true,
-            "Records entries for guest/host stack mappings at function starts "
-            "and checks for reentry at return sites. Has slight performance "
-            "impact, but fixes crashes in games that use setjmp/longjmp.",
-            "x64");
-
 namespace xe {
 namespace cpu {
 namespace backend {
@@ -175,12 +164,8 @@ bool X64Backend::Initialize(Processor* processor) {
 #endif
 
   // Need movbe to do advanced LOAD/STORE tricks.
-  if (cvars::x64_extension_mask & kX64EmitMovbe) {
-    machine_info_.supports_extended_load_store =
-        cpu.has(Xbyak::util::Cpu::tMOVBE);
-  } else {
-    machine_info_.supports_extended_load_store = false;
-  }
+  machine_info_.supports_extended_load_store =
+      cpu.has(Xbyak::util::Cpu::tMOVBE);
 
   auto& gprs = machine_info_.register_sets[0];
   gprs.id = 0;
@@ -220,11 +205,9 @@ bool X64Backend::Initialize(Processor* processor) {
   host_to_guest_thunk_ = thunk_emitter.EmitHostToGuestThunk();
   guest_to_host_thunk_ = thunk_emitter.EmitGuestToHostThunk();
 
-  if (cvars::enable_host_guest_stack_synchronization) {
-    synchronize_guest_and_host_stack_helper_ =
-        thunk_emitter.EmitGuestAndHostSynchronizeStackHelper();
-    return_to_host_helper_ = thunk_emitter.EmitReturnToHostHelper();
-  }
+  synchronize_guest_and_host_stack_helper_ =
+      thunk_emitter.EmitGuestAndHostSynchronizeStackHelper();
+  return_to_host_helper_ = thunk_emitter.EmitReturnToHostHelper();
   try_acquire_reservation_helper_ =
       thunk_emitter.EmitTryAcquireReservationHelper();
   reserved_store_32_helper = thunk_emitter.EmitReservedStoreHelper(false);
@@ -242,10 +225,8 @@ bool X64Backend::Initialize(Processor* processor) {
 
   // Setup exception callback
   ExceptionHandler::Install(&ExceptionCallbackThunk, this);
-  if (cvars::record_mmio_access_exceptions) {
-    processor->memory()->SetMMIOExceptionRecordingCallback(
-        ForwardMMIOAccessForRecording, (void*)this);
-  }
+  processor->memory()->SetMMIOExceptionRecordingCallback(
+      ForwardMMIOAccessForRecording, (void*)this);
 
   return true;
 }
@@ -1538,9 +1519,7 @@ void X64HelperEmitter::EmitLoadNonvolatileRegs() {
 #endif
 }
 X64BackendStackpoint* X64Backend::AllocStackpoints() {
-  return cvars::enable_host_guest_stack_synchronization
-             ? new X64BackendStackpoint[cvars::max_stackpoints]
-             : nullptr;
+  return new X64BackendStackpoint[kMaxStackpoints];
 }
 
 void X64Backend::InitializeBackendContext(void* ctx) {
@@ -1675,10 +1654,6 @@ void X64Backend::SetGuestRoundingMode(void* ctx, unsigned int mode) {
 }
 
 bool X64Backend::PopulatePseudoStacktrace(GuestPseudoStackTrace* st) {
-  if (!cvars::enable_host_guest_stack_synchronization) {
-    return false;
-  }
-
   ThreadState* thrd_state = ThreadState::Get();
   if (!thrd_state) {
     return false;  // we're not a guest!

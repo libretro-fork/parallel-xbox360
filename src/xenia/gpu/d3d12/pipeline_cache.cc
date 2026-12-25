@@ -45,18 +45,6 @@
 
 #include "third_party/fmt/include/fmt/xchar.h"
 
-DEFINE_int32(
-    d3d12_pipeline_creation_threads, -1,
-    "Number of threads used for graphics pipeline creation. -1 to calculate "
-    "automatically (75% of logical CPU cores), a positive number to specify "
-    "the number of threads explicitly (up to the number of logical CPU cores), "
-    "0 to disable multithreaded pipeline creation.",
-    "D3D12");
-DEFINE_bool(d3d12_tessellation_wireframe, false,
-            "Display tessellated surfaces as wireframe for debugging.",
-            "D3D12");
-DECLARE_bool(precise_interpolation);
-
 namespace xe {
 namespace gpu {
 namespace d3d12 {
@@ -73,7 +61,6 @@ namespace shaders {
 #include "xenia/gpu/shaders/bytecode/d3d12_dxil/discrete_quad_4cp_hs.h"
 #include "xenia/gpu/shaders/bytecode/d3d12_dxil/discrete_triangle_1cp_hs.h"
 #include "xenia/gpu/shaders/bytecode/d3d12_dxil/discrete_triangle_3cp_hs.h"
-#include "xenia/gpu/shaders/bytecode/d3d12_dxil/placeholder_color_ps.h"
 #include "xenia/gpu/shaders/bytecode/d3d12_dxil/placeholder_ps.h"
 #include "xenia/gpu/shaders/bytecode/d3d12_dxil/tessellation_adaptive_vs.h"
 #include "xenia/gpu/shaders/bytecode/d3d12_dxil/tessellation_indexed_vs.h"
@@ -167,18 +154,10 @@ bool PipelineCache::Initialize() {
         static_cast<PipelineCache*>(opaque)->StoreCreatedPipeline(pipeline, state);
       },
       {});
-  if (cvars::d3d12_pipeline_creation_threads != 0) {
-    size_t creation_thread_count;
-    if (cvars::d3d12_pipeline_creation_threads < 0) {
-      creation_thread_count =
-          std::max(logical_processor_count * 3 / 4, uint32_t(1));
-    } else {
-      creation_thread_count =
-          std::min(uint32_t(cvars::d3d12_pipeline_creation_threads),
-                   logical_processor_count);
-    }
-    creation_queue_.SetThreadCount(creation_thread_count);
-  }
+  size_t creation_thread_count;
+  creation_thread_count =
+      std::max(logical_processor_count * 3 / 4, uint32_t(1));
+  creation_queue_.SetThreadCount(creation_thread_count);
   return true;
 }
 
@@ -535,8 +514,7 @@ uint64_t PipelineCache::GetCurrentSpirvPixelShaderModification(
 bool PipelineCache::precise_interpolation_supported() const {
   // Manual barycentric interpolation, only when the device supports
   // SV_Barycentrics.
-  return cvars::precise_interpolation &&
-         command_processor_.GetD3D12Provider().AreBarycentricsSupported();
+  return command_processor_.GetD3D12Provider().AreBarycentricsSupported();
 }
 
 std::unique_ptr<SpirvShaderTranslator> PipelineCache::CreateTranslator() const {
@@ -617,7 +595,7 @@ XeDxilTextureStageOptions NativeTextureOptions(const XeDxilTextureLayout& layout
   options.signs_word = offsetof(SpirvShaderTranslator::SystemConstants,texture_swizzled_signs)/4;
   options.integer_scale_word = offsetof(SpirvShaderTranslator::SystemConstants,texture_integer_scale_bits)/4;
   options.texture_scale_x = scale_x; options.texture_scale_y = scale_y;
-  options.scale_resolved_offsets = cvars::draw_resolution_scaled_texture_offsets;
+  options.scale_resolved_offsets = true;
   options.resolved_word = offsetof(SpirvShaderTranslator::SystemConstants,textures_resolved)/4;
   return options;
 }
@@ -983,7 +961,6 @@ bool PipelineCache::ConfigurePipeline(
   // creation thread and skip the draw until the real pipeline is ready, instead
   // of translating the VS inline on the draw thread.
   bool defer_without_placeholder = use_placeholder && !make_interpreter &&
-                                   cvars::async_shader_skip_draws &&
                                    !IsGuestVertexReady(*vertex_shader);
   // Both cases build both shaders on the creation thread (the interpreter
   // behind a placeholder, the skip case behind nothing).
@@ -1462,9 +1439,6 @@ bool PipelineCache::GetCurrentStateDescription(
   }
   description_out.counting_depth_only =
       uint32_t(edram_rov_used ? viz_survey : zpd_total);
-  if (tessellated && cvars::d3d12_tessellation_wireframe) {
-    description_out.fill_mode_wireframe = 1;
-  }
 
   // With force_depth_clamp, use the host viewport clamp instead of near and far
   // Z plane clipping. X/Y/W clipping is unchanged. Both 494707EE and 41560881
@@ -1829,10 +1803,6 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
       // Color and depth both go through the pixel shader here, so the no-op
       // would draw nothing at all. Write depth like a depth-only draw.
       if (!use_rov_depth_only_pixel_shader()) return nullptr;
-    } else if (as_interpreter &&
-               cvars::async_shader_vs_interpreter_debug_color) {
-      state_desc.PS.pShaderBytecode = shaders::placeholder_color_ps;
-      state_desc.PS.BytecodeLength = sizeof(shaders::placeholder_color_ps);
     } else {
       state_desc.PS.pShaderBytecode = shaders::placeholder_ps;
       state_desc.PS.BytecodeLength = sizeof(shaders::placeholder_ps);
@@ -2112,28 +2082,9 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
   // Create the D3D12 pipeline state object.
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
   ID3D12PipelineState* state;
-  bool profile = cvars::shader_profiling;
   std::chrono::steady_clock::time_point pso_create_start;
-  if (profile) {
-    pso_create_start = std::chrono::steady_clock::now();
-  }
   HRESULT hr =
       XE_DRAW_CALL((as_placeholder ? XE_DRAW_PLACEHOLDER : XE_DRAW_GUEST_PIPELINE), XE_DRAW_GRAPHICS_PSO, device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)));
-  if (SUCCEEDED(hr) && profile) {
-    // Driver DXIL->ISA compile time.
-    XELOGI(
-        "shader_profiling: pipeline create{} VS {:016X} PS {:016X} {:.3f} ms",
-        as_placeholder ? " (placeholder)" : "",
-        runtime_description.vertex_shader
-            ? runtime_description.vertex_shader->shader().ucode_data_hash()
-            : 0,
-        runtime_description.pixel_shader
-            ? runtime_description.pixel_shader->shader().ucode_data_hash()
-            : 0,
-        std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - pso_create_start)
-            .count());
-  }
   if (FAILED(hr)) {
     if (runtime_description.pixel_shader != nullptr) {
       XELOGE(
@@ -2147,8 +2098,6 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
           "0x{:08X}",
           runtime_description.vertex_shader->shader().ucode_data_hash(), hr);
     }
-    // Log D3D12 debug messages for all pipeline failures.
-    command_processor_.GetD3D12Provider().LogD3D12DebugMessages();
     return nullptr;
   }
   std::wstring name;

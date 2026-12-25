@@ -31,8 +31,6 @@
 #include "xenia/ui/vulkan/vulkan_texture_memory.h"
 #include "xenia/ui/vulkan/vulkan_util.h"
 
-DECLARE_bool(tiled_shared_memory);
-
 namespace xe {
 namespace gpu {
 namespace vulkan {
@@ -790,8 +788,6 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
 
   parameters.upscaler_lod_bias = xe_upscaler_lod_bias_load();
 
-  LogSamplerParameters(binding.fetch_constant, parameters.value);
-
   return parameters;
 }
 
@@ -871,8 +867,7 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters,
   // GetSamplerParameters.
   VkSamplerCreateInfo sampler_create_info = {};
   sampler_create_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-  if (vulkan_device->properties().nonSeamlessCubeMap &&
-      cvars::non_seamless_cube_map) {
+  if (vulkan_device->properties().nonSeamlessCubeMap) {
     sampler_create_info.flags |=
         VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT;
   }
@@ -1259,7 +1254,6 @@ bool VulkanTextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
   if (load_shader == kLoadShaderIndexUnknown) {
     return false;
   }
-  LogTextureLoad(texture_key, load_shader, load_base, load_mips);
   VkPipeline pipeline = texture_key.scaled_resolve
                             ? load_pipelines_scaled_[load_shader]
                             : load_pipelines_[load_shader];
@@ -2307,10 +2301,6 @@ VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed,
 
 VkImageView VulkanTextureCache::VulkanTexture::GetOrCreate3DAs2DImageView(
     bool is_signed, uint32_t host_swizzle) {
-  if (!cvars::gpu_3d_to_2d_texture) {
-    return VK_NULL_HANDLE;
-  }
-
   // Return cached view if available.
   VkImageView& cached_view =
       is_signed ? image_view_3d_as_2d_signed_ : image_view_3d_as_2d_unsigned_;
@@ -3926,11 +3916,6 @@ std::array<size_t, 2> VulkanTextureCache::GetPossibleScaledResolveBufferIndices(
 
 bool VulkanTextureCache::InitializeSparseScaledResolve() {
   if (!IsDrawResolutionScaled()) {
-    return true;
-  }
-
-  if (!cvars::tiled_shared_memory) {
-    XELOGI("VulkanTextureCache: Sparse scaled resolve disabled by CVAR");
     return true;
   }
 

@@ -210,6 +210,9 @@ struct X_SMC_DATA {
 namespace xe {
 namespace kernel {
 
+// The cable to the television: HDMI.
+constexpr uint32_t kAvPack = 8;
+
 // SMC = System Management Controller
 // https://github.com/landaire/LaunchCode/blob/master/LaunchCode/smc.cpp
 // https://github.com/XboxUnity/freestyledash/blob/master/Freestyle/Tools/SMC/smc.cpp

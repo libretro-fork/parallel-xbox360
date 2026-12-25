@@ -12,12 +12,6 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/xam_private.h"
 
-DEFINE_bool(allow_avatar_initialization, false,
-            "Enable Avatar Initialization\n"
-            "Only set true when testing Avatar games. Certain games may crash "
-            "due to requirement of full avatar implementation.",
-            "Kernel");
-
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -35,7 +29,7 @@ dword_result_t XamAvatarInitialize_entry(
     return X_STATUS_SUCCESS;
   }
 
-  return cvars::allow_avatar_initialization ? X_STATUS_SUCCESS : ~0u;
+  return ~0u;
 }
 DECLARE_XAM_EXPORT1(XamAvatarInitialize, kAvatars, kStub);
 

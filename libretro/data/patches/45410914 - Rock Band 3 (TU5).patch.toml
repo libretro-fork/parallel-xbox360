@@ -17,11 +17,11 @@ hash = [
         value = 0x4280d1f1
 
 [[patch]]
-    # This patch requires a build of Xenia Canary that supports writable_code_segments, and having it enabled in the config.
     # Commit 28f3eb6 or later of RB3Enhanced recommended, due to removing the DEMO check.
     name = "Load RB3Enhanced.dll"
     author = "InvoxiPlayGames"
     is_enabled = false
+    writable_code = true
 
     # Replaces a check in _start with a branch to LoadLibrary
     [[patch.be32]]

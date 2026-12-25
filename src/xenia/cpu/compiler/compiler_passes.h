@@ -23,6 +23,5 @@
 #include "xenia/cpu/compiler/passes/preempt_check_injection_pass.h"
 #include "xenia/cpu/compiler/passes/register_allocation_pass.h"
 #include "xenia/cpu/compiler/passes/simplification_pass.h"
-#include "xenia/cpu/compiler/passes/validation_pass.h"
 
 #endif  // XENIA_CPU_COMPILER_COMPILER_PASSES_H_

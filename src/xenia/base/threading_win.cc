@@ -64,7 +64,7 @@ namespace threading {
 void EnableAffinityConfiguration() {
   // chrispy: i don't think this is necessary,
   // affinity always seems to be the system mask? research more
-  // also, maybe if ignore_thread_affinities is on we should use
+  // also, maybe we should use
   // SetProcessAffinityUpdateMode to allow windows to dynamically update
   // our process' affinity (by default windows cannot change the affinity itself
   // at runtime, user code must do it)

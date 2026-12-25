@@ -62,6 +62,9 @@ struct ReserveHelper {
 
 static_assert(sizeof(retro_atomic_int_t) == sizeof(uint32_t));
 
+// How deep guest calls can nest, for each thread.
+constexpr uint32_t kMaxStackpoints = 65536;
+
 struct A64BackendStackpoint {
   uint64_t host_stack_;
   unsigned guest_stack_;
@@ -133,9 +136,7 @@ struct A64BackendContext {
   uint64_t guest_to_host_thunk_address;
   // Same thunk without the q4-q31 save/restore, for CallExtern.
   uint64_t guest_to_host_thunk_no_vec_address;
-  // Helpers Initialize emits into the code cache. The stack-repair entry is
-  // null unless --a64_enable_host_guest_stack_synchronization, which also
-  // gates every site that reads it.
+  // Helpers Initialize emits into the code cache.
   uint64_t synchronize_guest_and_host_stack_helper_address;
   uint64_t vrsqrtefp_scalar_helper_address;
   uint64_t vrsqrtefp_vector_helper_address;

@@ -23,14 +23,6 @@
 // For RequestWin32HighResolutionTimer.
 #include <winternl.h>
 
-DEFINE_bool(win32_high_resolution_timer, true,
-            "Requests high-resolution timer from the NT kernel", "Win32");
-DEFINE_bool(
-    win32_mmcss, true,
-    "Opt in the Multimedia Class Scheduler Service (MMCSS) scheduling for "
-    "prioritized access to CPU resources",
-    "Win32");
-
 namespace xe {
 
 static void RequestWin32HighResolutionTimer() {
@@ -83,12 +75,8 @@ int InitializeWin32App(const std::string_view app_name) {
   xe::InitializeLogging(app_name);
 
   // Request high-performance timing and scheduling.
-  if (cvars::win32_high_resolution_timer) {
-    RequestWin32HighResolutionTimer();
-  }
-  if (cvars::win32_mmcss) {
-    RequestWin32MMCSS();
-  }
+  RequestWin32HighResolutionTimer();
+  RequestWin32MMCSS();
 
   return 0;
 }

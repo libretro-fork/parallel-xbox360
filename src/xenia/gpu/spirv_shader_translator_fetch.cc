@@ -19,19 +19,13 @@
 #include "xenia/gpu/render_target_cache.h"
 #include "xenia/gpu/spirv_compatibility.h"
 
-DECLARE_bool(spirv_fine_derivatives);
-
 namespace xe {
 namespace gpu {
 
 namespace {
 // The implementation picks which pixels of the quad a coarse derivative uses.
-spv::Op DerivativeXOp() {
-  return cvars::spirv_fine_derivatives ? spv::OpDPdxFine : spv::OpDPdxCoarse;
-}
-spv::Op DerivativeYOp() {
-  return cvars::spirv_fine_derivatives ? spv::OpDPdyFine : spv::OpDPdyCoarse;
-}
+spv::Op DerivativeXOp() { return spv::OpDPdxCoarse; }
+spv::Op DerivativeYOp() { return spv::OpDPdyCoarse; }
 }  // namespace
 
 bool SpirvShaderTranslator::IsGuestPixelCenterFetchNeeded() const {
@@ -44,9 +38,6 @@ bool SpirvShaderTranslator::IsGuestPixelCenterFetchNeeded() const {
 
 void SpirvShaderTranslator::ProcessVertexFetchInstruction(
     const ParsedVertexFetchInstruction& instr) {
-  if (BisectSkipsInstruction()) {
-    return;
-  }
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
 
   uint32_t used_result_components = instr.result.GetUsedResultComponents();
@@ -551,14 +542,10 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
     }
   }
   StoreResult(instr.result, result);
-  BisectSnapshotAfterInstruction();
 }
 
 void SpirvShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
-  if (BisectSkipsInstruction()) {
-    return;
-  }
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
 
   EnsureBuildPointAvailable();
@@ -1178,8 +1165,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
     // Check if this texture is from a resolution-scaled resolve operation.
     // This affects both size and offset calculations.
     spv::Id is_texture_resolved = spv::NoResult;
-    if (cvars::draw_resolution_scaled_texture_offsets &&
-        (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1)) {
+    if ((draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1)) {
       // Load textures_resolved from system constants.
       id_scratch_.count = 0;
       ScratchPush(&id_scratch_,
@@ -2809,7 +2795,6 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
     result_vector = result[result_component_index];
   }
   StoreResult(instr.result, result_vector);
-  BisectSnapshotAfterInstruction();
 }
 
 size_t SpirvShaderTranslator::FindOrAddTextureBinding(

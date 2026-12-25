@@ -20,16 +20,6 @@
 #include "xenia/base/cvar.h"
 #include "xenia/cpu/backend/x64/x64_stack_layout.h"
 
-DEFINE_bool(xop_rotates, false, "rotate via xop", "x64");
-
-DEFINE_bool(xop_left_shifts, false, "shl via xop", "x64");
-
-DEFINE_bool(xop_right_shifts, false, "shr via xop", "x64");
-
-DEFINE_bool(xop_arithmetic_right_shifts, false, "sar via xop", "x64");
-
-DEFINE_bool(xop_compares, true, "compare via xop", "x64");
-
 namespace xe {
 namespace cpu {
 namespace backend {
@@ -443,7 +433,7 @@ struct VECTOR_COMPARE_SGE_V128
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     EmitAssociativeBinaryXmmOp(
         e, i, [&i](X64Emitter& e, Xmm dest, Xmm src1, Xmm src2) {
-          if (cvars::xop_compares && e.IsFeatureEnabled(kX64EmitXOP)) {
+          if (e.IsFeatureEnabled(kX64EmitXOP)) {
             switch (i.instr->flags) {
               case INT8_TYPE:
                 e.vpcomb(dest, src1, src2, xopcompare_e::GTE);
@@ -918,52 +908,22 @@ EMITTER_OPCODE_TABLE(OPCODE_VECTOR_SUB, VECTOR_SUB);
 // OPCODE_VECTOR_SHL
 // ============================================================================
 
-static XmmConst GetShiftmaskForType(unsigned typ) {
-  if (typ == INT8_TYPE) {
-    return XMMXOPByteShiftMask;
-  } else if (typ == INT16_TYPE) {
-    return XMMXOPWordShiftMask;
-  } else {
-    return XMMXOPDwordShiftMask;
-  }
-}
 struct VECTOR_SHL_V128
     : Sequence<VECTOR_SHL_V128, I<OPCODE_VECTOR_SHL, V128Op, V128Op, V128Op>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
-    if (cvars::xop_left_shifts && e.IsFeatureEnabled(kX64EmitXOP)) {
-      Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm0);
-      Xmm src2 = GetInputRegOrConstant(e, i.src2, e.xmm1);
-
-      e.vpand(e.xmm2, src2,
-              e.GetXmmConstPtr(GetShiftmaskForType(i.instr->flags)));
-
-      switch (i.instr->flags) {
-        case INT8_TYPE:
-          e.vpshlb(i.dest, src1, e.xmm2);
-          break;
-        case INT16_TYPE:
-          e.vpshlw(i.dest, src1, e.xmm2);
-          break;
-        case INT32_TYPE:
-          e.vpshld(i.dest, src1, e.xmm2);
-          break;
-      }
-
-    } else {
-      switch (i.instr->flags) {
-        case INT8_TYPE:
-          EmitInt8(e, i);
-          break;
-        case INT16_TYPE:
-          EmitInt16(e, i);
-          break;
-        case INT32_TYPE:
-          EmitInt32(e, i);
-          break;
-        default:
-          assert_always();
-          break;
-      }
+    switch (i.instr->flags) {
+      case INT8_TYPE:
+        EmitInt8(e, i);
+        break;
+      case INT16_TYPE:
+        EmitInt16(e, i);
+        break;
+      case INT32_TYPE:
+        EmitInt32(e, i);
+        break;
+      default:
+        assert_always();
+        break;
     }
   }
 
@@ -1358,45 +1318,19 @@ EMITTER_OPCODE_TABLE(OPCODE_VECTOR_SHL, VECTOR_SHL_V128);
 struct VECTOR_SHR_V128
     : Sequence<VECTOR_SHR_V128, I<OPCODE_VECTOR_SHR, V128Op, V128Op, V128Op>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
-    if (cvars::xop_right_shifts && e.IsFeatureEnabled(kX64EmitXOP)) {
-      Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm0);
-      Xmm src2 = GetInputRegOrConstant(e, i.src2, e.xmm1);
-
-      e.vpand(e.xmm2, src2,
-              e.GetXmmConstPtr(GetShiftmaskForType(i.instr->flags)));
-
-      e.vpcmpeqb(e.xmm3, e.xmm3);
-
-      switch (i.instr->flags) {
-        case INT8_TYPE:
-          e.vpsignb(e.xmm2, e.xmm3);
-          e.vpshlb(i.dest, src1, e.xmm2);
-          break;
-        case INT16_TYPE:
-          e.vpsignw(e.xmm2, e.xmm3);
-          e.vpshlw(i.dest, src1, e.xmm2);
-          break;
-        case INT32_TYPE:
-          e.vpsignd(e.xmm2, e.xmm3);
-          e.vpshld(i.dest, src1, e.xmm2);
-          break;
-      }
-
-    } else {
-      switch (i.instr->flags) {
-        case INT8_TYPE:
-          EmitInt8(e, i);
-          break;
-        case INT16_TYPE:
-          EmitInt16(e, i);
-          break;
-        case INT32_TYPE:
-          EmitInt32(e, i);
-          break;
-        default:
-          assert_always();
-          break;
-      }
+    switch (i.instr->flags) {
+      case INT8_TYPE:
+        EmitInt8(e, i);
+        break;
+      case INT16_TYPE:
+        EmitInt16(e, i);
+        break;
+      case INT32_TYPE:
+        EmitInt32(e, i);
+        break;
+      default:
+        assert_always();
+        break;
     }
   }
 
@@ -1645,45 +1579,19 @@ EMITTER_OPCODE_TABLE(OPCODE_VECTOR_SHR, VECTOR_SHR_V128);
 struct VECTOR_SHA_V128
     : Sequence<VECTOR_SHA_V128, I<OPCODE_VECTOR_SHA, V128Op, V128Op, V128Op>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
-    if (cvars::xop_arithmetic_right_shifts && e.IsFeatureEnabled(kX64EmitXOP)) {
-      Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm0);
-      Xmm src2 = GetInputRegOrConstant(e, i.src2, e.xmm1);
-
-      e.vpand(e.xmm2, src2,
-              e.GetXmmConstPtr(GetShiftmaskForType(i.instr->flags)));
-
-      e.vpcmpeqb(e.xmm3, e.xmm3);
-
-      switch (i.instr->flags) {
-        case INT8_TYPE:
-          e.vpsignb(e.xmm2, e.xmm3);
-          e.vpshab(i.dest, src1, e.xmm2);
-          break;
-        case INT16_TYPE:
-          e.vpsignw(e.xmm2, e.xmm3);
-          e.vpshaw(i.dest, src1, e.xmm2);
-          break;
-        case INT32_TYPE:
-          e.vpsignd(e.xmm2, e.xmm3);
-          e.vpshad(i.dest, src1, e.xmm2);
-          break;
-      }
-
-    } else {
-      switch (i.instr->flags) {
-        case INT8_TYPE:
-          EmitInt8(e, i);
-          break;
-        case INT16_TYPE:
-          EmitInt16(e, i);
-          break;
-        case INT32_TYPE:
-          EmitInt32(e, i);
-          break;
-        default:
-          assert_always();
-          break;
-      }
+    switch (i.instr->flags) {
+      case INT8_TYPE:
+        EmitInt8(e, i);
+        break;
+      case INT16_TYPE:
+        EmitInt16(e, i);
+        break;
+      case INT32_TYPE:
+        EmitInt32(e, i);
+        break;
+      default:
+        assert_always();
+        break;
     }
   }
 
@@ -1931,158 +1839,137 @@ struct VECTOR_ROTATE_LEFT_V128
     : Sequence<VECTOR_ROTATE_LEFT_V128,
                I<OPCODE_VECTOR_ROTATE_LEFT, V128Op, V128Op, V128Op>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
-    if (cvars::xop_rotates && e.IsFeatureEnabled(kX64EmitXOP)) {
-      Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm0);
-      Xmm src2 = GetInputRegOrConstant(e, i.src2, e.xmm1);
+    unsigned stack_offset_src1 = StackLayout::GUEST_SCRATCH;
+    unsigned stack_offset_src2 = StackLayout::GUEST_SCRATCH + 16;
+    switch (i.instr->flags) {
+      case INT8_TYPE: {
+        if (i.src1.is_constant) {
+          e.StashConstantXmm(0, i.src1.constant());
+          stack_offset_src1 = X64Emitter::kStashOffset;
 
-      e.vpand(e.xmm2, src2,
-              e.GetXmmConstPtr(GetShiftmaskForType(i.instr->flags)));
-
-      switch (i.instr->flags) {
-        case INT8_TYPE:
-          e.vprotb(i.dest, src1, e.xmm2);
-          break;
-        case INT16_TYPE:
-          e.vprotw(i.dest, src1, e.xmm2);
-          break;
-        case INT32_TYPE:
-          e.vprotd(i.dest, src1, e.xmm2);
-          break;
-      }
-
-    } else {
-      unsigned stack_offset_src1 = StackLayout::GUEST_SCRATCH;
-      unsigned stack_offset_src2 = StackLayout::GUEST_SCRATCH + 16;
-      switch (i.instr->flags) {
-        case INT8_TYPE: {
-          if (i.src1.is_constant) {
-            e.StashConstantXmm(0, i.src1.constant());
-            stack_offset_src1 = X64Emitter::kStashOffset;
-
-          } else {
-            e.vmovdqa(e.ptr[e.rsp + stack_offset_src1], i.src1);
-          }
-
-          if (i.src2.is_constant) {
-            e.StashConstantXmm(1, i.src2.constant());
-            stack_offset_src2 = X64Emitter::kStashOffset + 16;
-          } else {
-            e.vmovdqa(e.ptr[e.rsp + stack_offset_src2], i.src2);
-          }
-
-          Xbyak::Label rotate_iter;
-
-          e.xor_(e.edx, e.edx);
-
-          e.L(rotate_iter);
-          e.movzx(e.ecx, e.byte[e.rsp + stack_offset_src2 + e.rdx]);
-
-          e.rol(e.byte[e.rsp + stack_offset_src1 + e.rdx], e.cl);
-
-          e.add(e.edx, 1);
-
-          e.cmp(e.edx, 16);
-          e.jnz(rotate_iter);
-          e.vmovdqa(i.dest, e.byte[e.rsp + stack_offset_src1]);
-
-        } break;
-        case INT16_TYPE: {
-          if (i.src1.is_constant) {
-            e.StashConstantXmm(0, i.src1.constant());
-            stack_offset_src1 = X64Emitter::kStashOffset;
-
-          } else {
-            e.vmovdqa(e.ptr[e.rsp + stack_offset_src1], i.src1);
-          }
-
-          if (i.src2.is_constant) {
-            e.StashConstantXmm(1, i.src2.constant());
-            stack_offset_src2 = X64Emitter::kStashOffset + 16;
-          } else {
-            e.vmovdqa(e.ptr[e.rsp + stack_offset_src2], i.src2);
-          }
-
-          Xbyak::Label rotate_iter;
-
-          e.xor_(e.edx, e.edx);
-
-          e.L(rotate_iter);
-          e.movzx(e.ecx, e.word[e.rsp + stack_offset_src2 + e.rdx]);
-          e.rol(e.word[e.rsp + stack_offset_src1 + e.rdx], e.cl);
-
-          e.add(e.edx, 2);
-
-          e.cmp(e.edx, 16);
-          e.jnz(rotate_iter);
-          e.vmovdqa(i.dest, e.byte[e.rsp + stack_offset_src1]);
-
-        } break;
-        case INT32_TYPE: {
-          if (e.IsFeatureEnabled(kX64EmitAVX512Ortho)) {
-            const Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm1);
-            if (i.src2.is_constant) {
-              e.LoadConstantXmm(e.xmm0, i.src2.constant());
-              e.vprolvd(i.dest, src1, e.xmm0);
-            } else {
-              e.vprolvd(i.dest, src1, i.src2);
-            }
-          } else if (e.IsFeatureEnabled(kX64EmitAVX2)) {
-            // xmm3 is the one scratch nothing below writes.
-            const Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm3);
-            Xmm temp = i.dest;
-            if (i.dest == i.src1 || i.dest == i.src2) {
-              temp = e.xmm2;
-            }
-            // Shift left (to get high bits):
-            if (i.src2.is_constant) {
-              e.LoadConstantXmm(temp, i.src2.constant());
-              e.vpand(e.xmm0, temp, e.GetXmmConstPtr(XMMShiftMaskPS));
-            } else {
-              e.vpand(e.xmm0, i.src2, e.GetXmmConstPtr(XMMShiftMaskPS));
-            }
-            e.vpsllvd(e.xmm1, src1, e.xmm0);
-            // Shift right (to get low bits):
-            e.vmovdqa(temp, e.GetXmmConstPtr(XMMPI32));
-            e.vpsubd(temp, e.xmm0);
-            e.vpsrlvd(i.dest, src1, temp);
-            // Merge:
-            e.vpor(i.dest, e.xmm1);
-          } else {
-            if (i.src1.is_constant) {
-              e.StashConstantXmm(0, i.src1.constant());
-              stack_offset_src1 = X64Emitter::kStashOffset;
-
-            } else {
-              e.vmovdqa(e.ptr[e.rsp + stack_offset_src1], i.src1);
-            }
-
-            if (i.src2.is_constant) {
-              e.StashConstantXmm(1, i.src2.constant());
-              stack_offset_src2 = X64Emitter::kStashOffset + 16;
-            } else {
-              e.vmovdqa(e.ptr[e.rsp + stack_offset_src2], i.src2);
-            }
-
-            Xbyak::Label rotate_iter;
-
-            e.xor_(e.edx, e.edx);
-
-            e.L(rotate_iter);
-            e.mov(e.ecx, e.dword[e.rsp + stack_offset_src2 + e.rdx]);
-            e.rol(e.dword[e.rsp + stack_offset_src1 + e.rdx], e.cl);
-
-            e.add(e.edx, 4);
-
-            e.cmp(e.edx, 16);
-            e.jnz(rotate_iter);
-            e.vmovdqa(i.dest, e.byte[e.rsp + stack_offset_src1]);
-          }
-          break;
+        } else {
+          e.vmovdqa(e.ptr[e.rsp + stack_offset_src1], i.src1);
         }
-        default:
-          assert_always();
-          break;
+
+        if (i.src2.is_constant) {
+          e.StashConstantXmm(1, i.src2.constant());
+          stack_offset_src2 = X64Emitter::kStashOffset + 16;
+        } else {
+          e.vmovdqa(e.ptr[e.rsp + stack_offset_src2], i.src2);
+        }
+
+        Xbyak::Label rotate_iter;
+
+        e.xor_(e.edx, e.edx);
+
+        e.L(rotate_iter);
+        e.movzx(e.ecx, e.byte[e.rsp + stack_offset_src2 + e.rdx]);
+
+        e.rol(e.byte[e.rsp + stack_offset_src1 + e.rdx], e.cl);
+
+        e.add(e.edx, 1);
+
+        e.cmp(e.edx, 16);
+        e.jnz(rotate_iter);
+        e.vmovdqa(i.dest, e.byte[e.rsp + stack_offset_src1]);
+
+      } break;
+      case INT16_TYPE: {
+        if (i.src1.is_constant) {
+          e.StashConstantXmm(0, i.src1.constant());
+          stack_offset_src1 = X64Emitter::kStashOffset;
+
+        } else {
+          e.vmovdqa(e.ptr[e.rsp + stack_offset_src1], i.src1);
+        }
+
+        if (i.src2.is_constant) {
+          e.StashConstantXmm(1, i.src2.constant());
+          stack_offset_src2 = X64Emitter::kStashOffset + 16;
+        } else {
+          e.vmovdqa(e.ptr[e.rsp + stack_offset_src2], i.src2);
+        }
+
+        Xbyak::Label rotate_iter;
+
+        e.xor_(e.edx, e.edx);
+
+        e.L(rotate_iter);
+        e.movzx(e.ecx, e.word[e.rsp + stack_offset_src2 + e.rdx]);
+        e.rol(e.word[e.rsp + stack_offset_src1 + e.rdx], e.cl);
+
+        e.add(e.edx, 2);
+
+        e.cmp(e.edx, 16);
+        e.jnz(rotate_iter);
+        e.vmovdqa(i.dest, e.byte[e.rsp + stack_offset_src1]);
+
+      } break;
+      case INT32_TYPE: {
+        if (e.IsFeatureEnabled(kX64EmitAVX512Ortho)) {
+          const Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm1);
+          if (i.src2.is_constant) {
+            e.LoadConstantXmm(e.xmm0, i.src2.constant());
+            e.vprolvd(i.dest, src1, e.xmm0);
+          } else {
+            e.vprolvd(i.dest, src1, i.src2);
+          }
+        } else if (e.IsFeatureEnabled(kX64EmitAVX2)) {
+          // xmm3 is the one scratch nothing below writes.
+          const Xmm src1 = GetInputRegOrConstant(e, i.src1, e.xmm3);
+          Xmm temp = i.dest;
+          if (i.dest == i.src1 || i.dest == i.src2) {
+            temp = e.xmm2;
+          }
+          // Shift left (to get high bits):
+          if (i.src2.is_constant) {
+            e.LoadConstantXmm(temp, i.src2.constant());
+            e.vpand(e.xmm0, temp, e.GetXmmConstPtr(XMMShiftMaskPS));
+          } else {
+            e.vpand(e.xmm0, i.src2, e.GetXmmConstPtr(XMMShiftMaskPS));
+          }
+          e.vpsllvd(e.xmm1, src1, e.xmm0);
+          // Shift right (to get low bits):
+          e.vmovdqa(temp, e.GetXmmConstPtr(XMMPI32));
+          e.vpsubd(temp, e.xmm0);
+          e.vpsrlvd(i.dest, src1, temp);
+          // Merge:
+          e.vpor(i.dest, e.xmm1);
+        } else {
+          if (i.src1.is_constant) {
+            e.StashConstantXmm(0, i.src1.constant());
+            stack_offset_src1 = X64Emitter::kStashOffset;
+
+          } else {
+            e.vmovdqa(e.ptr[e.rsp + stack_offset_src1], i.src1);
+          }
+
+          if (i.src2.is_constant) {
+            e.StashConstantXmm(1, i.src2.constant());
+            stack_offset_src2 = X64Emitter::kStashOffset + 16;
+          } else {
+            e.vmovdqa(e.ptr[e.rsp + stack_offset_src2], i.src2);
+          }
+
+          Xbyak::Label rotate_iter;
+
+          e.xor_(e.edx, e.edx);
+
+          e.L(rotate_iter);
+          e.mov(e.ecx, e.dword[e.rsp + stack_offset_src2 + e.rdx]);
+          e.rol(e.dword[e.rsp + stack_offset_src1 + e.rdx], e.cl);
+
+          e.add(e.edx, 4);
+
+          e.cmp(e.edx, 16);
+          e.jnz(rotate_iter);
+          e.vmovdqa(i.dest, e.byte[e.rsp + stack_offset_src1]);
+        }
+        break;
       }
+      default:
+        assert_always();
+        break;
     }
   }
 };

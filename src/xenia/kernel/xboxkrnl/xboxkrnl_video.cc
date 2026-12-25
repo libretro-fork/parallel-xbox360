@@ -28,7 +28,6 @@ DEFINE_int32(
 
 // Defined in gpu_flags.cc
 DECLARE_bool(use_50Hz_mode);
-DEFINE_bool(interlaced, false, "Toggles interlaced mode.", "Video");
 
 // TODO: This is stored in XConfig somewhere, probably in video flags.
 DEFINE_bool(widescreen, true, "Toggles between 16:9 and 4:3 aspect ratio.",
@@ -39,10 +38,6 @@ DEFINE_bool(widescreen, true, "Toggles between 16:9 and 4:3 aspect ratio.",
 DEFINE_uint32(kernel_display_gamma_type, 2,
               "Display gamma type: 0 - linear, 1 - sRGB (CRT), 2 - BT.709 "
               "(HDTV), 3 - power specified via kernel_display_gamma_power.",
-              "Kernel");
-UPDATE_from_uint32(kernel_display_gamma_type, 2020, 12, 31, 13, 1);
-DEFINE_double(kernel_display_gamma_power, 2.22222233,
-              "Display gamma to use with kernel_display_gamma_type 3.",
               "Kernel");
 
 inline const static uint32_t GetVideoStandard() {
@@ -111,7 +106,7 @@ void VdGetCurrentDisplayGamma_entry(lpdword_t type_ptr, lpfloat_t power_ptr) {
     *type_ptr = cvars::kernel_display_gamma_type;
   }
   if (power_ptr) {
-    *power_ptr = float(cvars::kernel_display_gamma_power);
+    *power_ptr = 2.22222233f;
   }
 }
 DECLARE_XBOXKRNL_EXPORT1(VdGetCurrentDisplayGamma, kVideo, kStub);
@@ -201,7 +196,7 @@ void VdQueryVideoMode(X_VIDEO_MODE* video_mode,
 
   video_mode->display_width = display_res.first;
   video_mode->display_height = display_res.second;
-  video_mode->is_interlaced = cvars::interlaced;
+  video_mode->is_interlaced = false;
   video_mode->is_widescreen = cvars::widescreen;
   video_mode->is_hi_def = video_mode->display_width >= 0x500;
   video_mode->refresh_rate = GetVideoRefreshRate();

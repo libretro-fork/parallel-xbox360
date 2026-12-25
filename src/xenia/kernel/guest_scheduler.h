@@ -53,9 +53,6 @@ class GuestScheduler {
   bool WaitUntilPaused(int64_t timeout_us);
   bool paused() const { return xe_pause_gate_is_paused(pause_gate_) != 0; }
 
-  // True if the cooperative scheduler is active (gated by the cvar).
-  static bool enabled();
-
   // Starts the per-CPU dispatch threads the first time it is called (no-op
   // after).
   void EnsureStarted();
@@ -310,11 +307,6 @@ class GuestScheduler {
   void LinkReadyLocked(Cpu& cpu, XThread* thread, bool at_head);
   // Out-of-line so the yield fast path stays a single relaxed bool load.
   void ReportGlobalLockHazard();
-  // Counts and reports one starvation promotion on |cpu_index|.
-  void NoteStarvation(int cpu_index, XThread* runner, XThread* victim,
-                      uint32_t spun);
-  // Microseconds |thread| has spent in a ready list, 0 if never stamped.
-  uint64_t ready_wait_us(XThread* thread) const;
 
   KernelState* kernel_state_;
 
@@ -371,30 +363,8 @@ class GuestScheduler {
     std::function<void()> fn;
     static void Invoke(void* context);
   };
-  // Dispatch counters reported when guest_scheduler_stats is set.
-  struct Stats {
-    std::atomic<uint64_t> repolls{0};         // RereadyBlocked passes
-    std::atomic<uint64_t> rereadied{0};       // waiters actually re-readied
-    std::atomic<uint64_t> idle_wakes{0};      // timed wakes of a parked CPU
-    std::atomic<uint64_t> switches{0};        // fiber dispatches
-    std::atomic<uint64_t> skipped_yields{0};  // yields with nothing to run
-    std::atomic<uint64_t> yield_downs{0};     // yields that ran a lower prio
-    // Of those, the ones the starvation escape hatch forced.
-    std::atomic<uint64_t> starvation_yields{0};
-    std::atomic<uint64_t> background_windows{0};  // vblanks that opened one
-    std::atomic<uint64_t> background_picks{0};    // dispatches the mask steered
-    // Ready-list wait before dispatch, the direct measure of priority
-    // inversion. Only accumulated while guest_scheduler_stats is set.
-    std::atomic<uint64_t> ready_wait_ticks{0};
-    std::atomic<uint64_t> ready_wait_count{0};
-    std::atomic<uint64_t> ready_wait_max_ticks{0};
-
-  };
-  Stats stats_;
-  uint64_t stats_last_report_ms_ = 0;
   // Calibrated in EnsureStarted, used to render ready-list wait times.
   double ticks_per_us_ = 0.0;
-  void ReportStatsIfDue();
 
   std::once_flag io_once_;
   std::atomic<bool> io_started_{false};

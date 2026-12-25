@@ -49,13 +49,6 @@
 #include <vector>
 #endif
 
-DEFINE_bool(
-    profiler_dump_html, false,
-    "Dump the profiler capture as a browsable HTML timeline rather than "
-    "aggregate CSV. Carries every logged scope, so it runs to hundreds "
-    "of megabytes.",
-    "UI");
-
 namespace xe {
 
 #if XE_OPTION_PROFILING
@@ -134,17 +127,13 @@ void Profiler::Initialize() {
 void Profiler::Dump() {
   const int max_frames =
       MICROPROFILE_MAX_FRAME_HISTORY - MICROPROFILE_GPU_FRAME_DELAY - 3;
-  const char* path = cvars::profiler_dump_html ? "profile.html" : "profile.csv";
+  const char* path = "profile.csv";
   FILE* f = fopen(path, "w");
   if (!f) {
     XELOGE("Failed to open {} for the profiler dump", path);
     return;
   }
-  if (cvars::profiler_dump_html) {
-    MicroProfileDumpHtml(MicroProfileWriteFile, f, max_frames, nullptr);
-  } else {
-    MicroProfileDumpCsv(MicroProfileWriteFile, f, max_frames);
-  }
+  MicroProfileDumpCsv(MicroProfileWriteFile, f, max_frames);
   fclose(f);
   XELOGI("Profiler dump written to {}", path);
 }

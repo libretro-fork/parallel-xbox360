@@ -17,14 +17,6 @@
 #include "xenia/cpu/function.h"
 #include "xenia/cpu/processor.h"
 
-DEFINE_bool(inline_mmio_access, true, "Inline constant MMIO loads and stores.",
-            "CPU");
-
-DEFINE_bool(permit_float_constant_evaluation, false,
-            "Allow float constant evaluation, may produce incorrect results "
-            "and break games math",
-            "CPU");
-
 namespace xe {
 namespace cpu {
 namespace compiler {
@@ -74,8 +66,7 @@ bool ConstantPropagationPass::Run(HIRBuilder* builder, bool& result) {
   auto block = builder->first_block();
   while (block) {
     for (auto i = block->instr_head; i; i = i->next) {
-      if (((i->opcode->flags & OPCODE_FLAG_DISALLOW_CONSTANT_FOLDING) != 0) &&
-          !cvars::permit_float_constant_evaluation) {
+      if (((i->opcode->flags & OPCODE_FLAG_DISALLOW_CONSTANT_FOLDING) != 0)) {
         continue;
       }
       bool might_be_floatop = false;
@@ -88,8 +79,7 @@ bool ConstantPropagationPass::Run(HIRBuilder* builder, bool& result) {
         might_be_floatop |= i->dest->MaybeFloaty();
       }
 
-      bool should_skip_because_of_float =
-          might_be_floatop && !cvars::permit_float_constant_evaluation;
+      bool should_skip_because_of_float = might_be_floatop;
 
       auto v = i->dest;
       switch (i->opcode->num) {
@@ -267,7 +257,7 @@ bool ConstantPropagationPass::Run(HIRBuilder* builder, bool& result) {
 
             auto mmio_range =
                 processor_->memory()->LookupVirtualMappedRange(address);
-            if (cvars::inline_mmio_access && mmio_range) {
+            if (mmio_range) {
               i->Replace(&OPCODE_LOAD_MMIO_info, 0);
               i->src1.offset = reinterpret_cast<uint64_t>(mmio_range);
               i->src2.offset = address;
@@ -319,7 +309,7 @@ bool ConstantPropagationPass::Run(HIRBuilder* builder, bool& result) {
           break;
         case OPCODE_STORE:
         case OPCODE_STORE_OFFSET:
-          if (cvars::inline_mmio_access && i->src1.value->IsConstant()) {
+          if (i->src1.value->IsConstant()) {
             auto address = i->src1.value->constant.i32;
             if (i->opcode->num == OPCODE_STORE_OFFSET) {
               address += i->src2.value->constant.i32;

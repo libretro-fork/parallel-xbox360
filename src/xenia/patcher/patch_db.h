@@ -68,6 +68,8 @@ struct PatchInfoEntry {
   std::string patch_author;
   std::vector<PatchDataEntry> patch_data;
   bool is_enabled;
+  // It loads a mod that changes the title's code while that runs.
+  bool writable_code;
 };
 
 struct PatchFileEntry {

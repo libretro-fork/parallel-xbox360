@@ -29,7 +29,6 @@
 #include "xenia/kernel/util/xlast.h"
 #include "xenia/memory.h"
 #include "xenia/patcher/patcher.h"
-#include "xenia/patcher/plugin_loader.h"
 #include "xenia/vfs/device.h"
 #include "xenia/vfs/virtual_file_system.h"
 #include "xenia/vfs/xbe_metadata.h"
@@ -194,7 +193,6 @@ class Emulator {
 
   patcher::Patcher* patcher() const { return patcher_.get(); }
 
-  patcher::PluginLoader* plugin_loader() const { return plugin_loader_.get(); }
 
   kernel::util::GameInfoDatabase* game_info_database() const {
     return game_info_database_.get();
@@ -377,12 +375,10 @@ class Emulator {
   std::unique_ptr<cpu::ExportResolver> export_resolver_;
   std::unique_ptr<vfs::VirtualFileSystem> file_system_;
   std::unique_ptr<patcher::Patcher> patcher_;
-  std::unique_ptr<patcher::PluginLoader> plugin_loader_;
 
   std::unique_ptr<kernel::KernelState> kernel_state_;
 
   kernel::object_ref<kernel::XThread> main_thread_;
-  kernel::object_ref<kernel::XHostThread> plugin_loader_thread_;
   std::optional<uint32_t> title_id_;  // Currently running title ID
   uint8_t current_disc_number_ = 0;
   std::unique_ptr<kernel::util::GameInfoDatabase> game_info_database_;

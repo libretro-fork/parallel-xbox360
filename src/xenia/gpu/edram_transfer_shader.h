@@ -278,14 +278,14 @@ struct EdramTransferShaderOptions {
   // per-draw-sample path.
   bool sample_index_push_constant = false;
 
-  // float24 depth handling, from the cvars of the same name as the backend
+  // float24 depth handling, as the backend
   // resolved them: whether guest depth was already rounded to float24 by the
   // pixel shader, and whether rounding is to nearest even rather than toward
   // zero.
   bool depth_float24_round = false;
   bool depth_float24_convert_in_pixel_shader = false;
 
-  // From the cvar of the same name: keep the stencil bit passes' discard rather
+  // Keep the stencil bit passes' discard rather
   // than letting a fully packed value through.
   bool no_discard_stencil = false;
 

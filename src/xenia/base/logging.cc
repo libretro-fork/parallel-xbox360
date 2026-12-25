@@ -10,7 +10,6 @@
 #include "xenia/base/platform.h"
 #include "xenia/base/threading.h"
 
-DEFINE_uint32(log_mask, 0, "Disabled diagnostic categories", "Logging");
 DEFINE_int32(log_level, 1, "Maximum frontend severity (0=error, 1=warning)", "Logging");
 
 namespace xe {
@@ -43,8 +42,8 @@ bool logging::IsLogEnabled(LogLevel level, uint32_t mask) {
   if (level > LogLevel::Warning) return false;
 #endif
   return level >= LogLevel::Error && !emitting &&
-      retro_atomic_load_acquire_int(&logging_active) &&
-      static_cast<int32_t>(level) <= cvars::log_level && !(mask & cvars::log_mask);
+         retro_atomic_load_acquire_int(&logging_active) &&
+         static_cast<int32_t>(level) <= cvars::log_level;
 }
 uint32_t logging::GetFrameNumber() {
   return static_cast<uint32_t>(retro_atomic_load_relaxed_size(&frame_number));

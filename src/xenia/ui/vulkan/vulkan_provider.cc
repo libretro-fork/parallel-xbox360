@@ -15,21 +15,6 @@
 #include "xenia/base/logging.h"
 #include "xenia/ui/vulkan/vulkan_presenter.h"
 
-DEFINE_int32(
-    vulkan_validation, 0,
-    "Vulkan validation level. 0=off, 1=standard (VK_LAYER_KHRONOS_validation: "
-    "API correctness, object lifetime, parameter checks), 2=+synchronization "
-    "validation (catches missing barriers and RAW/WAW hazards; 2-5x slowdown), "
-    "3=+GPU-assisted (catches OOB shader buffer accesses; 3-10x slowdown). "
-    "Messages go to the Xenia log if 'vulkan_log_debug_messages' is enabled, "
-    "or to the OS debug output otherwise.",
-    "Vulkan");
-
-DEFINE_int32(vulkan_device, -1,
-             "Index of the preferred Vulkan physical device, or -1 to use any "
-             "compatible device.",
-             "Vulkan");
-
 namespace xe {
 namespace ui {
 namespace vulkan {
@@ -58,8 +43,7 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(
   }
 #endif
 
-  provider->vulkan_instance_ =
-      VulkanInstance::Create(false, cvars::vulkan_validation);
+  provider->vulkan_instance_ = VulkanInstance::Create(false, 0);
   if (!provider->vulkan_instance_) {
     return nullptr;
   }
@@ -88,16 +72,7 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(
            physical_device_properties.deviceName);
   }
 
-  const int32_t preferred_physical_device_index = cvars::vulkan_device;
-  if (preferred_physical_device_index >= 0 &&
-      uint32_t(preferred_physical_device_index) < physical_devices.size()) {
-    provider->vulkan_device_ = VulkanDevice::CreateIfSupported(
-        provider->vulkan_instance_.get(),
-        physical_devices[preferred_physical_device_index], with_gpu_emulation,
-        false);
-  }
-
-  if (!provider->vulkan_device_) {
+  {
     for (const VkPhysicalDevice physical_device : physical_devices) {
       provider->vulkan_device_ = VulkanDevice::CreateIfSupported(
           provider->vulkan_instance_.get(), physical_device, with_gpu_emulation,
@@ -114,7 +89,6 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(
       return nullptr;
     }
   }
-
 
   return provider;
 }

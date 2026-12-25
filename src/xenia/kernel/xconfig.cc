@@ -11,15 +11,18 @@
 
 #include <cstring>
 
+#include "libretro/core_title_settings.h"
 #include "libretro/core_xconfig.h"
-#include "xenia/config.h"
+#include "xenia/base/filesystem.h"
+#include "xenia/base/logging.h"
+#include "xenia/base/string.h"
+#include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 
-// XConfig settings are kept as cvars so they flow through Xenia's existing
-// (per-game) config system. This class is only a guest-facing facade: reads
-// translate cvars/constants into the guest XConfig byte format, and guest
-// writes are persisted as per-game overrides.
+// The console's settings are cvars, set from the core options. This class is
+// what a title sees of them: reads give the guest's bytes, and writes change
+// the cvar.
 DEFINE_int32(user_language, 1,
              "User language ID.\n"
              "  1=en  2=ja  3=de  4=fr  5=es  6=it  7=ko  8=zh\n"
@@ -92,16 +95,61 @@ xe_xconfig_values CurrentValues() {
   return values;
 }
 
-// Updates a cvar's live value and persists it to the running title's per-game
-// override.
-template <typename T>
-void StoreConsoleSetting(T& live, const char* name, T value) {
-  live = value;
-  config::SaveGameConfigSetting(kernel_state()->emulator(), "Console", name,
-                                value);
+constexpr uint32_t kDefaultAudioFlags = 0x00010001;
+
+std::filesystem::path title_folder_;
+
+// Empty for none, and for XeFu's, which every original Xbox game would
+// otherwise share.
+std::filesystem::path TitleSettingsPath(uint32_t title_id) {
+  if (!title_id || title_id == xe::kXeFuTitleId || title_folder_.empty()) {
+    return {};
+  }
+  return title_folder_ / fmt::format("{:08X}.config.toml", title_id);
+}
+
+// Keeps what the running title set, for its next run. Settings that are core
+// options are not kept: the option's value is what a game starts with.
+void SaveTitleSetting(const char* key, uint32_t value, bool is_bool) {
+  const Emulator* emulator = kernel_state()->emulator();
+  const auto path =
+      TitleSettingsPath(emulator ? emulator->game_config_title_id() : 0);
+  if (path.empty()) {
+    return;
+  }
+  const std::string text = xe::filesystem::ReadAllText(path);
+  std::string changed(xe_title_settings_bound(text.size()), 0);
+  changed.resize(xe_title_settings_set(text.data(), text.size(), key, value,
+                                       is_bool, changed.data()));
+  std::error_code ec;
+  std::filesystem::create_directories(title_folder_, ec);
+  if (!xe::filesystem::WriteAllText(path, changed)) {
+    XELOGE("Failed to save {} for the title in {}", key,
+           xe::path_to_utf8(path));
+  }
 }
 
 }  // namespace
+
+void XConfig::SetTitleFolder(const std::filesystem::path& folder) {
+  title_folder_ = folder;
+}
+
+void XConfig::LoadTitleSettings(uint32_t title_id) {
+  uint32_t kinect = 0;
+  // The previous title's are not this one's.
+  cvars::audio_flag = kDefaultAudioFlags;
+  const auto path = TitleSettingsPath(title_id);
+  std::error_code ec;
+  if (!path.empty() && std::filesystem::exists(path, ec)) {
+    const std::string text = xe::filesystem::ReadAllText(path);
+    xe_title_settings_get(text.data(), text.size(), "audio_flag",
+                          &cvars::audio_flag);
+    xe_title_settings_get(text.data(), text.size(), "allow_nui_initialization",
+                          &kinect);
+  }
+  cvars::allow_nui_initialization = kinect != 0;
+}
 
 void XConfig::ReadSetting(const X_CONFIG_CATEGORY category,
                           const uint16_t setting_id, void* buffer) {
@@ -126,41 +174,35 @@ void XConfig::WriteSetting(const X_CONFIG_CATEGORY category,
                            size_t buffer_size) {
   xe_xconfig_values values = CurrentValues();
   // Only what the write made different is stored: storing reads the title's
-  // config file and writes it again.
+  // file and writes it again.
   const unsigned changed =
       xe_xconfig_write(&values, category, setting_id,
                        static_cast<const uint8_t*>(buffer), buffer_size);
   if (changed & XE_XCONFIG_CHANGED_LANGUAGE) {
-    StoreConsoleSetting<int32_t>(cvars::user_language, "user_language",
-                                 values.language);
+    cvars::user_language = values.language;
   }
   if (changed & XE_XCONFIG_CHANGED_COUNTRY) {
-    StoreConsoleSetting<int32_t>(cvars::user_country, "user_country",
-                                 values.country);
+    cvars::user_country = values.country;
   }
   if (changed & XE_XCONFIG_CHANGED_VIDEO_STANDARD) {
-    StoreConsoleSetting<int32_t>(cvars::video_standard, "video_standard",
-                                 values.video_standard);
+    cvars::video_standard = values.video_standard;
   }
   if (changed & XE_XCONFIG_CHANGED_PAL_50) {
-    StoreConsoleSetting<bool>(cvars::use_50Hz_mode, "use_50Hz_mode",
-                              values.pal_50 != 0);
+    cvars::use_50Hz_mode = values.pal_50 != 0;
   }
   if (changed & XE_XCONFIG_CHANGED_WIDESCREEN) {
-    StoreConsoleSetting<bool>(cvars::widescreen, "widescreen",
-                              values.widescreen != 0);
+    cvars::widescreen = values.widescreen != 0;
   }
   if (changed & XE_XCONFIG_CHANGED_AUDIO) {
-    StoreConsoleSetting<uint32_t>(cvars::audio_flag, "audio_flag",
-                                  values.audio_flags);
+    cvars::audio_flag = values.audio_flags;
+    SaveTitleSetting("audio_flag", values.audio_flags, false);
   }
   if (changed & XE_XCONFIG_CHANGED_KINECT) {
-    StoreConsoleSetting<bool>(cvars::allow_nui_initialization,
-                              "allow_nui_initialization", values.kinect != 0);
+    cvars::allow_nui_initialization = values.kinect != 0;
+    SaveTitleSetting("allow_nui_initialization", values.kinect != 0, true);
   }
   if (changed & XE_XCONFIG_CHANGED_VOLUME) {
-    StoreConsoleSetting<int32_t>(cvars::xmp_default_volume,
-                                 "xmp_default_volume", values.volume);
+    cvars::xmp_default_volume = values.volume;
   }
 }
 

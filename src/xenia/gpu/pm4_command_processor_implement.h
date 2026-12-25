@@ -938,19 +938,6 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_ZPD(
     return true;
   }
 
-  if (cvars::occlusion_query_log) {
-    const auto* report =
-        memory_->TranslatePhysical<xe_gpu_depth_sample_counts*>(report_address);
-    XELOGI(
-        "ZPD: EVENT_WRITE_ZPD event={} address=0x{:08X} Total=({:08X},{:08X}) "
-        "ZFail=({:08X},{:08X}) ZPass=({:08X},{:08X}) Stencil=({:08X},{:08X})",
-        GetEventName(event_type), report_address, uint32_t(report->Total_A),
-        uint32_t(report->Total_B), uint32_t(report->ZFail_A),
-        uint32_t(report->ZFail_B), uint32_t(report->ZPass_A),
-        uint32_t(report->ZPass_B), uint32_t(report->StencilFail_A),
-        uint32_t(report->StencilFail_B));
-  }
-
   if (zpd_mode_ != ZPDMode::kFake && !zpd_force_fake_fallback_) {
     // Z-Pass Done (ZPD) facilitates all D3D occlusion queries.
     // D3D fills the counters (usually ZPass_A + ZPass_B, but some 2005-2006 D3D

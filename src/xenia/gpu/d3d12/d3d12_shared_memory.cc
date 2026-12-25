@@ -20,8 +20,6 @@
 #include "xenia/ui/d3d12/d3d12_util.h"
 
 DECLARE_bool(gpu_allow_invalid_upload_range);
-DECLARE_bool(enable_host_buffer);
-DECLARE_bool(tiled_shared_memory);
 DECLARE_bool(shared_memory_zero_copy);
 
 namespace xe {
@@ -55,8 +53,7 @@ bool D3D12SharedMemory::Initialize() {
     ui::d3d12::util::FillBufferResourceDesc(
         buffer_desc, kBufferSize, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
-    if (cvars::tiled_shared_memory &&
-        provider.GetTiledResourcesTier() !=
+    if (provider.GetTiledResourcesTier() !=
             D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED &&
         !provider.GetGraphicsAnalysis()) {
       if (FAILED(device->CreateReservedResource(
@@ -207,9 +204,6 @@ bool D3D12SharedMemory::ImportGuestRamHeap(void*& out_view,
 }
 
 void D3D12SharedMemory::TryInitializeHostBuffer() {
-  if (!cvars::enable_host_buffer) {
-    return;
-  }
   void* view = nullptr;
   ID3D12Heap* heap = nullptr;
   if (!ImportGuestRamHeap(view, heap)) {

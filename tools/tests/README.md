@@ -306,6 +306,12 @@ there, of a language, a region and a volume the setting does not take
 (infinities and NaNs among them), of fewer bytes than the setting has, of
 no buffer, and of every setting that takes no write.
 
+`core_title_settings_test.c` covers `core_title_settings.h`, the file that
+keeps what a game changed of them: lines cut short, of another section and with
+values that are none, which read as nothing and can still be written over, and
+that writing one line leaves the rest of the file, also of older versions of
+the core, as it was.
+
 `core_user_data_test.c` covers `core_user_data.h`: keys taken apart, the
 size taken of a number, a string and a binary for each size a title can
 give, the buffer a read of profile settings needs (by XUID for no users,

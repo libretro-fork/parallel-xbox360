@@ -11,8 +11,6 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 
-DECLARE_int32(avpack);
-
 namespace xe {
 namespace kernel {
 namespace xboxkrnl {
@@ -40,7 +38,7 @@ void HalReturnToFirmware_entry(dword_t routine) {
 }
 DECLARE_XBOXKRNL_EXPORT2(HalReturnToFirmware, kNone, kStub, kImportant);
 
-dword_result_t HalGetCurrentAVPack_entry() { return cvars::avpack; }
+dword_result_t HalGetCurrentAVPack_entry() { return kAvPack; }
 DECLARE_XBOXKRNL_EXPORT1(HalGetCurrentAVPack, kNone, kImplemented);
 
 void HalSendSMCMessage_entry(pointer_t<X_SMC_DATA> smc_message,

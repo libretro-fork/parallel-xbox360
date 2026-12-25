@@ -21,7 +21,8 @@ class Patcher {
   explicit Patcher(std::filesystem::path patches_dir);
 
   void ApplyPatch(Memory* memory, const PatchInfoEntry* patch);
-  void ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
+  // True if one of them needs the title's code to stay writable.
+  bool ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
                             const std::optional<uint64_t> hash);
 
   bool IsAnyPatchApplied() { return is_any_patch_applied_; }

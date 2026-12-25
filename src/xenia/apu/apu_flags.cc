@@ -16,7 +16,7 @@ DEFINE_uint32(volume, 100,
 
     namespace xe {
   namespace apu {
-  void SetVolume(uint32_t percent) { OVERRIDE_uint32(volume, percent); }
+  void SetVolume(uint32_t percent) { cvars::volume = percent; }
 
   }  // namespace apu
 }  // namespace xe

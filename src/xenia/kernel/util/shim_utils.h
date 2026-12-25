@@ -560,8 +560,7 @@ struct ExportRegistrerHelper {
         // cause inconsitencies between msvc and clang.
         std::tuple<Ps...> params = {Ps(init)...};
         if (TAGS & xe::cpu::ExportTag::kLog &&
-            (!(TAGS & xe::cpu::ExportTag::kHighFrequency) ||
-             cvars::log_high_frequency_kernel_calls)) {
+            !(TAGS & xe::cpu::ExportTag::kHighFrequency)) {
           const LogLevel needed_level =
               (export_entry->tags & xe::cpu::ExportTag::kImportant)
                   ? LogLevel::Info

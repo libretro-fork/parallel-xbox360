@@ -15,11 +15,6 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 
-DEFINE_bool(storage_request_timing, true,
-            "Make reads from the launched title's storage take as long as a "
-            "console drive would. Disable to read at host speed.",
-            "Storage");
-
 namespace xe {
 namespace vfs {
 
@@ -37,7 +32,7 @@ void DriveTiming::Configure() { enabled_ = true; }
 
 uint64_t DriveTiming::Reserve(const Entry* entry, uint64_t offset,
                               size_t length) {
-  if (!enabled_ || !cvars::storage_request_timing) {
+  if (!enabled_) {
     return 0;
   }
 

@@ -17,12 +17,6 @@
 #include "xenia/cpu/ppc/ppc_hir_builder.h"
 
 #include <stddef.h>
-// chrispy: added this, we can have simpler control flow and do dce on the
-// inputs
-DEFINE_bool(ignore_trap_instructions, true,
-            "Generate no code for powerpc trap instructions, can result in "
-            "better performance in games that aggressively check with trap.",
-            "CPU");
 
 namespace xe {
 namespace cpu {
@@ -487,155 +481,16 @@ int InstrEmit_sc(PPCHIRBuilder& f, const InstrData& i) {
 
 // Trap (A-25)
 
-constexpr uint32_t TRAP_SLT = 1 << 4, TRAP_SGT = 1 << 3, TRAP_EQ = 1 << 2,
-                   TRAP_ULT = 1 << 1, TRAP_UGT = 1;
+// Conditional traps are a title's asserts and its messages to a debugger, and
+// it goes on after them here.
 
-int InstrEmit_trap(PPCHIRBuilder& f, const InstrData& i, Value* va, Value* vb,
-                   uint32_t TO) {
-  if (cvars::ignore_trap_instructions) {
-    return 0;
-  }
-  // if (a < b) & TO[0] then TRAP
-  // if (a > b) & TO[1] then TRAP
-  // if (a = b) & TO[2] then TRAP
-  // if (a <u b) & TO[3] then TRAP
-  // if (a >u b) & TO[4] then TRAP
-  // Bits swapped:
-  // 01234
-  // 43210
-  if (!TO) {
-    return 0;
-  }
-  Value* v = nullptr;
+int InstrEmit_td(PPCHIRBuilder& f, const InstrData& i) { return 0; }
 
-  switch (TO) {
-    case TRAP_SLT | TRAP_EQ: {
-      v = f.CompareSLE(va, vb);
-      break;
-    }
-    case TRAP_SGT | TRAP_EQ: {
-      v = f.CompareSGE(va, vb);
-      break;
-    }
-    case TRAP_ULT | TRAP_EQ: {
-      v = f.CompareULE(va, vb);
-      break;
-    }
-    case TRAP_UGT | TRAP_EQ: {
-      v = f.CompareUGE(va, vb);
-      break;
-    }
-    case TRAP_SGT | TRAP_SLT:
-    case TRAP_UGT | TRAP_ULT: {  // used anywhere?
-      v = f.CompareNE(va, vb);
-      break;
-    }
-    default: {
-      // if (TO == )
-      if (TO & TRAP_SLT) {
-        // a < b
-        auto cmp = f.CompareSLT(va, vb);
-        v = v ? f.Or(v, cmp) : cmp;
-      }
-      if (TO & TRAP_SGT) {
-        // a > b
-        auto cmp = f.CompareSGT(va, vb);
-        v = v ? f.Or(v, cmp) : cmp;
-      }
-      if (TO & TRAP_EQ) {
-        // a = b
-        auto cmp = f.CompareEQ(va, vb);
-        v = v ? f.Or(v, cmp) : cmp;
-      }
-      if (TO & TRAP_ULT) {
-        // a <u b
-        auto cmp = f.CompareULT(va, vb);
-        v = v ? f.Or(v, cmp) : cmp;
-      }
-      if (TO & TRAP_UGT) {
-        // a >u b
-        auto cmp = f.CompareUGT(va, vb);
-        v = v ? f.Or(v, cmp) : cmp;
-      }
-      break;
-    }
-  }
-  if (v) {
-    f.TrapTrue(v);
-  }
-  return 0;
-}
+int InstrEmit_tdi(PPCHIRBuilder& f, const InstrData& i) { return 0; }
 
-int InstrEmit_td(PPCHIRBuilder& f, const InstrData& i) {
-  if (cvars::ignore_trap_instructions) {
-    return 0;
-  }
-  // a <- (RA)
-  // b <- (RB)
-  // if (a < b) & TO[0] then TRAP
-  // if (a > b) & TO[1] then TRAP
-  // if (a = b) & TO[2] then TRAP
-  // if (a <u b) & TO[3] then TRAP
-  // if (a >u b) & TO[4] then TRAP
-  Value* ra = f.LoadGPR(i.X.RA);
-  Value* rb = f.LoadGPR(i.X.RB);
-  return InstrEmit_trap(f, i, ra, rb, i.X.RT);
-}
+int InstrEmit_tw(PPCHIRBuilder& f, const InstrData& i) { return 0; }
 
-int InstrEmit_tdi(PPCHIRBuilder& f, const InstrData& i) {
-  if (cvars::ignore_trap_instructions) {
-    return 0;
-  }
-  // a <- (RA)
-  // if (a < EXTS(SI)) & TO[0] then TRAP
-  // if (a > EXTS(SI)) & TO[1] then TRAP
-  // if (a = EXTS(SI)) & TO[2] then TRAP
-  // if (a <u EXTS(SI)) & TO[3] then TRAP
-  // if (a >u EXTS(SI)) & TO[4] then TRAP
-  Value* ra = f.LoadGPR(i.D.RA);
-  Value* rb = f.LoadConstantInt64(XEEXTS16(i.D.DS));
-  return InstrEmit_trap(f, i, ra, rb, i.D.RT);
-}
-
-int InstrEmit_tw(PPCHIRBuilder& f, const InstrData& i) {
-  if (cvars::ignore_trap_instructions) {
-    return 0;
-  }
-  // a <- EXTS((RA)[32:63])
-  // b <- EXTS((RB)[32:63])
-  // if (a < b) & TO[0] then TRAP
-  // if (a > b) & TO[1] then TRAP
-  // if (a = b) & TO[2] then TRAP
-  // if (a <u b) & TO[3] then TRAP
-  // if (a >u b) & TO[4] then TRAP
-  Value* ra =
-      f.SignExtend(f.Truncate(f.LoadGPR(i.X.RA), INT32_TYPE), INT64_TYPE);
-  Value* rb =
-      f.SignExtend(f.Truncate(f.LoadGPR(i.X.RB), INT32_TYPE), INT64_TYPE);
-  return InstrEmit_trap(f, i, ra, rb, i.X.RT);
-}
-
-int InstrEmit_twi(PPCHIRBuilder& f, const InstrData& i) {
-  if (cvars::ignore_trap_instructions) {
-    return 0;
-  }
-  // a <- EXTS((RA)[32:63])
-  // if (a < EXTS(SI)) & TO[0] then TRAP
-  // if (a > EXTS(SI)) & TO[1] then TRAP
-  // if (a = EXTS(SI)) & TO[2] then TRAP
-  // if (a <u EXTS(SI)) & TO[3] then TRAP
-  // if (a >u EXTS(SI)) & TO[4] then TRAP
-  if (i.D.RA == 0 && i.D.RT == 0x1F) {
-    // This is a special trap. Probably.
-    uint16_t type = (uint16_t)XEEXTS16(i.D.DS);
-    f.Trap(type);
-    return 0;
-  }
-  Value* ra =
-      f.SignExtend(f.Truncate(f.LoadGPR(i.D.RA), INT32_TYPE), INT64_TYPE);
-  Value* rb = f.LoadConstantInt64(XEEXTS16(i.D.DS));
-  return InstrEmit_trap(f, i, ra, rb, i.D.RT);
-}
+int InstrEmit_twi(PPCHIRBuilder& f, const InstrData& i) { return 0; }
 
 // Processor control (A-26)
 
@@ -723,7 +578,7 @@ int InstrEmit_mfspr(PPCHIRBuilder& f, const InstrData& i) {
       // Known Values: 0x710600?, 0x710700, 0x710800 (Corona?);
       // Note: Some XEXs (such as mfgbootlauncher.xex) may check for a value
       // that's less than 0x710700.
-      v = f.LoadConstantUint64(cvars::pvr);
+      v = f.LoadConstantUint64(0x710700);
       break;
     default:
       XEINSTRNOTIMPLEMENTED();

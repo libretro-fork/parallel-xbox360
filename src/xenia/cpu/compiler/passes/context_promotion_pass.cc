@@ -16,19 +16,6 @@
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/processor.h"
 
-DEFINE_bool(
-    context_promote_vec128, true,
-    "Promote VMX (VEC128) context loads/stores to SSA values and strip dead "
-    "VEC128 context stores, letting the backend keep vectors in host "
-    "registers. This restores upstream behavior from before 2026-01-25, when "
-    "upstream excluded VEC128 to work around undiagnosed instability in some "
-    "games. The range-keyed validity tracking here fixes a real offset "
-    "aliasing hazard, but whether that was upstream's problem was never "
-    "established. Disabling trades performance for current upstream's "
-    "conservative behavior: every vector register access round-trips "
-    "through guest context memory. Forced off by disable_context_promotion.",
-    "CPU");
-
 DECLARE_bool(disable_context_promotion);
 
 namespace xe {
@@ -161,8 +148,7 @@ Value* ContextPromotionPass::LookupTrackedValue(uint32_t offset, uint32_t size,
 void ContextPromotionPass::PromoteBlock(Block* block) {
   auto& validity = context_validity_;
   validity.reset();
-  const bool promote_vec128 =
-      cvars::context_promote_vec128 && !cvars::disable_context_promotion;
+  const bool promote_vec128 = !cvars::disable_context_promotion;
 
   Instr* i = block->instr_head;
   while (i) {
@@ -208,8 +194,7 @@ void ContextPromotionPass::RemoveDeadStoresBlock(Block* block) {
   // later store in this block, with no barrier or load in between".
   auto& validity = context_validity_;
   validity.reset();
-  const bool promote_vec128 =
-      cvars::context_promote_vec128 && !cvars::disable_context_promotion;
+  const bool promote_vec128 = !cvars::disable_context_promotion;
 
   // Walk backwards and mark byte ranges that are written to.
   // If a store's whole range was already written to later, it is dead.

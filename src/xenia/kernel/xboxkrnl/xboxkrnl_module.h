@@ -33,8 +33,6 @@ class XboxkrnlModule : public KernelModule {
 
   static void RegisterExportTable(xe::cpu::ExportResolver* export_resolver);
 
-  bool SendPIXCommand(const char* cmd);
-
   void set_pix_function(uint32_t addr) { pix_function_ = addr; }
 
  protected:

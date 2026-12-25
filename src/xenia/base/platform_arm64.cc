@@ -17,14 +17,6 @@
 #define XBYAK_NO_OP_NAMES
 #endif
 #include "xenia/base/xbyak_aarch64.h"
-DEFINE_int64(a64_extension_mask, -1LL,
-             "Allow the detection and utilization of specific instruction set "
-             "features.\n"
-             "    0 = armv8.0\n"
-             "    1 = Large System Extensions(LSE) atomic operations\n"
-             "    2 = FPCR.FZ flushes denormal inputs (skip software flush)\n"
-             "   -1 = Detect and utilize all possible processor features\n",
-             "a64");
 namespace xe {
 namespace arm64 {
 static uint64_t g_feature_flags = 0U;
@@ -41,10 +33,8 @@ void InitFeatureFlags() {
   uint64_t feature_flags_ = 0U;
   {
     Xbyak_aarch64::util::Cpu cpu_;
-#define TEST_EMIT_FEATURE(emit, ext)                \
-  if ((cvars::a64_extension_mask & emit) == emit) { \
-    feature_flags_ |= (cpu_.has(ext) ? emit : 0);   \
-  }
+#define TEST_EMIT_FEATURE(emit, ext) \
+  feature_flags_ |= (cpu_.has(ext) ? emit : 0)
     TEST_EMIT_FEATURE(kA64EmitLSE,
                       Xbyak_aarch64::util::XBYAK_AARCH64_HWCAP_ATOMIC);
 #undef TEST_EMIT_FEATURE
@@ -53,8 +43,7 @@ void InitFeatureFlags() {
   // Detect whether FPCR.FZ flushes denormal float32 inputs to zero.
   // The ARM spec says input flushing is implementation-defined.
   // Modern cores (Cortex-A76+, Apple M1+) flush inputs; older ones may not.
-  if ((cvars::a64_extension_mask & kA64FZFlushesInputs) ==
-      kA64FZFlushesInputs) {
+  {
     // Build a denormal float32: smallest positive denormal = 0x00000001.
     uint32_t denorm_bits = 1;
     float denorm;

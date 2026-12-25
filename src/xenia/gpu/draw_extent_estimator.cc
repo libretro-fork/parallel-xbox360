@@ -20,33 +20,6 @@
 #include "xenia/gpu/xenos.h"
 #include "xenia/ui/graphics_util.h"
 
-DEFINE_bool(
-    execute_unclipped_draw_vs_on_cpu, true,
-    "Execute the vertex shader for draws with clipping disabled, primarily "
-    "screen-space draws (such as clears), on the CPU when possible to estimate "
-    "the extent of the EDRAM involved in the draw.\n"
-    "Enabling this may significantly improve GPU performance as otherwise up "
-    "to the entire EDRAM may be considered used in draws without clipping, "
-    "potentially resulting in spurious EDRAM range ownership transfer round "
-    "trips between host render targets.\n"
-    "Also, on hosts where certain render target formats have to be emulated in "
-    "a lossy way (for instance, 16-bit fixed-point via 16-bit floating-point), "
-    "this prevents corruption of other render targets located after the "
-    "current ones in the EDRAM by lossy range ownership transfers done for "
-    "those draws.",
-    "GPU.Debug");
-DEFINE_bool(
-    execute_unclipped_draw_vs_on_cpu_with_scissor, false,
-    "Don't restrict the usage of execute_unclipped_draw_vs_on_cpu to only "
-    "non-scissored draws (with the right and the bottom sides of the scissor "
-    "rectangle at 8192 or beyond) even though if the scissor rectangle is "
-    "present, it's usually sufficient for esimating the height of the render "
-    "target.\n"
-    "Enabling this may cause excessive processing of vertices on the CPU, as "
-    "some games draw rectangles (for their UI, for instance) without clipping, "
-    "but with a proper scissor rectangle.",
-    "GPU.Debug");
-
 namespace xe {
 namespace gpu {
 
@@ -286,27 +259,22 @@ uint32_t DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
 
   if (regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable) {
     // Actual extent from the vertices.
-    if (try_to_estimate_vertex_max_y &&
-        cvars::execute_unclipped_draw_vs_on_cpu) {
+    if (try_to_estimate_vertex_max_y) {
       bool estimate_vertex_max_y;
-      if (cvars::execute_unclipped_draw_vs_on_cpu_with_scissor) {
-        estimate_vertex_max_y = true;
-      } else {
-        estimate_vertex_max_y = false;
-        if (scissor_bottom >= xenos::kTexture2DCubeMaxWidthHeight) {
-          // Handle just the usual special 8192x8192 case in Direct3D 9 - 8192
-          // may be a normal render target height (80x8192 is well within the
-          // EDRAM size, for instance), no need to process the vertices on the
-          // CPU in this case.
-          int32_t scissor_right = int32_t(pa_sc_window_scissor_br.br_x);
-          if (scissor_window_offset) {
-            scissor_right += pa_sc_window_offset.window_x_offset;
-          }
-          scissor_right =
-              std::min(scissor_right, int32_t(pa_sc_screen_scissor_br.br_x));
-          if (scissor_right >= xenos::kTexture2DCubeMaxWidthHeight) {
-            estimate_vertex_max_y = true;
-          }
+      estimate_vertex_max_y = false;
+      if (scissor_bottom >= xenos::kTexture2DCubeMaxWidthHeight) {
+        // Handle just the usual special 8192x8192 case in Direct3D 9 - 8192
+        // may be a normal render target height (80x8192 is well within the
+        // EDRAM size, for instance), no need to process the vertices on the
+        // CPU in this case.
+        int32_t scissor_right = int32_t(pa_sc_window_scissor_br.br_x);
+        if (scissor_window_offset) {
+          scissor_right += pa_sc_window_offset.window_x_offset;
+        }
+        scissor_right =
+            std::min(scissor_right, int32_t(pa_sc_screen_scissor_br.br_x));
+        if (scissor_right >= xenos::kTexture2DCubeMaxWidthHeight) {
+          estimate_vertex_max_y = true;
         }
       }
       if (estimate_vertex_max_y) {

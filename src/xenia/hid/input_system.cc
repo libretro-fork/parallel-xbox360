@@ -26,15 +26,6 @@
 namespace xe {
 namespace hid {
 
-DEFINE_bool(vibration, true, "Toggle controller vibration.", "HID");
-
-DEFINE_double(left_stick_deadzone_percentage, 0.0,
-              "Defines deadzone level for left stick. Allowed range [0.0-1.0].",
-              "HID");
-DEFINE_double(
-    right_stick_deadzone_percentage, 0.0,
-    "Defines deadzone level for right stick. Allowed range [0.0-1.0].", "HID");
-
 InputSystem::InputSystem() {
   xe_input_slots_init(&slots_);
 #ifdef XE_PLATFORM_WIN32
@@ -128,20 +119,7 @@ X_RESULT InputSystem::GetState(uint32_t user_index, uint32_t flags,
     X_RESULT r = driver->GetState(user_index, out_state);
     if (r == X_ERROR_SUCCESS) {
       UpdateUsedSlot(driver, uint8_t(user_index), true);
-      // Each stick's dead zone, in the host's byte order and back.
-      X_INPUT_GAMEPAD& gamepad = out_state->gamepad;
-      const uint16_t* travel = slots_.travel[user_index];
-      int16_t x = gamepad.thumb_lx, y = gamepad.thumb_ly;
-      xe_input_dead_zone(&x, &y, travel[0], travel[1],
-                         cvars::left_stick_deadzone_percentage);
-      gamepad.thumb_lx = x;
-      gamepad.thumb_ly = y;
-      x = gamepad.thumb_rx;
-      y = gamepad.thumb_ry;
-      xe_input_dead_zone(&x, &y, travel[2], travel[3],
-                         cvars::right_stick_deadzone_percentage);
-      gamepad.thumb_rx = x;
-      gamepad.thumb_ry = y;
+      const X_INPUT_GAMEPAD& gamepad = out_state->gamepad;
       if (gamepad.buttons != 0) {
         slots_.last_used = user_index;
       }
@@ -164,10 +142,6 @@ X_RESULT InputSystem::SetState(uint32_t user_index,
   }
   // With vibration switched off the motors are told to stop.
   X_INPUT_VIBRATION modified_vibration = *vibration;
-  if (!cvars::vibration) {
-    modified_vibration.left_motor_speed = 0;
-    modified_vibration.right_motor_speed = 0;
-  }
   return driver->SetState(user_index, &modified_vibration);
 }
 

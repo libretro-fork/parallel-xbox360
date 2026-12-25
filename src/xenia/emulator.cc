@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include "config.h"
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/apu/audio_system.h"
 #include "xenia/base/assert.h"
@@ -33,7 +32,6 @@
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/string.h"
-#include "xenia/base/system.h"
 #include "xenia/base/utf8.h"
 #include "xenia/cpu/backend/code_cache.h"
 #include "xenia/cpu/backend/null_backend.h"
@@ -71,34 +69,12 @@
 #include "xenia/cpu/backend/a64/a64_backend.h"
 #endif  // XE_ARCH
 
-DEFINE_double(time_scalar, 1.0,
-              "Scalar used to speed or slow time (1x, 2x, 1/2x, etc).",
-              "General");
-
 DEFINE_string(
     launch_module, "",
     "Executable to launch from the .iso or the package instead of default.xex "
     "or the module specified by the game. Leave blank to launch the default "
     "module.",
     "General");
-
-DEFINE_CVar(launch_flags, 0,
-            "Launch flags passed from a title restart request. "
-            "Used internally for title-to-title launches.",
-            "General", true, uint32_t);
-
-DEFINE_CVar(launch_data, "",
-            "Hex-encoded launch data passed from a title restart request. "
-            "Used internally for title-to-title launches.",
-            "General", true, std::string);
-
-DEFINE_CVar(launch_xbox_disc, "",
-            "Original Xbox game left in the drive by a title restart request. "
-            "Used internally for title-to-title launches.",
-            "General", true, std::string);
-
-DEFINE_bool(dump_xex, false, "Dump the main XEX to current directory on launch",
-            "General");
 
 DEFINE_string(media_type, "auto",
               "Media the title is told it runs from. Use: [auto, hdd, odd]. "
@@ -109,12 +85,6 @@ DEFINE_string(media_type, "auto",
               "as HDD to avoid unnecessary file installs, while others may "
               "need to run as ODD to force those installs.",
               "Content");
-
-DEFINE_bool(allow_game_relative_writes, false,
-            "Not useful to non-developers. Allows code to write to paths "
-            "relative to game://. Used for "
-            "generating test data to compare with original hardware. ",
-            "General");
 
 // SetupSubsystems and MountStandardDrives read these, so they live with the
 // Emulator rather than in xenia_main.cc - the trace dumps, trace viewers and
@@ -136,43 +106,16 @@ DEFINE_string(apu, "sdl", "Audio system. Use: " APU_OPTIONS, "APU");
 DEFINE_string(gpu, "vulkan", "Graphics system. Use: " GPU_OPTIONS, "GPU");
 #endif
 
-DECLARE_bool(allow_plugins);
-
 DEFINE_bool(mount_scratch, false, "Enable scratch mount", "Storage");
 
 DEFINE_bool(mount_cache, true, "Enable cache mount", "Storage");
-UPDATE_from_bool(mount_cache, 2024, 8, 31, 20, false);
-
-DEFINE_bool(mount_memory_unit, false, "Enable memory unit (MU) mount",
-            "Storage");
-
-DEFINE_path(xefu_path, "",
-            "Folder with XeFu, the Xbox 360's original Xbox emulator: xbox.xex "
-            "and the xefu*.xex builds it picks from, as the console's system "
-            "partition Compatibility folder holds them. Opening an original "
-            "Xbox game, as an .xbe, a disc image or an Xbox Original package, "
-            "runs it through xbox.xex from there. Empty for the xefu folder "
-            "under the storage root.",
-            "Storage");
-
-DEFINE_string(xefu_launcher, "xbox.xex",
-              "File in xefu_path that original Xbox games start through. "
-              "xbox.xex picks the XeFu build for each game as the console "
-              "does. A XeFu build, such as config_loader_xefu7.xex, runs every "
-              "game.",
-              "General");
-
-DECLARE_bool(force_mount_devkit);
-
-DEFINE_int32(priority_class, 0,
-             "Forces Xenia to use different process priority than default one. "
-             "It might affect performance and cause unexpected bugs. Possible "
-             "values: 0 - Normal, 1 - Above normal, 2 - High",
-             "General");
 
 DECLARE_int32(console_type);
 
 namespace xe {
+
+// The build of XeFu that runs original Xbox games.
+static constexpr char kXeFuLauncher[] = "xbox.xex";
 
 Emulator::Emulator(const std::filesystem::path& command_line,
                    const std::filesystem::path& storage_root,
@@ -196,12 +139,6 @@ Emulator::Emulator(const std::filesystem::path& command_line,
       title_id_(std::nullopt),
       game_info_database_() {
   xe_launch_state_init(&launch_state_);
-  if (cvars::priority_class != 0) {
-    if (SetProcessPriorityClass(cvars::priority_class)) {
-      XELOGI("Higher priority class request: Successful. New priority: {}",
-             cvars::priority_class);
-    }
-  }
 
 
 }
@@ -251,7 +188,6 @@ void Emulator::Shutdown() {
   step("file system");
   file_system_.reset();
   patcher_.reset();
-  plugin_loader_.reset();
 
   step("processor and memory");
   processor_.reset();
@@ -296,7 +232,7 @@ X_STATUS Emulator::Setup(bool require_cpu_backend,
   // We could reset this with save state data/constant value to help replays.
   Clock::SetGuestSystemTime(Clock::QueryHostSystemTime());
   // This can be adjusted dynamically, as well.
-  Clock::set_guest_time_scalar(cvars::time_scalar);
+  Clock::set_guest_time_scalar(1.0);
 
   // Before we can set thread affinity we must enable the process to use all
   // logical processors.
@@ -386,8 +322,6 @@ X_STATUS Emulator::Setup(bool require_cpu_backend,
     LOAD_KERNEL_MODULE(xbdm::XbdmModule);
   }
 #undef LOAD_KERNEL_MODULE
-  plugin_loader_ = std::make_unique<xe::patcher::PluginLoader>(
-      kernel_state_.get(), storage_root() / "plugins");
 
   ExceptionHandler::Install(Emulator::ExceptionCallbackThunk, this);
 
@@ -484,8 +418,8 @@ const std::unique_ptr<vfs::Device> Emulator::CreateVfsDevice(
     case FileSignatureType::XEX2:
     case FileSignatureType::ELF:
     case FileSignatureType::XBE: {
-      device = std::make_unique<vfs::HostPathDevice>(
-          mount_path, path.parent_path(), !cvars::allow_game_relative_writes);
+      device = std::make_unique<vfs::HostPathDevice>(mount_path,
+                                                     path.parent_path(), true);
     } break;
     case FileSignatureType::LIVE:
     case FileSignatureType::CON:
@@ -765,7 +699,7 @@ X_STATUS Emulator::LaunchDiscImage(const std::filesystem::path& path) {
 }
 
 std::filesystem::path Emulator::xefu_path() const {
-  return cvars::xefu_path.empty() ? storage_root_ / "xefu" : cvars::xefu_path;
+  return storage_root_ / "xefu";
 }
 
 void Emulator::InsertXboxGame(const std::filesystem::path& path) {
@@ -783,21 +717,20 @@ X_STATUS Emulator::LaunchXboxOriginal(const std::filesystem::path& path,
                                       std::string_view xbe_name) {
   // As on the console, xbox.xex picks the XeFu build for the game and launches
   // it with the game's path, unless a XeFu build is set to run every game.
-  const std::filesystem::path launcher = xefu_path() / cvars::xefu_launcher;
+  const std::filesystem::path launcher = xefu_path() / kXeFuLauncher;
   if (!std::filesystem::is_regular_file(launcher)) {
     XELOGE("Original Xbox games run through XeFu, which needs {} in {}",
-           cvars::xefu_launcher, xe::path_to_utf8(xefu_path()));
+           kXeFuLauncher, xe::path_to_utf8(xefu_path()));
     // Somewhere for the user to copy XeFu to.
     std::error_code create_error;
     std::filesystem::create_directories(xefu_path(), create_error);
-    ReportMissingXeFuFile(cvars::xefu_launcher);
+    ReportMissingXeFuFile(kXeFuLauncher);
     return X_STATUS_NOT_SUPPORTED;
   }
   // The dashboard starts xbox.xex with launch data that names the game, at the
   // offset XeFu reads it from too. Its first word is 0 from the dashboard and
   // 1 from xbox.xex starting XeFu.
-  const uint32_t launched_by =
-      xe::utf8::equal_case(cvars::xefu_launcher, "xbox.xex") ? 0 : 1;
+  const uint32_t launched_by = 0;
   constexpr size_t kLaunchDataSize =
       kernel::xam::XamModule::LoaderData::kMaxLaunchDataSize;
   constexpr size_t kLaunchDataPathOffset = 0x1FC;
@@ -1107,35 +1040,7 @@ void Emulator::MountStandardDrives() {
     }
   }
 
-  if (cvars::mount_memory_unit) {
-    auto mu_device = std::make_unique<xe::vfs::HostPathDevice>(
-        "\\MU", storage_root_ / "mu", false);
-    if (!mu_device->Initialize()) {
-      XELOGE("Unable to scan MU path");
-    } else {
-      if (!fs->RegisterDevice(std::move(mu_device))) {
-        XELOGE("Unable to register MU path");
-      } else {
-        fs->RegisterSymbolicLink("MU:", "\\MU");
-      }
-    }
-  }
 
-  if (cvars::force_mount_devkit) {
-    auto devkit_device =
-        std::make_unique<xe::vfs::HostPathDevice>("\\DEVKIT", "devkit", false);
-
-    if (!devkit_device->Initialize()) {
-      XELOGE("Unable to scan devkit path");
-    }
-
-    if (!fs->RegisterDevice(std::move(devkit_device))) {
-      XELOGE("Unable to register devkit path");
-    }
-
-    fs->RegisterSymbolicLink("DEVKIT:", "\\DEVKIT");
-    fs->RegisterSymbolicLink("e:", "\\DEVKIT");
-  }
 }
 
 namespace {
@@ -1769,17 +1674,6 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
   }
   main_thread_ = main_thread;
 
-  // Plugins must be loaded after calling LaunchModule() and
-  // FinishLoadingUserModule() which will apply TUs and patching to the main
-  // xex.
-  // They are chosen by the hash, which a module without code has not.
-  if (cvars::allow_plugins && module->hash()) {
-    if (plugin_loader_->IsAnyPluginForTitleAvailable(title_id_.value(),
-                                                     module->hash().value())) {
-      plugin_loader_->LoadTitlePlugins(title_id_.value(),
-                                       module->hash().value());
-    }
-  }
 
   return X_STATUS_SUCCESS;
 }

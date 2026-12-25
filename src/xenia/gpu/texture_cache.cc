@@ -17,16 +17,6 @@
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/shared_memory.h"
 
-DEFINE_bool(log_samplers, false,
-            "Log the sampler parameters each backend derives from a fetch "
-            "constant.",
-            "GPU.Debug");
-
-DEFINE_bool(log_texture_loads, false,
-            "Log every texture upload with its guest key and the load "
-            "shader the backend picked for it.",
-            "GPU.Debug");
-
 DEFINE_int32(
     draw_resolution_scale_x, 1,
     "Integer pixel width scale used for scaling the rendering resolution "
@@ -46,35 +36,6 @@ DEFINE_int32(
     "opaquely to the game.\n"
     "See draw_resolution_scale_x for more information.",
     "GPU");
-DEFINE_uint32(
-    texture_cache_memory_limit_soft, 384,
-    "Maximum host texture memory usage (in megabytes) above which old textures "
-    "will be destroyed.",
-    "GPU.Debug");
-DEFINE_uint32(
-    texture_cache_memory_limit_soft_lifetime, 30,
-    "Seconds a texture should be unused to be considered old enough to be "
-    "deleted if texture memory usage exceeds texture_cache_memory_limit_soft.",
-    "GPU.Debug");
-DEFINE_uint32(
-    texture_cache_memory_limit_hard, 768,
-    "Maximum host texture memory usage (in megabytes) above which textures "
-    "will be destroyed as soon as possible.",
-    "GPU.Debug");
-DEFINE_uint32(
-    texture_cache_memory_limit_render_to_texture, 24,
-    "Part of the host texture memory budget (in megabytes) that will be scaled "
-    "by the current drawing resolution scale.\n"
-    "If texture_cache_memory_limit_soft, for instance, is 384, and this is 24, "
-    "it will be assumed that the game will be using roughly 24 MB of "
-    "render-to-texture (resolve) targets and 384 - 24 = 360 MB of regular "
-    "textures - so with 2x2 resolution scaling, the soft limit will be 360 + "
-    "96 MB, and with 3x3, it will be 360 + 216 MB.",
-    "GPU.Debug");
-DEFINE_bool(tiled_shared_memory, true,
-            "Enable tiled/sparse resources for efficient large address space "
-            "support. Disable for graphics debugger compatibility.",
-            "GPU.Debug");
 
 namespace xe {
 namespace gpu {
@@ -205,36 +166,6 @@ bool TextureCache::ClampDrawResolutionScaleToMaxSupported(
   return !was_clamped;
 }
 
-void TextureCache::LogSamplerParameters(uint32_t fetch_constant,
-                                        uint32_t packed) const {
-  if (!cvars::log_samplers) {
-    return;
-  }
-  XELOGI(
-      "log_samplers: fetch {}, value 0x{:08X}, clamp {}/{}/{}, border {}, "
-      "linear mag {} min {} mip {}, aniso {}, mip min level {}, base map {}",
-      fetch_constant, packed, packed & 0x7, (packed >> 3) & 0x7,
-      (packed >> 6) & 0x7, (packed >> 9) & 0x3, (packed >> 11) & 0x1,
-      (packed >> 12) & 0x1, (packed >> 13) & 0x1, (packed >> 14) & 0x7,
-      (packed >> 17) & 0xF, (packed >> 21) & 0x1);
-}
-
-void TextureCache::LogTextureLoad(const TextureKey& key, uint32_t load_shader,
-                                  bool load_base, bool load_mips) const {
-  if (!cvars::log_texture_loads) {
-    return;
-  }
-  XELOGI(
-      "log_texture_loads: base 0x{:08X} mips 0x{:08X}, {}x{}x{}, {} mips, "
-      "{}, pitch {}, {}{}{}, load shader {}, loading {}{}",
-      key.base_page << 12, key.mip_page << 12, key.width_minus_1 + 1,
-      key.height_minus_1 + 1, key.depth_or_array_size_minus_1 + 1,
-      key.mip_max_level + 1, FormatInfo::GetName(key.format), key.pitch,
-      key.tiled ? "tiled" : "linear", key.packed_mips ? ", packed mips" : "",
-      key.signed_separate ? ", signed" : "", load_shader,
-      load_base ? "base" : "", load_mips ? " mips" : "");
-}
-
 void TextureCache::ClearCache() { DestroyAllTextures(); }
 
 void TextureCache::CompletedSubmissionUpdated(
@@ -245,14 +176,11 @@ void TextureCache::CompletedSubmissionUpdated(
   // texture_cache_memory_limit_soft and texture_cache_memory_limit_hard, at 1x,
   // so subtracting 1 from the scale.
   uint32_t limit_scaled_resolve_add_mb =
-      cvars::texture_cache_memory_limit_render_to_texture *
+      uint32_t(24) *
       (draw_resolution_scale_x() * draw_resolution_scale_y() - 1);
-  uint32_t limit_soft_mb =
-      cvars::texture_cache_memory_limit_soft + limit_scaled_resolve_add_mb;
-  uint32_t limit_hard_mb =
-      cvars::texture_cache_memory_limit_hard + limit_scaled_resolve_add_mb;
-  uint32_t limit_soft_lifetime =
-      cvars::texture_cache_memory_limit_soft_lifetime * 1000;
+  uint32_t limit_soft_mb = uint32_t(384) + limit_scaled_resolve_add_mb;
+  uint32_t limit_hard_mb = uint32_t(768) + limit_scaled_resolve_add_mb;
+  uint32_t limit_soft_lifetime = uint32_t(30) * 1000;
   bool destroyed_any = false;
   while (texture_used_first_ != nullptr) {
     uint64_t total_host_memory_usage_mb =

@@ -218,8 +218,11 @@ class XexModule : public xe::cpu::Module {
 
   InfoCacheFlags* GetInstructionAddressFlags(uint32_t guest_addr);
 
+  // For a mod that changes the title's code: its pages take writes, and nothing
+  // is compiled before it runs. Before Precompile.
+  void KeepCodeWritable();
   virtual void Precompile() override;
-  // Compiles everything early precompilation discovers, if enabled.
+  // Compiles everything that analysis finds, before the title runs.
   void PrecompileDiscoveredFunctions();
   // Compiles the CRT static initializers and their callees. Call after all
   // code patching and before the entry point runs.
@@ -284,6 +287,7 @@ class XexModule : public xe::cpu::Module {
   uint8_t image_sha_bytes_[20];
   std::string image_sha_str_;
   XexInfoCache info_cache_;
+  bool code_writable_ = false;
 };
 
 }  // namespace cpu

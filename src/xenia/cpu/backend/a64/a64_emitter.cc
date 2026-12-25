@@ -27,12 +27,6 @@
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/processor.h"
 
-DECLARE_int64(a64_max_stackpoints);
-DECLARE_bool(a64_enable_host_guest_stack_synchronization);
-
-DECLARE_bool(log_safepoint_pc);
-DECLARE_bool(guest_scheduler);
-
 namespace xe {
 namespace cpu {
 namespace backend {
@@ -93,8 +87,7 @@ A64Emitter::~A64Emitter() = default;
 bool A64Emitter::Emit(GuestFunction* function, hir::HIRBuilder* builder,
                       void** out_code_address, size_t* out_code_size,
                       std::vector<SourceMapEntry>* out_source_map) {
-  has_stackpoint_ = cvars::a64_enable_host_guest_stack_synchronization &&
-                    NeedsStackpoint(builder);
+  has_stackpoint_ = NeedsStackpoint(builder);
 
   SCOPE_profile_cpu_f("cpu");
 
@@ -499,9 +492,7 @@ void A64Emitter::DebugBreak() { brk(0xF000); }
 
 static uint64_t TrapDebugBreak(void*) {
   XELOGE("tw/td forced trap hit! This should be a crash!");
-  if (cvars::break_on_debugbreak) {
-    xe::debugging::Break();
-  }
+  xe::debugging::Break();
   return 0;
 }
 
@@ -1040,37 +1031,37 @@ void A64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
       undefined = false;
       Label lock_done;
       const int lock_operation = extern_function->lock_operation();
-      const bool own_stackpoint =
-          lock_operation && !has_stackpoint_ &&
-          cvars::a64_enable_host_guest_stack_synchronization;
+      const bool own_stackpoint = lock_operation && !has_stackpoint_;
       if (lock_operation) {
         EmitFreeLock(lock_operation == 1, lock_done);
         if (own_stackpoint) {
           EmitPushStackpoint();
         }
       }
-      if (cvars::guest_scheduler) {
-        ldr(w9, ptr(GetContextReg(), static_cast<int32_t>(offsetof(ppc::PPCContext, checkpoint_export_pc))));
-        str(w9, ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_RESERVED)));
-        Label top_level, recorded;
-        cbz(w9, top_level);
-        mov(w9, UINT32_MAX);
-        b(recorded);
-        L(top_level);
-        mov(w9, function->address());
-        L(recorded);
-        str(w9, ptr(GetContextReg(), static_cast<int32_t>(offsetof(ppc::PPCContext, checkpoint_export_pc))));
-      }
+      ldr(w9,
+          ptr(GetContextReg(), static_cast<int32_t>(offsetof(
+                                   ppc::PPCContext, checkpoint_export_pc))));
+      str(w9, ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_RESERVED)));
+      Label top_level, recorded;
+      cbz(w9, top_level);
+      mov(w9, UINT32_MAX);
+      b(recorded);
+      L(top_level);
+      mov(w9, function->address());
+      L(recorded);
+      str(w9,
+          ptr(GetContextReg(), static_cast<int32_t>(offsetof(
+                                   ppc::PPCContext, checkpoint_export_pc))));
       // GuestToHostThunk: x0=target, x1=arg0
       mov(x0, reinterpret_cast<uint64_t>(extern_function->extern_handler()));
       ldr(x1, ptr(GetContextReg(), static_cast<int32_t>(offsetof(
                                        ppc::PPCContext, kernel_state))));
       ldr(x9, BackendCtxPtr(thunk_offset));
       blr(x9);
-      if (cvars::guest_scheduler) {
-        ldr(w9, ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_RESERVED)));
-        str(w9, ptr(GetContextReg(), static_cast<int32_t>(offsetof(ppc::PPCContext, checkpoint_export_pc))));
-      }
+      ldr(w9, ptr(sp, static_cast<uint32_t>(StackLayout::GUEST_RESERVED)));
+      str(w9,
+          ptr(GetContextReg(), static_cast<int32_t>(offsetof(
+                                   ppc::PPCContext, checkpoint_export_pc))));
       if (lock_operation) {
         if (own_stackpoint) {
           EmitPopStackpoint();
@@ -1318,14 +1309,6 @@ void A64Emitter::EmitPreemptCheck(uint32_t guest_address) {
         }
         e.b(after);
       });
-  if (cvars::log_safepoint_pc && guest_address) {
-    // Diagnostic only: costs a materialize + store on every loop back-edge, so
-    // it stays off unless a wedge is being chased.
-    static_assert(offsetof(ppc::PPCContext, last_safepoint_pc) < 16384);
-    mov(w9, guest_address);
-    str(w9, ptr(x20, static_cast<uint32_t>(
-                         offsetof(ppc::PPCContext, last_safepoint_pc))));
-  }
   ldrb(w8, ptr(x20, flag_offset));
   cbnz(w8, do_yield);
   L(after);
@@ -1487,7 +1470,7 @@ void A64Emitter::EmitPushStackpoint() {
                        offsetof(A64BackendContext, current_stackpoint_depth))));
 
   // Check for overflow.
-  mov(w10, static_cast<uint32_t>(cvars::a64_max_stackpoints));
+  mov(w10, kMaxStackpoints);
   cmp(w9, w10);
   auto& overflow_label = AddToTail([](A64Emitter& e, Label& lbl) {
     e.CallNativeSafe(
@@ -1512,9 +1495,6 @@ void A64Emitter::EmitPopStackpoint() {
 }
 
 void A64Emitter::EnsureSynchronizedGuestAndHostStack() {
-  if (!cvars::a64_enable_host_guest_stack_synchronization) {
-    return;
-  }
   // ResolveFunction marks this when it returns a return-site address inside an
   // existing frame. The marker lives in backend context because native SP can
   // still point at a skipped frame here.

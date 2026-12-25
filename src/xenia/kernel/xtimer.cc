@@ -58,15 +58,11 @@ void XTimer::Initialize(uint32_t timer_type) {
   switch (timer_type) {
     case 0:  // NotificationTimer
       timer_ = xe::threading::Timer::CreateManualResetTimer();
-      if (GuestScheduler::enabled()) {
-        signal_ = xe::threading::Event::CreateManualResetEvent(false);
-      }
+      signal_ = xe::threading::Event::CreateManualResetEvent(false);
       break;
     case 1:  // SynchronizationTimer
       timer_ = xe::threading::Timer::CreateSynchronizationTimer();
-      if (GuestScheduler::enabled()) {
-        signal_ = xe::threading::Event::CreateAutoResetEvent(false);
-      }
+      signal_ = xe::threading::Event::CreateAutoResetEvent(false);
       break;
     default:
       assert_always();

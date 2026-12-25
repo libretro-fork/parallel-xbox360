@@ -32,16 +32,6 @@ DEFINE_bool(
     "GPU");
 #undef XE_GPU_ZERO_COPY_DEFAULT
 
-DEFINE_bool(
-    enable_host_buffer, true,
-    "Import guest RAM as a second GPU buffer, so memexport output and resolve "
-    "readback reach the CPU in place rather than through a staging copy. With "
-    "it off, or where the driver can't import guest RAM, both fall back to "
-    "copying through a staging buffer. Ignored under shared_memory_zero_copy, "
-    "where the only buffer already aliases guest RAM. Applies at title "
-    "launch.",
-    "GPU");
-
 DEFINE_bool(use_50Hz_mode, false, "Enables usage of PAL-50 mode.", "Console");
 
 DEFINE_path(
@@ -68,14 +58,6 @@ DEFINE_bool(
     gpu_allow_invalid_upload_range, true,
     "Allows games to read data from pages that are marked as no access.",
     "GPU");
-UPDATE_from_bool(gpu_allow_invalid_upload_range, 2026, 9, 12, 12, false);
-
-DEFINE_bool(
-    non_seamless_cube_map, true,
-    "Disable filtering between cube map faces near edges where possible "
-    "(Vulkan with VK_EXT_non_seamless_cube_map) to reproduce the Direct3D 9 "
-    "behavior.",
-    "GPU.Debug");
 
 // Extremely bright screen borders in 4D5307E6.
 // Reading between texels with half-pixel offset in 58410954.
@@ -103,18 +85,8 @@ DEFINE_int32(occlusion_query_fake_upper_threshold, 100,
              "Keep this higher than occlusion_query_fake_lower_threshold.\n"
              "Ignored if occlusion_query_fake_lower_threshold is -1.",
              "GPU");
-DEFINE_bool(occlusion_query_log, false,
-            "Log occlusion query lifetime and summary stats.", "GPU");
 
 uint32_t GetGuestVblankRateHz() { return cvars::use_50Hz_mode ? 50 : 60; }
-
-DEFINE_bool(
-    gpu_debug_markers, false,
-    "Insert debug markers into GPU command streams for tools like RenderDoc. "
-    "Annotates draw calls with Xbox 360 GPU context (primitive type, shader "
-    "hashes, vertex count, etc). Automatically enabled when RenderDoc is "
-    "detected. Has minimal overhead when disabled.",
-    "GPU");
 
 bool IsGpuDebugMarkersEnabled() {
   // Cache the result - RenderDoc detection only needs to happen once.
@@ -122,15 +94,10 @@ bool IsGpuDebugMarkersEnabled() {
   static bool result = false;
   if (!cached) {
     cached = true;
-    if (cvars::gpu_debug_markers) {
+    auto renderdoc_api = xe::ui::RenderDocAPI::CreateIfConnected();
+    if (renderdoc_api) {
       result = true;
-      XELOGI("GPU debug markers enabled via CVAR");
-    } else {
-      auto renderdoc_api = xe::ui::RenderDocAPI::CreateIfConnected();
-      if (renderdoc_api) {
-        result = true;
-        XELOGI("GPU debug markers auto-enabled (RenderDoc detected)");
-      }
+      XELOGI("GPU debug markers auto-enabled (RenderDoc detected)");
     }
   }
   return result;
@@ -165,11 +132,6 @@ DEFINE_bool(submit_on_primary_buffer_end, true,
             "possible to submit immediately to try to reduce frame latency.",
             "GPU");
 
-DEFINE_bool(no_discard_stencil_in_transfer_pipelines, false,
-            "Skip stencil bit discard in render target transfer pipelines. "
-            "May improve performance on some GPUs.",
-            "GPU.Debug");
-
 DEFINE_bool(
     async_shader_compilation, true,
     "Compile shaders and create pipelines asynchronously in background "
@@ -178,46 +140,6 @@ DEFINE_bool(
     "artifacts while pipelines are being created. When disabled, pipelines are "
     "created synchronously which causes stutter but no visual artifacts.",
     "GPU");
-
-DEFINE_bool(async_shader_vs_interpreter, true,
-            "Render new vertex shaders with the ucode interpreter while they "
-            "translate and compile in the background, instead of stalling on "
-            "translation. Requires async_shader_compilation.",
-            "GPU");
-DEFINE_bool(
-    async_shader_vs_interpreter_debug_color, false,
-    "Draw ucode interpreter VS placeholders with a flat grey pixel "
-    "shader so the interim geometry is visible (host render target path "
-    "only). Requires async_shader_vs_interpreter.",
-    "GPU");
-DEFINE_bool(
-    async_shader_skip_draws, true,
-    "Skip draws whose shaders can't render immediately via a placeholder "
-    "(no interpreter stand-in, e.g. tessellation or textured/memexport/loop "
-    "vertex shaders) until their real pipeline compiles in the background, "
-    "instead of translating them on the draw thread. Avoids stutter but the "
-    "geometry pops in a few frames later.",
-    "GPU");
-
-DEFINE_bool(
-    shader_profiling, false,
-    "Log shader translation and host pipeline (PSO) creation timings, tagged "
-    "with 'shader_profiling:'. Off by default because it logs per shader and "
-    "per pipeline.",
-    "GPU");
-
-DEFINE_bool(
-    readback_resolve_half_pixel_offset, false,
-    "When resolution scaling is active, sample from the center of each scaled "
-    "pixel block during readback resolve instead of the top-left corner. May "
-    "improve image quality in some cases but can break games that rely on "
-    "reading back specific pixel values (e.g., for gamma detection).",
-    "GPU");
-
-DEFINE_bool(gpu_3d_to_2d_texture, true,
-            "Handle shaders that sample 3D textures as 2D by creating a 2D "
-            "texture from slice 0 of the guest memory.",
-            "GPU");
 
 DEFINE_int32(anisotropic_override, -1,
              "Forces anisotropic filtering (AF) for eligible textures.\n"
@@ -232,11 +154,6 @@ DEFINE_int32(anisotropic_override, -1,
              "  4 = Force 8x anisotropic filtering\n"
              "  5 = Force 16x anisotropic filtering",
              "GPU");
-
-DEFINE_bool(use_fuzzy_alpha_epsilon, false,
-            "Use approximate compare for alpha values to prevent flickering on "
-            "NVIDIA graphics cards",
-            "GPU");
 
 DEFINE_bool(
     force_depth_clamp, false,

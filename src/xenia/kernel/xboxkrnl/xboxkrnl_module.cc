@@ -12,61 +12,12 @@
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/user_module.h"
-#include "xenia/kernel/xboxkrnl/cert_monitor.h"
-#include "xenia/kernel/xboxkrnl/debug_monitor.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
-
-DEFINE_string(cl, "", "Specify additional command-line provided to guest.",
-              "Kernel");
-
-DEFINE_bool(kernel_debug_monitor, false, "Enable debug monitor.", "Kernel");
-DEFINE_bool(kernel_cert_monitor, false, "Enable cert monitor.", "Kernel");
-DEFINE_bool(kernel_pix, false, "Enable PIX.", "Kernel");
 
 namespace xe {
 namespace kernel {
 namespace xboxkrnl {
-
-bool XboxkrnlModule::SendPIXCommand(const char* cmd) {
-  if (!cvars::kernel_pix) {
-    return false;
-  }
-
-  auto global_lock = global_critical_region_.Acquire();
-  if (!XThread::IsInThread()) {
-    assert_always();
-    return false;
-  }
-
-  uint32_t scratch_size = 260 + 260;
-  auto scratch_ptr = memory_->SystemHeapAlloc(scratch_size);
-  auto scratch = memory_->TranslateVirtual(scratch_ptr);
-  std::memset(scratch, 0, scratch_size);
-
-  auto response = reinterpret_cast<char*>(scratch + 0);
-  auto command = reinterpret_cast<char*>(scratch + 260);
-
-  fmt::format_to_n(command, 259, "PIX!m!{}", cmd);
-
-  global_lock.unlock();
-  uint64_t args[] = {scratch_ptr + 260, scratch_ptr, 260};
-  auto result = kernel_state_->processor()->Execute(
-      XThread::GetCurrentThread()->thread_state(), pix_function_, args,
-      xe::countof(args));
-  global_lock.lock();
-
-  XELOGD("PIX(command): {}", cmd);
-  XELOGD("PIX(response): {}", response);
-
-  memory_->SystemHeapFree(scratch_ptr);
-
-  if (XSUCCEEDED(result)) {
-    return true;
-  }
-
-  return false;
-}
 
 XboxkrnlModule::XboxkrnlModule(Emulator* emulator, KernelState* kernel_state)
     : KernelModule(kernel_state, "xe:\\xboxkrnl.exe") {
@@ -83,43 +34,18 @@ XboxkrnlModule::XboxkrnlModule(Emulator* emulator, KernelState* kernel_state)
   // Offset 0x18 is a 4b pointer to a handler function that seems to take two
   // arguments. If we wanted to see what would happen we could fake that.
   uint32_t pKeDebugMonitorData;
-  if (!cvars::kernel_debug_monitor) {
-    pKeDebugMonitorData = memory_->SystemHeapAlloc(4);
-    auto lpKeDebugMonitorData = memory_->TranslateVirtual(pKeDebugMonitorData);
-    xe::store_and_swap<uint32_t>(lpKeDebugMonitorData, 0);
-  } else {
-    pKeDebugMonitorData =
-        memory_->SystemHeapAlloc(4 + sizeof(X_KEDEBUGMONITORDATA));
-    xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(pKeDebugMonitorData),
-                                 pKeDebugMonitorData + 4);
-    auto lpKeDebugMonitorData =
-        memory_->TranslateVirtual<X_KEDEBUGMONITORDATA*>(pKeDebugMonitorData +
-                                                         4);
-    std::memset(lpKeDebugMonitorData, 0, sizeof(X_KEDEBUGMONITORDATA));
-    lpKeDebugMonitorData->callback_fn =
-        GenerateTrampoline("KeDebugMonitorCallback", KeDebugMonitorCallback);
-  }
+  pKeDebugMonitorData = memory_->SystemHeapAlloc(4);
+  auto lpKeDebugMonitorData = memory_->TranslateVirtual(pKeDebugMonitorData);
+  xe::store_and_swap<uint32_t>(lpKeDebugMonitorData, 0);
   export_resolver_->SetVariableMapping(
       "xboxkrnl.exe", ordinals::KeDebugMonitorData, pKeDebugMonitorData);
 
   // KeCertMonitorData (?*)
   // Always set to zero, ignored.
   uint32_t pKeCertMonitorData;
-  if (!cvars::kernel_cert_monitor) {
-    pKeCertMonitorData = memory_->SystemHeapAlloc(4);
-    auto lpKeCertMonitorData = memory_->TranslateVirtual(pKeCertMonitorData);
-    xe::store_and_swap<uint32_t>(lpKeCertMonitorData, 0);
-  } else {
-    pKeCertMonitorData =
-        memory_->SystemHeapAlloc(4 + sizeof(X_KECERTMONITORDATA));
-    xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(pKeCertMonitorData),
-                                 pKeCertMonitorData + 4);
-    auto lpKeCertMonitorData =
-        memory_->TranslateVirtual<X_KECERTMONITORDATA*>(pKeCertMonitorData + 4);
-    std::memset(lpKeCertMonitorData, 0, sizeof(X_KECERTMONITORDATA));
-    lpKeCertMonitorData->callback_fn =
-        GenerateTrampoline("KeCertMonitorCallback", KeCertMonitorCallback);
-  }
+  pKeCertMonitorData = memory_->SystemHeapAlloc(4);
+  auto lpKeCertMonitorData = memory_->TranslateVirtual(pKeCertMonitorData);
+  xe::store_and_swap<uint32_t>(lpKeCertMonitorData, 0);
   export_resolver_->SetVariableMapping(
       "xboxkrnl.exe", ordinals::KeCertMonitorData, pKeCertMonitorData);
 
@@ -180,9 +106,6 @@ XboxkrnlModule::XboxkrnlModule(Emulator* emulator, KernelState* kernel_state)
   // Always set to "default.xex" (with quotes) for now.
   // TODO(gibbed): set this to the actual module name.
   std::string command_line("\"default.xex\"");
-  if (cvars::cl.length()) {
-    command_line += " " + cvars::cl;
-  }
   uint32_t command_line_length =
       xe::align(static_cast<uint32_t>(command_line.length()) + 1,
                 static_cast<uint32_t>(kExLoadedCommandLineSize));

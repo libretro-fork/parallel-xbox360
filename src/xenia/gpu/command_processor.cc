@@ -21,7 +21,6 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
 #include "xenia/base/threading.h"
-#include "xenia/config.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/shader.h"
@@ -35,25 +34,12 @@
 
 #define XE_ENABLE_GPU_REG_WRITE_LOGGING 1
 #endif
-DEFINE_bool(
-    log_guest_driven_gpu_register_written_values, false,
-    "Only does anything in debug builds, if set will log every write to a gpu "
-    "register done by a guest. Does not log writes that are done by the CP on "
-    "its own, just ones the guest makes or instructs it to make.",
-    "Logging");
-
-DEFINE_bool(
-    log_ringbuffer_kickoff_initiator_bts, false,
-    "Only does anything in debug builds, if set will log the pseudo-stacktrace "
-    "of the guest thread that wrote the new read position.",
-    "Logging");
 
 DEFINE_bool(clear_memory_page_state, false,
             "Refresh state of memory pages to enable gpu written data. "
             "Uses mostly lock-free double-buffering for minimal overhead. "
             "(Enable if rendering breaks, at a minor performance cost)",
             "GPU");
-UPDATE_from_bool(clear_memory_page_state, 2026, 8, 1, 12, true);
 
 DEFINE_string(
     occlusion_query, "fast",
@@ -104,47 +90,11 @@ DEFINE_bool(
     "RAM without it, which breaks games that read it back.",
     "GPU");
 
-DEFINE_bool(
-    memexport_enable, true,
-    "Make memory export output visible to the CPU. Needed by games that read "
-    "exported data on the CPU. Disabling it keeps the output in device-local "
-    "memory, which is faster for the draws that consume it on the GPU. The "
-    "output reaches guest RAM in place where the host buffer is available "
-    "(see enable_host_buffer), and through a staging copy otherwise.",
-    "GPU");
-
-DEFINE_bool(
-    memexport_await_pixel_exports, true,
-    "Wait for memory export from pixel shaders to reach guest RAM before a "
-    "fence or coherency request the guest observes. Games read this output on "
-    "the CPU and see stale data without the wait. Needs memexport_enable.",
-    "GPU");
-
-DEFINE_bool(
-    memexport_await_vertex_exports, false,
-    "Same as memexport_await_pixel_exports, for vertex shaders. Their output "
-    "usually only feeds later draws, and waiting after each export can stall "
-    "heavily. Needs memexport_enable.",
-    "GPU");
-
-DEFINE_bool(
-    precise_interpolation, true,
-    "Manually interpolate pixel shader inputs with barycentric coordinates to "
-    "exactly match the guest and avoid hardware interpolation precision "
-    "differences. Fixes noise artifacts in games like Perfect Dark and Tenchu "
-    "Z "
-    "that do exact equality comparisons on interpolated values. Requires "
-    "fragment shader barycentric support (VK_KHR_fragment_shader_barycentric "
-    "on "
-    "Vulkan, SV_Barycentrics on Direct3D 12).",
-    "GPU");
-
 namespace xe {
 namespace gpu {
 
 bool IsMemexportAwaited(bool used_vertex, bool used_pixel) {
-  return (used_pixel && cvars::memexport_await_pixel_exports) ||
-         (used_vertex && cvars::memexport_await_vertex_exports);
+  return used_pixel;
 }
 
 static ZPDMode ParseZPDMode() {
@@ -500,92 +450,9 @@ void CommandProcessor::EnableReadPointerWriteBack(uint32_t ptr,
   read_ptr_update_freq_ = (uint32_t(1) << std::min(block_size_log2, 19u)) * 2;
 }
 
-XE_NOINLINE XE_COLD void CommandProcessor::LogKickoffInitator(uint32_t value) {
-  cpu::backend::GuestPseudoStackTrace st;
-
-  if (logging::ShouldLog(LogLevel::Debug) &&
-      kernel_state_->processor()->backend()->PopulatePseudoStacktrace(&st)) {
-    logging::LoggerBatch<LogLevel::Debug> log_initiator{};
-
-    log_initiator("Updating read ptr to {}, initiator stacktrace below\n",
-                  value);
-
-    for (uint32_t i = 0; i < st.count; ++i) {
-      log_initiator("\t{:08X}\n", st.return_addrs[i]);
-    }
-
-    if (st.truncated_flag) {
-      log_initiator("\t(Truncated stacktrace to {} entries)\n",
-                    cpu::backend::MAX_GUEST_PSEUDO_STACKTRACE_ENTRIES);
-    }
-    log_initiator.submit('d');
-  }
-}
-
 void CommandProcessor::UpdateWritePointer(uint32_t value) {
-  XE_UNLIKELY_IF(cvars::log_ringbuffer_kickoff_initiator_bts) {
-    LogKickoffInitator(value);
-  }
   retro_atomic_store_release_int(&write_ptr_index_, static_cast<int>(value));
   write_ptr_index_event_->SetBoostPriority();
-}
-
-void CommandProcessor::LogRegisterSet(uint32_t register_index, uint32_t value) {
-#if XE_ENABLE_GPU_REG_WRITE_LOGGING == 1
-  if (cvars::log_guest_driven_gpu_register_written_values &&
-      logging::ShouldLog(LogLevel::Debug)) {
-    const RegisterInfo* reginfo = RegisterFile::GetRegisterInfo(register_index);
-
-    if (!reginfo) {
-      XELOGD("Unknown_Reg{:04X} <- {:08X}\n", register_index, value);
-    } else {
-      XELOGD("{} <- {:08X}\n", reginfo->name, value);
-    }
-  }
-#endif
-}
-
-void CommandProcessor::LogRegisterSets(uint32_t base_register_index,
-                                       const uint32_t* values,
-                                       uint32_t n_values) {
-#if XE_ENABLE_GPU_REG_WRITE_LOGGING == 1
-  if (cvars::log_guest_driven_gpu_register_written_values &&
-      logging::ShouldLog(LogLevel::Debug)) {
-    auto target = logging::internal::GetThreadBuffer();
-
-    auto target_ptr = target.first;
-
-    size_t total_size = 0;
-
-    size_t rem_size = target.second;
-
-    for (uint32_t i = 0; i < n_values; ++i) {
-      uint32_t register_index = base_register_index + i;
-
-      uint32_t value = xe::load_and_swap<uint32_t>(&values[i]);
-
-      const RegisterInfo* reginfo =
-          RegisterFile::GetRegisterInfo(register_index);
-
-      if (!reginfo) {
-        auto tmpres = fmt::format_to_n(target_ptr, rem_size,
-                                       "Unknown_Reg{:04X} <- {:08X}\n",
-                                       register_index, value);
-        target_ptr = tmpres.out;
-        rem_size -= tmpres.size;
-        total_size += tmpres.size;
-
-      } else {
-        auto tmpres = fmt::format_to_n(target_ptr, rem_size, "{} <- {:08X}\n",
-                                       reginfo->name, value);
-        rem_size -= tmpres.size;
-        target_ptr = tmpres.out;
-        total_size += tmpres.size;
-      }
-    }
-    logging::internal::AppendLogLine(LogLevel::Debug, 'd', total_size);
-  }
-#endif
 }
 
 void CommandProcessor::HandleSpecialRegisterWrite(uint32_t index,
@@ -1091,7 +958,6 @@ void CommandProcessor::QueueZPDReport(uint32_t report_address) {
   }
   zpd_awaited_report_count_ += report.awaited;
   zpd_reports_.push_back(report);
-  zpd_stats_.reports_queued++;
 
   // The next report's segment opens at its first draw.
   // Report runs without draws between them never use any pool slots.
@@ -1119,7 +985,6 @@ void CommandProcessor::OpenQuerySegment(bool can_close_submission) {
     }
     if (report) {
       // Fall back to fake results for the rest of the session.
-      zpd_stats_.failed++;
       zpd_force_fake_fallback_ = true;
       zpd_current_report_ = {};
       segment = {};
@@ -1137,7 +1002,6 @@ void CommandProcessor::OpenQuerySegment(bool can_close_submission) {
   QueryOpenResult result = OpenQuery(can_close_submission);
   query_segment_opening_ = false;
   if (result == QueryOpenResult::kPoolExhausted) {
-    zpd_stats_.pool_exhausted++;
   }
   if (result == QueryOpenResult::kPoolExhausted &&
       zpd_mode_ != ZPDMode::kStrict) {
@@ -1158,7 +1022,6 @@ void CommandProcessor::OpenQuerySegment(bool can_close_submission) {
   if (result != QueryOpenResult::kOpened) {
     segment.report = false;
     if (result != QueryOpenResult::kDeferred) {
-      zpd_stats_.failed++;
       if (viz) {
         viz_queries_[segment.viz.id].fallback = true;
         segment.viz = {};
@@ -1171,7 +1034,6 @@ void CommandProcessor::OpenQuerySegment(bool can_close_submission) {
   if (report) {
     segment.segment_pending_begin = false;
   }
-  zpd_stats_.segments_begun++;
 }
 
 // Closes the active host segment without ending the report.
@@ -1187,9 +1049,7 @@ void CommandProcessor::CloseQuerySegment() {
       segment.report ? zpd_current_report_.handle : kInvalidReportHandle,
       segment.viz, submission);
   if (closed) {
-    zpd_stats_.segments_ended++;
   } else {
-    zpd_stats_.failed++;
   }
   if (segment.report && closed) {
     zpd_current_report_.pending_segments++;
@@ -1330,7 +1190,6 @@ void CommandProcessor::PrepareZPDForWait() {
   // Keep what resolved, with a floor of one so culling doesn't flash occluded.
   front.delta.z_pass = std::max<uint64_t>(front.delta.z_pass, 1);
   front.pending_segments = 0;
-  zpd_stats_.retires_abandoned++;
   PumpPendingRetire();
 }
 
@@ -1353,7 +1212,6 @@ void CommandProcessor::PumpPendingRetire() {
       }
       front.delta.z_pass = std::max<uint64_t>(front.delta.z_pass, 1);
       front.pending_segments = 0;
-      zpd_stats_.retires_abandoned++;
     }
     zpd_pending_retire_start_ms_ = 0;
 
@@ -1369,7 +1227,6 @@ void CommandProcessor::PumpPendingRetire() {
       WriteZPDReport(front.address, zpd_sample_counter_);
     } else if (front.speculative_value != zpd_sample_counter_) {
       WriteZPDReport(front.address, zpd_sample_counter_);
-      zpd_stats_.speculative_corrections++;
       rebase_needed = true;
     }
     if (front.awaited) {
@@ -1377,7 +1234,6 @@ void CommandProcessor::PumpPendingRetire() {
       --zpd_awaited_report_count_;
     }
     zpd_reports_.pop_front();
-    zpd_stats_.reports_retired++;
   }
 
   if (rebase_needed) {

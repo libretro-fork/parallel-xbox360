@@ -1,14 +1,17 @@
 /* The kernel's module, object, video, info and debug exports as a title calls
  * them, with what a title should not give them. No GPU, guest code or
  * frontend. */
+#include <fstream>
+#include <vector>
+
 #include "guest_export_harness.h"
 #include "libretro/libretro_gamedb.h"
 #include "xenia/base/cvar.h"
-#include "xenia/config.h"
 #include "xenia/cpu/xex_module.h"
-#include <fstream>
-#include <vector>
+#include "xenia/kernel/xconfig.h"
 DECLARE_int32(console_type);
+DECLARE_uint32(audio_flag);
+DECLARE_bool(allow_nui_initialization);
 
 // An ANSI_STRING at @slot of scratch.
 static uint32_t String(unsigned slot, const char* text) {
@@ -237,23 +240,26 @@ static void TestInfo() {
   CHECK(!Call("NtClose", {event}) && Call("WaitForSingleObject", {event, 20}) == 0xFFFFFFFF);
 }
 
-// A game's own settings are in the core's folder, and what cannot be written or
-// read there is no reason to end anything.
-static void TestGameConfig(const fs::path& box) {
+// What a game changed of the console's settings is in the core's folder for its
+// next run, is no other game's, and leaves the rest of its file alone. A folder
+// that cannot be written to is no reason to end anything.
+static void TestTitleSettings(const fs::path& box) {
+  using xe::kernel::XConfig;
   gamedb::install_files(box / "root");
   const fs::path file = box / "root" / "config" / "12345678.config.toml";
-  toml::table table;
-  config::ResolveSectionTable(table, "Console")->insert_or_assign("widescreen", false);
-  config::SaveGameConfig(0x12345678, table);
-  CHECK(fs::exists(file));
-  const toml::table read = config::LoadGameConfig(0x12345678);
-  CHECK(read["Console"]["widescreen"].value<bool>() == false);
-  std::ofstream(file) << "[Console\nwidescreen = = 1";
-  CHECK(config::LoadGameConfig(0x12345678).empty());
-  const fs::path kept = config::config_folder;
-  config::config_folder = box / "header.xex";  // no folder
-  config::SaveGameConfig(0x12345678, table);
-  config::config_folder = kept;
+  fs::create_directories(file.parent_path());
+  std::ofstream(file) << "[Console]\naudio_flag = 2\n[GPU]\nx = 1\n";
+  XConfig::LoadTitleSettings(0x12345678);
+  CHECK(cvars::audio_flag == 2 && !cvars::allow_nui_initialization);
+  XConfig::LoadTitleSettings(0x12345679);
+  CHECK(cvars::audio_flag == 0x00010001);
+  std::ofstream(file) << "[Console\naudio_flag = = 1";
+  XConfig::LoadTitleSettings(0x12345678);
+  CHECK(cvars::audio_flag == 0x00010001);
+  XConfig::SetTitleFolder(box / "header.xex");  // no folder
+  XConfig::LoadTitleSettings(0x12345678);
+  CHECK(cvars::audio_flag == 0x00010001);
+  gamedb::install_files(box / "root");
 }
 
 // Blocks of 16 bytes, and none of what a length that is no number of them has
@@ -281,7 +287,7 @@ static void Test(const fs::path& box) {
   TestExports();
   TestDebug();
   TestInfo();
-  TestGameConfig(box);
+  TestTitleSettings(box);
   TestCbc();
 }
 

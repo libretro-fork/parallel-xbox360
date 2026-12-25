@@ -35,15 +35,7 @@
 #include "xenia/gpu/spirv_shader.h"
 #include "xenia/gpu/spirv_shader_translator.h"
 
-DEFINE_bool(d3d12_bindless, true,
-            "Use bindless resources where available - may improve performance, "
-            "but may make debugging more complicated.",
-            "D3D12");
-
 DECLARE_bool(clear_memory_page_state);
-DECLARE_bool(d3d12_debug);
-DECLARE_bool(gpu_debug_markers);
-DECLARE_bool(memexport_enable);
 DECLARE_bool(submit_on_primary_buffer_end);
 
 namespace xe {
@@ -559,7 +551,6 @@ bool D3D12CommandProcessor::SetupContext() {
   command_list_->QueryInterface(IID_PPV_ARGS(&command_list_2_));
 
   bindless_resources_used_ =
-      cvars::d3d12_bindless &&
       provider.GetResourceBindingTier() >= D3D12_RESOURCE_BINDING_TIER_2;
   // The guest shader path is native DXIL only, which is bindless (SM 6.6
   // ResourceDescriptorHeap). There is no bindful guest shader path anymore, so
@@ -1585,7 +1576,6 @@ void D3D12CommandProcessor::WriteRegisterForceinline(uint32_t index,
 }
 // todo: bit-pack the bools and use bitarith to reduce branches
 void D3D12CommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
-  LogRegisterSet(index, value);
   WriteRegisterForceinline(index, value);
 }
 
@@ -1843,7 +1833,6 @@ XE_FORCEINLINE void
 D3D12CommandProcessor::WriteRegisterRangeFromMem_WithKnownBound(
     uint32_t start_index, uint32_t* base, uint32_t num_registers) {
   uint32_t end = start_index + num_registers;
-  LogRegisterSets(start_index, base, num_registers);
   uint32_t current_index = start_index;
 
   auto get_end_before_qty = [&end, current_index](uint32_t regnum) {
@@ -2368,9 +2357,9 @@ bool D3D12CommandProcessor::EnsureMemexportRangeInDeviceBuffer(
     uint32_t base_bytes, uint32_t size_bytes, bool whole_range) {
   xe_memexport_cursor cursor;
   xe_memexport_run run;
-  if (!cvars::memexport_enable || shared_memory_->GetHostBuffer() == nullptr ||
+  if (shared_memory_->GetHostBuffer() == nullptr ||
       !xe_memexport_cursor_make(&memexport_pages_, base_bytes, size_bytes,
-                                 whole_range, &cursor)) {
+                                whole_range, &cursor)) {
     return false;
   }
   // Transition the host buffer to a copy source (ordering the memexport writes,
@@ -2675,7 +2664,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     draw_util::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
   }
   // Exports land in guest RAM through the host buffer.
-  if (cvars::memexport_enable && shared_memory_->GetHostBuffer() != nullptr) {
+  if (shared_memory_->GetHostBuffer() != nullptr) {
     for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
       ProvideResolveOutputForGpuWrite(memexport_range.base_address_dwords << 2,
                                       memexport_range.size_bytes);
@@ -2711,9 +2700,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   // so the output stays CPU coherent and consumers read it directly. Only
   // texture-sampled ranges are copied into the device buffer on demand. Off
   // without the host buffer, where the staging readback carries the output
-  // instead, and when memexport_enable asks for device-local output.
+  // instead.
   bool route_to_host = false;
-  if (cvars::memexport_enable && shared_memory_->GetHostBuffer() != nullptr) {
+  if (shared_memory_->GetHostBuffer() != nullptr) {
     route_to_host =
         memexport_used ||
         (memexport_pages_.any &&
@@ -2825,7 +2814,6 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   // Eligible only for plain non-expanded vertex shaders with no textures /
   // subroutines / memexport / loops, which the interpreter core handles.
   bool use_interpreter =
-      cvars::async_shader_vs_interpreter &&
       !pipeline_cache_->IsGuestVertexReady(*vertex_shader_translation) &&
       active_vertex_shader_ucode_address() != 0 &&
       primitive_processing_result.host_vertex_shader_type ==
@@ -2880,13 +2868,6 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) ==
               nullptr ||
           pipeline_cache_->IsPlaceholderPipeline(pipeline_handle)) {
-        if (cvars::occlusion_query_log) {
-          XELOGI(
-              "ZPD: Awaiting real D3D12 pipeline for active query draw "
-              "VS={:016X} PS={:016X}",
-              vertex_shader ? vertex_shader->ucode_data_hash() : 0,
-              pixel_shader ? pixel_shader->ucode_data_hash() : 0);
-        }
         if (pipeline_cache_->AwaitRealD3D12PipelineByHandle(pipeline_handle) ==
             nullptr) {
           XELOGE(
@@ -2935,7 +2916,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
 
   // Push debug marker with Xbox 360 draw context for PIX/RenderDoc annotation.
   // Done early so texture loads appear nested under the draw that uses them.
-  if (debug_markers_enabled_ || cvars::log_draws) {
+  if (debug_markers_enabled_) {
     char label[draw_util::kDebugMarkerLabelMaxLength];
     draw_util::FormatDrawDebugMarker(
         label, sizeof(label), primitive_type, primitive_processing_result,
@@ -3361,7 +3342,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
             memexport_range.size_bytes,
             IsMemexportAwaited(memexport_used_vertex, memexport_used_pixel));
       }
-    } else if (cvars::memexport_enable && !shared_memory_->is_zero_copy()) {
+    } else if (!shared_memory_->is_zero_copy()) {
       // No host buffer to route to, and buffer_ is device-local, so the CPU
       // only sees the output if it is read back. Under zero-copy buffer_ is
       // guest RAM already, and a readback there would clobber it.
@@ -3554,8 +3535,7 @@ bool D3D12CommandProcessor::DownscaleScaledResolve(
     constants.scale_y = scaled_info.scale_y;
     constants.pixel_size_log2 = scaled_info.pixel_size_log2;
     constants.tile_count = view.tiles;
-    constants.half_pixel_offset =
-        cvars::readback_resolve_half_pixel_offset && area > 1;
+    constants.half_pixel_offset = false;
     deferred_command_list_.D3DSetComputeRoot32BitConstants(
         UINT(ResolveDownscaleRootParameter::kConstants),
         sizeof(constants) / sizeof(uint32_t), &constants, 0);
@@ -3749,9 +3729,6 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     XELOGE("Direct3D 12 device removed, reason: 0x{:08X}",
            uint32_t(device_removed_reason));
     GetD3D12Provider().DumpDeviceRemovedData();
-    if (cvars::d3d12_debug) {
-      GetD3D12Provider().LogD3D12DebugMessages();
-    }
     graphics_system_->OnHostGpuLossFromAnyThread(device_removed_reason !=
                                                  DXGI_ERROR_DEVICE_REMOVED);
     return false;
@@ -3821,23 +3798,6 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
 
   if (is_opening_frame) {
     frame_open_ = true;
-
-    // Log guest ZPD report stats every 100 frames.
-    if (GetZPDMode() != ZPDMode::kFake && cvars::occlusion_query_log &&
-        host_query_pool_ && host_query_pool_->capacity() &&
-        frame_current_ - zpd_stats_.last_log_frame >= 100) {
-      XELOGI(
-          "Occlusion Query Stats (last 100 frames): "
-          "ReportsQueued={}, ReportsRetired={}, SegBegun={}, SegEnded={}, "
-          "PoolExhausted={}, Failed={}, SpeculativeCorrections={}, "
-          "RetiresAbandoned={}",
-          zpd_stats_.reports_queued, zpd_stats_.reports_retired,
-          zpd_stats_.segments_begun, zpd_stats_.segments_ended,
-          zpd_stats_.pool_exhausted, zpd_stats_.failed,
-          zpd_stats_.speculative_corrections, zpd_stats_.retires_abandoned);
-
-      zpd_stats_.Reset(frame_current_);
-    }
 
     // Reset bindings that depend on the data stored in the pools.
     std::memset(current_float_constant_map_vertex_, 0,
@@ -3976,11 +3936,6 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
     // Queue operations done directly (like UpdateTileMappings) will be awaited
     // alongside the last submission if needed.
     queue_operations_done_since_submission_signal_ = false;
-
-    // Flush debug-layer messages per submission.
-    if (cvars::d3d12_debug) {
-      provider.LogD3D12DebugMessages();
-    }
   }
 
   if (is_closing_frame) {
@@ -4376,8 +4331,7 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
          color_info.color_format ==
              xenos::ColorRenderTargetFormat::k_16_16_16_16) &&
         render_target_cache_->GetPath() ==
-            RenderTargetCache::Path::kHostRenderTargets &&
-        !render_target_cache_->IsFixed16TruncatedToMinus1To1()) {
+            RenderTargetCache::Path::kHostRenderTargets) {
       // Remap from -32...32 to -1...1, getting the full range. In the FSI path
       // the EDRAM store handles the format, so the bias must not be applied.
       color_exp_bias -= 5;
@@ -4979,11 +4933,6 @@ CommandProcessor::QueryOpenResult D3D12CommandProcessor::OpenQuery(
         return QueryOpenResult::kDeferred;
       }
 
-      if (cvars::occlusion_query_log) {
-        XELOGI("ZPD: Stall awaiting submission={} completed_before={}",
-               wait_for, completed_submission);
-      }
-
       completion_timeline_->AwaitSubmissionAndUpdateCompleted(wait_for);
       PumpQueryResolves();
       is_pool_exhausted = !host_query_pool_->has_free_indices();
@@ -5108,13 +5057,6 @@ void D3D12CommandProcessor::PumpQueryResolves() {
 
     if (!host_query_pool_->GenerationMatches(resolve.query_index,
                                              resolve.query_generation)) {
-      if (cvars::occlusion_query_log) {
-        XELOGI(
-            "ZPD/D3D12: Dropping stale query index={} generation={} "
-            "handle={}",
-            resolve.query_index, resolve.query_generation,
-            resolve.report_handle);
-      }
       continue;
     }
     XenosZPDReport raw_counts = host_query_pool_->GetQueryReadbackValue(
@@ -5141,10 +5083,6 @@ bool D3D12CommandProcessor::AwaitQueryResolve(ReportHandle report_handle,
       return false;
     }
     if (!CanEndSubmissionImmediately()) {
-      if (cvars::occlusion_query_log) {
-        XELOGI(
-            "ZPD: Awaiting pending D3D12 pipeline for active query retirement");
-      }
       pipeline_cache_->AwaitPipelineCompletion();
     }
     if (!CanEndSubmissionImmediately() || !EndSubmission(false)) {

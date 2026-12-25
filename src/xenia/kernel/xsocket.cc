@@ -401,8 +401,7 @@ void XSocket::SetHostNonBlocking(bool enable) {
 
 void XSocket::RunCooperatively(asio::error_code& ec, RetryMode mode,
                                const std::function<void()>& attempt) {
-  XThread* self =
-      GuestScheduler::enabled() ? XThread::GetCurrentFiberThread() : nullptr;
+  XThread* self = XThread::GetCurrentFiberThread();
   if (!self || guest_non_blocking_) {
     attempt();
     return;

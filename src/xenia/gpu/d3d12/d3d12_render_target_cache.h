@@ -128,14 +128,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     return gamma_render_target_as_unorm16_;
   }
 
-  // Using R16G16[B16A16]_SNORM, which are -1...1, not the needed -32...32.
-  // Persistent data doesn't depend on this, so can be overriden by per-game
-  // configuration.
-  bool IsFixed16TruncatedToMinus1To1() const {
-    return GetPath() == Path::kHostRenderTargets &&
-           !cvars::snorm16_render_target_full_range;
-  }
-
   bool depth_float24_round() const { return depth_float24_round_; }
   bool depth_float24_convert_in_pixel_shader() const {
     return depth_float24_convert_in_pixel_shader_;

@@ -19,8 +19,9 @@ Patcher::Patcher(std::filesystem::path patches_dir) {
   patch_db_ = new PatchDB(std::move(patches_dir));
 }
 
-void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
+bool Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
                                    const std::optional<uint64_t> hash) {
+  bool writable_code = false;
   patch_db_->LoadPatches();
   const auto title_patches = patch_db_->GetTitlePatches(title_id, hash);
 
@@ -32,8 +33,10 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
       XELOGE("Patcher: Applying patch for: {}({:08X}) - {}",
              patchFile.title_name, patchFile.title_id, patchEntry.patch_name);
       ApplyPatch(memory, &patchEntry);
+      writable_code |= patchEntry.writable_code;
     }
   }
+  return writable_code;
 }
 
 void Patcher::ApplyPatch(Memory* memory, const PatchInfoEntry* patch) {

@@ -18,136 +18,12 @@
 #include "xenia/cpu/backend/x64/x64_stack_layout.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/processor.h"
-DEFINE_bool(
-    elide_e0_check, false,
-    "Eliminate e0 check on some memory accesses, like to r13(tls) or r1(sp)",
-    "CPU");
-DEFINE_bool(enable_rmw_context_merging, false,
-            "Permit merging read-modify-write HIR instr sequences together "
-            "into x86 instructions that use a memory operand.",
-            "x64");
-DECLARE_bool(emit_mmio_aware_stores_for_recorded_exception_addresses);
-DECLARE_bool(emit_inline_mmio_checks);
 
 namespace xe {
 namespace cpu {
 namespace backend {
 namespace x64 {
 
-struct LoadModStore {
-  const hir::Instr* load;
-  hir::Instr* modify;
-  hir::Instr* store;
-
-  bool is_constant[3];
-  void Consume();
-};
-void LoadModStore::Consume() {
-  modify->backend_flags |= INSTR_X64_FLAGS_ELIMINATED;
-  store->backend_flags |= INSTR_X64_FLAGS_ELIMINATED;
-}
-static bool GetLoadModStore(const hir::Instr* loadinsn, LoadModStore* out) {
-  // if (!loadinsn->dest->HasSingleUse()) {
-  // allow the value to be used multiple times, as long as it is by the same
-  // instruction
-  if (!loadinsn->dest->AllUsesByOneInsn()) {
-    return false;
-  }
-  hir::Instr* use = loadinsn->dest->use_head->instr;
-
-  if (!use->dest || !use->dest->HasSingleUse() ||
-      use->GetNonFakePrev() != loadinsn) {
-    return false;
-  }
-
-  hir::Instr* shouldbstore = use->dest->use_head->instr;
-
-  if (shouldbstore->dest || shouldbstore->GetNonFakePrev() != use) {
-    return false;  // store insns have no destination
-  }
-  use->VisitValueOperands([out](Value* v, uint32_t idx) {
-    out->is_constant[idx] = v->IsConstant();
-  });
-  out->load = loadinsn;
-  out->modify = use;
-  out->store = shouldbstore;
-  return true;
-}
-struct LoadModStoreContext : public LoadModStore {
-  uint64_t offset;  // ctx offset
-  TypeName type;
-  Opcode op;
-  bool is_commutative;
-  bool is_unary;
-  bool is_binary;
-  bool
-      binary_uses_twice;  // true if binary_other == our value. (for instance,
-                          // add r11, r10, r10, which can be gen'ed for r10 * 2)
-  hir::Value* binary_other;
-
-  hir::Value::ConstantValue* other_const;
-  uint32_t other_index;
-};
-static bool GetLoadModStoreContext(const hir::Instr* loadinsn,
-                                   LoadModStoreContext* out) {
-  if (!cvars::enable_rmw_context_merging) {
-    return false;
-  }
-  if (!GetLoadModStore(loadinsn, out)) {
-    return false;
-  }
-
-  if (out->load->opcode->num != OPCODE_LOAD_CONTEXT ||
-      out->store->opcode->num != OPCODE_STORE_CONTEXT) {
-    return false;
-  }
-
-  if (out->modify->opcode->flags &
-      (OPCODE_FLAG_VOLATILE | OPCODE_FLAG_MEMORY)) {
-    return false;
-  }
-  uint64_t offs = out->load->src1.offset;
-
-  if (offs != out->store->src1.offset) {
-    return false;
-  }
-
-  TypeName typ = out->load->dest->type;
-  // can happen if op is a conversion
-  if (typ != out->store->src2.value->type) {
-    return false;
-  }
-  /*
-        set up a whole bunch of convenience fields for the caller
-  */
-  out->offset = offs;
-  out->type = typ;
-  const OpcodeInfo& opinf = *out->modify->opcode;
-  out->op = opinf.num;
-  out->is_commutative = opinf.flags & OPCODE_FLAG_COMMUNATIVE;
-  out->is_unary = IsOpcodeUnaryValue(opinf.signature);
-  out->is_binary = IsOpcodeBinaryValue(opinf.signature);
-  out->binary_uses_twice = false;
-  out->binary_other = nullptr;
-  out->other_const = nullptr;
-  out->other_index = ~0U;
-  if (out->is_binary) {
-    if (out->modify->src1.value == out->load->dest) {
-      out->binary_other = out->modify->src2.value;
-      out->other_index = 1;
-    } else {
-      out->binary_other = out->modify->src1.value;
-      out->other_index = 0;
-    }
-    if (out->binary_other && out->is_constant[out->other_index]) {
-      out->other_const = &out->binary_other->constant;
-    }
-    if (out->binary_other == out->load->dest) {
-      out->binary_uses_twice = true;
-    }
-  }
-  return true;
-}
 volatile int anchor_memory = 0;
 
 static void Do0x1000Add(X64Emitter& e, Reg32 reg) {
@@ -159,30 +35,7 @@ static void Do0x1000Add(X64Emitter& e, Reg32 reg) {
 RegExp ComputeContextAddress(X64Emitter& e, const OffsetOp& offset) {
   return e.GetContextReg() + offset.value;
 }
-static bool is_eo_def(const hir::Value* v) {
-  if (v->def) {
-    auto df = v->def;
-    if (df->opcode == &OPCODE_LOAD_CONTEXT_info) {
-      size_t offs = df->src1.offset;
-      if (offs == offsetof(ppc::PPCContext_s, r[1]) ||
-          offs == offsetof(ppc::PPCContext_s, r[13])) {
-        return true;
-      }
-    } else if (df->opcode == &OPCODE_ASSIGN_info) {
-      return is_eo_def(df->src1.value);
-    }
-  }
-  return false;
-}
 
-template <typename T>
-static bool is_definitely_not_eo(const T& v) {
-  if (!cvars::elide_e0_check) {
-    return false;
-  }
-
-  return is_eo_def(v.value);
-}
 // Note: most *should* be aligned, but needs to be checked!
 template <typename T>
 RegExp ComputeMemoryAddress(X64Emitter& e, const T& guest) {
@@ -203,8 +56,7 @@ RegExp ComputeMemoryAddress(X64Emitter& e, const T& guest) {
       return e.GetMembaseReg() + e.rax;
     }
   } else {
-    if (xe::memory::allocation_granularity() > 0x1000 &&
-        !is_definitely_not_eo(guest)) {
+    if (xe::memory::allocation_granularity() > 0x1000) {
       // Emulate the 4 KB physical address offset in 0xE0000000+ when can't do
       // it via memory mapping.
       Xbyak::Label& jmpback = e.NewCachedLabel();
@@ -255,8 +107,7 @@ RegExp ComputeMemoryAddressOffset(X64Emitter& e, const T& guest,
       return e.GetMembaseReg() + e.rax;
     }
   } else {
-    if (xe::memory::allocation_granularity() > 0x1000 &&
-        !is_definitely_not_eo(guest)) {
+    if (xe::memory::allocation_granularity() > 0x1000) {
       // Emulate the 4 KB physical address offset in 0xE0000000+ when can't do
       // it via memory mapping.
 
@@ -747,132 +598,10 @@ struct LOAD_CONTEXT_I32
     e.mov(i.dest, e.dword[addr]);
   }
 };
-template <typename EmitArgType>
-static bool HandleLMS64Binary(X64Emitter& e, const EmitArgType& i,
-                              LoadModStoreContext& lms, Xbyak::RegExp& addr) {
-  uint64_t other_const_val = 0;
-  bool const_fits_in_insn = false;
-  if (lms.other_const) {
-    other_const_val = lms.other_const->u64;
-    const_fits_in_insn = e.ConstantFitsIn32Reg(other_const_val);
-  }
-
-  /*
-        this check is here because we currently cannot handle other variables
-     with this
-  */
-  if (!lms.other_const && !lms.binary_uses_twice) {
-    return false;
-  }
-
-  if (lms.op == OPCODE_ADD) {
-    if (lms.other_const) {
-      if (const_fits_in_insn) {
-        if (other_const_val == 1 &&
-            e.IsFeatureEnabled(kX64FlagsIndependentVars)) {
-          e.inc(e.qword[addr]);
-        } else {
-          e.add(e.qword[addr], (uint32_t)other_const_val);
-        }
-
-      } else {
-        e.mov(e.rax, other_const_val);
-        e.add(e.qword[addr], e.rax);
-      }
-      return true;
-    } else if (lms.binary_uses_twice) {
-      // we're being added to ourselves, we are a multiply by 2
-
-      e.shl(e.qword[addr], 1);
-      return true;
-    } else if (lms.binary_other) {
-      return false;  // cannot handle other variables right now.
-    }
-  } else if (lms.op == OPCODE_SUB) {
-    if (lms.other_index != 1) {
-      return false;  // if we are the second operand, we cant combine memory
-                     // access and operation
-    }
-
-    if (lms.other_const) {
-      if (const_fits_in_insn) {
-        if (other_const_val == 1 &&
-            e.IsFeatureEnabled(kX64FlagsIndependentVars)) {
-          e.dec(e.qword[addr]);
-        } else {
-          e.sub(e.qword[addr], (uint32_t)other_const_val);
-        }
-
-      } else {
-        e.mov(e.rax, other_const_val);
-        e.sub(e.qword[addr], e.rax);
-      }
-      return true;
-    }
-
-  } else if (lms.op == OPCODE_AND) {
-    if (lms.other_const) {
-      if (const_fits_in_insn) {
-        e.and_(e.qword[addr], (uint32_t)other_const_val);
-      } else {
-        e.mov(e.rax, other_const_val);
-        e.and_(e.qword[addr], e.rax);
-      }
-      return true;
-    }
-  } else if (lms.op == OPCODE_OR) {
-    if (lms.other_const) {
-      if (const_fits_in_insn) {
-        e.or_(e.qword[addr], (uint32_t)other_const_val);
-      } else {
-        e.mov(e.rax, other_const_val);
-        e.or_(e.qword[addr], e.rax);
-      }
-      return true;
-    }
-  } else if (lms.op == OPCODE_XOR) {
-    if (lms.other_const) {
-      if (const_fits_in_insn) {
-        e.xor_(e.qword[addr], (uint32_t)other_const_val);
-      } else {
-        e.mov(e.rax, other_const_val);
-        e.xor_(e.qword[addr], e.rax);
-      }
-      return true;
-    }
-  }
-
-  return false;
-}
-template <typename EmitArgType>
-static bool HandleLMS64Unary(X64Emitter& e, const EmitArgType& i,
-                             LoadModStoreContext& lms, Xbyak::RegExp& addr) {
-  Opcode op = lms.op;
-
-  if (op == OPCODE_NOT) {
-    e.not_(e.qword[addr]);
-    return true;
-  } else if (op == OPCODE_NEG) {
-    e.neg(e.qword[addr]);
-    return true;
-  }
-
-  return false;
-}
 struct LOAD_CONTEXT_I64
     : Sequence<LOAD_CONTEXT_I64, I<OPCODE_LOAD_CONTEXT, I64Op, OffsetOp>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     auto addr = ComputeContextAddress(e, i.src1);
-    LoadModStoreContext lms{};
-    if (GetLoadModStoreContext(i.instr, &lms)) {
-      if (lms.is_binary && HandleLMS64Binary(e, i, lms, addr)) {
-        lms.Consume();
-        return;
-      } else if (lms.is_unary && HandleLMS64Unary(e, i, lms, addr)) {
-        lms.Consume();
-        return;
-      }
-    }
 
     e.mov(i.dest, e.qword[addr]);
   }
@@ -1053,9 +782,6 @@ EMITTER_OPCODE_TABLE(OPCODE_STORE_MMIO, STORE_MMIO_I32);
 // according to triangle we dont support mmio reads atm so no point in
 // implementing this for them
 static bool IsPossibleMMIOInstruction(X64Emitter& e, const hir::Instr* i) {
-  if (!cvars::emit_mmio_aware_stores_for_recorded_exception_addresses) {
-    return false;
-  }
   uint32_t guestaddr = i->GuestAddressFor();
   if (!guestaddr) {
     return false;
@@ -1178,35 +904,6 @@ struct LOAD_OFFSET_I32
       e.CallNativeSafe(addrptr);
       e.mov(i.dest, e.eax);
     } else {
-      Xbyak::Label normal_access, done;
-      bool inline_mmio = cvars::emit_inline_mmio_checks;
-      if (inline_mmio) {
-        // Compute guest address (src1 + src2) for range check.
-        if (i.src1.is_constant) {
-          e.mov(e.eax, (uint32_t)i.src1.constant());
-        } else {
-          e.mov(e.eax, i.src1.reg().cvt32());
-        }
-        if (i.src2.is_constant) {
-          e.add(e.eax, (uint32_t)i.src2.constant());
-        } else {
-          e.add(e.eax, i.src2.reg().cvt32());
-        }
-        e.cmp(e.eax, 0x7FC00000);
-        e.jb(normal_access, e.T_NEAR);
-        e.cmp(e.eax, 0x7FFFFFFF);
-        e.ja(normal_access, e.T_NEAR);
-        // MMIO path
-        void* mmio_fn = (void*)&MMIOAwareLoad<uint32_t, false>;
-        if (i.instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
-          mmio_fn = (void*)&MMIOAwareLoad<uint32_t, true>;
-        }
-        e.mov(e.GetNativeParam(0).cvt32(), e.eax);
-        e.CallNativeSafe(mmio_fn);
-        e.mov(i.dest, e.eax);
-        e.jmp(done, e.T_NEAR);
-        e.L(normal_access);
-      }
       auto addr = ComputeMemoryAddressOffset(e, i.src1, i.src2);
       if (i.instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
         if (e.IsFeatureEnabled(kX64EmitMovbe)) {
@@ -1217,9 +914,6 @@ struct LOAD_OFFSET_I32
         }
       } else {
         e.mov(i.dest, e.dword[addr]);
-      }
-      if (inline_mmio) {
-        e.L(done);
       }
     }
   }
@@ -1319,39 +1013,6 @@ struct STORE_OFFSET_I32
       e.CallNativeSafe(addrptr);
 
     } else {
-      Xbyak::Label normal_access, done;
-      bool inline_mmio = cvars::emit_inline_mmio_checks;
-      if (inline_mmio) {
-        // Compute guest address (src1 + src2) for range check.
-        if (i.src1.is_constant) {
-          e.mov(e.eax, (uint32_t)i.src1.constant());
-        } else {
-          e.mov(e.eax, i.src1.reg().cvt32());
-        }
-        if (i.src2.is_constant) {
-          e.add(e.eax, (uint32_t)i.src2.constant());
-        } else {
-          e.add(e.eax, i.src2.reg().cvt32());
-        }
-        e.cmp(e.eax, 0x7FC00000);
-        e.jb(normal_access, e.T_NEAR);
-        e.cmp(e.eax, 0x7FFFFFFF);
-        e.ja(normal_access, e.T_NEAR);
-        // MMIO path
-        void* mmio_fn = (void*)&MMIOAwareStore<uint32_t, false>;
-        if (i.instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
-          mmio_fn = (void*)&MMIOAwareStore<uint32_t, true>;
-        }
-        e.mov(e.GetNativeParam(0).cvt32(), e.eax);
-        if (i.src3.is_constant) {
-          e.mov(e.GetNativeParam(1).cvt32(), i.src3.constant());
-        } else {
-          e.mov(e.GetNativeParam(1).cvt32(), i.src3);
-        }
-        e.CallNativeSafe(mmio_fn);
-        e.jmp(done, e.T_NEAR);
-        e.L(normal_access);
-      }
       auto addr = ComputeMemoryAddressOffset(e, i.src1, i.src2);
       if (i.instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
         if (i.src3.is_constant) {
@@ -1374,9 +1035,6 @@ struct STORE_OFFSET_I32
         } else {
           e.mov(e.dword[addr], i.src3);
         }
-      }
-      if (inline_mmio) {
-        e.L(done);
       }
     }
   }
@@ -1452,30 +1110,6 @@ struct LOAD_I32 : Sequence<LOAD_I32, I<OPCODE_LOAD, I32Op, I64Op>> {
       e.CallNativeSafe(addrptr);
       e.mov(i.dest, e.eax);
     } else {
-      Xbyak::Label normal_access, done;
-      bool inline_mmio = cvars::emit_inline_mmio_checks;
-      if (inline_mmio) {
-        // Compute guest address for range check.
-        if (i.src1.is_constant) {
-          e.mov(e.eax, (uint32_t)i.src1.constant());
-        } else {
-          e.mov(e.eax, i.src1.reg().cvt32());
-        }
-        e.cmp(e.eax, 0x7FC00000);
-        e.jb(normal_access, e.T_NEAR);
-        e.cmp(e.eax, 0x7FFFFFFF);
-        e.ja(normal_access, e.T_NEAR);
-        // MMIO path
-        void* mmio_fn = (void*)&MMIOAwareLoad<uint32_t, false>;
-        if (i.instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
-          mmio_fn = (void*)&MMIOAwareLoad<uint32_t, true>;
-        }
-        e.mov(e.GetNativeParam(0).cvt32(), e.eax);
-        e.CallNativeSafe(mmio_fn);
-        e.mov(i.dest, e.eax);
-        e.jmp(done, e.T_NEAR);
-        e.L(normal_access);
-      }
       auto addr = ComputeMemoryAddress(e, i.src1);
       if (i.instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
         if (e.IsFeatureEnabled(kX64EmitMovbe)) {
@@ -1486,9 +1120,6 @@ struct LOAD_I32 : Sequence<LOAD_I32, I<OPCODE_LOAD, I32Op, I64Op>> {
         }
       } else {
         e.mov(i.dest, e.dword[addr]);
-      }
-      if (inline_mmio) {
-        e.L(done);
       }
     }
   }
@@ -1606,34 +1237,6 @@ struct STORE_I32 : Sequence<STORE_I32, I<OPCODE_STORE, VoidOp, I64Op, I32Op>> {
       e.CallNativeSafe(addrptr);
 
     } else {
-      Xbyak::Label normal_access, done;
-      bool inline_mmio = cvars::emit_inline_mmio_checks;
-      if (inline_mmio) {
-        // Compute guest address for range check.
-        if (i.src1.is_constant) {
-          e.mov(e.eax, (uint32_t)i.src1.constant());
-        } else {
-          e.mov(e.eax, i.src1.reg().cvt32());
-        }
-        e.cmp(e.eax, 0x7FC00000);
-        e.jb(normal_access, e.T_NEAR);
-        e.cmp(e.eax, 0x7FFFFFFF);
-        e.ja(normal_access, e.T_NEAR);
-        // MMIO path
-        void* mmio_fn = (void*)&MMIOAwareStore<uint32_t, false>;
-        if (i.instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
-          mmio_fn = (void*)&MMIOAwareStore<uint32_t, true>;
-        }
-        e.mov(e.GetNativeParam(0).cvt32(), e.eax);
-        if (i.src2.is_constant) {
-          e.mov(e.GetNativeParam(1).cvt32(), i.src2.constant());
-        } else {
-          e.mov(e.GetNativeParam(1).cvt32(), i.src2);
-        }
-        e.CallNativeSafe(mmio_fn);
-        e.jmp(done, e.T_NEAR);
-        e.L(normal_access);
-      }
       auto addr = ComputeMemoryAddress(e, i.src1);
       if (i.instr->flags & LoadStoreFlags::LOAD_STORE_BYTE_SWAP) {
         if (i.src2.is_constant) {
@@ -1652,9 +1255,6 @@ struct STORE_I32 : Sequence<STORE_I32, I<OPCODE_STORE, VoidOp, I64Op, I32Op>> {
         } else {
           e.mov(e.dword[addr], i.src2);
         }
-      }
-      if (inline_mmio) {
-        e.L(done);
       }
     }
   }

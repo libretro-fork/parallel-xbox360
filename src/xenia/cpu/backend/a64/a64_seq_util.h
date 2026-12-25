@@ -53,11 +53,10 @@ inline void EmitWithVmxFpcr(A64Emitter& e, Fn&& emit_op) {
 
 // The multiply-add family and the dot products flush denormals whatever NJM
 // says. Pinning that on needs an FPCR of its own, which costs an msr wherever
-// they interleave with the rest of VMX, so it is opt in. Without it they follow
+// they interleave with the rest of VMX, so they
+// follow
 // NJM like every other VMX op, which only differs once a title clears VSCR.NJ.
-inline FPCRMode VmxDenormalFlushFpcrMode() {
-  return cvars::accurate_vmx_denormal_flush ? FPCRMode::VmxDaz : FPCRMode::Vmx;
-}
+inline FPCRMode VmxDenormalFlushFpcrMode() { return FPCRMode::Vmx; }
 
 template <typename Fn>
 inline void EmitWithVmxDenormalFlushFpcr(A64Emitter& e, Fn&& emit_op) {
@@ -565,20 +564,13 @@ inline void PrepareVmxFmaSources(A64Emitter& e, const T1& op1, const T2& op2,
   if (s3 != 3) {
     e.mov(VReg(3).b16, VReg(s3).b16);
   }
-  // accurate_vmx_denormal_flush pins the input flush on; the output flush
-  // stays NJ-gated, which is harmless since VmxDaz flushes outputs.
   Xbyak_aarch64::Label no_flush;
-  const bool gate_on_njm = !cvars::accurate_vmx_denormal_flush;
-  if (gate_on_njm) {
-    EmitSkipFlushUnlessNJM(e, no_flush);
-  }
+  EmitSkipFlushUnlessNJM(e, no_flush);
   LoadDenormalThreshold_V128(e, 2);
   FlushDenormalsWithK_V128(e, 0, 2, tmp);
   FlushDenormalsWithK_V128(e, 1, 2, tmp);
   FlushDenormalsWithK_V128(e, 3, 2, tmp);
-  if (gate_on_njm) {
-    e.L(no_flush);
-  }
+  e.L(no_flush);
   *out_a = 0;
   *out_c = 1;
   *out_b = 3;

@@ -20,9 +20,6 @@
 #include "xenia/base/mutex.h"
 #include "xenia/cpu/backend/backend.h"
 
-DECLARE_int64(x64_extension_mask);
-DECLARE_int64(max_stackpoints);
-DECLARE_bool(enable_host_guest_stack_synchronization);
 namespace xe {
 class Exception;
 }  // namespace xe
@@ -72,6 +69,9 @@ struct ReserveHelper {
 };
 // emitted code indexes the table with a hardcoded 4 byte stride
 static_assert(sizeof(retro_atomic_int_t) == sizeof(uint32_t));
+
+// How deep guest calls can nest, for each thread.
+constexpr uint32_t kMaxStackpoints = 65536;
 
 struct X64BackendStackpoint {
   uint64_t host_stack_;
@@ -144,7 +144,6 @@ struct X64BackendContext {
   };
   ReserveHelper* reserve_helper_;
   uint64_t cached_reserve_value_;
-  // guest_tick_count is used if inline_loadclock is used
   uint64_t* guest_tick_count;
   // records mapping of host_stack to guest_stack
   X64BackendStackpoint* stackpoints;

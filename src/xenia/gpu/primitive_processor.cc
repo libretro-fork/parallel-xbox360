@@ -49,26 +49,6 @@ DEFINE_bool(
     "Force CPU conversion of triangle strips to triangle lists. This may help "
     "diagnose rendering issues related to triangle strip handling.",
     "GPU");
-DEFINE_bool(
-    ignore_32bit_vertex_index_support, false,
-    "For host graphics API downlevel testing only (useful only for Qualcomm "
-    "Adreno 4xx-level host GPU testing), force indirection or pre-masking and "
-    "pre-swapping of 32-bit vertex indices as if the host only supports 24-bit "
-    "indices.",
-    "GPU.Debug");
-// TODO(Triang3l): More investigation of the cache threshold as cache lookups
-// and insertions require global critical region locking, and insertions also
-// require protecting pages. At 1024, the cache only made the performance worse
-// (415607D4, 16-bit primitive reset index replacement).
-DEFINE_int32(
-    primitive_processor_cache_min_indices, 4096,
-    "Smallest number of guest indices to store in the cache to try reusing "
-    "later in the same frame if processing (such as primitive type conversion "
-    "or reset index replacement) is performed.\n"
-    "Setting this to a very high value may result in excessive CPU processing, "
-    "while a very low value may result in excessive locking and lookups.\n"
-    "Negative values disable caching.",
-    "GPU.Debug");
 
 namespace xe {
 namespace gpu {
@@ -1397,8 +1377,7 @@ PrimitiveProcessor::CacheTransaction::CacheTransaction(
     PrimitiveProcessor& processor, CacheKey key)
     : processor_(processor), key_(key) {
   assert_zero(processor_.cache_currently_processing_size_bytes_);
-  if (cvars::primitive_processor_cache_min_indices < 0 ||
-      key_.count < uint32_t(cvars::primitive_processor_cache_min_indices)) {
+  if (key_.count < 4096) {
     // Don't cache if the vertex count is too small.
     key_.key = 0;
   }

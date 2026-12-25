@@ -523,7 +523,7 @@ DECLARE_XBOXKRNL_EXPORT3(KeDelayExecutionThread, kThreading, kImplemented,
 dword_result_t NtYieldExecution_entry() {
   SCOPE_profile_cpu_i("guestsync", "NtYieldExecution");
   xeProcessKernelApcs(nullptr);
-  if (GuestScheduler::enabled() && XThread::GetCurrentFiberThread()) {
+  if (XThread::GetCurrentFiberThread()) {
     // NT reports whether anything else ran. Guests fall back to an alertable
     // sleep on no-yield, which is where their pending APCs get pumped.
     if (!kernel_state()->guest_scheduler()->YieldExecution(true)) {
@@ -1908,8 +1908,7 @@ dword_result_t KeInsertQueueDpc_entry(pointer_t<XDPC> dpc, dword_t arg1,
   // stand in for it.
   auto thread = XThread::GetCurrentThread();
   const uint8_t desired_cpu = dpc->desired_cpu_number;
-  if (dpc->routine && thread && desired_cpu && desired_cpu <= 6 &&
-      GuestScheduler::enabled()) {
+  if (dpc->routine && thread && desired_cpu && desired_cpu <= 6) {
     auto ppc_context = thread->thread_state()->context();
     auto kpcr = ppc_context->TranslateVirtualGPR<X_KPCR*>(ppc_context->r[13]);
     if (desired_cpu - 1 != kpcr->prcb_data.current_cpu ||

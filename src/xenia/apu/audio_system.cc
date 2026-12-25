@@ -36,13 +36,6 @@
 // and let the normal AudioSystem handling take it, to prevent duplicate
 // implementations. They can be found in xboxkrnl_audio_xma.cc
 
-DEFINE_uint32(apu_max_queued_frames, 8,
-              "Allows changing max buffered audio frames to reduce audio "
-              "delay. Lowering this value might cause performance issues. "
-              "Value range: [4-64]",
-              "APU");
-UPDATE_from_uint32(apu_max_queued_frames, 2024, 8, 31, 20, 64);
-
 namespace xe {
 namespace apu {
 
@@ -52,9 +45,9 @@ AudioSystem::AudioSystem(cpu::Processor* processor)
       worker_running_(0) {
   pause_gate_.reset(xe_pause_gate_new());
   if (!pause_gate_) throw std::bad_alloc();
-  queued_frames_ = std::clamp(cvars::apu_max_queued_frames,
-                              static_cast<uint32_t>(kMinimumQueuedFrames),
-                              static_cast<uint32_t>(kMaximumQueuedFrames));
+  queued_frames_ =
+      std::clamp(uint32_t(8), static_cast<uint32_t>(kMinimumQueuedFrames),
+                 static_cast<uint32_t>(kMaximumQueuedFrames));
 
   client_lifetimes_.reset(xe_apu_clients_new(queued_frames_));
   if (!client_lifetimes_) throw std::bad_alloc();

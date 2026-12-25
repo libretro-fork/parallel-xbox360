@@ -58,7 +58,8 @@ class D3D12Provider : public GraphicsProvider {
   ID3D12CommandQueue* GetDirectQueue() const { return direct_queue_; }
 
   // Logs Device Removed Extended Data (breadcrumbs and page-fault allocations)
-  // after a device removal. Only produces data when started with --d3d12_dred.
+  // after a device removal.
+  // Only where something else, such as the frontend, switched that on.
   void DumpDeviceRemovedData() const;
 
   uint32_t GetDescriptorSize(D3D12_DESCRIPTOR_HEAP_TYPE type) const {
@@ -154,14 +155,9 @@ class D3D12Provider : public GraphicsProvider {
                                                error_blob_out);
   }
 
-  // Logs all pending D3D12 debug messages to xenia's log.
-  // Call this after operations that fail to get detailed error info.
-  void LogD3D12DebugMessages() const;
-
  private:
   D3D12Provider() = default;
 
-  static bool EnableIncreaseBasePriorityPrivilege();
   bool Initialize();
 
   typedef HRESULT(WINAPI* PFNCreateDXGIFactory2)(UINT Flags, REFIID riid,

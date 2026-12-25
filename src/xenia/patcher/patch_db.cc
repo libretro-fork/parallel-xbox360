@@ -6,20 +6,19 @@
  * Released under the BSD license - see LICENSE in the root for more details. *
  ******************************************************************************
  */
-#include "libretro/core_name_rules.h"
 #include "xenia/patcher/patch_db.h"
 
 #include <algorithm>
 #include <unordered_map>
 
+#include "embedded_bundle_patches.h"
+#include "libretro/core_name_rules.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/embedded_bundle.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
-#include "xenia/config.h"
+#include "xenia/base/string_util.h"
 #include "xenia/memory.h"
-
-#include "embedded_bundle_patches.h"
 
 DEFINE_bool(apply_patches, true, "Enables custom patching functionality",
             "General");
@@ -291,6 +290,7 @@ void PatchDB::ReadPatchHeader(PatchInfoEntry& patch_info,
   patch_info.patch_desc = patch_desc;
   patch_info.patch_author = patch_author;
   patch_info.is_enabled = is_enabled;
+  patch_info.writable_code = (*patch_fields)["writable_code"].value_or(false);
 
   // Iterate through all available data sizes
   for (const auto& patch_data_type : patch_data_types_size_) {

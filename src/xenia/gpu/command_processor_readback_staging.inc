@@ -12,9 +12,9 @@
 // this is #included into each backend's class body so each gets its own
 // inlinable copy with no inheritance or virtual dispatch.
 //
-// The memexport fallback for hosts without the guest RAM host buffer (see the
-// enable_host_buffer cvar): output stays in the device-local buffer and reaches
-// guest RAM by a GPU copy into a host-visible buffer and a CPU copy out.
+// The memexport fallback for hosts without the guest RAM host buffer: output
+// stays in the device-local buffer and reaches guest RAM by a GPU copy into a
+// host-visible buffer and a CPU copy out.
 //
 // The include site must already provide memory_ (Memory*), frame_current_,
 // AlignReadbackBufferSize, xenia/base/assert.h, xenia/base/logging.h,

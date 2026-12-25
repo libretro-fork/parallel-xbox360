@@ -58,7 +58,6 @@ DEFINE_bool(use_dedicated_xma_thread, false,
             "work off the guest thread at the cost of a title that reads its "
             "context straight afterwards seeing stale data.",
             "APU");
-UPDATE_from_bool(use_dedicated_xma_thread, 2026, 8, 21, 0, true);
 
 DEFINE_string(
     xma_decoder, "new",
@@ -71,8 +70,6 @@ DEFINE_string(
     " new: \n  New version of decoder. Provides highest stability, but isn't "
     "yet finished.\n",
     "APU");
-
-UPDATE_from_string(xma_decoder, 2026, 2, 16, 12, "old");
 
 namespace xe {
 namespace apu {

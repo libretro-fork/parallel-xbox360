@@ -236,8 +236,8 @@ typedef struct alignas(64) PPCContext_s {
   // JIT counts them, see PreemptCheckInjectionPass.
   uint8_t idle_turns;
 
-  // Guest address of the last JIT safepoint where this fiber yielded (or every
-  // check with log_safepoint_pc). A wedged fiber's link register names the last
+  // Guest address of the last JIT safepoint where this fiber yielded.
+  // A wedged fiber's link register names the last
   // call it made, which is often nowhere near the loop it is actually stuck in;
   // this names a block it provably reached.
   uint32_t last_safepoint_pc;

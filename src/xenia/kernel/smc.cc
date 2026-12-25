@@ -10,8 +10,6 @@
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/util/shim_utils.h"
 
-DECLARE_int32(avpack);
-
 namespace xe {
 namespace kernel {
 
@@ -102,7 +100,7 @@ void SystemManagementController::QueryAvPack(X_SMC_DATA* smc_message,
   smc_response->command = smc_message->command;
   smc_response->av_pack.av_pack = 0;
 
-  const auto entry = av_pack_to_smc_value.find(cvars::avpack);
+  const auto entry = av_pack_to_smc_value.find(kAvPack);
   if (entry == av_pack_to_smc_value.cend()) {
     return;
   }

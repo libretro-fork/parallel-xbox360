@@ -15,19 +15,6 @@
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/ppc/ppc_hir_builder.h"
 
-DEFINE_bool(
-    disable_prefetch_and_cachecontrol, true,
-    "Disables translating ppc prefetch/cache flush instructions to host "
-    "prefetch/cacheflush instructions. This may improve performance as these "
-    "instructions were written with the Xbox 360's cache in mind, and modern "
-    "processors do their own automatic prefetching.",
-    "CPU");
-
-DEFINE_bool(no_reserved_ops, false,
-            "For testing whether a game may have races with a broken reserved "
-            "load/store impl",
-            "CPU");
-
 namespace xe {
 namespace cpu {
 namespace ppc {
@@ -776,13 +763,8 @@ int InstrEmit_ldarx(PPCHIRBuilder& f, const InstrData& i) {
 
   Value* ea = CalculateEA_0(f, i.X.RA, i.X.RB);
 
-  if (cvars::no_reserved_ops) {
-    f.StoreGPR(i.X.RT, f.ByteSwap(f.Load(ea, INT64_TYPE)));
-
-  } else {
-    Value* rt = f.ByteSwap(f.LoadWithReserve(ea, INT64_TYPE));
-    f.StoreGPR(i.X.RT, rt);
-  }
+  Value* rt = f.ByteSwap(f.LoadWithReserve(ea, INT64_TYPE));
+  f.StoreGPR(i.X.RT, rt);
   return 0;
 }
 
@@ -798,15 +780,9 @@ int InstrEmit_lwarx(PPCHIRBuilder& f, const InstrData& i) {
   // RT <- i32.0 || MEM(EA, 4)
 
   Value* ea = CalculateEA_0(f, i.X.RA, i.X.RB);
-  if (cvars::no_reserved_ops) {
-    f.StoreGPR(i.X.RT,
-               f.ZeroExtend(f.ByteSwap(f.Load(ea, INT32_TYPE)), INT64_TYPE));
-
-  } else {
-    Value* rt =
-        f.ZeroExtend(f.ByteSwap(f.LoadWithReserve(ea, INT32_TYPE)), INT64_TYPE);
-    f.StoreGPR(i.X.RT, rt);
-  }
+  Value* rt =
+      f.ZeroExtend(f.ByteSwap(f.LoadWithReserve(ea, INT32_TYPE)), INT64_TYPE);
+  f.StoreGPR(i.X.RT, rt);
   return 0;
 }
 
@@ -826,15 +802,9 @@ int InstrEmit_stdcx(PPCHIRBuilder& f, const InstrData& i) {
   Value* ea = CalculateEA_0(f, i.X.RA, i.X.RB);
   Value* rt = f.ByteSwap(f.LoadGPR(i.X.RT));
 
-  if (cvars::no_reserved_ops) {
-    f.Store(ea, rt);
+  Value* v = f.StoreWithReserve(ea, rt, INT64_TYPE);
 
-    f.StoreContext(offsetof(PPCContext, cr0.cr0_eq), f.LoadConstantInt8(1));
-  } else {
-    Value* v = f.StoreWithReserve(ea, rt, INT64_TYPE);
-
-    f.StoreContext(offsetof(PPCContext, cr0.cr0_eq), v);
-  }
+  f.StoreContext(offsetof(PPCContext, cr0.cr0_eq), v);
   f.StoreContext(offsetof(PPCContext, cr0.cr0_lt), f.LoadZeroInt8());
   f.StoreContext(offsetof(PPCContext, cr0.cr0_gt), f.LoadZeroInt8());
   f.StoreContext(offsetof(PPCContext, cr0.cr0_so),
@@ -859,14 +829,8 @@ int InstrEmit_stwcx(PPCHIRBuilder& f, const InstrData& i) {
 
   Value* rt = f.ByteSwap(f.Truncate(f.LoadGPR(i.X.RT), INT32_TYPE));
 
-  if (cvars::no_reserved_ops) {
-    f.Store(ea, rt);
-
-    f.StoreContext(offsetof(PPCContext, cr0.cr0_eq), f.LoadConstantInt8(1));
-  } else {
-    Value* v = f.StoreWithReserve(ea, rt, INT32_TYPE);
-    f.StoreContext(offsetof(PPCContext, cr0.cr0_eq), v);
-  }
+  Value* v = f.StoreWithReserve(ea, rt, INT32_TYPE);
+  f.StoreContext(offsetof(PPCContext, cr0.cr0_eq), v);
 
   f.StoreContext(offsetof(PPCContext, cr0.cr0_lt), f.LoadZeroInt8());
   f.StoreContext(offsetof(PPCContext, cr0.cr0_gt), f.LoadZeroInt8());
@@ -1087,36 +1051,18 @@ int InstrEmit_stfsx(PPCHIRBuilder& f, const InstrData& i) {
 // https://randomascii.wordpress.com/2018/01/07/finding-a-cpu-design-bug-in-the-xbox-360/
 
 int InstrEmit_dcbf(PPCHIRBuilder& f, const InstrData& i) {
-  if (!cvars::disable_prefetch_and_cachecontrol) {
-    Value* ea = CalculateEA_0(f, i.X.RA, i.X.RB);
-    f.CacheControl(ea, 128,
-                   CacheControlType::CACHE_CONTROL_TYPE_DATA_STORE_AND_FLUSH);
-  }
   return 0;
 }
 
 int InstrEmit_dcbst(PPCHIRBuilder& f, const InstrData& i) {
-  if (!cvars::disable_prefetch_and_cachecontrol) {
-    Value* ea = CalculateEA_0(f, i.X.RA, i.X.RB);
-    f.CacheControl(ea, 128, CacheControlType::CACHE_CONTROL_TYPE_DATA_STORE);
-  }
   return 0;
 }
 
 int InstrEmit_dcbt(PPCHIRBuilder& f, const InstrData& i) {
-  if (!cvars::disable_prefetch_and_cachecontrol) {
-    Value* ea = CalculateEA_0(f, i.X.RA, i.X.RB);
-    f.CacheControl(ea, 128, CacheControlType::CACHE_CONTROL_TYPE_DATA_TOUCH);
-  }
   return 0;
 }
 
 int InstrEmit_dcbtst(PPCHIRBuilder& f, const InstrData& i) {
-  if (!cvars::disable_prefetch_and_cachecontrol) {
-    Value* ea = CalculateEA_0(f, i.X.RA, i.X.RB);
-    f.CacheControl(ea, 128,
-                   CacheControlType::CACHE_CONTROL_TYPE_DATA_TOUCH_FOR_STORE);
-  }
   return 0;
 }
 

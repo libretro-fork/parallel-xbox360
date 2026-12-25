@@ -22,10 +22,6 @@
 
 #endif
 
-DEFINE_bool(clock_no_scaling, false,
-            "Disable scaling code. Time management and locking is bypassed. "
-            "Guest system time is directly pulled from host.",
-            "CPU");
 DEFINE_bool(clock_source_raw, false,
             "On x64, Use the RDTSC instruction as the time source. Requires "
             "invariant TSC. "
@@ -98,11 +94,6 @@ static retro_atomic_int_t guest_clock_paused_;
 uint64_t UpdateGuestClock() {
   uint64_t host_tick_count = Clock::QueryHostTickCount();
 
-  if (cvars::clock_no_scaling) {
-    // Nothing to update, calculate on the fly
-    return host_tick_count * guest_tick_ratio_.first / guest_tick_ratio_.second;
-  }
-
   std::unique_lock<tick_mutex_type> lock(tick_mutex_, std::defer_lock);
   if (lock.try_lock()) {
     // Translate host tick count to guest tick count.
@@ -126,10 +117,6 @@ uint64_t UpdateGuestClock() {
 
 // Offset of the current guest system file time relative to the guest base time.
 inline uint64_t QueryGuestSystemTimeOffset() {
-  if (cvars::clock_no_scaling) {
-    return Clock::QueryHostSystemTime() - guest_system_time_base_;
-  }
-
   auto guest_tick_count = UpdateGuestClock();
 
   return guest_tick_count * guest_system_time_ratio_.first /
@@ -155,10 +142,6 @@ uint64_t Clock::QueryHostTickCount() {
 double Clock::guest_time_scalar() { return guest_time_scalar_; }
 
 void Clock::set_guest_time_scalar(double scalar) {
-  if (cvars::clock_no_scaling) {
-    return;
-  }
-
   guest_time_scalar_ = scalar;
   RecomputeGuestTickScalar();
 }
@@ -183,10 +166,6 @@ uint64_t Clock::QueryGuestTickCount() {
 
 uint64_t* Clock::GetGuestTickCountPointer() { return &last_guest_tick_count_; }
 uint64_t Clock::QueryGuestSystemTime() {
-  if (cvars::clock_no_scaling) {
-    return Clock::QueryHostSystemTime();
-  }
-
   auto guest_system_time_offset = QueryGuestSystemTimeOffset();
   return guest_system_time_base_ + guest_system_time_offset;
 }
@@ -202,11 +181,6 @@ uint32_t Clock::QueryGuestUptimeMillis() {
 }
 
 void Clock::SetGuestSystemTime(uint64_t system_time) {
-  if (cvars::clock_no_scaling) {
-    // Time is fixed to host time.
-    return;
-  }
-
   // Query the filetime offset to calculate a new base time.
   auto guest_system_time_offset = QueryGuestSystemTimeOffset();
   guest_system_time_base_ = system_time - guest_system_time_offset;
@@ -219,10 +193,6 @@ void Clock::SetGuestClockPaused(bool paused) {
 }
 
 uint32_t Clock::ScaleGuestDurationMillis(uint32_t guest_ms) {
-  if (cvars::clock_no_scaling) {
-    return guest_ms;
-  }
-
   constexpr uint64_t max = std::numeric_limits<uint32_t>::max();
 
   if (guest_ms >= max) {
@@ -235,10 +205,6 @@ uint32_t Clock::ScaleGuestDurationMillis(uint32_t guest_ms) {
   return static_cast<uint32_t>(std::min(scaled_ms, max));
 }
 void Clock::ScaleGuestDurationTimeval(int32_t* tv_sec, int32_t* tv_usec) {
-  if (cvars::clock_no_scaling) {
-    return;
-  }
-
   uint64_t scaled_sec = static_cast<uint64_t>(static_cast<uint64_t>(*tv_sec) *
                                               guest_time_scalar_);
   uint64_t scaled_usec = static_cast<uint64_t>(static_cast<uint64_t>(*tv_usec) *

@@ -48,12 +48,6 @@
 #define MFD_EXEC 0x0010U
 #endif
 
-DEFINE_bool(use_shm_open, false,
-            "Back guest memory and the code cache with a /dev/shm file instead "
-            "of memfd.\n"
-            "Exposes both as named files that other processes can open to "
-            "inspect guest memory or JIT output while a title runs.",
-            "Linux");
 #endif  // XE_PLATFORM_GNU_LINUX
 
 namespace xe {
@@ -471,15 +465,14 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
   // Prefer memfd: unlike /dev/shm it is unaffected by noexec mounts, LSM
   // policy or a container's --shm-size, and the kernel reclaims it on exit so
   // it needs no crash cleanup.
-  if (!cvars::use_shm_open) {
-    const bool needs_exec = access == PageAccess::kExecuteReadOnly ||
-                            access == PageAccess::kExecuteReadWrite;
-    int memfd =
-        memfd_create(path.c_str(), MFD_CLOEXEC | (needs_exec ? MFD_EXEC : 0u));
-    if (memfd < 0 && needs_exec && errno == EINVAL) {
-      // Pre-6.3 kernels reject the unknown flag but map exec anyway.
-      memfd = memfd_create(path.c_str(), MFD_CLOEXEC);
-    }
+  const bool needs_exec = access == PageAccess::kExecuteReadOnly ||
+                          access == PageAccess::kExecuteReadWrite;
+  int memfd =
+      memfd_create(path.c_str(), MFD_CLOEXEC | (needs_exec ? MFD_EXEC : 0u));
+  if (memfd < 0 && needs_exec && errno == EINVAL) {
+    // Pre-6.3 kernels reject the unknown flag but map exec anyway.
+    memfd = memfd_create(path.c_str(), MFD_CLOEXEC);
+  }
     if (memfd >= 0) {
       if (ftruncate(memfd, length) < 0) {
         XELOGE("ftruncate(memfd {}, 0x{:X}) failed: {} ({})", path.string(),
@@ -491,7 +484,6 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
     }
     XELOGW("memfd_create({}) failed: {} ({}), falling back to shm_open",
            path.string(), strerror(errno), errno);
-  }
 #endif  // XE_PLATFORM_GNU_LINUX
   int ret = shm_open(full_path.c_str(), oflag, 0600);
   if (ret < 0) {

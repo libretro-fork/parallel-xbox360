@@ -94,22 +94,6 @@ static constexpr ValidRegisterBitset BuildValidRegisterBitset() {
 static constexpr ValidRegisterBitset valid_register_bitset =
     BuildValidRegisterBitset();
 
-const RegisterInfo* RegisterFile::GetRegisterInfo(uint32_t index) {
-  switch (index) {
-#define XE_GPU_REGISTER(index, type, name) \
-  case index: {                            \
-    static const RegisterInfo reg_info = { \
-        RegisterInfo::Type::type,          \
-        #name,                             \
-    };                                     \
-    return &reg_info;                      \
-  }
-#include "xenia/gpu/register_table.inc"
-#undef XE_GPU_REGISTER
-    default:
-      return nullptr;
-  }
-}
 /*
         todo: this still uses a lot of cpu! our bitset is too large
 */

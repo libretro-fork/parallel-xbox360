@@ -42,17 +42,6 @@
 #include "xenia/cpu/thread_state.h"
 #include "xenia/cpu/xex_module.h"
 
-DEFINE_int64(a64_max_stackpoints, 65536,
-             "Max number of host->guest stack mappings we can record.", "a64");
-
-DEFINE_bool(a64_enable_host_guest_stack_synchronization, true,
-            "Records entries for guest/host stack mappings at function starts "
-            "and checks for reentry at return sites. Has slight performance "
-            "impact, but fixes crashes in games that use setjmp/longjmp.",
-            "a64");
-
-DECLARE_bool(record_mmio_access_exceptions);
-
 namespace xe {
 namespace cpu {
 namespace backend {
@@ -1041,8 +1030,7 @@ uint64_t ResolveFunction(void* raw_context, uint64_t target_address) {
   assert_not_zero(target_address);
 
   auto* processor = thread_state->processor();
-  if (cvars::a64_enable_host_guest_stack_synchronization &&
-      target_address <= 0xFFFFFFFFu) {
+  if (target_address <= 0xFFFFFFFFu) {
     auto* module_for_address =
         processor->LookupModule(static_cast<uint32_t>(target_address));
     auto* xexmod = dynamic_cast<XexModule*>(module_for_address);
@@ -1085,9 +1073,6 @@ static uint64_t ResolveDynamicReturn(ppc::PPCContext* guest_context,
                                      uint32_t pending_pops,
                                      bool* out_is_return_site) {
   *out_is_return_site = false;
-  if (!cvars::a64_enable_host_guest_stack_synchronization) {
-    return 0;
-  }
   auto* processor = guest_context->processor;
   auto* backend = static_cast<A64Backend*>(processor->backend());
   auto* backend_context = backend->BackendContextForGuestContext(guest_context);
@@ -1373,10 +1358,8 @@ bool A64Backend::Initialize(Processor* processor) {
     return false;
   }
 
-  if (cvars::a64_enable_host_guest_stack_synchronization) {
-    synchronize_guest_and_host_stack_helper_ =
-        thunk_emitter.EmitGuestAndHostSynchronizeStackHelper();
-  }
+  synchronize_guest_and_host_stack_helper_ =
+      thunk_emitter.EmitGuestAndHostSynchronizeStackHelper();
 
   vrsqrtefp_scalar_helper_ =
       thunk_emitter.EmitVRsqrtefpHelper(&vrsqrtefp_vector_helper_);
@@ -1403,10 +1386,8 @@ bool A64Backend::Initialize(Processor* processor) {
   // Lets the memory system tell us which guest instructions faulted on MMIO,
   // so they get recompiled into a direct call instead of taking the signal
   // handler on every access.
-  if (cvars::record_mmio_access_exceptions) {
-    processor->memory()->SetMMIOExceptionRecordingCallback(
-        ForwardMMIOAccessForRecording, this);
-  }
+  processor->memory()->SetMMIOExceptionRecordingCallback(
+      ForwardMMIOAccessForRecording, this);
 
   return true;
 }
@@ -1523,11 +1504,7 @@ void A64Backend::PrepareForReentry(void* ctx) {
 }
 
 A64BackendStackpoint* A64Backend::AllocStackpoints() {
-  if (!cvars::a64_enable_host_guest_stack_synchronization ||
-      cvars::a64_max_stackpoints <= 0) {
-    return nullptr;
-  }
-  return new A64BackendStackpoint[cvars::a64_max_stackpoints]();
+  return new A64BackendStackpoint[kMaxStackpoints]();
 }
 
 namespace {
@@ -1637,10 +1614,6 @@ void A64Backend::SetGuestRoundingMode(void* ctx, unsigned int mode) {
 }
 
 bool A64Backend::PopulatePseudoStacktrace(GuestPseudoStackTrace* st) {
-  if (!cvars::a64_enable_host_guest_stack_synchronization) {
-    return false;
-  }
-
   ThreadState* thrd_state = ThreadState::Get();
   if (!thrd_state) {
     return false;

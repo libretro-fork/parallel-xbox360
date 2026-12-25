@@ -630,26 +630,24 @@ void D3D12TextureCache::RequestTextures(uint32_t used_texture_mask) {
   // the texture loading phase (before graphics pipeline setup). LoadTextureData
   // dispatches compute shaders, which must not happen during draw call setup
   // as VKD3D asserts a graphics pipeline is active at that point.
-  if (cvars::gpu_3d_to_2d_texture) {
-    uint32_t textures_3d = used_texture_mask;
-    uint32_t index_3d;
-    while (xe::bit_scan_forward(textures_3d, &index_3d)) {
-      textures_3d = xe::clear_lowest_bit(textures_3d);
-      const TextureBinding* binding = GetValidTextureBinding(index_3d);
-      if (!binding || binding->key.dimension != xenos::DataDimension::k3D) {
-        continue;
-      }
-      D3D12Texture* texture = static_cast<D3D12Texture*>(binding->texture);
-      if (texture) {
-        texture->GetOrCreate3DAs2DResource(
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-      }
-      D3D12Texture* texture_signed =
-          static_cast<D3D12Texture*>(binding->texture_signed);
-      if (texture_signed) {
-        texture_signed->GetOrCreate3DAs2DResource(
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-      }
+  uint32_t textures_3d = used_texture_mask;
+  uint32_t index_3d;
+  while (xe::bit_scan_forward(textures_3d, &index_3d)) {
+    textures_3d = xe::clear_lowest_bit(textures_3d);
+    const TextureBinding* binding = GetValidTextureBinding(index_3d);
+    if (!binding || binding->key.dimension != xenos::DataDimension::k3D) {
+      continue;
+    }
+    D3D12Texture* texture = static_cast<D3D12Texture*>(binding->texture);
+    if (texture) {
+      texture->GetOrCreate3DAs2DResource(
+          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+    D3D12Texture* texture_signed =
+        static_cast<D3D12Texture*>(binding->texture_signed);
+    if (texture_signed) {
+      texture_signed->GetOrCreate3DAs2DResource(
+          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
   }
 
@@ -1004,8 +1002,6 @@ D3D12TextureCache::SamplerParameters D3D12TextureCache::GetSamplerParameters(
   }
 
   parameters.upscaler_lod_bias = xe_upscaler_lod_bias_load();
-
-  LogSamplerParameters(binding.fetch_constant, parameters.value);
 
   return parameters;
 }
@@ -1598,7 +1594,6 @@ bool D3D12TextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
   if (load_shader == kLoadShaderIndexUnknown) {
     return false;
   }
-  LogTextureLoad(texture_key, load_shader, load_base, load_mips);
   bool texture_resolution_scaled = texture_key.scaled_resolve;
   ID3D12PipelineState* pipeline =
       texture_resolution_scaled ? load_pipelines_scaled_[load_shader].Get()
@@ -2275,10 +2270,6 @@ void D3D12TextureCache::UpdateTextureBindingsImpl(
 
 ID3D12Resource* D3D12TextureCache::D3D12Texture::GetOrCreate3DAs2DResource(
     D3D12_RESOURCE_STATES end_state) {
-  if (!cvars::gpu_3d_to_2d_texture) {
-    return nullptr;
-  }
-
   auto& d3d12_cache = static_cast<D3D12TextureCache&>(texture_cache());
 
   // If cached, transition and return.

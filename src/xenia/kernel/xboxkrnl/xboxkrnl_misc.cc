@@ -17,11 +17,6 @@
 #include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
 
-DEFINE_bool(allow_mic_initialization, false,
-            "Enable Mic Initialization\n"
-            " Only set true when testing mic related functions",
-            "Kernel");
-
 namespace xe {
 namespace kernel {
 namespace xboxkrnl {
@@ -143,9 +138,7 @@ dword_result_t MicDeviceRequest_entry(pointer_t<X_MIC_DEVICE> device_ptr) {
     return X_STATUS_INVALID_DEVICE_REQUEST;
   }
 
-  device_ptr->info.state = cvars::allow_mic_initialization
-                               ? XMicState::MicConnected
-                               : XMicState::MicNotConnected;
+  device_ptr->info.state = XMicState::MicNotConnected;
 
   switch (device_ptr->info.request_type) {
     case XMicRequestType::MicGetStatus:

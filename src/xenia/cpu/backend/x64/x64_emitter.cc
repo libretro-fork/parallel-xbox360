@@ -41,23 +41,6 @@
 #include "xenia/cpu/symbol.h"
 #include "xenia/cpu/thread_state.h"
 
-DEFINE_bool(ignore_undefined_externs, true,
-            "Don't exit when an undefined extern is called.", "CPU");
-DEFINE_bool(enable_incorrect_roundingmode_behavior, false,
-            "Disables the FPU/VMX MXCSR sharing workaround, potentially "
-            "causing incorrect rounding behavior and denormal handling in VMX "
-            "code. The workaround may cause reduced CPU performance but is a "
-            "more accurate emulation",
-            "x64");
-DEFINE_uint32(align_all_basic_blocks, 0,
-              "Aligns the start of all basic blocks to N bytes. Only specify a "
-              "power of 2, 16 is the recommended value. Results in larger "
-              "icache usage, but potentially faster loops",
-              "x64");
-
-DECLARE_bool(log_safepoint_pc);
-DECLARE_bool(guest_scheduler);
-
 namespace xe {
 namespace cpu {
 namespace backend {
@@ -168,8 +151,7 @@ bool X64Emitter::Emit(HIRBuilder* builder, EmitFunctionInfo& func_info) {
   Xbyak::Label epilog_label;
   epilog_label_ = &epilog_label;
 
-  has_stackpoint_ = cvars::enable_host_guest_stack_synchronization &&
-                    NeedsStackpoint(builder);
+  has_stackpoint_ = NeedsStackpoint(builder);
 
   // Calculate stack size. We need to align things to their natural sizes.
   // This could be much better (sort by type/etc).
@@ -249,9 +231,6 @@ bool X64Emitter::Emit(HIRBuilder* builder, EmitFunctionInfo& func_info) {
       label = label->next;
     }
 
-    if (cvars::align_all_basic_blocks) {
-      align(cvars::align_all_basic_blocks, true);
-    }
     // Process instructions.
     const Instr* instr = block->instr_head;
     while (instr) {
@@ -351,9 +330,7 @@ uint64_t TrapDebugBreak(void* raw_context, uint64_t address) {
   auto thread_state =
       reinterpret_cast<ppc::PPCContext_s*>(raw_context)->thread_state;
   XELOGE("tw/td forced trap hit! This should be a crash!");
-  if (cvars::break_on_debugbreak) {
-    xe::debugging::Break();
-  }
+  xe::debugging::Break();
   return 0;
 }
 
@@ -566,20 +543,18 @@ uint64_t ResolveFunction(void* raw_context, uint64_t target_address) {
   // TODO(benvanik): required?
   assert_not_zero(target_address);
 
-  if (cvars::enable_host_guest_stack_synchronization) {
-    // Only a XexModule carries instruction flags, so only its return sites
-    // are recognized.
-    auto xexmod =
-        dynamic_cast<XexModule*>(thread_state->processor()->LookupModule(
-            static_cast<uint32_t>(target_address)));
-    InfoCacheFlags* flags = xexmod ? xexmod->GetInstructionAddressFlags(
-                                         static_cast<uint32_t>(target_address))
-                                   : nullptr;
-    if (xe_ic_flags_test(flags, XE_IC_FLAG_RETURN_SITE)) {
-      if (uint64_t host_address = ResolveLongjmp(
-              guest_context, static_cast<uint32_t>(target_address), 0)) {
-        return host_address;
-      }
+  // Only a XexModule carries instruction flags, so only its return sites
+  // are recognized.
+  auto xexmod =
+      dynamic_cast<XexModule*>(thread_state->processor()->LookupModule(
+          static_cast<uint32_t>(target_address)));
+  InfoCacheFlags* flags = xexmod ? xexmod->GetInstructionAddressFlags(
+                                       static_cast<uint32_t>(target_address))
+                                 : nullptr;
+  if (xe_ic_flags_test(flags, XE_IC_FLAG_RETURN_SITE)) {
+    if (uint64_t host_address = ResolveLongjmp(
+            guest_context, static_cast<uint32_t>(target_address), 0)) {
+      return host_address;
     }
   }
 
@@ -691,9 +666,6 @@ static uint64_t ResolveDynamicReturn(ppc::PPCContext_s* guest_context,
                                      uint32_t pending_pops,
                                      bool* out_is_return_site) {
   *out_is_return_site = false;
-  if (!cvars::enable_host_guest_stack_synchronization) {
-    return 0;
-  }
   if (target_address == kHostReturnAddress) {
     return ResolveHostReturn(guest_context);
   }
@@ -1182,8 +1154,7 @@ void X64Emitter::CallIndirect(const hir::Instr* instr,
       cmp(eax, code_cache_->indirection_guest_size());
       const bool tail_call = (instr->flags & hir::CALL_TAIL) != 0;
       const bool possible_return =
-          tail_call && (instr->flags & hir::CALL_POSSIBLE_RETURN) &&
-          cvars::enable_host_guest_stack_synchronization;
+          tail_call && (instr->flags & hir::CALL_POSSIBLE_RETURN);
       Xbyak::Label& resolve_natively =
           AddToTail([target_ready, tail_call, possible_return](
                         X64Emitter& e, Xbyak::Label& tail) {
@@ -1262,13 +1233,8 @@ void X64Emitter::CallIndirect(const hir::Instr* instr,
 
 uint64_t UndefinedCallExtern(void* raw_context, uint64_t function_ptr) {
   auto function = reinterpret_cast<Function*>(function_ptr);
-  if (!cvars::ignore_undefined_externs) {
-    xe::FatalError(fmt::format("undefined extern call to {:08X} {}",
-                               function->address(), function->name().c_str()));
-  } else {
-    XELOGE("undefined extern call to {:08X} {}", function->address(),
-           function->name());
-  }
+  XELOGE("undefined extern call to {:08X} {}", function->address(),
+         function->name());
   return 0;
 }
 void X64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
@@ -1294,28 +1260,27 @@ void X64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
       undefined = false;
       Xbyak::Label lock_done;
       const int lock_operation = extern_function->lock_operation();
-      const bool own_stackpoint =
-          lock_operation && !has_stackpoint_ &&
-          cvars::enable_host_guest_stack_synchronization;
+      const bool own_stackpoint = lock_operation && !has_stackpoint_;
       if (lock_operation) {
         EmitFreeLock(lock_operation == 1, lock_done);
         if (own_stackpoint) {
           EmitPushStackpoint();
         }
       }
-      if (cvars::guest_scheduler) {
-        mov(eax, dword[GetContextReg() + offsetof(ppc::PPCContext, checkpoint_export_pc)]);
-        mov(dword[rsp + StackLayout::GUEST_CHECKPOINT_PC], eax);
-        Xbyak::Label top_level, recorded;
-        test(eax, eax);
-        jz(top_level, T_NEAR);
-        mov(eax, UINT32_MAX);
-        jmp(recorded, T_NEAR);
-        L(top_level);
-        mov(eax, function->address());
-        L(recorded);
-        mov(dword[GetContextReg() + offsetof(ppc::PPCContext, checkpoint_export_pc)], eax);
-      }
+      mov(eax, dword[GetContextReg() +
+                     offsetof(ppc::PPCContext, checkpoint_export_pc)]);
+      mov(dword[rsp + StackLayout::GUEST_CHECKPOINT_PC], eax);
+      Xbyak::Label top_level, recorded;
+      test(eax, eax);
+      jz(top_level, T_NEAR);
+      mov(eax, UINT32_MAX);
+      jmp(recorded, T_NEAR);
+      L(top_level);
+      mov(eax, function->address());
+      L(recorded);
+      mov(dword[GetContextReg() +
+                offsetof(ppc::PPCContext, checkpoint_export_pc)],
+          eax);
       // rcx = target function
       // rdx = arg0
       // r8  = arg1
@@ -1324,10 +1289,10 @@ void X64Emitter::CallExtern(const hir::Instr* instr, const Function* function) {
       mov(rdx,
           qword[GetContextReg() + offsetof(ppc::PPCContext, kernel_state)]);
       call(backend()->guest_to_host_thunk());
-      if (cvars::guest_scheduler) {
-        mov(ecx, dword[rsp + StackLayout::GUEST_CHECKPOINT_PC]);
-        mov(dword[GetContextReg() + offsetof(ppc::PPCContext, checkpoint_export_pc)], ecx);
-      }
+      mov(ecx, dword[rsp + StackLayout::GUEST_CHECKPOINT_PC]);
+      mov(dword[GetContextReg() +
+                offsetof(ppc::PPCContext, checkpoint_export_pc)],
+          ecx);
       if (lock_operation) {
         if (own_stackpoint) {
           EmitPopStackpoint();
@@ -2309,13 +2274,6 @@ void X64Emitter::EmitPreemptCheck(uint32_t guest_address) {
   // deferred yield re-sets it.
   Xbyak::Label& after = NewCachedLabel();
   Xbyak::Label& restore = NewCachedLabel();
-  if (cvars::log_safepoint_pc && guest_address) {
-    // Diagnostic only: one store on every loop back-edge, so it stays off
-    // unless a wedge is being chased. Immediate-to-memory needs no scratch
-    // register and leaves the flags the cmp below sets untouched.
-    mov(dword[GetContextReg() + offsetof(ppc::PPCContext, last_safepoint_pc)],
-        guest_address);
-  }
   cmp(byte[GetContextReg() + offsetof(ppc::PPCContext, preempt_requested)], 0);
   Xbyak::Label& do_yield =
       AddToTail([&restore, &after, guest_address](X64Emitter& e, Xbyak::Label& tail) {
@@ -2471,9 +2429,6 @@ static void ChangeMxcsrModeDynamicHelper(X64Emitter& e, MXCSRMode new_mode) {
 }
 
 bool X64Emitter::ChangeMxcsrMode(MXCSRMode new_mode, bool already_set) {
-  if (cvars::enable_incorrect_roundingmode_behavior) {
-    return false;  // no MXCSR mode handling!
-  }
   if (new_mode == mxcsr_mode_) {
     return false;
   }
@@ -2569,7 +2524,7 @@ void X64Emitter::EmitPushStackpoint() {
   mov(GetBackendCtxPtr(offsetof(X64BackendContext, current_stackpoint_depth)),
       eax);
 
-  cmp(eax, (uint32_t)cvars::max_stackpoints);
+  cmp(eax, kMaxStackpoints);
 
   Xbyak::Label& overflowed_stackpoints =
       AddToTail([](X64Emitter& e, Xbyak::Label& our_tail_label) {
@@ -2640,9 +2595,6 @@ void X64Emitter::EmitPopStackpoint() {
 }
 
 void X64Emitter::EnsureSynchronizedGuestAndHostStack() {
-  if (!cvars::enable_host_guest_stack_synchronization) {
-    return;
-  }
   // chrispy: keeping this old slower test here in case in the future changes
   // need to be made
   // that result in the stack not being 8 byte misaligned on context reentry

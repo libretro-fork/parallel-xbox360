@@ -40,19 +40,6 @@
 #include "xenia/cpu/hir/hir_builder.h"
 #include "xenia/cpu/processor.h"
 
-DEFINE_bool(use_fast_dot_product, false,
-            "Use less accurate dot-product exception handling that converts "
-            "all infinite results to QNaN.",
-            "CPU");
-
-DEFINE_bool(inline_loadclock, false,
-            "Directly read cached guest clock without calling the LoadClock "
-            "method (it gets repeatedly updated by calls from other threads)",
-            "CPU");
-DEFINE_bool(delay_via_maybeyield, false,
-            "implement the db16cyc instruction via MaybeYield, may improve "
-            "scheduling of guest threads",
-            "x64");
 namespace xe {
 namespace cpu {
 namespace backend {
@@ -68,13 +55,10 @@ using xe::cpu::hir::Instr;
 
 // The multiply-add family and the dot products flush denormals whatever NJM
 // says. Pinning that on needs an MXCSR of its own, which costs a mode switch
-// wherever they interleave with the rest of VMX, so it is opt in. Without it
-// they follow NJM like every other VMX op, which only differs once a title
+// wherever they interleave with the rest of VMX, so they
+// follow NJM like every other VMX op, which only differs once a title
 // clears VSCR.NJ.
-static MXCSRMode VmxDenormalFlushMode() {
-  return cvars::accurate_vmx_denormal_flush ? MXCSRMode::VmxDaz
-                                            : MXCSRMode::Vmx;
-}
+static MXCSRMode VmxDenormalFlushMode() { return MXCSRMode::Vmx; }
 
 typedef bool (*SequenceSelectFn)(X64Emitter&, const Instr*, InstrKeyValue ikey);
 std::unordered_map<uint32_t, SequenceSelectFn>& SequenceTable() {
@@ -416,21 +400,14 @@ struct TOSINGLE_F64_F64
 
     Xmm srcreg = GetInputRegOrConstant(e, i.src1, e.xmm1);
 
-    if (cvars::no_round_to_single) {
-      if (i.dest != i.src1 || i.src1.is_constant) {
-        e.vmovapd(i.dest, srcreg);
-      }
-
-    } else {
-      /*
+    /*
          i compared the results for this cvtss/cvtsd to results generated
          on actual hardware, it looks good to me
       */
-      // With the source twice: left out, it is the destination, and every
-      // rounding would wait for the one before it.
-      e.vcvtsd2ss(e.xmm0, srcreg, srcreg);
-      e.vcvtss2sd(i.dest, e.xmm0, e.xmm0);
-    }
+    // With the source twice: left out, it is the destination, and every
+    // rounding would wait for the one before it.
+    e.vcvtsd2ss(e.xmm0, srcreg, srcreg);
+    e.vcvtss2sd(i.dest, e.xmm0, e.xmm0);
   }
 };
 EMITTER_OPCODE_TABLE(OPCODE_TO_SINGLE, TOSINGLE_F64_F64);
@@ -594,40 +571,13 @@ EMITTER_OPCODE_TABLE(OPCODE_LOAD_FP_EXCEPTIONS, LOAD_FP_EXCEPTIONS);
 // ============================================================================
 struct LOAD_CLOCK : Sequence<LOAD_CLOCK, I<OPCODE_LOAD_CLOCK, I64Op>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
-    if (cvars::inline_loadclock) {
-      e.mov(e.rcx,
-            e.GetBackendCtxPtr(offsetof(X64BackendContext, guest_tick_count)));
-      e.mov(i.dest, e.qword[e.rcx]);
-    } else {
-      // When scaling is disabled and the raw clock source is selected, the code
-      // in the Clock class is actually just forwarding tick counts after one
-      // simple multiply and division. In that case we rather bake the scaling
-      // in here to cut extra function calls with CPU cache misses and stack
-      // frame overhead.
-      if (cvars::clock_no_scaling && cvars::clock_source_raw) {
-        auto ratio = Clock::guest_tick_ratio();
-        // The 360 CPU is an in-order CPU, AMD64 usually isn't. Without
-        // mfence/lfence magic the rdtsc instruction can be executed sooner or
-        // later in the cache window. Since it's resolution however is much
-        // higher than the 360's mftb instruction this can safely be ignored.
-
-        // Read time stamp in edx (high part) and eax (low part).
-        e.rdtsc();
-        // Make it a 64 bit number in rax.
-        e.shl(e.rdx, 32);
-        e.or_(e.rax, e.rdx);
-        // Apply tick frequency scaling.
-        e.mov(e.rcx, ratio.first);
-        e.mul(e.rcx);
-        // We actually now have a 128 bit number in rdx:rax.
-        e.mov(e.rcx, ratio.second);
-        e.div(e.rcx);
-        e.mov(i.dest, e.rax);
-      } else {
-        e.CallNative(LoadClock);
-        e.mov(i.dest, e.rax);
-      }
-    }
+    // When scaling is disabled and the raw clock source is selected, the code
+    // in the Clock class is actually just forwarding tick counts after one
+    // simple multiply and division. In that case we rather bake the scaling
+    // in here to cut extra function calls with CPU cache misses and stack
+    // frame overhead.
+    e.CallNative(LoadClock);
+    e.mov(i.dest, e.rax);
   }
   static uint64_t LoadClock(void* raw_context) {
     return Clock::QueryGuestTickCount();
@@ -2794,32 +2744,20 @@ static void EmitDotProductResult(X64Emitter& e, const EmitArgType& i) {
       e.AddToTail([i, &done](X64Emitter& e, Xbyak::Label& exceptional_result) {
         e.L(exceptional_result);
 
-        if (!cvars::use_fast_dot_product) {
-          // A dot product of four float32 values can't overflow float64, so
-          // float32 overflow happened exactly when the float64 sum is finite
-          // but its float32 conversion has an all-ones exponent. Preserve
-          // infinities and NaNs originating in the inputs, as the previous
-          // MXCSR overflow-flag check did.
-          Xbyak::Label double_result_was_non_finite;
-          e.vmovq(e.rax, e.xmm2);
-          e.shr(e.rax, 52);
-          e.and_(e.eax, 0x7FF);
-          e.cmp(e.eax, 0x7FF);
-          e.je(double_result_was_non_finite);
-          e.vmovaps(i.dest, e.GetXmmConstPtr(XMMQNaN));
-          e.jmp(done, X64Emitter::T_NEAR);
-          e.L(double_result_was_non_finite);
-        } else {
-          // Preserve the existing opt-in behavior, which maps infinity to the
-          // canonical quiet NaN but leaves an existing NaN unchanged.
-          Xbyak::Label input_was_nan;
-          e.vmovd(e.eax, e.xmm1);
-          e.test(e.eax, 0x007FFFFF);
-          e.jnz(input_was_nan);
-          e.vmovaps(i.dest, e.GetXmmConstPtr(XMMQNaN));
-          e.jmp(done, X64Emitter::T_NEAR);
-          e.L(input_was_nan);
-        }
+        // A dot product of four float32 values can't overflow float64, so
+        // float32 overflow happened exactly when the float64 sum is finite
+        // but its float32 conversion has an all-ones exponent. Preserve
+        // infinities and NaNs originating in the inputs, as the previous
+        // MXCSR overflow-flag check did.
+        Xbyak::Label double_result_was_non_finite;
+        e.vmovq(e.rax, e.xmm2);
+        e.shr(e.rax, 52);
+        e.and_(e.eax, 0x7FF);
+        e.cmp(e.eax, 0x7FF);
+        e.je(double_result_was_non_finite);
+        e.vmovaps(i.dest, e.GetXmmConstPtr(XMMQNaN));
+        e.jmp(done, X64Emitter::T_NEAR);
+        e.L(double_result_was_non_finite);
 
         e.vshufps(i.dest, e.xmm1, e.xmm1, 0);
         e.jmp(done, X64Emitter::T_NEAR);
@@ -3758,7 +3696,6 @@ struct SET_ROUNDING_MODE_I32
 };
 EMITTER_OPCODE_TABLE(OPCODE_SET_ROUNDING_MODE, SET_ROUNDING_MODE_I32);
 
-static void MaybeYieldForwarder(void* ctx) { xe::threading::MaybeYield(); }
 // ============================================================================
 // OPCODE_DELAY_EXECUTION
 // ============================================================================
@@ -3766,11 +3703,7 @@ struct DELAY_EXECUTION
     : Sequence<DELAY_EXECUTION, I<OPCODE_DELAY_EXECUTION, VoidOp>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
     // todo: what if they dont have smt?
-    if (cvars::delay_via_maybeyield) {
-      e.CallNativeSafe((void*)MaybeYieldForwarder);
-    } else {
-      e.pause();
-    }
+    e.pause();
   }
 };
 EMITTER_OPCODE_TABLE(OPCODE_DELAY_EXECUTION, DELAY_EXECUTION);

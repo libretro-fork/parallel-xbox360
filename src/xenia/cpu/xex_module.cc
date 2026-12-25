@@ -43,22 +43,6 @@
 #include "third_party/crypto/rijndael-alg-fst.h"
 #include "xenia/cpu/ppc/ppc_decode_data.h"
 #include "xenia/cpu/ppc/ppc_instr.h"
-DEFINE_bool(disable_instruction_infocache, false,
-            "Disables caching records of called instructions/mmio accesses.",
-            "CPU");
-
-DEFINE_bool(writable_code_segments, false,
-            "Enables a program to write to its own code segments in memory.",
-            "CPU");
-
-DEFINE_bool(
-    enable_early_precompilation, true,
-    "Compile guest functions found by code analysis at launch instead of on "
-    "first call, avoiding stutter when they first run.",
-    "CPU");
-UPDATE_from_bool(enable_early_precompilation, 2026, 9, 14, 13, false);
-
-DECLARE_bool(allow_plugins);
 
 DECLARE_bool(disable_context_promotion);
 
@@ -910,17 +894,6 @@ bool XexModule::LoadContinue() {
     }
   }
 
-  // Load a specified module map and diff.
-  if (cvars::load_module_map.size()) {
-    if (!ReadMap(cvars::load_module_map.c_str())) {
-      return false;
-    }
-  }
-
-  // Plugins need writable code segments to patch the game in place.
-  const bool writable_code_segments =
-      cvars::writable_code_segments || cvars::allow_plugins;
-
   // Setup memory protection.
   for (uint32_t i = 0, page = 0; i < sec_header->page_descriptor_count; i++) {
     // Byteswap the bitfield manually.
@@ -932,10 +905,7 @@ bool XexModule::LoadContinue() {
     switch (desc.info) {
       case XEX_SECTION_CODE:
       case XEX_SECTION_READONLY_DATA:
-        heap->Protect(address, size,
-                      writable_code_segments
-                          ? kMemoryProtectRead | kMemoryProtectWrite
-                          : kMemoryProtectRead);
+        heap->Protect(address, size, kMemoryProtectRead);
         break;
       case XEX_SECTION_DATA:
         heap->Protect(address, size, kMemoryProtectRead | kMemoryProtectWrite);
@@ -946,6 +916,23 @@ bool XexModule::LoadContinue() {
   }
 
   return true;
+}
+
+void XexModule::KeepCodeWritable() {
+  const uint32_t page_size = base_address_ < 0x90000000 ? 64 * 1024 : 4 * 1024;
+  auto heap = memory()->LookupHeap(base_address_);
+  auto sec_header = xex_security_info();
+  for (uint32_t i = 0, page = 0; i < sec_header->page_descriptor_count; i++) {
+    xex2_page_descriptor desc;
+    desc.value = xe::byte_swap(sec_header->page_descriptors[i].value);
+    if (desc.info == XEX_SECTION_CODE) {
+      heap->Protect(base_address_ + page * page_size,
+                    desc.page_count * page_size,
+                    kMemoryProtectRead | kMemoryProtectWrite);
+    }
+    page += desc.page_count;
+  }
+  code_writable_ = true;
 }
 
 void XexModule::Precompile() {
@@ -1219,7 +1206,7 @@ void XexInfoCache::Init(XexModule* xexmod) {
   int fresh;
   uint32_t stored;
   // Initialization runs before compiled code can borrow mapped flag addresses.
-  if (cvars::disable_instruction_infocache || cvars::disable_context_promotion) return;
+  if (cvars::disable_context_promotion) return;
   executable_addr_flags_.reset();
   if (!xexmod || !xexmod->kernel_state_ ||
       !xe_ic_size(xexmod->low_address_, xexmod->high_address_, &size)) return;
@@ -1241,7 +1228,8 @@ InfoCacheFlags* XexModule::GetInstructionAddressFlags(uint32_t guest_addr) {
   return info_cache_.LookupFlags(offset);
 }
 void XexModule::PrecompileDiscoveredFunctions() {
-  if (!cvars::enable_early_precompilation) {
+  // What is compiled now would not see the changes.
+  if (code_writable_) {
     return;
   }
   auto start_time = std::chrono::steady_clock::now();
@@ -1974,14 +1962,12 @@ bool XexModule::FindSaveRest() {
       address += 2 * 4;
     }
   }
-  if (cvars::enable_early_precompilation) {
-    for (auto&& to_ensure_precompiled : resolve_on_exit) {
-      // we want to make sure an address for these functions is available before
-      // any other functions are compiled for code generation purposes but we do
-      // it outside of our loops, because we also want to make sure we've marked
-      // up the symbol with info about it being save/rest and whatnot
-      processor_->ResolveFunction(to_ensure_precompiled);
-    }
+  for (auto&& to_ensure_precompiled : resolve_on_exit) {
+    // we want to make sure an address for these functions is available before
+    // any other functions are compiled for code generation purposes but we do
+    // it outside of our loops, because we also want to make sure we've marked
+    // up the symbol with info about it being save/rest and whatnot
+    processor_->ResolveFunction(to_ensure_precompiled);
   }
   return true;
 }

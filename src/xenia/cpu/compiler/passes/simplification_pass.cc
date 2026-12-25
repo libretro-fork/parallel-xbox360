@@ -1602,8 +1602,7 @@ static bool IsNeverF64Denormal(hir::Value* v, int depth) {
   }
   switch (def->GetOpcodeNum()) {
     case OPCODE_TO_SINGLE:
-      // Under --no_round_to_single the x64 TO_SINGLE is an identity.
-      return !cvars::no_round_to_single;
+      return true;
     case OPCODE_UNPACK_SINGLE:
       return true;
     case OPCODE_CONVERT:

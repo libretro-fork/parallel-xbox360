@@ -18,31 +18,10 @@
 #include "xenia/base/string.h"
 #include "xenia/ui/d3d12/d3d12_presenter.h"
 #include "xenia/ui/d3d12/d3d12_util.h"
-DEFINE_bool(d3d12_debug, false, "Enable Direct3D 12 and DXGI debug layer.",
-            "D3D12");
-DEFINE_bool(d3d12_gpu_validation, false,
-            "Enable Direct3D 12 GPU-based validation to catch out-of-bounds "
-            "shader resource access. Requires --d3d12_debug. Very slow.",
-            "D3D12");
-DEFINE_bool(d3d12_dred, false,
-            "Enable Direct3D 12 Device Removed Extended Data (DRED) to log the "
-            "operation and allocations involved in a device removal. Works "
-            "without the debug layer.",
-            "D3D12");
-DEFINE_bool(d3d12_break_on_error, false,
-            "Break on Direct3D 12 validation errors.", "D3D12");
-DEFINE_bool(d3d12_break_on_warning, false,
-            "Break on Direct3D 12 validation warnings.", "D3D12");
 DEFINE_int32(d3d12_adapter, -1,
              "Index of the DXGI adapter to use. "
              "-1 for any physical adapter, -2 for WARP software rendering.",
              "D3D12");
-DEFINE_int32(
-    d3d12_queue_priority, 1,
-    "Graphics (direct) command queue scheduling priority, 0 - normal, 1 - "
-    "high, 2 - global realtime (requires administrator privileges, may impact "
-    "system responsibility)",
-    "D3D12");
 
 namespace xe {
 namespace ui {
@@ -157,7 +136,7 @@ void D3D12Provider::DumpDeviceRemovedData() const {
           "own");
     }
   }
-  if (!breadcrumbs_captured && !page_fault_captured && !cvars::d3d12_dred) {
+  if (!breadcrumbs_captured && !page_fault_captured) {
     XELOGW("DRED: nothing captured; restart with --d3d12_dred");
   }
   dred->Release();
@@ -197,13 +176,6 @@ D3D12Provider::~D3D12Provider() {
     dxgi_factory_->Release();
   }
 
-  if (cvars::d3d12_debug && pfn_dxgi_get_debug_interface1_) {
-    Microsoft::WRL::ComPtr<IDXGIDebug> dxgi_debug;
-    if (SUCCEEDED(
-            pfn_dxgi_get_debug_interface1_(0, IID_PPV_ARGS(&dxgi_debug)))) {
-      dxgi_debug->ReportLiveObjects(DXGI_DEBUG_ALL, DXGI_DEBUG_RLO_ALL);
-    }
-  }
 
   if (library_d3d12_ != nullptr) {
     FreeLibrary(library_d3d12_);
@@ -211,25 +183,6 @@ D3D12Provider::~D3D12Provider() {
   if (library_dxgi_ != nullptr) {
     FreeLibrary(library_dxgi_);
   }
-}
-
-bool D3D12Provider::EnableIncreaseBasePriorityPrivilege() {
-  TOKEN_PRIVILEGES privileges;
-  privileges.PrivilegeCount = 1;
-  privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-  if (!LookupPrivilegeValue(nullptr, SE_INC_BASE_PRIORITY_NAME,
-                            &privileges.Privileges[0].Luid)) {
-    return false;
-  }
-  HANDLE token;
-  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token)) {
-    return false;
-  }
-  bool enabled = AdjustTokenPrivileges(token, false, &privileges,
-                                       sizeof(privileges), nullptr, nullptr) &&
-                 GetLastError() != ERROR_NOT_ALL_ASSIGNED;
-  CloseHandle(token);
-  return enabled;
 }
 
 bool D3D12Provider::Initialize() {
@@ -264,81 +217,12 @@ bool D3D12Provider::Initialize() {
   }
 
 
-  // Configure the DXGI debug info queue.
-  if (cvars::d3d12_break_on_error || cvars::d3d12_break_on_warning) {
-    IDXGIInfoQueue* dxgi_info_queue;
-    if (SUCCEEDED(pfn_dxgi_get_debug_interface1_(
-            0, IID_PPV_ARGS(&dxgi_info_queue)))) {
-      if (cvars::d3d12_break_on_error) {
-        dxgi_info_queue->SetBreakOnSeverity(
-            DXGI_DEBUG_ALL, DXGI_INFO_QUEUE_MESSAGE_SEVERITY_CORRUPTION, true);
-        dxgi_info_queue->SetBreakOnSeverity(
-            DXGI_DEBUG_ALL, DXGI_INFO_QUEUE_MESSAGE_SEVERITY_ERROR, true);
-      }
-      if (cvars::d3d12_break_on_warning) {
-        dxgi_info_queue->SetBreakOnSeverity(
-            DXGI_DEBUG_ALL, DXGI_INFO_QUEUE_MESSAGE_SEVERITY_WARNING, true);
-      }
-      dxgi_info_queue->Release();
-    }
-  }
 
-  // Enable the debug layer.
-  bool debug = cvars::d3d12_debug;
-  if (debug) {
-    ID3D12Debug* debug_interface;
-    HRESULT debug_interface_hr =
-        pfn_d3d12_get_debug_interface_(IID_PPV_ARGS(&debug_interface));
-    if (SUCCEEDED(debug_interface_hr)) {
-      debug_interface->EnableDebugLayer();
-      // GPU-based validation catches out-of-bounds shader resource access that
-      // the CPU-side layer misses, but is very slow, so keep it opt-in.
-      bool gpu_validation = false;
-      if (cvars::d3d12_gpu_validation) {
-        ID3D12Debug1* debug_interface1;
-        HRESULT debug_interface1_hr =
-            debug_interface->QueryInterface(IID_PPV_ARGS(&debug_interface1));
-        if (SUCCEEDED(debug_interface1_hr)) {
-          debug_interface1->SetEnableGPUBasedValidation(TRUE);
-          debug_interface1->Release();
-          gpu_validation = true;
-        } else {
-          XELOGW(
-              "GPU-based validation was requested but is unavailable, "
-              "continuing without it (HRESULT 0x{:08X})",
-              uint32_t(debug_interface1_hr));
-        }
-      }
-      debug_interface->Release();
-      XELOGI("Direct3D 12 debug layer enabled{}",
-             gpu_validation ? " with GPU-based validation" : "");
-    } else {
-      XELOGW("Failed to enable the Direct3D 12 debug layer (HRESULT 0x{:08X})",
-             uint32_t(debug_interface_hr));
-      debug = false;
-    }
-  }
 
-  // Enable Device Removed Extended Data. Must be set before device creation,
-  // and unlike the debug layer it does not need the Graphics Tools feature.
-  if (cvars::d3d12_dred) {
-    ID3D12DeviceRemovedExtendedDataSettings* dred_settings;
-    if (SUCCEEDED(
-            pfn_d3d12_get_debug_interface_(IID_PPV_ARGS(&dred_settings)))) {
-      dred_settings->SetAutoBreadcrumbsEnablement(
-          D3D12_DRED_ENABLEMENT_FORCED_ON);
-      dred_settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-      dred_settings->Release();
-      XELOGI("Direct3D 12 DRED enabled");
-    } else {
-      XELOGW("Failed to enable Direct3D 12 DRED");
-    }
-  }
 
   // Create the DXGI factory.
   IDXGIFactory2* dxgi_factory;
-  if (FAILED(pfn_create_dxgi_factory2_(debug ? DXGI_CREATE_FACTORY_DEBUG : 0,
-                                       IID_PPV_ARGS(&dxgi_factory)))) {
+  if (FAILED(pfn_create_dxgi_factory2_(0, IID_PPV_ARGS(&dxgi_factory)))) {
     XELOGE("Failed to create a DXGI factory");
     return false;
   }
@@ -490,35 +374,13 @@ bool D3D12Provider::Initialize() {
         UINT(xe::countof(d3d12_info_queue_denied_messages));
     d3d12_info_queue_filter.DenyList.pIDList = d3d12_info_queue_denied_messages;
     d3d12_info_queue->PushStorageFilter(&d3d12_info_queue_filter);
-    if (cvars::d3d12_break_on_error) {
-      d3d12_info_queue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION,
-                                           true);
-      d3d12_info_queue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, true);
-    }
-    if (cvars::d3d12_break_on_warning) {
-      d3d12_info_queue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING,
-                                           true);
-    }
     d3d12_info_queue->Release();
   }
 
   // Create the command queue for graphics.
   D3D12_COMMAND_QUEUE_DESC queue_desc;
   queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-  if (cvars::d3d12_queue_priority >= 2) {
-    queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_GLOBAL_REALTIME;
-    if (!EnableIncreaseBasePriorityPrivilege()) {
-      XELOGW(
-          "Failed to enable SeIncreaseBasePriorityPrivilege for global "
-          "realtime Direct3D 12 command queue priority, falling back to high "
-          "priority, try launching Xenia as administrator");
-      queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
-    }
-  } else if (cvars::d3d12_queue_priority >= 1) {
-    queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
-  } else {
-    queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
-  }
+  queue_desc.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
   queue_desc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
   queue_desc.NodeMask = 0;
   ID3D12CommandQueue* direct_queue;
@@ -664,69 +526,6 @@ uint32_t D3D12Provider::CreateUploadResource(
 }
 std::unique_ptr<Presenter> D3D12Provider::CreatePresenter() {
   return D3D12Presenter::Create(*this);
-}
-
-void D3D12Provider::LogD3D12DebugMessages() const {
-  if (!device_) {
-    XELOGE("LogD3D12DebugMessages: No device");
-    return;
-  }
-
-  ID3D12InfoQueue* info_queue = nullptr;
-  if (FAILED(device_->QueryInterface(IID_PPV_ARGS(&info_queue)))) {
-    XELOGE(
-        "LogD3D12DebugMessages: InfoQueue not available (debug layer not "
-        "enabled? Use --d3d12_debug)");
-    return;
-  }
-
-  UINT64 message_count = info_queue->GetNumStoredMessages();
-  for (UINT64 i = 0; i < message_count; ++i) {
-    SIZE_T message_size = 0;
-    if (FAILED(info_queue->GetMessage(i, nullptr, &message_size))) {
-      continue;
-    }
-
-    D3D12_MESSAGE* message =
-        reinterpret_cast<D3D12_MESSAGE*>(alloca(message_size));
-    if (FAILED(info_queue->GetMessage(i, message, &message_size))) {
-      continue;
-    }
-
-    const char* severity_str = "INFO";
-    switch (message->Severity) {
-      case D3D12_MESSAGE_SEVERITY_CORRUPTION:
-        severity_str = "CORRUPTION";
-        break;
-      case D3D12_MESSAGE_SEVERITY_ERROR:
-        severity_str = "ERROR";
-        break;
-      case D3D12_MESSAGE_SEVERITY_WARNING:
-        severity_str = "WARNING";
-        break;
-      case D3D12_MESSAGE_SEVERITY_INFO:
-        severity_str = "INFO";
-        break;
-      case D3D12_MESSAGE_SEVERITY_MESSAGE:
-        severity_str = "MESSAGE";
-        break;
-    }
-
-    if (message->Severity == D3D12_MESSAGE_SEVERITY_ERROR ||
-        message->Severity == D3D12_MESSAGE_SEVERITY_CORRUPTION) {
-      XELOGE("D3D12 {}: [ID {}] {}", severity_str,
-             static_cast<int>(message->ID), message->pDescription);
-    } else if (message->Severity == D3D12_MESSAGE_SEVERITY_WARNING) {
-      XELOGW("D3D12 {}: [ID {}] {}", severity_str,
-             static_cast<int>(message->ID), message->pDescription);
-    } else {
-      XELOGI("D3D12 {}: [ID {}] {}", severity_str,
-             static_cast<int>(message->ID), message->pDescription);
-    }
-  }
-
-  info_queue->ClearStoredMessages();
-  info_queue->Release();
 }
 
 }  // namespace d3d12

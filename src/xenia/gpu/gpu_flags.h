@@ -19,14 +19,6 @@ DECLARE_bool(gpu_allow_invalid_fetch_constants);
 
 DECLARE_bool(shared_memory_zero_copy);
 
-DECLARE_bool(enable_host_buffer);
-
-DECLARE_bool(memexport_enable);
-DECLARE_bool(memexport_await_pixel_exports);
-DECLARE_bool(memexport_await_vertex_exports);
-
-DECLARE_bool(non_seamless_cube_map);
-
 DECLARE_bool(half_pixel_offset);
 
 DECLARE_string(occlusion_query);
@@ -34,8 +26,6 @@ DECLARE_string(occlusion_query);
 DECLARE_int32(occlusion_query_fake_lower_threshold);
 
 DECLARE_int32(occlusion_query_fake_upper_threshold);
-
-DECLARE_bool(occlusion_query_log);
 
 DECLARE_bool(occlusion_query_full_counters);
 
@@ -47,8 +37,6 @@ uint32_t GetGuestVblankRateHz();
 
 DECLARE_int32(anisotropic_override);
 
-DECLARE_bool(gpu_debug_markers);
-
 // Returns true if GPU debug markers should be enabled.
 // Checks the CVAR and also detects if RenderDoc is attached.
 // Result is cached after first call for efficiency.
@@ -56,22 +44,9 @@ bool IsGpuDebugMarkersEnabled();
 
 DECLARE_string(render_target_path);
 
-DECLARE_bool(no_discard_stencil_in_transfer_pipelines);
-
 DECLARE_bool(submit_on_primary_buffer_end);
 
 DECLARE_bool(async_shader_compilation);
-DECLARE_bool(async_shader_vs_interpreter);
-DECLARE_bool(async_shader_vs_interpreter_debug_color);
-DECLARE_bool(async_shader_skip_draws);
-
-DECLARE_bool(shader_profiling);
-
-DECLARE_bool(readback_resolve_half_pixel_offset);
-
-DECLARE_bool(gpu_3d_to_2d_texture);
-
-DECLARE_bool(use_fuzzy_alpha_epsilon);
 
 DECLARE_bool(force_depth_clamp);
 

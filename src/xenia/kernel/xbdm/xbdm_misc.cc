@@ -19,8 +19,6 @@
 #include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/xbox.h"
 
-DEFINE_bool(force_mount_devkit, false, "Force devkit mount", "Storage");
-
 DEFINE_int32(
     console_type, -1,
     "Console Type Identifier: -1 - Retail, 0 - Development Kit, 1 - Test Kit",
@@ -141,10 +139,6 @@ dword_result_t DmCloseLoadedModules_entry(lpdword_t walk_modules_ptr) {
 DECLARE_XBDM_EXPORT1(DmCloseLoadedModules, kDebug, kStub);
 
 dword_result_t DmMapDevkitDrive_entry(const ppc_context_t& ctx) {
-  if (cvars::force_mount_devkit) {
-    return 0;
-  }
-
   auto devkit_device =
       std::make_unique<xe::vfs::HostPathDevice>("\\DEVKIT", "devkit", false);
 

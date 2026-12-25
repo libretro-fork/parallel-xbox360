@@ -42,16 +42,7 @@
 #include "xenia/ui/vulkan/vulkan_util.h"
 
 DECLARE_bool(clear_memory_page_state);
-DECLARE_bool(gpu_debug_markers);
-DECLARE_bool(memexport_enable);
 DECLARE_bool(submit_on_primary_buffer_end);
-
-DEFINE_bool(
-    vulkan_dynamic_rendering, true,
-    "Use VK_KHR_dynamic_rendering instead of traditional render passes. "
-    "May improve or worsen performance depending on driver. Requires Vulkan "
-    "1.3 or VK_KHR_dynamic_rendering extension support.",
-    "Vulkan");
 
 namespace xe {
 namespace gpu {
@@ -2824,8 +2815,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   SubmitBarriers(false);
 
   const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
-  bool use_dynamic_rendering = cvars::vulkan_dynamic_rendering &&
-                               vulkan_device->properties().dynamicRendering;
+  bool use_dynamic_rendering = vulkan_device->properties().dynamicRendering;
 
   // Check if we can stay in the current render pass.
   if (use_dynamic_rendering) {
@@ -2925,8 +2915,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   SubmitBarriers(false);
 
   const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
-  bool use_dynamic_rendering = cvars::vulkan_dynamic_rendering &&
-                               vulkan_device->properties().dynamicRendering;
+  bool use_dynamic_rendering = vulkan_device->properties().dynamicRendering;
 
   // Check if we can stay in the current render pass.
   if (use_dynamic_rendering) {
@@ -3497,8 +3486,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     draw_util::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
   }
   // Exports land in guest RAM through the host buffer.
-  if (cvars::memexport_enable &&
-      shared_memory_host_and_edram_descriptor_set_ != VK_NULL_HANDLE) {
+  if (shared_memory_host_and_edram_descriptor_set_ != VK_NULL_HANDLE) {
     for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
       ProvideResolveOutputForGpuWrite(memexport_range.base_address_dwords << 2,
                                       memexport_range.size_bytes);
@@ -3632,7 +3620,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // (single shared-memory binding, full 32-bit indices). When eligible, VS
     // translation is deferred to the background creation thread.
     use_interpreter =
-        cvars::async_shader_vs_interpreter &&
         !vertex_shader_translation->is_translated() &&
         active_vertex_shader_ucode_address_ != 0 &&
         device_properties.fullDrawIndexUint32 &&
@@ -3652,20 +3639,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         vertex_shader->constant_register_map().loop_bitmap == 0;
     bool async_available =
         pipeline_cache_->CanCreatePipelineAsync(pixel_shader != nullptr);
-    // A draw with no placeholder to render it now: the interpreter can't stand
-    // in AND the real VS isn't translated yet (so no real-VS + no-op-PS
-    // placeholder either). These are the draws async_shader_skip_draws governs.
-    // Interpreter-eligible draws and draws whose VS is already translated
-    // always have a placeholder and never translate on the draw thread.
-    // Only decides whether to translate here. Whether the draw can render is
-    // read off the pipeline itself, which may have gained a placeholder since.
-    bool no_placeholder = async_available && !use_interpreter &&
-                          !vertex_shader_translation->is_translated();
-    // The draw thread translates only for a no-placeholder draw that isn't
-    // being skipped (so it can render via a real-VS placeholder).
-    bool translate_here =
-        !async_available || (no_placeholder && !cvars::async_shader_skip_draws);
-    if (translate_here) {
+    // Shaders are translated here only when nothing can do it in the background.
+    // A draw that has no placeholder yet either, neither the interpreter's nor
+    // one with its translated vertex shader, is then skipped.
+    if (!async_available) {
       if (!pipeline_cache_->EnsureShadersTranslated(vertex_shader_translation,
                                                     pixel_shader_translation)) {
         return false;
@@ -3819,7 +3796,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
 
   // Push debug marker with Xbox 360 draw context for RenderDoc annotation.
   // Done early so texture loads appear nested under the draw that uses them.
-  if (debug_markers_enabled_ || cvars::log_draws) {
+  if (debug_markers_enabled_) {
     char label[draw_util::kDebugMarkerLabelMaxLength];
     draw_util::FormatDrawDebugMarker(
         label, sizeof(label), prim_type, primitive_processing_result,
@@ -4029,11 +4006,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // coherent (fixing the page false-sharing clobber) and consumers read it
   // directly. Only texture-sampled ranges are copied into the device buffer
   // (EnsureMemexportRangeInDeviceBuffer). Off without the host buffer, where
-  // the staging readback carries the output instead, and when memexport_enable
-  // asks for device-local output.
+  // the staging readback carries the output instead.
   bool route_to_host = false;
-  if (cvars::memexport_enable &&
-      shared_memory_host_and_edram_descriptor_set_ != VK_NULL_HANDLE) {
+  if (shared_memory_host_and_edram_descriptor_set_ != VK_NULL_HANDLE) {
     route_to_host =
         memexport_used_vertex || memexport_used_pixel ||
         (memexport_pages_.any &&
@@ -4304,7 +4279,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
             memexport_range.size_bytes,
             IsMemexportAwaited(memexport_used_vertex, memexport_used_pixel));
       }
-    } else if (cvars::memexport_enable && !shared_memory_->is_zero_copy()) {
+    } else if (!shared_memory_->is_zero_copy()) {
       // No host buffer to route to, and buffer_ is device-local, so the CPU
       // only sees the output if it is read back. Under zero-copy buffer_ is
       // guest RAM already, and a readback there would clobber it.
@@ -4410,10 +4385,9 @@ bool VulkanCommandProcessor::EnsureMemexportRangeInDeviceBuffer(
   // host_buffer_ (guest RAM), where it actually lives. Doing it on the GPU
   // keeps it ordered against the writes that produced it, which a CPU read
   // cannot be.
-  if (!cvars::memexport_enable ||
-      shared_memory_host_and_edram_descriptor_set_ == VK_NULL_HANDLE ||
+  if (shared_memory_host_and_edram_descriptor_set_ == VK_NULL_HANDLE ||
       !xe_memexport_plan_make(&memexport_pages_, base_bytes, size_bytes,
-                               whole_range, &plan)) {
+                              whole_range, &plan)) {
     return false;
   }
   // The barriers span the runs.
@@ -4605,10 +4579,7 @@ bool VulkanCommandProcessor::DownscaleScaledResolve(
     constants.source_offset_bytes = view.source_bias;
     constants.destination_offset_bytes = view.destination_bias;
     // Optionally sample from center of scaled block instead of top-left.
-    constants.half_pixel_offset = (cvars::readback_resolve_half_pixel_offset &&
-                                   (scale_x > 1 || scale_y > 1))
-                                      ? 1
-                                      : 0;
+    constants.half_pixel_offset = 0;
     deferred_command_buffer_.CmdVkPushConstants(
         resolve_downscale_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
         sizeof(constants), &constants);
@@ -4893,10 +4864,6 @@ CommandProcessor::QueryOpenResult VulkanCommandProcessor::OpenQuery(
 
     uint64_t completed_submission = GetCompletedSubmission();
     if (wait_for > completed_submission) {
-      if (cvars::occlusion_query_log) {
-        XELOGI("ZPD: Stall awaiting submission={} completed_before={}",
-               wait_for, completed_submission);
-      }
       completion_timeline_.AwaitSubmissionAndUpdateCompleted(wait_for);
       PumpQueryResolves();
     }
@@ -5051,11 +5018,6 @@ void VulkanCommandProcessor::PumpQueryResolves() {
     }
     XenosZPDReport raw_counts = host_query_pool_->GetQueryReadbackValue(
         resolve.query_index, resolve.fsi, resolve.hybrid);
-    if (cvars::occlusion_query_log) {
-      XELOGI("ZPD/Vulkan: Resolved {} segment index={} z_pass={}",
-             resolve.fsi ? "FSI" : (resolve.hybrid ? "hybrid" : "native"),
-             resolve.query_index, raw_counts.z_pass);
-    }
     host_query_pool_->ReleaseQueryIndex(resolve.query_index,
                                         resolve.query_generation);
     if (resolve.report_handle != kInvalidReportHandle) {
@@ -5079,11 +5041,6 @@ bool VulkanCommandProcessor::AwaitQueryResolve(ReportHandle report_handle,
       return false;
     }
     if (!CanEndSubmissionImmediately()) {
-      if (cvars::occlusion_query_log) {
-        XELOGI(
-            "ZPD/Async: Draining Vulkan async pipeline creation for strict "
-            "retirement");
-      }
       pipeline_cache_->AwaitPipelineCompletion();
     }
     EndRenderPass();
@@ -5477,23 +5434,6 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 
   if (is_opening_frame) {
     frame_open_ = true;
-
-    // Log guest ZPD report stats every 100 frames.
-    if (GetZPDMode() != ZPDMode::kFake && cvars::occlusion_query_log &&
-        host_query_pool_ && host_query_pool_->capacity() &&
-        frame_current_ - zpd_stats_.last_log_frame >= 100) {
-      XELOGI(
-          "Occlusion Query Stats (last 100 frames): "
-          "ReportsQueued={}, ReportsRetired={}, SegBegun={}, SegEnded={}, "
-          "PoolExhausted={}, Failed={}, SpeculativeCorrections={}, "
-          "RetiresAbandoned={}",
-          zpd_stats_.reports_queued, zpd_stats_.reports_retired,
-          zpd_stats_.segments_begun, zpd_stats_.segments_ended,
-          zpd_stats_.pool_exhausted, zpd_stats_.failed,
-          zpd_stats_.speculative_corrections, zpd_stats_.retires_abandoned);
-
-      zpd_stats_.Reset(frame_current_);
-    }
 
     // Reset bindings that depend on transient data.
     std::memset(current_float_constant_map_vertex_, 0,
@@ -6519,11 +6459,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     int32_t color_exp_bias = color_info.color_exp_bias;
     if (render_target_cache_->GetPath() ==
             RenderTargetCache::Path::kHostRenderTargets &&
-        (color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 &&
-             !render_target_cache_->IsFixedRG16TruncatedToMinus1To1() ||
+        (color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 ||
          color_info.color_format ==
-                 xenos::ColorRenderTargetFormat::k_16_16_16_16 &&
-             !render_target_cache_->IsFixedRGBA16TruncatedToMinus1To1())) {
+             xenos::ColorRenderTargetFormat::k_16_16_16_16)) {
       // Remap from -32...32 to -1...1 by dividing the output values by 32,
       // losing blending correctness, but getting the full range.
       color_exp_bias -= 5;

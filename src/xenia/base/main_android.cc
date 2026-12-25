@@ -19,7 +19,6 @@
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
-#include "xenia/base/system.h"
 #include "xenia/base/threading.h"
 
 namespace xe {
@@ -103,7 +102,6 @@ void InitializeAndroidAppFromMainThread(int32_t api_level,
 
   // Initialize the cvars before logging.
   if (launch_arguments_bundle) {
-    cvar::ParseLaunchArgumentsFromAndroidBundle(launch_arguments_bundle);
   }
 
   // Multiple apps can be launched within one process - don't pass the actual

@@ -208,7 +208,7 @@ struct EdramDumpShaderOptions {
   // comes in rather than being derived here.
   bool source_is_uint = false;
 
-  // float24 depth handling, from the cvars of the same name as the backend
+  // float24 depth handling, as the backend
   // resolved them: whether guest depth was already rounded to float24 by the
   // pixel shader, and whether rounding is to nearest even rather than toward
   // zero.
