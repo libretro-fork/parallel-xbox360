@@ -49,7 +49,7 @@ between two devices where the machine has two adapters). Both take
 `/DXE_D3D12_TEST_DEFAULT_ADAPTER` to run on the default adapter instead. CI
 runs them as a step that reports without blocking until it has passed there.
 
-None of this runs a game or a frontend upscaler; see `upscaler_results.txt`
+None of these tests runs a game or a frontend upscaler; see `upscaler_results.txt`
 for what was measured and what was not.
 
 ## Segment page lists
@@ -630,11 +630,11 @@ cl /TC /W4 /WX /O2 /Ilibretro /Ithird_party\Vulkan-Headers\include tools\tests\c
 cl /TC /W4 /WX /external:anglebrackets /external:W0 /O2 /Ilibretro tools\tests\core_d3d12_lifetime_test.c /link d3d12.lib dxguid.lib
 ```
 
-`core_d3d12_video_test.c` links the production C89 frame driver and checks 25
+`core_d3d12_video_test.c` links the production C89 frame driver and checks 29
 frames byte-for-byte on the GPU. Coverage includes legacy structs against a
 guard page, sparse v2 sync indices, delayed frontend consumers, required resource
 states, padded and contiguous rows, frames copied in and frames written in
-place (lend and commit), resize, stale fence events, bounded teardown with a
+place (lend and commit), a black frame over what the slot held, resize, stale fence events, bounded teardown with a
 blocked queue and a lend that is refused at once, not waited for, while the
 GPU has the frame. `run_upscaler_tests.cmd` builds and runs it with
 `D3D12_TESTS=1`, in the Direct3D 12 lane that reports without blocking. It does not measure gameplay performance.

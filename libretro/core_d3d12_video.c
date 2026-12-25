@@ -234,6 +234,19 @@ int xe_d3d12_video_present(xe_d3d12_video *video, const void *pixels,
   return xe_d3d12_video_commit(video, refresh);
 }
 
+int xe_d3d12_video_blank(xe_d3d12_video *video, unsigned width, unsigned height,
+    retro_video_refresh_t refresh) {
+  size_t pitch;
+  uint8_t *dst;
+  unsigned row;
+  if (!refresh) return 0;
+  dst = (uint8_t *)xe_d3d12_video_lend(video, width, height, &pitch);
+  if (!dst) return 0;
+  for (row = 0; row < height; ++row)
+    memset(dst + (size_t)row * pitch, 0, (size_t)width * 4);
+  return xe_d3d12_video_commit(video, refresh);
+}
+
 int xe_d3d12_video_slot(xe_d3d12_video *video) {
   const struct retro_hw_render_interface_d3d12 *frontend = video->frontend;
   unsigned slot, mask;

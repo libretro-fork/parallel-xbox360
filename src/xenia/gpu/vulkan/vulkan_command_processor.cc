@@ -483,6 +483,10 @@ bool VulkanCommandProcessor::SetupContext() {
   upscaler_ =
       std::make_unique<VulkanUpscaler>(*this, *register_file_, *memory_);
   if (!upscaler_->Initialize(*render_target_cache_)) {
+    if (render_target_cache_->GetPath() ==
+        RenderTargetCache::Path::kHostRenderTargets) {
+      XELOGW("Temporal upscaling: this device cannot run the capture pass");
+    }
     upscaler_.reset();
   }
 

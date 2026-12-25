@@ -310,6 +310,7 @@ static xe_upscaler_shown s_upscaler_shown = {};
 static unsigned s_upscaler_runs = 0;
 // What the log was last told of a request the frames do not fit
 static unsigned s_upscaler_said_width = 0;
+static bool s_upscaler_said_inputs = false;
 static VulkanFrameResources vk_frames[VK_MAX_SYNC] = {};
 static struct retro_vulkan_image vk_current_image = {};
 static bool vulkan_hw_render_active = false;
@@ -732,6 +733,7 @@ static void upscaler_bind(void) {
         return;
     s_upscaler = iface;
     s_upscaler_said_width = 0;
+    s_upscaler_said_inputs = false;
 }
 
 // The draw resolution scale for what the upscaler asks for, before the game is
@@ -854,6 +856,11 @@ static void upscaler_submit(const struct retro_hw_upscaler_image &motion,
         (core_state.output_fps > 0 ? core_state.output_fps : 60.0));
     if (pictures) s_upscaler_runs = 0;
     s_upscaler->set_inputs(s_upscaler->handle, &s_upscaler_inputs);
+    if (!s_upscaler_said_inputs) {
+        s_upscaler_said_inputs = true;
+        xenia_log(RETRO_LOG_INFO, "upscaler: pictures of %ux%u now go with their depth and motion\n",
+                  depth.width, depth.height);
+    }
 }
 
 static void vulkan_context_reset(void) {
@@ -2529,8 +2536,15 @@ RETRO_API void retro_run(void) {
 
     update_audio();
     const auto video_start = std::chrono::steady_clock::now();
-    if (!game_loaded)
-        core_state.video_cb(nullptr, 1280, 720, 1280 * sizeof(uint32_t));
+    if (!game_loaded) {
+#ifdef _WIN32
+        // While the game waits for the upscaler's answer: RetroArch's D3D12
+        // driver has none before it was shown a frame that is not a duplicate
+        if (!s_launch_on_context_reset || !s_upscaler || !d3d12_hw_render_active ||
+            !xe_d3d12_video_blank(&d3d12_video, 1280, 720, core_state.video_cb))
+#endif
+            core_state.video_cb(nullptr, 1280, 720, 1280 * sizeof(uint32_t));
+    }
     else if (vulkan_hw_render_active)
         update_video_vulkan();
 #ifdef _WIN32

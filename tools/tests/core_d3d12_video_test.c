@@ -19,7 +19,7 @@ struct frontend_state {
   UINT64 value;
   unsigned index, mask, tag, width, height;
   unsigned handoffs, pictures, reads, waits;
-  int error, expect_fenced;
+  int error, expect_fenced, blank;
 };
 static struct frontend_state front;
 #define HR(expression) do { if (FAILED(expression)) goto failed; } while (0)
@@ -85,7 +85,7 @@ static void consume(struct held_frame *held) {
   range.Begin = 0; range.End = (SIZE_T)size;
   HR(ID3D12Resource_Map(readback, 0, &range, &mapped));
   for (row = 0; row < held->height; ++row) for (byte = 0; byte < held->width * 4; ++byte) {
-    expected = (uint8_t)(held->tag + row * 17 + byte * 3);
+    expected = front.blank ? 0 : (uint8_t)(held->tag + row * 17 + byte * 3);
     if (((uint8_t *)mapped)[footprint.Offset + (size_t)row * footprint.Footprint.RowPitch + byte] != expected) goto failed;
   }
   ID3D12Resource_Unmap(readback, 0, NULL); mapped = NULL;
@@ -212,8 +212,18 @@ int main(void) {
         if (xe_d3d12_video_commit(&video, refresh)) return 18;
       } else if (!xe_d3d12_video_present(&video, data, front.width, front.height, refresh)) return 7;
     }
-    if (!xe_d3d12_video_detach(&video, 5000)) return 8;
+    /* A black picture over what the slot had: shown as a frame of the
+     * core's own, which a duplicate is not. */
     for (i = 0; i < 32; ++i) consume(&front.held[i]);
+    if (!drain()) return 20;
+    front.blank = 1; pictures_before = front.pictures - 6;
+    if (!xe_d3d12_video_blank(&video, front.width, front.height, refresh) ||
+        front.pictures != pictures_before + 7) return 23;
+    for (i = 0; i < 32; ++i) consume(&front.held[i]);
+    if (front.error || front.reads != reads_before + 7) return 24;
+    front.blank = 0; --front.pictures; --front.reads;
+    if (front.expect_fenced) --front.waits;
+    if (!xe_d3d12_video_detach(&video, 5000)) return 8;
     if (front.error || front.pictures != pictures_before + 6 || front.reads != reads_before + 6 ||
         front.waits != before + (front.expect_fenced ? 6u : 0u)) return 9;
   }
@@ -243,6 +253,6 @@ int main(void) {
   CloseHandle(front.event);
   RELEASE(ID3D12CommandQueue, front.api.queue);
   RELEASE(ID3D12Device, front.api.device);
-  puts("PASS: 25 GPU byte-checked v1/v2 frames, copied and written in place, deferred frontend ownership, resize/state changes, stale events and bounded blocked-queue teardown, and no lend waiting on it");
+  puts("PASS: 29 GPU byte-checked v1/v2 frames, copied and written in place, deferred frontend ownership, resize/state changes, stale events and bounded blocked-queue teardown, and no lend waiting on it");
   return 0;
 }

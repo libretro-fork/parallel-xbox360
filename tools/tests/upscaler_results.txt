@@ -121,17 +121,29 @@ Checks run (Linux x86-64, GCC 13; both tests also compile with MinGW-w64)
   strict C89 and link; the Direct3D 12 renderer's touched translation units
   pass a MinGW-w64 syntax check with the Makefile's flags.
 
+- The Windows core run with a title on Direct3D 12: the MinGW-w64 build under
+  Wine 9 with vkd3d-proton 2.14.1 on lavapipe, Dead or Alive 4, and a frontend
+  with the rules of RetroArch's d3d12 driver: version 2 interface, and no
+  answer to the core's request before 20 frames and one that is not a
+  duplicate. Before the black frames of the wait: no answer in 5 seconds, 1x,
+  1280x720 outside the range of a 5120x2880 output, no inputs. With them: the
+  answer in run 20, 2x, and in a fight every picture with its inputs. Read
+  back, the depth is the scene's. Over 3 frames in a row the motion of a still
+  object under a moving camera was +39.0 -5.9, +37.9 -5.6 and +36.6 -5.3
+  pixels where it had really been at +40.5 -6.4, +37.1 -5.0 and +37.1 -5.7
+  (whole pixels, jitter not taken off; what is left has the jitter's sign).
+  vkd3d-proton was changed for this to read root constants by a run-time
+  index, and it still refuses some of the title's pixel shaders, so fights
+  have no colour there.
+- core_d3d12_video_test and core_upscaler_d3d12_test pass in the same setup.
+
 Not tested
-- Nothing of the Direct3D 12 path has run on Windows. Microsoft's runtime has
+- Nothing of the Direct3D 12 path has run on Windows here. Microsoft's runtime has
   not validated the DXIL (no validator here; vkd3d-proton accepting and
   running it is not the same check), MSVC has not compiled any of it, and
   the two-device case of the share (another adapter that does share) has not
   run anywhere. The Windows CI step for these is new and does not block.
-- No title was run and no frontend upscaler (DLSS, FSR, XeSS) evaluated a
-  frame: the workspace had no GPU and no game content. The integration in the
-  command processor, the presenter and libretro.cpp is built and linked for
-  Linux (the core loads), and its translation units compile for Windows with
-  MinGW-w64 and pass a Clang syntax check; MSVC, Android and macOS were not
-  built. Picture quality, the scene rules against real titles, the
+- No frontend upscaler (DLSS, FSR, XeSS) evaluated a frame: the workspace had
+  no GPU. MSVC, Android and macOS were not built. Picture quality, the scene rules against real titles, the
   interpreter's cost on real shaders and behaviour on hardware drivers are all
   unverified.

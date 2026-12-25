@@ -51,6 +51,12 @@ int xe_d3d12_video_present(xe_d3d12_video *video, const void *pixels,
 void *xe_d3d12_video_lend(xe_d3d12_video *video, unsigned width, unsigned height,
     size_t *pitch);
 int xe_d3d12_video_commit(xe_d3d12_video *video, retro_video_refresh_t refresh);
+/* A black picture, handed over like any other: for a frontend that has to
+ * be shown something before it answers. A duplicate frame (NULL) is not
+ * that to RetroArch's driver, which finds out the size on screen that its
+ * temporal upscaler renders for from the first frame of the core's own. */
+int xe_d3d12_video_blank(xe_d3d12_video *video, unsigned width, unsigned height,
+    retro_video_refresh_t refresh);
 /* For a frame the core has in a texture of the frontend's device already
  * (core_d3d12_share.h). The slot it belongs to, once the frontend is done
  * with what it had there last; -1 when there is none. */

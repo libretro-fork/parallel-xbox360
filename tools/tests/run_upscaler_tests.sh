@@ -13,6 +13,12 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san $inc \
   libretro/core_upscaler.c tools/tests/core_upscaler_test.c -lm -o "$out/upscaler"
 "$out/upscaler"
+# While the game waits for the upscaler's answer, Direct3D 12 is shown frames
+# of the core's own: RetroArch's driver has no answer after duplicates alone.
+grep -q '!xe_d3d12_video_blank(&d3d12_video' libretro/libretro.cpp || {
+  echo 'FAIL: the Direct3D 12 wait for the upscaler shows duplicates only' >&2
+  exit 1
+}
 # The Direct3D 12 capture shader is written as DXIL by C89 of the core's own.
 dxil=src/xenia/gpu/dxil
 ${CC:-cc} -std=c89 -pedantic-errors -Wall -Wextra -Werror -I$dxil \
