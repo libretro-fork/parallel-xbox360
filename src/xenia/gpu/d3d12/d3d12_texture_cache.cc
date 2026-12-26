@@ -134,13 +134,10 @@ D3D12TextureCache::D3D12TextureCache(const RegisterFile& register_file,
                                      D3D12SharedMemory& shared_memory,
                                      uint32_t draw_resolution_scale_x,
                                      uint32_t draw_resolution_scale_y,
-                                     D3D12CommandProcessor& command_processor,
-                                     bool bindless_resources_used)
-    : TextureCache(register_file, shared_memory,
-                   draw_resolution_scale_x,
+                                     D3D12CommandProcessor& command_processor)
+    : TextureCache(register_file, shared_memory, draw_resolution_scale_x,
                    draw_resolution_scale_y),
-      command_processor_(command_processor),
-      bindless_resources_used_(bindless_resources_used) {}
+      command_processor_(command_processor) {}
 
 D3D12TextureCache::~D3D12TextureCache() {
   // While the texture descriptor cache still exists (referenced by
@@ -504,74 +501,7 @@ bool D3D12TextureCache::Initialize() {
     }
   }
 
-  srv_descriptor_cache_allocated_ = 0;
-
-  // Create a heap with null SRV descriptors, since it's faster to copy a
-  // descriptor than to create an SRV, and null descriptors are used a lot (for
-  // the signed version when only unsigned is used, for instance).
-  D3D12_DESCRIPTOR_HEAP_DESC null_srv_descriptor_heap_desc;
-  null_srv_descriptor_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-  null_srv_descriptor_heap_desc.NumDescriptors =
-      uint32_t(NullSRVDescriptorIndex::kCount);
-  null_srv_descriptor_heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
-  null_srv_descriptor_heap_desc.NodeMask = 0;
-  if (FAILED(device->CreateDescriptorHeap(
-          &null_srv_descriptor_heap_desc,
-          IID_PPV_ARGS(&null_srv_descriptor_heap_)))) {
-    XELOGE(
-        "D3D12TextureCache: Failed to create the descriptor heap for null "
-        "SRVs");
-    return false;
-  }
-  null_srv_descriptor_heap_start_ =
-      xe_d3d12_heap_cpu(null_srv_descriptor_heap_.Get());
-  D3D12_SHADER_RESOURCE_VIEW_DESC null_srv_desc;
-  null_srv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-  null_srv_desc.Shader4ComponentMapping =
-      D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
-          D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
-          D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
-          D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
-          D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0);
-  null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-  null_srv_desc.Texture2DArray.MostDetailedMip = 0;
-  null_srv_desc.Texture2DArray.MipLevels = 1;
-  null_srv_desc.Texture2DArray.FirstArraySlice = 0;
-  null_srv_desc.Texture2DArray.ArraySize = 1;
-  null_srv_desc.Texture2DArray.PlaneSlice = 0;
-  null_srv_desc.Texture2DArray.ResourceMinLODClamp = 0.0f;
-  device->CreateShaderResourceView(
-      nullptr, &null_srv_desc,
-      provider.OffsetViewDescriptor(
-          null_srv_descriptor_heap_start_,
-          uint32_t(NullSRVDescriptorIndex::k2DArray)));
-  null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
-  null_srv_desc.Texture3D.MostDetailedMip = 0;
-  null_srv_desc.Texture3D.MipLevels = 1;
-  null_srv_desc.Texture3D.ResourceMinLODClamp = 0.0f;
-  device->CreateShaderResourceView(
-      nullptr, &null_srv_desc,
-      provider.OffsetViewDescriptor(null_srv_descriptor_heap_start_,
-                                    uint32_t(NullSRVDescriptorIndex::k3D)));
-  null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-  null_srv_desc.TextureCube.MostDetailedMip = 0;
-  null_srv_desc.TextureCube.MipLevels = 1;
-  null_srv_desc.TextureCube.ResourceMinLODClamp = 0.0f;
-  device->CreateShaderResourceView(
-      nullptr, &null_srv_desc,
-      provider.OffsetViewDescriptor(null_srv_descriptor_heap_start_,
-                                    uint32_t(NullSRVDescriptorIndex::kCube)));
-
   return true;
-}
-
-void D3D12TextureCache::ClearCache() {
-  TextureCache::ClearCache();
-
-  // Clear texture descriptor cache.
-  srv_descriptor_cache_free_.clear();
-  srv_descriptor_cache_allocated_ = 0;
-  srv_descriptor_cache_.clear();
 }
 
 void D3D12TextureCache::BeginSubmission(uint64_t new_submission_index) {
@@ -740,95 +670,8 @@ void D3D12TextureCache::WriteActiveTextureSRVKeys(
   }
 }
 
-void D3D12TextureCache::WriteActiveTextureBindfulSRV(
-    const SpirvShader::TextureBinding& host_shader_binding,
-    D3D12_CPU_DESCRIPTOR_HANDLE handle) {
-  assert_false(bindless_resources_used_);
-  uint32_t descriptor_index = UINT32_MAX;
-  Texture* texture = nullptr;
-  uint32_t fetch_constant_index = host_shader_binding.fetch_constant;
-  const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
-  if (binding && AreDimensionsCompatible(host_shader_binding.dimension,
-                                         binding->key.dimension)) {
-    bool force_special_view =
-        (host_shader_binding.dimension == xenos::FetchOpDimension::k2D &&
-         binding->key.dimension == xenos::DataDimension::k3D);
-
-    const D3D12TextureBinding& d3d12_binding =
-        d3d12_texture_bindings_[fetch_constant_index];
-    if (host_shader_binding.is_signed) {
-      // Not supporting signed compressed textures - hopefully DXN and DXT5A are
-      // not used as signed.
-      if (texture_util::IsAnySignSigned(binding->swizzled_signs)) {
-        texture = IsSignedVersionSeparateForFormat(binding->key)
-                      ? binding->texture_signed
-                      : binding->texture;
-
-        if (force_special_view && texture) {
-          // Request the 2D view of the 3D texture on demand
-          descriptor_index = FindOrCreateTextureDescriptor(
-              *static_cast<D3D12Texture*>(texture),
-              xenos::DataDimension::k2DOrStacked, true, binding->host_swizzle);
-        } else {
-          descriptor_index = d3d12_binding.descriptor_index_signed;
-        }
-      }
-    } else {
-      if (texture_util::IsAnySignNotSigned(binding->swizzled_signs)) {
-        texture = binding->texture;
-
-        if (force_special_view && texture) {
-          // Request the 2D view of the 3D texture on demand
-          descriptor_index = FindOrCreateTextureDescriptor(
-              *static_cast<D3D12Texture*>(texture),
-              xenos::DataDimension::k2DOrStacked, false, binding->host_swizzle);
-        } else {
-          descriptor_index = d3d12_binding.descriptor_index;
-        }
-      }
-    }
-  }
-  const ui::d3d12::D3D12Provider& provider =
-      command_processor_.GetD3D12Provider();
-  D3D12_CPU_DESCRIPTOR_HANDLE source_handle;
-  if (descriptor_index != UINT32_MAX) {
-    assert_not_null(texture);
-    texture->MarkAsUsed();
-    source_handle = GetTextureDescriptorCPUHandle(descriptor_index);
-  } else {
-    NullSRVDescriptorIndex null_descriptor_index;
-    switch (host_shader_binding.dimension) {
-      case xenos::FetchOpDimension::k3DOrStacked:
-        null_descriptor_index = NullSRVDescriptorIndex::k3D;
-        break;
-      case xenos::FetchOpDimension::kCube:
-        null_descriptor_index = NullSRVDescriptorIndex::kCube;
-        break;
-      default:
-        assert_true(
-            host_shader_binding.dimension == xenos::FetchOpDimension::k1D ||
-            host_shader_binding.dimension == xenos::FetchOpDimension::k2D);
-        null_descriptor_index = NullSRVDescriptorIndex::k2DArray;
-    }
-    source_handle = provider.OffsetViewDescriptor(
-        null_srv_descriptor_heap_start_, uint32_t(null_descriptor_index));
-  }
-  auto device = provider.GetDevice();
-  {
-#if XE_GPU_FINE_GRAINED_DRAW_SCOPES
-    SCOPE_profile_cpu_i(
-        "gpu",
-        "xe::gpu::d3d12::D3D12TextureCache::WriteActiveTextureBindfulSRV->"
-        "CopyDescriptorsSimple");
-#endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
-    device->CopyDescriptorsSimple(1, handle, source_handle,
-                                  D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-  }
-}
-
 uint32_t D3D12TextureCache::GetActiveTextureBindlessSRVIndex(
     const SpirvShader::TextureBinding& host_shader_binding) {
-  assert_true(bindless_resources_used_);
   uint32_t descriptor_index = UINT32_MAX;
   uint32_t fetch_constant_index = host_shader_binding.fetch_constant;
   const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
@@ -1428,9 +1271,11 @@ D3D12TextureCache::D3D12Texture::D3D12Texture(
 
 D3D12TextureCache::D3D12Texture::~D3D12Texture() {
   auto& d3d12_texture_cache = static_cast<D3D12TextureCache&>(texture_cache());
-  for (const auto& descriptor_pair : srv_descriptors_) {
-    d3d12_texture_cache.ReleaseTextureDescriptor(descriptor_pair.second);
+  for (uint32_t i = 0; i < srv_descriptors_.count; ++i) {
+    d3d12_texture_cache.ReleaseTextureDescriptor(
+        uint32_t(xe_views(&srv_descriptors_)[i].handle));
   }
+  xe_views_free(&srv_descriptors_);
 }
 
 bool D3D12TextureCache::IsDecompressionNeeded(xenos::TextureFormat format,
@@ -2066,38 +1911,20 @@ bool D3D12TextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
 
       // Transition source and destination mips for all array slices.
       // Subresource index = mip + slice * mip_count.
-      std::vector<D3D12_RESOURCE_BARRIER> barriers;
-      barriers.reserve(array_size * 2);
       for (uint32_t slice = 0; slice < array_size; ++slice) {
-        uint32_t src_subresource = (level - 1) + slice * texture_level_count;
-        uint32_t dst_subresource = level + slice * texture_level_count;
-
-        // Source barrier - from COPY_DEST (level 0) or UAV (level > 0) to SRV.
-        D3D12_RESOURCE_BARRIER src_barrier;
-        src_barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        src_barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        src_barrier.Transition.pResource = texture_resource;
-        src_barrier.Transition.Subresource = src_subresource;
-        src_barrier.Transition.StateBefore =
-            (level == 1) ? D3D12_RESOURCE_STATE_COPY_DEST
-                         : D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        src_barrier.Transition.StateAfter =
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        barriers.push_back(src_barrier);
-
-        // Destination barrier - from COPY_DEST to UAV.
-        D3D12_RESOURCE_BARRIER dst_barrier;
-        dst_barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        dst_barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        dst_barrier.Transition.pResource = texture_resource;
-        dst_barrier.Transition.Subresource = dst_subresource;
-        dst_barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-        dst_barrier.Transition.StateAfter =
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        barriers.push_back(dst_barrier);
+        // From COPY_DEST (level 0) or UAV (level > 0) to SRV.
+        command_processor_.PushTransitionBarrier(
+            texture_resource,
+            level == 1 ? D3D12_RESOURCE_STATE_COPY_DEST
+                       : D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            (level - 1) + slice * texture_level_count);
+        command_processor_.PushTransitionBarrier(
+            texture_resource, D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            level + slice * texture_level_count);
       }
-      command_list.D3DResourceBarrier(uint32_t(barriers.size()),
-                                      barriers.data());
+      command_processor_.SubmitBarriers();
 
       // Allocate descriptors for SRV and UAV.
       ui::d3d12::util::DescriptorCpuGpuHandlePair mip_gen_descriptors[2];
@@ -2192,33 +2019,18 @@ bool D3D12TextureCache::LoadTextureDataFromResidentMemoryImpl(Texture& texture,
     // Level 0 to level_last_for_mip_gen - 1 are in NON_PIXEL_SHADER_RESOURCE.
     // Level level_last_for_mip_gen is in UNORDERED_ACCESS.
     // Subresource index = mip + slice * mip_count.
-    std::vector<D3D12_RESOURCE_BARRIER> final_barriers;
-    final_barriers.reserve((level_last_for_mip_gen + 1) * array_size);
     for (uint32_t slice = 0; slice < array_size; ++slice) {
-      for (uint32_t level = 0; level < level_last_for_mip_gen; ++level) {
-        D3D12_RESOURCE_BARRIER barrier;
-        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        barrier.Transition.pResource = texture_resource;
-        barrier.Transition.Subresource = level + slice * texture_level_count;
-        barrier.Transition.StateBefore =
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-        final_barriers.push_back(barrier);
+      for (uint32_t level = 0; level <= level_last_for_mip_gen; ++level) {
+        command_processor_.PushTransitionBarrier(
+            texture_resource,
+            level < level_last_for_mip_gen
+                ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                : D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            level + slice * texture_level_count);
       }
-      // Last mip level is in UAV state.
-      D3D12_RESOURCE_BARRIER barrier;
-      barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-      barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-      barrier.Transition.pResource = texture_resource;
-      barrier.Transition.Subresource =
-          level_last_for_mip_gen + slice * texture_level_count;
-      barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-      barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-      final_barriers.push_back(barrier);
     }
-    command_list.D3DResourceBarrier(uint32_t(final_barriers.size()),
-                                    final_barriers.data());
+    command_processor_.SubmitBarriers();
 
     command_processor_.PopDebugMarker();  // Pop mip generation marker.
   }
@@ -2425,46 +2237,16 @@ uint32_t D3D12TextureCache::FindOrCreateTextureDescriptor(
       D3D12_SHADER_COMPONENT_MAPPING_ALWAYS_SET_BIT_AVOIDING_ZEROMEM_MISTAKES;
 
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
-  uint32_t descriptor_index;
-  if (bindless_resources_used_) {
-    descriptor_index =
-        command_processor_.RequestPersistentViewBindlessDescriptor();
-    if (descriptor_index == UINT32_MAX) {
-      XELOGE(
-          "Failed to create a texture descriptor - no free bindless view "
-          "descriptors");
-      return UINT32_MAX;
-    }
-  } else {
-    if (!srv_descriptor_cache_free_.empty()) {
-      descriptor_index = srv_descriptor_cache_free_.back();
-      srv_descriptor_cache_free_.pop_back();
-    } else {
-      // Allocated + 1 (including the descriptor that is being added), rounded
-      // up to kSRVDescriptorCachePageSize, (allocated + 1 + size - 1).
-      uint32_t cache_pages_needed =
-          (srv_descriptor_cache_allocated_ + kSRVDescriptorCachePageSize) /
-          kSRVDescriptorCachePageSize;
-      if (srv_descriptor_cache_.size() < cache_pages_needed) {
-        D3D12_DESCRIPTOR_HEAP_DESC cache_heap_desc;
-        cache_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        cache_heap_desc.NumDescriptors = kSRVDescriptorCachePageSize;
-        cache_heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
-        cache_heap_desc.NodeMask = 0;
-        while (srv_descriptor_cache_.size() < cache_pages_needed) {
-          Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> cache_heap;
-          if (FAILED(device->CreateDescriptorHeap(&cache_heap_desc,
-                                                  IID_PPV_ARGS(&cache_heap)))) {
-            XELOGE(
-                "D3D12TextureCache: Failed to create a texture descriptor - "
-                "couldn't create a descriptor cache heap");
-            return UINT32_MAX;
-          }
-          srv_descriptor_cache_.emplace_back(cache_heap.Get());
-        }
-      }
-      descriptor_index = srv_descriptor_cache_allocated_++;
-    }
+  if (!texture.ReserveSRVDescriptorIndex()) {
+    return UINT32_MAX;
+  }
+  const uint32_t descriptor_index =
+      command_processor_.RequestPersistentViewBindlessDescriptor();
+  if (descriptor_index == UINT32_MAX) {
+    XELOGE(
+        "Failed to create a texture descriptor - no free bindless view "
+        "descriptors");
+    return UINT32_MAX;
   }
   device->CreateShaderResourceView(
       resource_for_view, &desc,
@@ -2474,27 +2256,15 @@ uint32_t D3D12TextureCache::FindOrCreateTextureDescriptor(
 }
 
 void D3D12TextureCache::ReleaseTextureDescriptor(uint32_t descriptor_index) {
-  if (bindless_resources_used_) {
-    command_processor_.ReleaseViewBindlessDescriptorImmediately(
-        descriptor_index);
-  } else {
-    srv_descriptor_cache_free_.push_back(descriptor_index);
-  }
+  command_processor_.ReleaseViewBindlessDescriptorImmediately(descriptor_index);
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE D3D12TextureCache::GetTextureDescriptorCPUHandle(
     uint32_t descriptor_index) const {
   const ui::d3d12::D3D12Provider& provider =
       command_processor_.GetD3D12Provider();
-  if (bindless_resources_used_) {
-    return provider.OffsetViewDescriptor(
-        command_processor_.GetViewBindlessHeapCPUStart(), descriptor_index);
-  }
-  D3D12_CPU_DESCRIPTOR_HANDLE heap_start =
-      srv_descriptor_cache_[descriptor_index / kSRVDescriptorCachePageSize]
-          .heap_start();
-  uint32_t heap_offset = descriptor_index % kSRVDescriptorCachePageSize;
-  return provider.OffsetViewDescriptor(heap_start, heap_offset);
+  return provider.OffsetViewDescriptor(
+      command_processor_.GetViewBindlessHeapCPUStart(), descriptor_index);
 }
 
 xenos::ClampMode D3D12TextureCache::NormalizeClampMode(

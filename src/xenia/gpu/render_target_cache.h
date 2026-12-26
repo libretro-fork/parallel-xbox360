@@ -9,21 +9,21 @@
 
 #ifndef XENIA_GPU_RENDER_TARGET_CACHE_H_
 #define XENIA_GPU_RENDER_TARGET_CACHE_H_
+#include "libretro/core_edram_owners.h"
 #include "libretro/core_gpu_worklist.h"
 #include "libretro/core_gpu_resolve_scan.h"
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <span>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/cvar.h"
+#include "xenia/base/key_table.h"
 #include "xenia/gpu/draw_extent_estimator.h"
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/register_file.h"
@@ -319,11 +319,6 @@ class RenderTargetCache {
 
     RenderTargetKey() : key(0) { static_assert_size(*this, sizeof(key)); }
 
-    struct Hasher {
-      size_t operator()(const RenderTargetKey& render_target_key) const {
-        return std::hash<uint32_t>{}(render_target_key.key);
-      }
-    };
     bool operator==(const RenderTargetKey& other_key) const {
       return key == other_key.key;
     }
@@ -653,8 +648,8 @@ class RenderTargetCache {
   }
   // The render target of this key if there is one; none is made.
   RenderTarget* FindRenderTarget(RenderTargetKey key) const {
-    auto it = render_targets_.find(key);
-    return it != render_targets_.end() ? it->second : nullptr;
+    RenderTarget* const* const render_target = render_targets_.Find(key);
+    return render_target ? *render_target : nullptr;
   }
 
   const xe_gpu_worklist* last_update_transfers() const {
@@ -771,82 +766,47 @@ class RenderTargetCache {
 
   // For host render targets.
 
-  struct OwnershipRange {
-    uint32_t end_tiles;
-    // Need to store keys, not pointers to render targets themselves, because
-    // ownership transfer is also what's used to determine when to place
-    // barriers with pixel shader interlock, and in this case there are no host
-    // render targets.
-    // Render target this range is last used by.
-    RenderTargetKey render_target;
-    // Host target containing the current depth bits (8:31).
-    // Stencil-only color writes leave it current.
-    RenderTargetKey depth_bits_target;
-    // Last host-side depth render targets that used this range even if it has
-    // been used by a different render target since then, only used if the
-    // respective format has a different encoding on the host. They are tracked
-    // separately, overwritten if the host value converted to the guest format
-    // becomes out of sync with the guest value. Even if the host uses float32
-    // to emulate both unorm24 and float24 (Vulkan on AMD), the unorm24 and
-    // float24 render targets are tracked separately from each other, so
-    // switching between unorm24 and float24 for the same depth data (clearing
-    // of most render targets is done through unorm24 without a viewport - very
-    // common) is not destructive as well (f32tof24(host_f32) == guest_f24 does
-    // not imply f32tou24(host_f32) == guest_u24, thus aliasing float24 with
-    // unorm24 through the same float32 buffer will drop the precision of the
-    // float32 value to that of an unorm24 with a totally wrong value). If the
-    // range hasn't been used yet (render_target.IsEmpty() == true), these are
-    // empty too.
-    RenderTargetKey host_depth_render_target_unorm24;
-    RenderTargetKey host_depth_render_target_float24;
-    OwnershipRange(uint32_t end_tiles, RenderTargetKey render_target,
-                   RenderTargetKey host_depth_render_target_unorm24,
-                   RenderTargetKey host_depth_render_target_float24)
-        : end_tiles(end_tiles),
-          render_target(render_target),
-          depth_bits_target(render_target),
-          host_depth_render_target_unorm24(host_depth_render_target_unorm24),
-          host_depth_render_target_float24(host_depth_render_target_float24) {}
-    const RenderTargetKey& GetHostDepthRenderTarget(
-        xenos::DepthRenderTargetFormat resource_format) const {
-      assert_true(
-          resource_format == xenos::DepthRenderTargetFormat::kD24S8 ||
-              resource_format == xenos::DepthRenderTargetFormat::kD24FS8,
-          "Illegal resource format");
-      return resource_format == xenos::DepthRenderTargetFormat::kD24S8
-                 ? host_depth_render_target_unorm24
-                 : host_depth_render_target_float24;
-    }
-    RenderTargetKey& GetHostDepthRenderTarget(
-        xenos::DepthRenderTargetFormat resource_format) {
-      return const_cast<RenderTargetKey&>(
-          const_cast<const OwnershipRange*>(this)->GetHostDepthRenderTarget(
-              resource_format));
-    }
-    bool IsOwnedBy(RenderTargetKey key,
-                   bool host_depth_encoding_different) const {
-      if (render_target != key) {
-        // Last time used for something else. If it's a depth render target with
-        // different host depth encoding, might have been overwritten by color,
-        // or by a depth render target of a different format.
-        return false;
-      }
-      if (host_depth_encoding_different && !key.is_depth &&
-          GetHostDepthRenderTarget(key.GetDepthFormat()) != key) {
-        // Depth encoding is the same, but different addressing is needed.
-        return false;
-      }
-      return true;
-    }
-    bool AreOwnersSame(const OwnershipRange& other_range) const {
-      return render_target == other_range.render_target &&
-             depth_bits_target == other_range.depth_bits_target &&
-             host_depth_render_target_unorm24 ==
-                 other_range.host_depth_render_target_unorm24 &&
-             host_depth_render_target_float24 ==
-                 other_range.host_depth_render_target_float24;
-    }
-  };
+  // Which render targets a tile of the EDRAM is owned by, as keys, not pointers
+  // to render targets themselves, because ownership transfer is also what's
+  // used to determine when to place barriers with pixel shader interlock, and
+  // in this case there are no host render targets:
+  // - latest: the one the tile was last used by.
+  // - depth_bits: containing the current depth bits (8:31). Stencil-only color
+  //   writes leave it current.
+  // - host_unorm24, host_float24: last host-side depth render targets that used
+  //   the tile even if it has been used by a different render target since
+  //   then, only used if the respective format has a different encoding on the
+  //   host. They are tracked separately, overwritten if the host value
+  //   converted to the guest format becomes out of sync with the guest value.
+  //   Even if the host uses float32 to emulate both unorm24 and float24 (Vulkan
+  //   on AMD), the unorm24 and float24 render targets are tracked separately
+  //   from each other, so switching between unorm24 and float24 for the same
+  //   depth data (clearing of most render targets is done through unorm24
+  //   without a viewport - very common) is not destructive as well
+  //   (f32tof24(host_f32) == guest_f24 does not imply f32tou24(host_f32) ==
+  //   guest_u24, thus aliasing float24 with unorm24 through the same float32
+  //   buffer will drop the precision of the float32 value to that of an unorm24
+  //   with a totally wrong value). If the tile hasn't been used yet (latest is
+  //   empty), these are empty too.
+  static RenderTargetKey OwnerKey(uint32_t owner) {
+    RenderTargetKey key;
+    key.key = owner;
+    return key;
+  }
+  static uint32_t& HostDepthOwner(
+      xe_edram_owner& owner, xenos::DepthRenderTargetFormat resource_format) {
+    assert_true(resource_format == xenos::DepthRenderTargetFormat::kD24S8 ||
+                    resource_format == xenos::DepthRenderTargetFormat::kD24FS8,
+                "Illegal resource format");
+    return resource_format == xenos::DepthRenderTargetFormat::kD24S8
+               ? owner.host_unorm24
+               : owner.host_float24;
+  }
+  // All of the EDRAM, without a separate host depth.
+  void SetOwnerOfAll(RenderTargetKey key) {
+    const xe_edram_owner owner = {key.key, key.key, 0, 0};
+    xe_edram_reset(&edram_owners_, &owner);
+  }
 
   xenos::ColorRenderTargetFormat GetColorResourceFormat(
       xenos::ColorRenderTargetFormat format) const {
@@ -875,7 +835,7 @@ class RenderTargetCache {
   bool IsHostDepthCurrent(RenderTargetKey depth_target,
                           uint32_t start_tiles_base_relative,
                           uint32_t length_tiles) const;
-  // Updates ownership_ranges_, adds the transfers needed for the ownership
+  // Updates edram_owners_, adds the transfers needed for the ownership
   // change to transfers_append_out if it's not null. If keep_depth_bits is true
   // the existing depth bits target is preserved.
   bool ChangeOwnership(
@@ -886,16 +846,11 @@ class RenderTargetCache {
 
   // If failed to create, may contain nullptr to prevent attempting to create a
   // render target twice.
-  std::unordered_map<RenderTargetKey, RenderTarget*, RenderTargetKey::Hasher>
-      render_targets_;
+  xe::KeyTable<RenderTargetKey, RenderTarget*> render_targets_;
 
-  // Map of host render targets currently containing the most up-to-date version
-  // of the tile. Has no gaps, unused parts are represented by empty render
-  // target keys.
-  // TODO(Triang3l): Pool allocator (or a custom red-black tree with one even),
-  // since standard containers use dynamic allocation for elements, though
-  // changes to this throughout a frame are pretty rare.
-  std::map<uint32_t, OwnershipRange> ownership_ranges_;
+  // Host render targets currently containing the most up-to-date version of
+  // each tile. Set by InitializeCommon.
+  xe_edram_owners edram_owners_;
 
   // Render targets actually used by the draw call with the last successful
   // update. 0 is depth, color starting from 1, nullptr if not bound.
@@ -911,9 +866,11 @@ class RenderTargetCache {
   RenderTargetKey last_update_draw_target_;
   // The latest frame each render target was drawn in, and the one before it,
   // 0 for never.
-  std::unordered_map<RenderTargetKey, std::pair<uint64_t, uint64_t>,
-                     RenderTargetKey::Hasher>
-      draw_target_last_frames_;
+  struct DrawTargetFrames {
+    uint64_t last;
+    uint64_t before;
+  };
+  xe::KeyTable<RenderTargetKey, DrawTargetFrames> draw_target_last_frames_;
   // Render targets used by the draw call with the last successful update or
   // previous updates, unless a different or a totally new one was bound (or
   // surface info was changed), to avoid unneeded render target switching (which

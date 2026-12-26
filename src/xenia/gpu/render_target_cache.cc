@@ -375,11 +375,8 @@ bool RenderTargetCache::InitializeCommon() {
       return false;
     }
   }
-  assert_true(ownership_ranges_.empty());
-  ownership_ranges_.emplace(
-      std::piecewise_construct, std::forward_as_tuple(uint32_t(0)),
-      std::forward_as_tuple(xenos::kEdramTileCount, RenderTargetKey(),
-                            RenderTargetKey(), RenderTargetKey()));
+  static_assert(XE_EDRAM_TILES == xenos::kEdramTileCount);
+  SetOwnerOfAll(RenderTargetKey());
 
   if (cvars::draw_resolution_scale_threshold) {
     if (GetPath() != Path::kHostRenderTargets) {
@@ -396,20 +393,13 @@ bool RenderTargetCache::InitializeCommon() {
 }
 
 void RenderTargetCache::DestroyAllRenderTargets(bool shutting_down) {
-  ownership_ranges_.clear();
-  if (!shutting_down) {
-    ownership_ranges_.emplace(
-        std::piecewise_construct, std::forward_as_tuple(uint32_t(0)),
-        std::forward_as_tuple(xenos::kEdramTileCount, RenderTargetKey(),
-                              RenderTargetKey(), RenderTargetKey()));
+  SetOwnerOfAll(RenderTargetKey());
+  uint32_t cursor = 0;
+  while (RenderTarget* const* const render_target =
+             render_targets_.Next(cursor)) {
+    delete *render_target;
   }
-
-  for (const auto& render_target_pair : render_targets_) {
-    if (render_target_pair.second) {
-      delete render_target_pair.second;
-    }
-  }
-  render_targets_.clear();
+  render_targets_.Clear();
 }
 
 void RenderTargetCache::ShutdownCommon() {
@@ -424,32 +414,35 @@ void RenderTargetCache::ClearCache() {
 
 void RenderTargetCache::MarkRenderTargetOwnership() {
   // Mark without touching bindings, allocating storage, or retiring resources.
-  for (const auto& entry : render_targets_) {
-    if (entry.second) entry.second->owns_edram_for_collection_ = false;
+  uint32_t cursor = 0;
+  while (RenderTarget* const* const render_target =
+             render_targets_.Next(cursor)) {
+    if (*render_target) (*render_target)->owns_edram_for_collection_ = false;
   }
-  for (const auto& entry : ownership_ranges_) {
-    const OwnershipRange& range = entry.second;
-    MarkRenderTargetOwned(range.render_target);
-    MarkRenderTargetOwned(range.depth_bits_target);
-    MarkRenderTargetOwned(range.host_depth_render_target_unorm24);
-    MarkRenderTargetOwned(range.host_depth_render_target_float24);
+  for (uint32_t tile = 0; tile < XE_EDRAM_TILES;
+       tile = edram_owners_.runs[tile].end) {
+    const xe_edram_owner& owner = edram_owners_.runs[tile].owner;
+    MarkRenderTargetOwned(OwnerKey(owner.latest));
+    MarkRenderTargetOwned(OwnerKey(owner.depth_bits));
+    MarkRenderTargetOwned(OwnerKey(owner.host_unorm24));
+    MarkRenderTargetOwned(OwnerKey(owner.host_float24));
   }
 }
 
 bool RenderTargetCache::PrepareRenderTargetCollection(unsigned retain_frames) {
   MarkRenderTargetOwnership();
-  if (retain_frames) {
-    for (const auto& entry : render_targets_) {
-      if (entry.second && xe_gpu_surface_recent(resource_frame_,
-              entry.second->last_use_frame_, retain_frames)) {
-        entry.second->owns_edram_for_collection_ = true;
-      }
+  bool any = false;
+  uint32_t cursor = 0;
+  while (RenderTarget* const* const entry = render_targets_.Next(cursor)) {
+    RenderTarget* const target = *entry;
+    if (target && retain_frames &&
+        xe_gpu_surface_recent(resource_frame_, target->last_use_frame_,
+                              retain_frames)) {
+      target->owns_edram_for_collection_ = true;
     }
+    any |= !target || !target->owns_edram_for_collection_;
   }
-  for (const auto& entry : render_targets_) {
-    if (!entry.second || !entry.second->owns_edram_for_collection_) return true;
-  }
-  return false;
+  return any;
 }
 
 void RenderTargetCache::CollectPreparedRenderTargets() {
@@ -461,23 +454,19 @@ void RenderTargetCache::CollectPreparedRenderTargets() {
               sizeof(last_update_used_render_targets_));
   for (auto& transfers : last_update_transfers_)
     xe_gpu_worklist_reset(&transfers);
-  auto it = render_targets_.begin();
-  while (it != render_targets_.end()) {
-    RenderTarget* target = it->second;
-    if (target && target->owns_edram_for_collection_) {
-      ++it;
-    } else {
-      if (target) RetireCachedRenderTarget(target);
-      it = render_targets_.erase(it);
-    }
+  uint32_t cursor = 0;
+  while (RenderTarget** const entry = render_targets_.Next(cursor)) {
+    RenderTarget* const target = *entry;
+    if (target && target->owns_edram_for_collection_) continue;
+    if (target) RetireCachedRenderTarget(target);
+    render_targets_.Remove(entry);
   }
 }
 
 void RenderTargetCache::MarkRenderTargetOwned(const RenderTargetKey& key) {
   if (key.IsEmpty()) return;
-  const auto it = render_targets_.find(key);
-  if (it != render_targets_.end() && it->second) {
-    it->second->owns_edram_for_collection_ = true;
+  if (RenderTarget* const target = FindRenderTarget(key)) {
+    target->owns_edram_for_collection_ = true;
   }
 }
 
@@ -1039,14 +1028,20 @@ bool RenderTargetCache::TrackLastUpdateDrawTarget(uint64_t frame) {
   if (last_update_draw_target_.IsEmpty()) {
     return true;
   }
-  std::pair<uint64_t, uint64_t>& frames =
-      draw_target_last_frames_[last_update_draw_target_];
-  if (frames.first != frame) {
-    frames.second = frames.first;
-    frames.first = frame;
+  DrawTargetFrames* frames =
+      draw_target_last_frames_.Find(last_update_draw_target_);
+  if (!frames) {
+    frames = draw_target_last_frames_.Add(last_update_draw_target_, {});
+    if (!frames) {
+      return false;
+    }
+  }
+  if (frames->last != frame) {
+    frames->before = frames->last;
+    frames->last = frame;
   }
   // Frame 0 is never. A pass drawn every frame may still miss one (4E4D083A).
-  return frames.second && frame - frames.second <= kDrawTargetRecurringFrames;
+  return frames->before && frame - frames->before <= kDrawTargetRecurringFrames;
 }
 
 std::string RenderTargetCache::GetLastUpdateDrawTargetName() const {
@@ -1174,43 +1169,26 @@ void RenderTargetCache::VisitResolveCopyRectangles(
   auto get_rectangles_in_extent = [&](uint32_t extent_start,
                                       uint32_t extent_end,
                                       uint32_t range_local_offset) {
-    // Collect render targets owning ranges within the specified rectangle. The
-    // first render target in the range may be before the lower_bound, only
-    // being in the range with its tail.
-    auto it = ownership_ranges_.lower_bound(extent_start);
-    if (it != ownership_ranges_.cbegin()) {
-      auto it_pre = std::prev(it);
-      if (it_pre->second.end_tiles > extent_start) {
-        it = it_pre;
-      }
-    }
-    for (; it != ownership_ranges_.cend(); ++it) {
-      uint32_t range_global_start = std::max(it->first, extent_start);
-      if (range_global_start >= extent_end) {
-        break;
-      }
-      RenderTargetKey rt_key = it->second.render_target;
+    // Collect render targets owning ranges within the specified rectangle.
+    uint32_t end = 0;
+    for (uint32_t start = extent_start; start < extent_end; start = end) {
+      const xe_edram_run* run =
+          &edram_owners_.runs[xe_edram_start(&edram_owners_, start)];
+      const RenderTargetKey rt_key = OwnerKey(run->owner.latest);
+      end = run->end;
       if (rt_key.IsEmpty()) {
         continue;
       }
       // Merge with other render target ranges with the same current ownership,
       // but different depth ownership, since it's not relevant to resolving.
-      while (it != ownership_ranges_.cend()) {
-        auto it_next = std::next(it);
-        if (it_next == ownership_ranges_.cend() ||
-            it_next->first >= extent_end ||
-            it_next->second.render_target != rt_key) {
-          break;
-        }
-        it = it_next;
+      while (end < extent_end &&
+             edram_owners_.runs[end].owner.latest == rt_key.key) {
+        end = edram_owners_.runs[end].end;
       }
 
-      uint32_t range_local_start = range_local_offset +
-                                   std::max(range_global_start, extent_start) -
-                                   base;
-      uint32_t range_local_end = range_local_offset +
-                                 std::min(it->second.end_tiles, extent_end) -
-                                 base;
+      uint32_t range_local_start = range_local_offset + start - base;
+      uint32_t range_local_end =
+          range_local_offset + std::min(end, extent_end) - base;
       assert_true(range_local_start < range_local_end);
 
       uint32_t rows_start = range_local_start / pitch;
@@ -1228,12 +1206,14 @@ void RenderTargetCache::VisitResolveCopyRectangles(
         }
       }
 
-      auto it_rt = render_targets_.find(rt_key);
-      assert_true(it_rt != render_targets_.cend());
-      assert_not_null(it_rt->second);
+      RenderTarget* const render_target = FindRenderTarget(rt_key);
+      assert_not_null(render_target);
+      if (!render_target) {
+        continue;
+      }
       // Don't include pitch padding in the last row.
       const ResolveCopyDumpRectangle rectangle(
-          it_rt->second, rows_start, rows_end - rows_start, row_first_start,
+          render_target, rows_start, rows_end - rows_start, row_first_start,
           std::min(pitch - (rows_end * pitch - range_local_end), row_length));
       if (!visitor(context, &rectangle)) {
         visiting = false;
@@ -1584,49 +1564,29 @@ RenderTargetCache::PrepareFullEdram1280xRenderTargetForSnapshotRestoration(
   }
   // Change ownership, but don't transfer the contents - they will be replaced
   // anyway.
-  ownership_ranges_.clear();
-  ownership_ranges_.emplace(
-      std::piecewise_construct, std::forward_as_tuple(uint32_t(0)),
-      std::forward_as_tuple(xenos::kEdramTileCount, render_target_key,
-                            RenderTargetKey(), RenderTargetKey()));
+  SetOwnerOfAll(render_target_key);
   return render_target;
 }
 
 void RenderTargetCache::PixelShaderInterlockFullEdramBarrierPlaced() {
   assert_true(GetPath() == Path::kPixelShaderInterlock);
   // Clear ownership - any overlap of data written before the barrier is safe.
-  OwnershipRange empty_range(xenos::kEdramTileCount, RenderTargetKey(),
-                             RenderTargetKey(), RenderTargetKey());
-  if (ownership_ranges_.size() == 1) {
-    // Do not reallocate map elements if not needed (either nothing drawn since
-    // the last barrier, or all of the EDRAM is owned by one render target).
-    // The ownership map contains no gaps - the first element should always be
-    // at 0.
-    assert_true(!ownership_ranges_.begin()->first);
-    OwnershipRange& all_edram_range = ownership_ranges_.begin()->second;
-    assert_true(all_edram_range.end_tiles == xenos::kEdramTileCount);
-    all_edram_range = empty_range;
-    return;
-  }
-  ownership_ranges_.clear();
-  ownership_ranges_.emplace(0, empty_range);
+  SetOwnerOfAll(RenderTargetKey());
 }
 
 RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(
     RenderTargetKey key) {
   assert_true(GetPath() == Path::kHostRenderTargets);
-  auto it_rt = render_targets_.find(key);
   RenderTarget* render_target;
-  if (it_rt != render_targets_.end()) {
-    render_target = it_rt->second;
+  if (RenderTarget* const* const existing = render_targets_.Find(key)) {
+    render_target = *existing;
+  } else if (!render_targets_.Reserve()) {
+    return nullptr;
   } else if ((render_target = FindReusableRenderTarget(key)) != nullptr) {
-    // Extracting and rekeying keeps the existing map node and image storage.
-    // The size is unchanged, so insertion cannot require a bucket rehash.
-    auto node = render_targets_.extract(render_target->key());
-    assert_false(node.empty());
-    node.key() = key;
+    // Keeps the image storage, and takes the place in the table it gives back.
+    render_targets_.Remove(render_targets_.Find(render_target->key()));
     render_target->key_ = key;
-    render_targets_.insert(std::move(node));
+    render_targets_.Add(key, render_target);
     RebindRenderTarget(*render_target);
   } else {
     render_target = CreateRenderTarget(key);
@@ -1653,7 +1613,7 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(
           key.base_tiles);
     }
     // Insert even if failed to create, not to try to create again.
-    render_targets_.emplace(key, render_target);
+    render_targets_.Add(key, render_target);
   }
   if (render_target) render_target->last_use_frame_ = resource_frame_;
   return render_target;
@@ -1664,8 +1624,9 @@ RenderTargetCache::RenderTarget* RenderTargetCache::FindReusableRenderTarget(
   xe_gpu_surface_choice choice = {};
   key.base_tiles = 0;
   MarkRenderTargetOwnership();
-  for (const auto& entry : render_targets_) {
-    RenderTarget* target = entry.second;
+  uint32_t cursor = 0;
+  while (RenderTarget* const* const entry = render_targets_.Next(cursor)) {
+    RenderTarget* const target = *entry;
     if (!target) continue;
     RenderTargetKey shape = target->key();
     shape.base_tiles = 0;
@@ -1719,36 +1680,18 @@ bool RenderTargetCache::WouldOwnershipChangeRequireTransfers(
   if (length_tiles == 0) {
     return false;
   }
-  bool host_depth_encoding_different =
-      dest.is_depth && GetPath() == Path::kHostRenderTargets &&
-      IsHostDepthEncodingDifferent(dest.GetDepthFormat());
   auto would_require_transfers_in_extent = [&](uint32_t extent_start,
                                                uint32_t extent_end) -> bool {
-    // The map contains consecutive ranges, merged if the adjacent ones are the
-    // same. Find the range starting at >= the start. A portion of the range
-    // preceding it may be intersecting the render target's range (or even fully
-    // contain it).
-    auto it = ownership_ranges_.lower_bound(extent_start);
-    if (it != ownership_ranges_.begin()) {
-      auto it_pre = std::prev(it);
-      if (it_pre->second.end_tiles > extent_start) {
-        it = it_pre;
-      }
+    if (extent_start >= extent_end) {
+      return false;
     }
-    for (; it != ownership_ranges_.end(); ++it) {
-      if (it->first >= extent_end) {
-        // Outside the touched extent already.
-        break;
-      }
-      if (it->second.IsOwnedBy(dest, host_depth_encoding_different)) {
-        // Already owned by the needed render target - no need to transfer
-        // anything.
-        continue;
-      }
-      RenderTargetKey transfer_source = it->second.render_target;
-      // Only perform the transfer when actually changing the latest owner, not
-      // just the latest host depth owner - the transfer source is expected to
-      // be different than the destination.
+    for (uint32_t tile = xe_edram_start(&edram_owners_, extent_start);
+         tile < extent_end; tile = edram_owners_.runs[tile].end) {
+      // Only when actually changing the latest owner, not just the latest host
+      // depth owner - the transfer source is expected to be different than the
+      // destination.
+      const RenderTargetKey transfer_source =
+          OwnerKey(edram_owners_.runs[tile].owner.latest);
       if (!transfer_source.IsEmpty() && transfer_source != dest) {
         return true;
       }
@@ -1786,16 +1729,13 @@ bool RenderTargetCache::IsHostDepthCurrent(RenderTargetKey depth_target,
   }
   auto is_current_in_extent = [&](uint32_t extent_start,
                                   uint32_t extent_end) -> bool {
-    auto it = ownership_ranges_.lower_bound(extent_start);
-    if (it != ownership_ranges_.cbegin()) {
-      auto it_pre = std::prev(it);
-      if (it_pre->second.end_tiles > extent_start) {
-        it = it_pre;
-      }
+    if (extent_start >= extent_end) {
+      return true;
     }
-    for (; it != ownership_ranges_.cend() && it->first < extent_end; ++it) {
+    for (uint32_t tile = xe_edram_start(&edram_owners_, extent_start);
+         tile < extent_end; tile = edram_owners_.runs[tile].end) {
       // Empty and invalidated ranges are stale too.
-      if (it->second.depth_bits_target != depth_target) {
+      if (edram_owners_.runs[tile].owner.depth_bits != depth_target.key) {
         return false;
       }
     }
@@ -1847,142 +1787,95 @@ bool RenderTargetCache::ChangeOwnership(
   bool dest_writes_depth_bits = GetPath() == Path::kHostRenderTargets &&
                                 (dest.is_depth || !keep_depth_bits);
   // Split even an already-owned range if its depth bits must be refreshed.
-  auto is_claim_needed = [&](const OwnershipRange& range) -> bool {
-    if (!range.IsOwnedBy(dest, host_depth_encoding_different)) {
-      return true;
-    }
-    return dest_writes_depth_bits && range.depth_bits_target != dest;
+  auto is_claim_needed = [&](const xe_edram_owner& owner) -> bool {
+    return owner.latest != dest.key ||
+           (dest_writes_depth_bits && owner.depth_bits != dest.key);
   };
   auto change_ownership_in_extent = [&](uint32_t extent_start,
                                         uint32_t extent_end) -> bool {
-    // The map contains consecutive ranges, merged if the adjacent ones are the
-    // same. Find the range starting at >= the start. A portion of the range
-    // preceding it may be intersecting the render target's range (or even fully
-    // contain it) - split it into the untouched head and the claimed tail if
-    // needed.
-    auto it = ownership_ranges_.lower_bound(extent_start);
-    if (it != ownership_ranges_.begin()) {
-      auto it_pre = std::prev(it);
-      if (it_pre->second.end_tiles > extent_start &&
-          is_claim_needed(it_pre->second)) {
-        // Different render target overlapping the range - split the head.
-        ownership_ranges_.emplace_hint(it, extent_start, it_pre->second);
-        it_pre->second.end_tiles = extent_start;
-        // Let the next loop do the transfer and needed merging and splitting
-        // starting from the added tail.
-        it = std::next(it_pre);
-      }
+    if (extent_start >= extent_end) {
+      return true;
     }
-    while (it != ownership_ranges_.end()) {
-      if (it->first >= extent_end) {
-        // Outside the touched extent already.
-        break;
-      }
-      if (!is_claim_needed(it->second)) {
+    uint32_t tile_next = 0;
+    for (uint32_t tile = xe_edram_start(&edram_owners_, extent_start);
+         tile < extent_end; tile = tile_next) {
+      if (!is_claim_needed(edram_owners_.runs[tile].owner)) {
         // Already owned by the needed render target - no need to transfer
         // anything.
-        ++it;
+        tile_next = edram_owners_.runs[tile].end;
         continue;
       }
-      // Take over the current range. Handle the tail - may be outside the range
-      // (split in this case) or within it.
-      if (it->second.end_tiles > extent_end) {
-        // Split the tail.
-        ownership_ranges_.emplace_hint(std::next(it), extent_end, it->second);
-        it->second.end_tiles = extent_end;
+      // Only what is in the extent is claimed.
+      if (tile < extent_start) {
+        xe_edram_split(&edram_owners_, extent_start);
+        tile = extent_start;
       }
-      if (transfers_append_out) {
-        RenderTargetKey transfer_source = it->second.render_target;
-        // Only perform the copying when actually changing the latest owner, not
-        // just the latest host depth owner - the transfer source is expected to
-        // be different than the destination.
-        if (!transfer_source.IsEmpty() && transfer_source != dest) {
-          uint32_t transfer_end_tiles =
-              std::min(it->second.end_tiles, extent_end);
-          if (!resolve_clear_cutout ||
-              Transfer::GetRangeRectangles(it->first, transfer_end_tiles,
-                                           dest.base_tiles, dest_pitch_tiles,
-                                           dest.msaa_samples, dest_is_64bpp,
-                                           nullptr, resolve_clear_cutout)) {
-            RenderTargetKey transfer_host_depth_source =
-                host_depth_encoding_different
-                    ? it->second.GetHostDepthRenderTarget(dest.GetDepthFormat())
-                    : RenderTargetKey();
-            if (transfer_host_depth_source == transfer_source) {
-              // Same render target, don't provide a separate host depth source.
-              transfer_host_depth_source = RenderTargetKey();
-            }
-            if (!Transfers(*transfers_append_out).empty() &&
-                Transfers(*transfers_append_out).back().end_tiles == it->first &&
-                Transfers(*transfers_append_out).back().source->key() == transfer_source &&
-                ((Transfers(*transfers_append_out).back().host_depth_source == nullptr) ==
-                 transfer_host_depth_source.IsEmpty()) &&
-                (transfer_host_depth_source.IsEmpty() ||
-                 Transfers(*transfers_append_out).back().host_depth_source->key() ==
-                     transfer_host_depth_source)) {
-              // Extend the last transfer if, for example, transferring color,
-              // but host depth is different.
-              Transfers(*transfers_append_out).back().end_tiles = transfer_end_tiles;
-            } else {
-              auto transfer_source_rt_it =
-                  render_targets_.find(transfer_source);
-              if (transfer_source_rt_it != render_targets_.end()) {
-                assert_not_null(transfer_source_rt_it->second);
-                auto transfer_host_depth_source_rt_it =
-                    !transfer_host_depth_source.IsEmpty()
-                        ? render_targets_.find(transfer_host_depth_source)
-                        : render_targets_.end();
-                if (transfer_host_depth_source.IsEmpty() ||
-                    transfer_host_depth_source_rt_it != render_targets_.end()) {
-                  assert_false(transfer_host_depth_source_rt_it !=
-                                   render_targets_.end() &&
-                               !transfer_host_depth_source_rt_it->second);
-                  void* slot = xe_gpu_worklist_append(transfers_append_out);
-                  if (!slot) return false;
-                  new (slot) Transfer(it->first, transfer_end_tiles,
-                      transfer_source_rt_it->second,
-                      transfer_host_depth_source_rt_it != render_targets_.end()
-                          ? transfer_host_depth_source_rt_it->second
-                          : nullptr);
-                }
-              }
-            }
+      if (edram_owners_.runs[tile].end > extent_end) {
+        xe_edram_split(&edram_owners_, extent_end);
+      }
+      xe_edram_run& run = edram_owners_.runs[tile];
+      tile_next = run.end;
+      const RenderTargetKey transfer_source = OwnerKey(run.owner.latest);
+      // Only perform the copying when actually changing the latest owner, not
+      // just the latest host depth owner - the transfer source is expected to
+      // be different than the destination.
+      if (transfers_append_out && !transfer_source.IsEmpty() &&
+          transfer_source != dest &&
+          (!resolve_clear_cutout ||
+           Transfer::GetRangeRectangles(tile, tile_next, dest.base_tiles,
+                                        dest_pitch_tiles, dest.msaa_samples,
+                                        dest_is_64bpp, nullptr,
+                                        resolve_clear_cutout))) {
+        RenderTargetKey transfer_host_depth_source;
+        if (host_depth_encoding_different) {
+          transfer_host_depth_source =
+              OwnerKey(HostDepthOwner(run.owner, dest.GetDepthFormat()));
+          if (transfer_host_depth_source == transfer_source) {
+            // Same render target, don't provide a separate host depth source.
+            transfer_host_depth_source = RenderTargetKey();
+          }
+        }
+        const std::span<Transfer> transfers = Transfers(*transfers_append_out);
+        Transfer* const last = transfers.empty() ? nullptr : &transfers.back();
+        if (last && last->end_tiles == tile &&
+            last->source->key() == transfer_source &&
+            (last->host_depth_source
+                 ? last->host_depth_source->key() == transfer_host_depth_source
+                 : transfer_host_depth_source.IsEmpty())) {
+          // Extend the last transfer if, for example, transferring color, but
+          // host depth is different.
+          last->end_tiles = tile_next;
+        } else {
+          RenderTarget* const source = FindRenderTarget(transfer_source);
+          RenderTarget* const host_depth_source =
+              transfer_host_depth_source.IsEmpty()
+                  ? nullptr
+                  : FindRenderTarget(transfer_host_depth_source);
+          if (source &&
+              (host_depth_source || transfer_host_depth_source.IsEmpty())) {
+            void* slot = xe_gpu_worklist_append(transfers_append_out);
+            if (!slot) return false;
+            new (slot) Transfer(tile, tile_next, source, host_depth_source);
           }
         }
       }
-      // Claim the current range.
-      it->second.render_target = dest;
+      run.owner.latest = dest.key;
       if (dest_writes_depth_bits) {
-        it->second.depth_bits_target = dest;
+        run.owner.depth_bits = dest.key;
       }
       if (host_depth_encoding_different) {
-        it->second.GetHostDepthRenderTarget(dest.GetDepthFormat()) = dest;
+        HostDepthOwner(run.owner, dest.GetDepthFormat()) = dest.key;
       }
-      // Check if can merge with the next range after claiming.
-      std::map<uint32_t, OwnershipRange>::iterator it_next;
-      if (it != ownership_ranges_.end()) {
-        it_next = std::next(it);
-        if (it_next != ownership_ranges_.end() &&
-            it_next->second.AreOwnersSame(it->second)) {
-          // Merge with the next range.
-          it->second.end_tiles = it_next->second.end_tiles;
-          auto it_after = std::next(it_next);
-          ownership_ranges_.erase(it_next);
-          it_next = it_after;
-        }
-      } else {
-        it_next = ownership_ranges_.end();
-      }
-      // Check if can merge with the previous range after claiming and merging
-      // with the next (thus obtaining the correct end pointer).
-      if (it != ownership_ranges_.begin()) {
-        auto it_prev = std::prev(it);
-        if (it_prev->second.AreOwnersSame(it->second)) {
-          it_prev->second.end_tiles = it->second.end_tiles;
-          ownership_ranges_.erase(it);
+      // Become one with the neighbors with the same owners. What is after the
+      // next one has other owners than it.
+      if (tile_next < XE_EDRAM_TILES) {
+        const uint32_t after = edram_owners_.runs[tile_next].end;
+        xe_edram_join(&edram_owners_, tile_next);
+        if (edram_owners_.runs[tile].end == after) {
+          tile_next = after;
         }
       }
-      it = it_next;
+      xe_edram_join(&edram_owners_, tile);
     }
     return true;
   };

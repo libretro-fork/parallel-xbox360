@@ -13,16 +13,16 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
-#include <map>
 #include <memory>
 #include <type_traits>
-#include <unordered_map>
 
+#include "libretro/core_page_extents.h"
 #include "libretro/core_pointer_unique.h"
 #include "libretro/core_texture_dirty.h"
 #include "libretro/core_texture_memo.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/hash.h"
+#include "xenia/base/key_table.h"
 #include "xenia/base/math.h"
 #include "xenia/base/mutex.h"
 #include "xenia/gpu/register_file.h"
@@ -221,7 +221,6 @@ class TextureCache {
       std::memset(this, 0, sizeof(*this));
     }
 
-    using Hasher = xe::hash::XXHasher<TextureKey>;
     bool operator==(const TextureKey& key) const {
       return !std::memcmp(this, &key, sizeof(*this));
     }
@@ -763,8 +762,8 @@ class TextureCache {
   // First to last page of each scaled resolve also in the shared memory buffer,
   // by first page, so that a CPU write into one unmarks all of it. Under
   // global_critical_region_.
-  std::map<uint32_t, uint32_t> scaled_resolve_extents_;
-  static constexpr size_t kMaxScaledResolveExtents = 4096;
+  // Past what it has room for, a CPU write unmarks only the pages it writes.
+  xe_page_extents scaled_resolve_extents_ = {};
 
   // Global watch for scaled resolve data invalidation.
   SharedMemory::GlobalWatchHandle scaled_resolve_global_watch_handle_ = nullptr;
@@ -772,8 +771,8 @@ class TextureCache {
   uint64_t current_submission_index_ = 0;
   uint64_t current_submission_time_ = 0;
 
-  std::unordered_map<TextureKey, std::unique_ptr<Texture>, TextureKey::Hasher>
-      textures_;
+  // Owned by it.
+  xe::KeyTable<TextureKey, Texture*> textures_;
   // In front of it, as most draws use what a recent one did.
   xe_texture_memo texture_memo_ = {};
 

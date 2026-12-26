@@ -928,9 +928,11 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
   // Shutdown is GPU-quiescent. Drop framebuffer references before image views,
   // including deferred batches, while descriptor pools are still alive.
   xe_gpu_retire_collect(&retired_resources_, UINT64_MAX);
-  for (const auto& entry : framebuffers_)
-    dfn.vkDestroyFramebuffer(device, entry.second.framebuffer, nullptr);
-  framebuffers_.clear();
+  uint32_t cursor = 0;
+  while (const Framebuffer* const framebuffer = framebuffers_.Next(cursor)) {
+    dfn.vkDestroyFramebuffer(device, framebuffer->framebuffer, nullptr);
+  }
+  framebuffers_.Clear();
   assert_true(framebuffer_retirement_pool_.available == kFramebufferRetirementSlots);
 
   // Destroy all render targets before the descriptor set pool is destroyed -
@@ -983,21 +985,25 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
       xe_transfer_color_vk_close(&color_transfer_pipelines_, &color_ops) != 0;
   assert_true(color_closed);
   (void)color_closed;
-  for (const auto& transfer_pipeline_array_pair : transfer_pipelines_) {
-    for (VkPipeline transfer_pipeline : transfer_pipeline_array_pair.second) {
+  cursor = 0;
+  while (const std::array<VkPipeline, 4>* const pipelines =
+             transfer_pipelines_.Next(cursor)) {
+    for (VkPipeline transfer_pipeline : *pipelines) {
       // May be null to prevent recreation attempts.
       if (transfer_pipeline != VK_NULL_HANDLE) {
         dfn.vkDestroyPipeline(device, transfer_pipeline, nullptr);
       }
     }
   }
-  transfer_pipelines_.clear();
-  for (const auto& transfer_shader_pair : transfer_shaders_) {
-    if (transfer_shader_pair.second != VK_NULL_HANDLE) {
-      dfn.vkDestroyShaderModule(device, transfer_shader_pair.second, nullptr);
+  transfer_pipelines_.Clear();
+  cursor = 0;
+  while (const VkShaderModule* const transfer_shader =
+             transfer_shaders_.Next(cursor)) {
+    if (*transfer_shader != VK_NULL_HANDLE) {
+      dfn.vkDestroyShaderModule(device, *transfer_shader, nullptr);
     }
   }
-  transfer_shaders_.clear();
+  transfer_shaders_.Clear();
   for (size_t i = 0; i < size_t(EdramTransferPipelineLayoutIndex::kCount);
        ++i) {
     ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
@@ -1015,19 +1021,15 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
                                          host_depth_store_pipeline_layout_);
 
   last_update_framebuffer_ = VK_NULL_HANDLE;
-  for (const auto& framebuffer_pair : framebuffers_) {
-    dfn.vkDestroyFramebuffer(device, framebuffer_pair.second.framebuffer,
-                             nullptr);
-  }
-  framebuffers_.clear();
 
   last_update_render_pass_ = VK_NULL_HANDLE;
-  for (const auto& render_pass_pair : render_passes_) {
-    if (render_pass_pair.second != VK_NULL_HANDLE) {
-      dfn.vkDestroyRenderPass(device, render_pass_pair.second, nullptr);
+  cursor = 0;
+  while (const VkRenderPass* const render_pass = render_passes_.Next(cursor)) {
+    if (*render_pass != VK_NULL_HANDLE) {
+      dfn.vkDestroyRenderPass(device, *render_pass, nullptr);
     }
   }
-  render_passes_.clear();
+  render_passes_.Clear();
 
   for (VkPipeline& resolve_copy_native_pipeline :
        resolve_copy_native_pipelines_) {
@@ -1095,22 +1097,22 @@ bool VulkanRenderTargetCache::RetireUnusedRenderTargets(unsigned retain_frames) 
       command_processor_.GetCompletedSubmission(), &retirement_budget_,
       resource_frame(), XE_GPU_RETIRE_FRAME_BUDGET);
   bool all_framebuffers_retired = true;
-  auto it = framebuffers_.begin();
-  while (it != framebuffers_.end()) {
+  uint32_t cursor = 0;
+  while (Framebuffer* const cached = framebuffers_.Next(cursor)) {
     uint32_t i;
     bool cold = false;
     for (i = 0; i < 1 + xenos::kMaxColorRenderTargets; ++i)
-      if (!KeepPreparedRenderTarget(it->second.render_targets[i])) cold = true;
-    if (!cold) { ++it; continue; }
+      if (!KeepPreparedRenderTarget(cached->render_targets[i])) cold = true;
+    if (!cold) continue;
     uint64_t handle = 0;
-    std::memcpy(&handle, &it->second.framebuffer, sizeof(it->second.framebuffer));
+    std::memcpy(&handle, &cached->framebuffer, sizeof(cached->framebuffer));
     if (!xe_gpu_retire_handle(&retired_resources_, &framebuffer_retirement_pool_,
         command_processor_.GetCurrentSubmission() - 1, handle, ReleaseFramebuffer,
         const_cast<ui::vulkan::VulkanDevice*>(command_processor_.GetVulkanDevice()))) {
       all_framebuffers_retired = false;
       break;
     }
-    it = framebuffers_.erase(it);
+    framebuffers_.Remove(cached);
   }
   // Preserve unrelated framebuffer objects and render passes. Invalidate only
   // the binding snapshot, including when a full metadata pool defers images.
@@ -1768,9 +1770,11 @@ VkRenderPass VulkanRenderTargetCache::GetHostRenderTargetsRenderPass(
         xe_transfer_uint_view_format(unsigned(key.color_0_view_format)));
   }
 
-  auto it = render_passes_.find(key);
-  if (it != render_passes_.end()) {
-    return it->second;
+  if (const VkRenderPass* const existing = render_passes_.Find(key)) {
+    return *existing;
+  }
+  if (!render_passes_.Reserve()) {
+    return VK_NULL_HANDLE;
   }
 
   VkSampleCountFlagBits samples;
@@ -1904,10 +1908,10 @@ VkRenderPass VulkanRenderTargetCache::GetHostRenderTargetsRenderPass(
   if (dfn.vkCreateRenderPass(device, &render_pass_create_info, nullptr,
                              &render_pass) != VK_SUCCESS) {
     XELOGE("VulkanRenderTargetCache: Failed to create a render pass");
-    render_passes_.emplace(key, VK_NULL_HANDLE);
+    render_passes_.Add(key, VK_NULL_HANDLE);
     return VK_NULL_HANDLE;
   }
-  render_passes_.emplace(key, render_pass);
+  render_passes_.Add(key, render_pass);
   return render_pass;
 }
 
@@ -2423,9 +2427,11 @@ VulkanRenderTargetCache::GetHostRenderTargetsFramebuffer(
       key.attachments[i] = depth_and_color_render_targets[i]->identity();
     }
   }
-  auto it = framebuffers_.find(key);
-  if (it != framebuffers_.end()) {
-    return &it->second;
+  if (const Framebuffer* const existing = framebuffers_.Find(key)) {
+    return existing;
+  }
+  if (!framebuffers_.Reserve()) {
+    return nullptr;
   }
 
   const ui::vulkan::VulkanDevice* const vulkan_device =
@@ -2503,12 +2509,9 @@ VulkanRenderTargetCache::GetHostRenderTargetsFramebuffer(
     return nullptr;
   }
   // Creates at a persistent location - safe to use pointers.
-  return &framebuffers_
-              .emplace(std::piecewise_construct, std::forward_as_tuple(key),
-                       std::forward_as_tuple(framebuffer, host_extent,
-                           depth_and_color_render_targets,
-                           uint32_t(render_pass_key.depth_and_color_used)))
-              .first->second;
+  return framebuffers_.Add(
+      key, Framebuffer(framebuffer, host_extent, depth_and_color_render_targets,
+                       uint32_t(render_pass_key.depth_and_color_used)));
 }
 
 void VulkanRenderTargetCache::UintTransferOps(xe_transfer_uint_vk_ops* ops) const {
@@ -2748,9 +2751,11 @@ int VulkanRenderTargetCache::EmitPreparedColorTransfer(
 
 VkShaderModule VulkanRenderTargetCache::GetTransferShader(
     EdramTransferShaderKey key) {
-  auto shader_it = transfer_shaders_.find(key);
-  if (shader_it != transfer_shaders_.end()) {
-    return shader_it->second;
+  if (const VkShaderModule* const existing = transfer_shaders_.Find(key)) {
+    return *existing;
+  }
+  if (!transfer_shaders_.Reserve()) {
+    return VK_NULL_HANDLE;
   }
 
   const ui::vulkan::VulkanDevice* const vulkan_device =
@@ -2769,16 +2774,18 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(
         "transfer shader 0x{:08X}",
         key.key);
   }
-  transfer_shaders_.emplace(key, shader_module);
+  transfer_shaders_.Add(key, shader_module);
   return shader_module;
 }
 
 VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
     TransferPipelineKey key) {
-  auto pipeline_it = transfer_pipelines_.find(key);
-  if (pipeline_it != transfer_pipelines_.end()) {
-    return pipeline_it->second[0] != VK_NULL_HANDLE ? pipeline_it->second.data()
-                                                    : nullptr;
+  if (const std::array<VkPipeline, 4>* const existing =
+          transfer_pipelines_.Find(key)) {
+    return (*existing)[0] != VK_NULL_HANDLE ? existing->data() : nullptr;
+  }
+  if (!transfer_pipelines_.Reserve()) {
+    return nullptr;
   }
 
   const ui::vulkan::VulkanDevice* const vulkan_device =
@@ -2794,14 +2801,14 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
   if (!use_dynamic_rendering) {
     render_pass = GetHostRenderTargetsRenderPass(key.render_pass_key);
     if (render_pass == VK_NULL_HANDLE) {
-      transfer_pipelines_.emplace(key, std::array<VkPipeline, 4>{});
+      transfer_pipelines_.Add(key, {});
       return nullptr;
     }
   }
 
   VkShaderModule fragment_shader_module = GetTransferShader(key.shader_key);
   if (fragment_shader_module == VK_NULL_HANDLE) {
-    transfer_pipelines_.emplace(key, std::array<VkPipeline, 4>{});
+    transfer_pipelines_.Add(key, {});
     return nullptr;
   }
 
@@ -3046,7 +3053,7 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
         "VulkanRenderTargetCache: Failed to create the render target ownership "
         "transfer pipeline for render pass 0x{:08X}, shader 0x{:08X}",
         key.render_pass_key.key, key.shader_key.key);
-    transfer_pipelines_.emplace(key, std::array<VkPipeline, 4>{});
+    transfer_pipelines_.Add(key, {});
     return nullptr;
   }
   if (dest_is_masked_sample) {
@@ -3075,12 +3082,12 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
         for (uint32_t j = 0; j < i; ++j) {
           dfn.vkDestroyPipeline(device, pipelines[j], nullptr);
         }
-        transfer_pipelines_.emplace(key, std::array<VkPipeline, 4>{});
+        transfer_pipelines_.Add(key, {});
         return nullptr;
       }
     }
   }
-  return transfer_pipelines_.emplace(key, pipelines).first->second.data();
+  return transfer_pipelines_.Add(key, pipelines)->data();
 }
 
 void VulkanRenderTargetCache::PerformTransfersAndResolveClears(

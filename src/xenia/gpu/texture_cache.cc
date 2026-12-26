@@ -206,18 +206,16 @@ void TextureCache::CompletedSubmissionUpdated(
       // any texture has been destroyed.
       ResetTextureBindings();
     }
-    // Remove the texture from the map and destroy it via its unique_ptr.
-    auto found_texture_it = textures_.find(texture->key());
-    assert_true(found_texture_it != textures_.end());
-    if (found_texture_it != textures_.end()) {
-      assert_true(found_texture_it->second.get() == texture);
+    Texture** const found_texture = textures_.Find(texture->key());
+    assert_true(found_texture && *found_texture == texture);
+    if (found_texture) {
       xe_texture_memo_forget(&texture_memo_, texture->key().words().data());
-      textures_.erase(found_texture_it);
-      // `texture` is invalid now.
+      textures_.Remove(found_texture);
+      delete texture;
     }
   }
   if (destroyed_any) {
-    COUNT_profile_set("gpu/texture_cache/textures", textures_.size());
+    COUNT_profile_set("gpu/texture_cache/textures", textures_.count());
   }
 }
 
@@ -271,13 +269,10 @@ void TextureCache::MarkRangeAsResolved(uint32_t start_unscaled,
     }
     // What the shared memory buffer holds here isn't any earlier resolve's
     // output anymore. A scaled resolve mirrored there is recorded again after.
-    for (auto it = scaled_resolve_extents_.begin();
-         it != scaled_resolve_extents_.end() && it->first <= page_last;) {
-      if (it->second >= page_first) {
-        it = scaled_resolve_extents_.erase(it);
-      } else {
-        ++it;
-      }
+    uint32_t cursor = 0;
+    xe_page_extent extent;
+    while (xe_page_extents_take(&scaled_resolve_extents_, page_first, page_last,
+                                &cursor, &extent)) {
     }
   }
 
@@ -296,14 +291,9 @@ void TextureCache::MarkScaledResolveMirrored(uint32_t start_unscaled,
   uint32_t page_first = start_unscaled >> 12;
   uint32_t page_last = (start_unscaled + length_unscaled - 1) >> 12;
   auto global_lock = global_critical_region_.Acquire();
-  // Past the limit, a CPU write unmarks only the pages it writes.
-  if (scaled_resolve_extents_.size() >= kMaxScaledResolveExtents) {
-    scaled_resolve_extents_.clear();
-  }
   // Resolves at one base with different extents, like a downsampling chain,
   // keep the largest.
-  auto extent = scaled_resolve_extents_.try_emplace(page_first, page_last);
-  extent.first->second = std::max(extent.first->second, page_last);
+  xe_page_extents_add(&scaled_resolve_extents_, page_first, page_last);
 }
 
 uint32_t TextureCache::GuestToHostSwizzle(uint32_t guest_swizzle,
@@ -522,7 +512,7 @@ void TextureCache::Texture::LogAction(const char* action) const {
 // after creation, the texture will likely be used immediately, and it should
 // not be destroyed immediately after creation if dropping of old textures is
 // performed somehow. The list is maintained by the Texture, not the
-// TextureCache itself (unlike the `textures_` container).
+// TextureCache itself (unlike the `textures_` table).
 TextureCache::Texture::Texture(TextureCache& texture_cache,
                                const TextureKey& key, bool track_usage)
     : texture_cache_(texture_cache),
@@ -664,7 +654,11 @@ void TextureCache::WatchCallback(const global_unique_lock_type& global_lock,
 void TextureCache::DestroyAllTextures(bool from_destructor) {
   ResetTextureBindings(from_destructor);
   xe_texture_memo_clear(&texture_memo_);
-  textures_.clear();
+  uint32_t cursor = 0;
+  while (Texture** const texture = textures_.Next(cursor)) {
+    delete *texture;
+  }
+  textures_.Clear();
   COUNT_profile_set("gpu/texture_cache/textures", 0);
 }
 
@@ -714,11 +708,12 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
           xe_texture_memo_find(&texture_memo_, key_words.data())) {
     return static_cast<Texture*>(remembered);
   }
-  auto found_texture_it = textures_.find(key);
-  if (found_texture_it != textures_.end()) {
-    Texture* found = found_texture_it->second.get();
-    xe_texture_memo_put(&texture_memo_, key_words.data(), found);
-    return found;
+  if (Texture** const found_texture = textures_.Find(key)) {
+    xe_texture_memo_put(&texture_memo_, key_words.data(), *found_texture);
+    return *found_texture;
+  }
+  if (!textures_.Reserve()) {
+    return nullptr;
   }
 
   // Create the texture and add it to the map.
@@ -730,10 +725,10 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
       return nullptr;
     }
     assert_true(new_texture->key() == key);
-    texture =
-        textures_.emplace(key, std::move(new_texture)).first->second.get();
+    texture = new_texture.release();
+    textures_.Add(key, texture);
   }
-  COUNT_profile_set("gpu/texture_cache/textures", textures_.size());
+  COUNT_profile_set("gpu/texture_cache/textures", textures_.count());
   texture->LogAction("Created");
   return texture;
 }
@@ -1245,14 +1240,11 @@ void TextureCache::ScaledResolveGlobalWatchCallback(
   // The rest of any resolve the write lands in too. A texture over it would
   // otherwise still load from the scaled data, as a range counts as scaled if
   // any page of it is, and miss what the CPU wrote.
-  for (auto it = scaled_resolve_extents_.begin();
-       it != scaled_resolve_extents_.end() && it->first <= page_last;) {
-    if (it->second < page_first) {
-      ++it;
-      continue;
-    }
-    UnmarkScaledResolvePages(it->first, it->second);
-    it = scaled_resolve_extents_.erase(it);
+  uint32_t cursor = 0;
+  xe_page_extent extent;
+  while (xe_page_extents_take(&scaled_resolve_extents_, page_first, page_last,
+                              &cursor, &extent)) {
+    UnmarkScaledResolvePages(extent.first, extent.last);
   }
 }
 

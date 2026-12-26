@@ -56,7 +56,6 @@
 #include "xenia/gpu/xenos.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
-#include "xenia/ui/d3d12/d3d12_descriptor_heap_pool.h"
 #include "xenia/ui/d3d12/d3d12_gpu_completion_timeline.h"
 #include "xenia/ui/d3d12/d3d12_provider.h"
 #include "xenia/ui/d3d12/d3d12_upload_buffer_pool.h"
@@ -161,11 +160,9 @@ class D3D12CommandProcessor final : public CommandProcessor {
   }
 
   D3D12_CPU_DESCRIPTOR_HANDLE GetViewBindlessHeapCPUStart() const {
-    assert_true(bindless_resources_used_);
     return view_bindless_heap_cpu_start_;
   }
   D3D12_GPU_DESCRIPTOR_HANDLE GetViewBindlessHeapGPUStart() const {
-    assert_true(bindless_resources_used_);
     return view_bindless_heap_gpu_start_;
   }
   // Returns UINT32_MAX if no free descriptors. If the unbounded SRV range for
@@ -525,20 +522,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
   void ClearCommandAllocatorCache();
   bool EnsureWritableCommandAllocator();
 
-  // Request descriptors and automatically rebind the descriptor heap on the
-  // draw command list. Refer to D3D12DescriptorHeapPool::Request for partial /
-  // full update explanation. Doesn't work when bindless descriptors are used.
-  uint64_t RequestViewBindfulDescriptors(
-      uint64_t previous_heap_index, uint32_t count_for_partial_update,
-      uint32_t count_for_full_update,
-      D3D12_CPU_DESCRIPTOR_HANDLE& cpu_handle_out,
-      D3D12_GPU_DESCRIPTOR_HANDLE& gpu_handle_out);
-  uint64_t RequestSamplerBindfulDescriptors(
-      uint64_t previous_heap_index, uint32_t count_for_partial_update,
-      uint32_t count_for_full_update,
-      D3D12_CPU_DESCRIPTOR_HANDLE& cpu_handle_out,
-      D3D12_GPU_DESCRIPTOR_HANDLE& gpu_handle_out);
-
   void UpdateFixedFunctionState(
       const draw_util::ViewportInfo& viewport_info,
       const draw_util::Scissor& scissor, bool primitive_polygonal,
@@ -587,12 +570,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
     active_query_generation_ = 0;
     active_query_is_rov_ = false;
     zpd_rov_path_ = false;
-    bindful_zpd_counter_buffer_ = nullptr;
-    bindful_zpd_counter_capacity_ = 0;
-    if (!bindless_resources_used_) {
-      draw_view_bindful_heap_index_ =
-          ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid;
-    }
     if (host_query_pool_) {
       host_query_pool_->Shutdown();
     }
@@ -663,12 +640,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
   ID3D12GraphicsCommandList2* command_list_2_ = nullptr;
   DeferredCommandList deferred_command_list_;
 
-  // Should bindless textures and samplers be used - many times faster
-  // UpdateBindings than bindful (that becomes a significant bottleneck with
-  // bindful - mainly because of CopyDescriptorsSimple, which takes the majority
-  // of UpdateBindings time, and that's outside the emulator's control even).
-  bool bindless_resources_used_ = false;
-
   std::unique_ptr<D3D12SharedMemory> shared_memory_;
 
   std::unique_ptr<D3D12RenderTargetCache> render_target_cache_;
@@ -678,10 +649,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
 #endif
 
   std::unique_ptr<D3D12QueryPool> host_query_pool_;
-  // Tracks the counter buffer captured by the current bindful page so we can
-  // invalidate the page when the counter resource changes.
-  ID3D12Resource* bindful_zpd_counter_buffer_ = nullptr;
-  uint32_t bindful_zpd_counter_capacity_ = 0;
 
   // The tracked state is only valid within the recorded submission. Buffers
   // decay to COMMON when the previous submission's command list finishes.
@@ -692,12 +659,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
 
   std::unique_ptr<ui::d3d12::D3D12UploadBufferPool> constant_buffer_pool_;
 
-  static constexpr uint32_t kViewBindfulHeapSize = 32768;
-  static_assert(kViewBindfulHeapSize <=
-                D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1);
-  std::unique_ptr<ui::d3d12::D3D12DescriptorHeapPool> view_bindful_heap_pool_;
-  // Currently bound descriptor heap - updated by RequestViewBindfulDescriptors.
-  ID3D12DescriptorHeap* view_bindful_heap_current_;
   // Rationale: textures have 4 KB alignment in guest memory, and there can be
   // 512 MB / 4 KB in total of them at most, and multiply by 3 for different
   // swizzles, signedness, and multiple host textures for one guest texture, and
@@ -723,9 +684,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
   static constexpr uint32_t kSamplerHeapSize = 2000;
   static_assert(kSamplerHeapSize <= D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE);
   static_assert(kSamplerHeapSize <= XE_SAMPLERS);
-  std::unique_ptr<ui::d3d12::D3D12DescriptorHeapPool>
-      sampler_bindful_heap_pool_;
-  ID3D12DescriptorHeap* sampler_bindful_heap_current_;
   ID3D12DescriptorHeap* sampler_bindless_heap_current_ = nullptr;
   D3D12_CPU_DESCRIPTOR_HANDLE sampler_bindless_heap_cpu_start_;
   D3D12_GPU_DESCRIPTOR_HANDLE sampler_bindless_heap_gpu_start_;
@@ -740,8 +698,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
   // once its submission is done.
   xe_submitted_queue sampler_bindless_heaps_overflowed_ = {};
 
-  // Root signatures for different descriptor counts.
-  std::unordered_map<uint32_t, ID3D12RootSignature*> root_signatures_bindful_;
   ID3D12RootSignature* root_signature_native_ = nullptr;
 
   std::unique_ptr<D3D12PrimitiveProcessor> primitive_processor_;
@@ -912,28 +868,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
   // the packed subset, so it is invalidated when switching between the two
   // layouts.
   bool native_float_constants_vertex_full_ = false;
-
-  // Whether the latest shared memory and EDRAM buffer binding contains the
-  // shared memory UAV rather than the SRV.
-  // Separate descriptor tables for the SRV and the UAV, even though only one is
-  // accessed dynamically in the shaders, are used to prevent a validation
-  // message about missing resource states in PIX.
-  std::optional<bool> current_shared_memory_binding_is_uav_;
-
-  // Pages with the descriptors currently used for handling Xenos draw calls.
-  uint64_t draw_view_bindful_heap_index_;
-  uint64_t draw_sampler_bindful_heap_index_;
-
-  // Whether the last used texture sampler bindings have been written to the
-  // current view descriptor heap.
-  bool bindful_textures_written_vertex_;
-  bool bindful_textures_written_pixel_;
-  bool bindful_samplers_written_vertex_;
-  bool bindful_samplers_written_pixel_;
-
-  // Latest bindful descriptor handles used for handling Xenos draw calls.
-  D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle_shared_memory_srv_and_edram_;
-  D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle_shared_memory_uav_and_edram_;
 
   // Current primitive topology.
   D3D_PRIMITIVE_TOPOLOGY primitive_topology_;

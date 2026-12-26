@@ -12,9 +12,9 @@
 
 #include <array>
 #include "libretro/core_gpu_uav.h"
+#include "libretro/core_view_list.h"
 #include <functional>
 #include <memory>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -82,10 +82,10 @@ class D3D12TextureCache final : public TextureCache {
   static std::unique_ptr<D3D12TextureCache> Create(
       const RegisterFile& register_file, D3D12SharedMemory& shared_memory,
       uint32_t draw_resolution_scale_x, uint32_t draw_resolution_scale_y,
-      D3D12CommandProcessor& command_processor, bool bindless_resources_used) {
+      D3D12CommandProcessor& command_processor) {
     std::unique_ptr<D3D12TextureCache> texture_cache(new D3D12TextureCache(
         register_file, shared_memory, draw_resolution_scale_x,
-        draw_resolution_scale_y, command_processor, bindless_resources_used));
+        draw_resolution_scale_y, command_processor));
     if (!texture_cache->Initialize()) {
       return nullptr;
     }
@@ -94,7 +94,6 @@ class D3D12TextureCache final : public TextureCache {
 
   ~D3D12TextureCache();
 
-  void ClearCache() override;
 
   void BeginSubmission(uint64_t new_submission_index) override;
   void BeginFrame() override;
@@ -121,9 +120,6 @@ class D3D12TextureCache final : public TextureCache {
       TextureSRVKey* keys,
       const SpirvShader::TextureBinding* host_shader_bindings,
       size_t host_shader_binding_count) const;
-  void WriteActiveTextureBindfulSRV(
-      const SpirvShader::TextureBinding& host_shader_binding,
-      D3D12_CPU_DESCRIPTOR_HANDLE handle);
   uint32_t GetActiveTextureBindlessSRVIndex(
       const SpirvShader::TextureBinding& host_shader_binding);
   void PrefetchSamplerParameters(
@@ -575,11 +571,6 @@ class D3D12TextureCache final : public TextureCache {
 
       SRVDescriptorKey() : key(0) { static_assert_size(*this, sizeof(key)); }
 
-      struct Hasher {
-        size_t operator()(const SRVDescriptorKey& key) const {
-          return std::hash<decltype(key.key)>{}(key.key);
-        }
-      };
       bool operator==(const SRVDescriptorKey& other_key) const {
         return key == other_key.key;
       }
@@ -606,13 +597,18 @@ class D3D12TextureCache final : public TextureCache {
     }
 
     uint32_t GetSRVDescriptorIndex(SRVDescriptorKey descriptor_key) const {
-      auto it = srv_descriptors_.find(descriptor_key);
-      return it != srv_descriptors_.cend() ? it->second : UINT32_MAX;
+      const xe_view* const view =
+          xe_view_find(&srv_descriptors_, descriptor_key.key);
+      return view ? uint32_t(view->handle) : UINT32_MAX;
     }
 
+    // For the next descriptor that is added, which cannot fail after this.
+    bool ReserveSRVDescriptorIndex() {
+      return xe_view_reserve(&srv_descriptors_);
+    }
     void AddSRVDescriptorIndex(SRVDescriptorKey descriptor_key,
                                uint32_t descriptor_index) {
-      srv_descriptors_.emplace(descriptor_key, descriptor_index);
+      xe_view_add(&srv_descriptors_, descriptor_key.key, descriptor_index);
     }
 
    private:
@@ -623,40 +619,8 @@ class D3D12TextureCache final : public TextureCache {
     // object.
     std::unique_ptr<D3D12Texture> texture_3d_as_2d_;
 
-    // For bindful - indices in the non-shader-visible descriptor cache for
-    // copying to the shader-visible heap (much faster than recreating, which,
-    // according to profiling, was often a bottleneck in many games).
-    // For bindless - indices in the global shader-visible descriptor heap.
-    std::unordered_map<SRVDescriptorKey, uint32_t, SRVDescriptorKey::Hasher>
-        srv_descriptors_;
-  };
-
-  static constexpr uint32_t kSRVDescriptorCachePageSize = 65536;
-
-  struct SRVDescriptorCachePage {
-   public:
-    explicit SRVDescriptorCachePage(ID3D12DescriptorHeap* heap)
-        : heap_(heap),
-          heap_start_(xe_d3d12_heap_cpu(heap)) {}
-    SRVDescriptorCachePage(const SRVDescriptorCachePage& page) = delete;
-    SRVDescriptorCachePage& operator=(const SRVDescriptorCachePage& page) =
-        delete;
-    SRVDescriptorCachePage(SRVDescriptorCachePage&& page) {
-      std::swap(heap_, page.heap_);
-      std::swap(heap_start_, page.heap_start_);
-    }
-    SRVDescriptorCachePage& operator=(SRVDescriptorCachePage&& page) {
-      std::swap(heap_, page.heap_);
-      std::swap(heap_start_, page.heap_start_);
-      return *this;
-    }
-
-    ID3D12DescriptorHeap* heap() const { return heap_.Get(); }
-    D3D12_CPU_DESCRIPTOR_HANDLE heap_start() const { return heap_start_; }
-
-   private:
-    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap_;
-    D3D12_CPU_DESCRIPTOR_HANDLE heap_start_;
+    // Indices in the global shader-visible descriptor heap.
+    xe_view_list srv_descriptors_ = {};
   };
 
   struct D3D12TextureBinding {
@@ -701,8 +665,7 @@ class D3D12TextureCache final : public TextureCache {
                              D3D12SharedMemory& shared_memory,
                              uint32_t draw_resolution_scale_x,
                              uint32_t draw_resolution_scale_y,
-                             D3D12CommandProcessor& command_processor,
-                             bool bindless_resources_used);
+                             D3D12CommandProcessor& command_processor);
 
   bool Initialize();
 
@@ -751,8 +714,7 @@ class D3D12TextureCache final : public TextureCache {
     }
   }
 
-  // Returns the index of an existing of a newly created non-shader-visible
-  // cached (for bindful) or a shader-visible global (for bindless) descriptor,
+  // Returns the index of an existing or a newly created global descriptor,
   // or UINT32_MAX if failed to create.
   uint32_t FindOrCreateTextureDescriptor(D3D12Texture& texture,
                                          xenos::DataDimension dimension,
@@ -813,7 +775,6 @@ class D3D12TextureCache final : public TextureCache {
   xenos::ClampMode NormalizeClampMode(xenos::ClampMode clamp_mode) const;
 
   D3D12CommandProcessor& command_processor_;
-  bool bindless_resources_used_;
 
   // Bit per guest format: whether the unsigned / signed host SRV format
   // supports linear filtering on this device (queried in Initialize). Used to
@@ -833,22 +794,6 @@ class D3D12TextureCache final : public TextureCache {
   Microsoft::WRL::ComPtr<ID3D12PipelineState> mip_gen_pipeline_;
   Microsoft::WRL::ComPtr<ID3D12PipelineState> mip_gen_3d_pipeline_;
 
-  std::vector<SRVDescriptorCachePage> srv_descriptor_cache_;
-  uint32_t srv_descriptor_cache_allocated_;
-  // Indices of cached descriptors used by deleted textures, for reuse.
-  std::vector<uint32_t> srv_descriptor_cache_free_;
-
-  enum class NullSRVDescriptorIndex {
-    k2DArray,
-    k3D,
-    kCube,
-
-    kCount,
-  };
-  // Contains null SRV descriptors of dimensions from NullSRVDescriptorIndex.
-  // For copying, not shader-visible.
-  Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> null_srv_descriptor_heap_;
-  D3D12_CPU_DESCRIPTOR_HANDLE null_srv_descriptor_heap_start_;
 
   std::array<D3D12TextureBinding, xenos::kTextureFetchConstantCount>
       d3d12_texture_bindings_;

@@ -21,12 +21,12 @@
 #include <new>
 #include <span>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 
 #include "libretro/core_gpu_retire.h"
 #include "libretro/core_gpu_transfer.h"
 #include "xenia/base/assert.h"
+#include "xenia/base/key_table.h"
 #include "xenia/gpu/d3d12/d3d12_shared_memory.h"
 #include "xenia/gpu/d3d12/d3d12_texture_cache.h"
 #include "xenia/gpu/draw_util.h"
@@ -682,12 +682,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   // One per transfer mode - the mode is what fixes the shader's bindings.
   ID3D12RootSignature*
       transfer_root_signatures_[size_t(EdramTransferMode::kCount)] = {};
-  std::unordered_map<EdramTransferShaderKey, ID3D12PipelineState*,
-                     EdramTransferShaderKey::Hasher>
+  xe::KeyTable<EdramTransferShaderKey, ID3D12PipelineState*>
       transfer_pipelines_;
-  std::unordered_map<EdramTransferShaderKey,
-                     std::array<ID3D12PipelineState*, 8>,
-                     EdramTransferShaderKey::Hasher>
+  xe::KeyTable<EdramTransferShaderKey, std::array<ID3D12PipelineState*, 8>>
       transfer_stencil_bit_pipelines_;
 
   // Temporary storage for PerformTransfersAndResolveClears.

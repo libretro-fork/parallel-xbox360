@@ -56,7 +56,7 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
   PipelineCache(D3D12CommandProcessor& command_processor,
                 const RegisterFile& register_file,
                 const D3D12RenderTargetCache& render_target_cache,
-                bool bindless_resources_used, bool zpd_hybrid_supported);
+                bool zpd_hybrid_supported);
   ~PipelineCache();
 
   bool Initialize();
@@ -435,7 +435,6 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
   D3D12CommandProcessor& command_processor_;
   const RegisterFile& register_file_;
   const D3D12RenderTargetCache& render_target_cache_;
-  bool bindless_resources_used_;
   bool zpd_hybrid_supported_;
 
   // Temporary storage for AnalyzeUcode calls on the processor thread.

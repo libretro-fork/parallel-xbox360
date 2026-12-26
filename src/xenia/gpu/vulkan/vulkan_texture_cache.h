@@ -12,7 +12,6 @@
 
 #include <array>
 #include <memory>
-#include <unordered_map>
 #include <utility>
 
 #include "xenia/base/hash.h"
@@ -21,6 +20,7 @@
 #include "xenia/gpu/vulkan/vulkan_shared_memory.h"
 #include "xenia/ui/vulkan/vulkan_texture_memory.h"
 #include "libretro/core_sampler_table.h"
+#include "libretro/core_view_list.h"
 #include "libretro/core_vk_source_views.h"
 
 namespace xe {
@@ -326,11 +326,6 @@ class VulkanTextureCache final : public TextureCache {
 
       ViewKey() : key(0) { static_assert_size(*this, sizeof(key)); }
 
-      struct Hasher {
-        size_t operator()(const ViewKey& key) const {
-          return std::hash<decltype(key.key)>{}(key.key);
-        }
-      };
       bool operator==(const ViewKey& other_key) const {
         return key == other_key.key;
       }
@@ -374,7 +369,7 @@ class VulkanTextureCache final : public TextureCache {
 
     Usage usage_ = Usage::kUndefined;
 
-    std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_;
+    xe_view_list views_ = {};
     // The one asked for last, null at first. Views go with the texture only.
     ViewKey last_view_key_;
     VkImageView last_view_ = VK_NULL_HANDLE;

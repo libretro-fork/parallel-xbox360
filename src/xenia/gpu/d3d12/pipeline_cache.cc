@@ -70,12 +70,10 @@ namespace shaders {
 PipelineCache::PipelineCache(D3D12CommandProcessor& command_processor,
                              const RegisterFile& register_file,
                              const D3D12RenderTargetCache& render_target_cache,
-                             bool bindless_resources_used,
                              bool zpd_hybrid_supported)
     : command_processor_(command_processor),
       register_file_(register_file),
       render_target_cache_(render_target_cache),
-      bindless_resources_used_(bindless_resources_used),
       zpd_hybrid_supported_(zpd_hybrid_supported),
       guest_shader_cache_(*this, register_file, render_target_cache) {}
 
@@ -426,8 +424,7 @@ void PipelineCache::EndSubmission() {
   // Release placeholder pipelines the GPU is now done with.
   ProcessDeferredDestructions();
   // Don't wait for pipeline creation - let background threads work
-  // asynchronously. Bindless draws use a placeholder pipeline meanwhile.
-  // Bindful draws are skipped until the pipeline is ready. This avoids
+  // asynchronously, with a placeholder pipeline meanwhile. This avoids
   // frame-time spikes from blocking on pipeline creation.
 }
 
@@ -916,17 +913,15 @@ bool PipelineCache::ConfigurePipeline(
   // to compile and don't benefit from async (vertex shaders are small).
   // A VIZ survey is an exception: it can be left out without being missed, and
   // is until the pipeline is there, with no placeholder.
-  bool defer_survey = viz_survey && bindless_resources_used_;
+  bool defer_survey = viz_survey;
   bool use_async = cvars::async_shader_compilation &&
                    creation_queue_.has_threads() &&
                    (pixel_shader != nullptr || defer_survey) &&
                    xe_pipeline_retire_available(retirement_pool_) != 0;
   // An immediate hot-swap placeholder pipeline needs the real vertex shader and
   // a root signature that does not depend on the (not-yet-translated) pixel
-  // shader. Only bindless mode has such a fixed root signature, so the
-  // placeholder is limited to it. Bindful async still defers everything and the
-  // draw is skipped until the real pipeline is ready.
-  bool use_placeholder = use_async && bindless_resources_used_;
+  // shader, which the only one there is does not.
+  bool use_placeholder = use_async;
 
   // D3D12 produces plain vertex or tessellation domain host vertex shader
   // types. Point, rect and quad expansion is the built-in geometry shader. Both

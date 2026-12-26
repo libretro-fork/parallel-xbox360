@@ -20,9 +20,9 @@
 #include <memory>
 #include <span>
 #include <type_traits>
-#include <unordered_map>
 
 #include "xenia/base/hash.h"
+#include "xenia/base/key_table.h"
 #include "xenia/base/xxhash.h"
 #include "xenia/gpu/edram_dump_shader.h"
 #include "xenia/gpu/edram_transfer_shader.h"
@@ -79,11 +79,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       uint32_t color_rts_use_transfer_formats : 1;  // 25
     };
     uint32_t key = 0;
-    struct Hasher {
-      size_t operator()(const RenderPassKey& key) const {
-        return std::hash<uint32_t>{}(key.key);
-      }
-    };
     bool operator==(const RenderPassKey& other_key) const {
       return key == other_key.key;
     }
@@ -506,7 +501,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     bool operator==(const FramebufferKey& key) const {
       return std::memcmp(this, &key, sizeof(*this)) == 0;
     }
-    using Hasher = xe::hash::XXHasher<FramebufferKey>;
     void Reset() { std::memset(this, 0, sizeof(*this)); }
   };
 
@@ -518,17 +512,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
                         EdramTransferShaderKey shader_key)
         : render_pass_key(render_pass_key), shader_key(shader_key) {}
 
-    struct Hasher {
-      size_t operator()(const TransferPipelineKey& key) const {
-        XXH3_state_t hash_state;
-        XXH3_64bits_reset(&hash_state);
-        XXH3_64bits_update(&hash_state, &key.render_pass_key,
-                           sizeof(key.render_pass_key));
-        XXH3_64bits_update(&hash_state, &key.shader_key,
-                           sizeof(key.shader_key));
-        return static_cast<size_t>(XXH3_64bits_digest(&hash_state));
-      }
-    };
     bool operator==(const TransferPipelineKey& other_key) const {
       return render_pass_key == other_key.render_pass_key &&
              shader_key == other_key.shader_key;
@@ -727,11 +710,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   bool msaa_2x_no_attachments_supported_ = false;
 
   // VK_NULL_HANDLE if failed to create.
-  std::unordered_map<RenderPassKey, VkRenderPass, RenderPassKey::Hasher>
-      render_passes_;
+  xe::KeyTable<RenderPassKey, VkRenderPass> render_passes_;
 
-  std::unordered_map<FramebufferKey, Framebuffer, FramebufferKey::Hasher>
-      framebuffers_;
+  xe::KeyTable<FramebufferKey, Framebuffer> framebuffers_;
 
   enum { kFramebufferRetirementSlots = 4096 };
   xe_gpu_retire_slot framebuffer_retirement_slots_[kFramebufferRetirementSlots] = {};
@@ -762,14 +743,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   VkPipelineLayout transfer_pipeline_layouts_[size_t(
       EdramTransferPipelineLayoutIndex::kCount)] = {};
   // VK_NULL_HANDLE if failed to create.
-  std::unordered_map<EdramTransferShaderKey, VkShaderModule,
-                     EdramTransferShaderKey::Hasher>
-      transfer_shaders_;
+  xe::KeyTable<EdramTransferShaderKey, VkShaderModule> transfer_shaders_;
   // With sample-rate shading, one pipeline per entry. Without sample-rate
   // shading, one pipeline per sample per entry. VK_NULL_HANDLE if failed to
   // create.
-  std::unordered_map<TransferPipelineKey, std::array<VkPipeline, 4>,
-                     TransferPipelineKey::Hasher>
+  xe::KeyTable<TransferPipelineKey, std::array<VkPipeline, 4>>
       transfer_pipelines_;
 
   VkPipelineLayout dump_pipeline_layout_color_ = VK_NULL_HANDLE;

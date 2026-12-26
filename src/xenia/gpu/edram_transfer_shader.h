@@ -190,11 +190,6 @@ union EdramTransferShaderKey {
 
   EdramTransferShaderKey() : key(0) { static_assert_size(*this, sizeof(key)); }
 
-  struct Hasher {
-    size_t operator()(const EdramTransferShaderKey& key) const {
-      return std::hash<uint32_t>{}(key.key);
-    }
-  };
   bool operator==(const EdramTransferShaderKey& other_key) const {
     return key == other_key.key;
   }

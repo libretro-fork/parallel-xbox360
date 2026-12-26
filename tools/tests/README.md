@@ -452,6 +452,11 @@ and after the conversion.
 its links and free places too, up to a full table. `core_memexport_staged_test.c`
 stages exports that overlap, with other writes between, and compares every byte that
 is copied out with what was written there last.
+`core_key_table_test.c` holds `core_key_table.h`, `core_view_list.h` and
+`core_page_extents.h` against plain lists, and `core_edram_owners_test.c` the runs of
+`core_edram_owners.h` against an owner for every tile. `run_render_target_collection_tests.sh`
+does so for the render target cache itself: what 40000 draws take from each other, the
+transfers they ask for, and depth that is kept.
 `run_shared_memory_watch_tests.sh` has watches taken back while another thread writes to
 the memory, with the core's `SharedMemory`.
 

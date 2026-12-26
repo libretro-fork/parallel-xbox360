@@ -169,43 +169,12 @@ void D3D12CommandProcessor::SubmitBarriers() {
   deferred_command_list_.SubmitResourceBarriers();
 }
 
-uint64_t D3D12CommandProcessor::RequestViewBindfulDescriptors(
-    uint64_t previous_heap_index, uint32_t count_for_partial_update,
-    uint32_t count_for_full_update, D3D12_CPU_DESCRIPTOR_HANDLE& cpu_handle_out,
-    D3D12_GPU_DESCRIPTOR_HANDLE& gpu_handle_out) {
-  assert_false(bindless_resources_used_);
-  assert_true(submission_open_);
-  uint32_t descriptor_index;
-  uint64_t current_heap_index = view_bindful_heap_pool_->Request(
-      frame_current_, previous_heap_index, count_for_partial_update,
-      count_for_full_update, descriptor_index);
-  if (current_heap_index ==
-      ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid) {
-    // There was an error.
-    return ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid;
-  }
-  ID3D12DescriptorHeap* heap = view_bindful_heap_pool_->GetLastRequestHeap();
-  if (view_bindful_heap_current_ != heap) {
-    view_bindful_heap_current_ = heap;
-    deferred_command_list_.SetDescriptorHeaps(view_bindful_heap_current_,
-                                              sampler_bindful_heap_current_);
-  }
-  const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
-  cpu_handle_out = provider.OffsetViewDescriptor(
-      view_bindful_heap_pool_->GetLastRequestHeapCPUStart(), descriptor_index);
-  gpu_handle_out = provider.OffsetViewDescriptor(
-      view_bindful_heap_pool_->GetLastRequestHeapGPUStart(), descriptor_index);
-  return current_heap_index;
-}
-
 uint32_t D3D12CommandProcessor::RequestPersistentViewBindlessDescriptor() {
-  assert_true(bindless_resources_used_);
   return xe_descriptor_index_take(&view_bindless_indices_);
 }
 
 void D3D12CommandProcessor::ReleaseViewBindlessDescriptorImmediately(
     uint32_t descriptor_index) {
-  assert_true(bindless_resources_used_);
   bool released = xe_descriptor_index_release(&view_bindless_indices_, descriptor_index) != 0;
   assert_true(released);
 }
@@ -218,31 +187,14 @@ bool D3D12CommandProcessor::RequestOneUseSingleViewDescriptors(
   }
   assert_not_null(handles_out);
   const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
-  if (bindless_resources_used_) {
-    // Request separate bindless descriptors that will be freed when this
-    // submission is completed by the GPU.
-    if (count > xe_descriptor_indices_available(&view_bindless_indices_)) return false;
-    for (uint32_t i = 0; i < count; ++i) {
-      uint32_t descriptor_index = xe_descriptor_index_take_one_use(
-          &view_bindless_indices_, &view_bindless_pending_);
-      handles_out[i].first = provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_, descriptor_index);
-      handles_out[i].second = provider.OffsetViewDescriptor(view_bindless_heap_gpu_start_, descriptor_index);
-    }
-  } else {
-    // Request a range within the current heap for bindful resources path.
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu_handle_start;
-    D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle_start;
-    if (RequestViewBindfulDescriptors(
-            ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid, count, count,
-            cpu_handle_start, gpu_handle_start) ==
-        ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid) {
-      return false;
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-      handles_out[i] =
-          std::make_pair(provider.OffsetViewDescriptor(cpu_handle_start, i),
-                         provider.OffsetViewDescriptor(gpu_handle_start, i));
-    }
+  // Request separate bindless descriptors that will be freed when this
+  // submission is completed by the GPU.
+  if (count > xe_descriptor_indices_available(&view_bindless_indices_)) return false;
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t descriptor_index = xe_descriptor_index_take_one_use(
+        &view_bindless_indices_, &view_bindless_pending_);
+    handles_out[i].first = provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_, descriptor_index);
+    handles_out[i].second = provider.OffsetViewDescriptor(view_bindless_heap_gpu_start_, descriptor_index);
   }
   return true;
 }
@@ -250,7 +202,6 @@ bool D3D12CommandProcessor::RequestOneUseSingleViewDescriptors(
 ui::d3d12::util::DescriptorCpuGpuHandlePair
 D3D12CommandProcessor::GetSystemBindlessViewHandlePair(
     SystemBindlessView view) const {
-  assert_true(bindless_resources_used_);
   const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
   return std::make_pair(provider.OffsetViewDescriptor(
                             view_bindless_heap_cpu_start_, uint32_t(view)),
@@ -298,37 +249,6 @@ D3D12CommandProcessor::GetEdramUintPow2BindlessUAVHandlePair(
       view = SystemBindlessView::kEdramR32UintUAV;
   }
   return GetSystemBindlessViewHandlePair(view);
-}
-
-uint64_t D3D12CommandProcessor::RequestSamplerBindfulDescriptors(
-    uint64_t previous_heap_index, uint32_t count_for_partial_update,
-    uint32_t count_for_full_update, D3D12_CPU_DESCRIPTOR_HANDLE& cpu_handle_out,
-    D3D12_GPU_DESCRIPTOR_HANDLE& gpu_handle_out) {
-  assert_false(bindless_resources_used_);
-  assert_true(submission_open_);
-  uint32_t descriptor_index;
-  uint64_t current_heap_index = sampler_bindful_heap_pool_->Request(
-      frame_current_, previous_heap_index, count_for_partial_update,
-      count_for_full_update, descriptor_index);
-  if (current_heap_index ==
-      ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid) {
-    // There was an error.
-    return ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid;
-  }
-  ID3D12DescriptorHeap* heap = sampler_bindful_heap_pool_->GetLastRequestHeap();
-  if (sampler_bindful_heap_current_ != heap) {
-    sampler_bindful_heap_current_ = heap;
-    deferred_command_list_.SetDescriptorHeaps(view_bindful_heap_current_,
-                                              sampler_bindful_heap_current_);
-  }
-  const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
-  cpu_handle_out = provider.OffsetSamplerDescriptor(
-      sampler_bindful_heap_pool_->GetLastRequestHeapCPUStart(),
-      descriptor_index);
-  gpu_handle_out = provider.OffsetSamplerDescriptor(
-      sampler_bindful_heap_pool_->GetLastRequestHeapGPUStart(),
-      descriptor_index);
-  return current_heap_index;
 }
 
 ID3D12Resource* D3D12CommandProcessor::RequestScratchGPUBuffer(
@@ -571,18 +491,12 @@ bool D3D12CommandProcessor::SetupContext() {
   command_list_->QueryInterface(IID_PPV_ARGS(&command_list_1_));
   command_list_->QueryInterface(IID_PPV_ARGS(&command_list_2_));
 
-  bindless_resources_used_ =
-      provider.GetResourceBindingTier() >= D3D12_RESOURCE_BINDING_TIER_2;
-  // The guest shader path is native DXIL only, which is bindless (SM 6.6
-  // ResourceDescriptorHeap). There is no bindful guest shader path anymore, so
-  // a device without bindless support (resource binding tier 1, or
-  // d3d12_bindless disabled) cannot use the D3D12 backend - use the Vulkan
-  // backend instead.
-  if (!bindless_resources_used_) {
+  // The guest's shaders reach their resources through ResourceDescriptorHeap,
+  // so there is no way to draw without bindless resources.
+  if (provider.GetResourceBindingTier() < D3D12_RESOURCE_BINDING_TIER_2) {
     XELOGE(
-        "The D3D12 backend requires bindless resources (resource binding tier "
-        "2 "
-        "and d3d12_bindless enabled). Use the Vulkan backend on this device.");
+        "The D3D12 backend requires resource binding tier 2. Use the Vulkan "
+        "backend on this device.");
     return false;
   }
 
@@ -660,51 +574,41 @@ bool D3D12CommandProcessor::SetupContext() {
       provider,
       std::max(ui::d3d12::D3D12UploadBufferPool::kDefaultPageSize,
                sizeof(float) * 4 * D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT));
-  if (bindless_resources_used_) {
-    if (!xe_descriptor_indices_init(&view_bindless_indices_, kViewBindlessHeapSize,
-                                    uint32_t(SystemBindlessView::kCount))) return false;
-    xe_descriptor_index_batch_clear(&view_bindless_pending_);
-    D3D12_DESCRIPTOR_HEAP_DESC view_bindless_heap_desc;
-    view_bindless_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    view_bindless_heap_desc.NumDescriptors = kViewBindlessHeapSize;
-    view_bindless_heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-    view_bindless_heap_desc.NodeMask = 0;
-    if (FAILED(device->CreateDescriptorHeap(
-            &view_bindless_heap_desc, IID_PPV_ARGS(&view_bindless_heap_)))) {
-      XELOGE("Failed to create the bindless CBV/SRV/UAV descriptor heap");
-      return false;
-    }
-    view_bindless_heap_cpu_start_ =
-        xe_d3d12_heap_cpu(view_bindless_heap_);
-    view_bindless_heap_gpu_start_ =
-        xe_d3d12_heap_gpu(view_bindless_heap_);
-
-    D3D12_DESCRIPTOR_HEAP_DESC sampler_bindless_heap_desc;
-    sampler_bindless_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
-    sampler_bindless_heap_desc.NumDescriptors = kSamplerHeapSize;
-    sampler_bindless_heap_desc.Flags =
-        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-    sampler_bindless_heap_desc.NodeMask = 0;
-    if (FAILED(device->CreateDescriptorHeap(
-            &sampler_bindless_heap_desc,
-            IID_PPV_ARGS(&sampler_bindless_heap_current_)))) {
-      XELOGE("Failed to create the bindless sampler descriptor heap");
-      return false;
-    }
-    sampler_bindless_heap_cpu_start_ =
-        xe_d3d12_heap_cpu(sampler_bindless_heap_current_);
-    sampler_bindless_heap_gpu_start_ =
-        xe_d3d12_heap_gpu(sampler_bindless_heap_current_);
-    xe_sampler_table_clear(&sampler_bindless_table_);
-  } else {
-    view_bindful_heap_pool_ =
-        std::make_unique<ui::d3d12::D3D12DescriptorHeapPool>(
-            device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            kViewBindfulHeapSize);
-    sampler_bindful_heap_pool_ =
-        std::make_unique<ui::d3d12::D3D12DescriptorHeapPool>(
-            device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerHeapSize);
+  if (!xe_descriptor_indices_init(&view_bindless_indices_, kViewBindlessHeapSize,
+                                  uint32_t(SystemBindlessView::kCount))) return false;
+  xe_descriptor_index_batch_clear(&view_bindless_pending_);
+  D3D12_DESCRIPTOR_HEAP_DESC view_bindless_heap_desc;
+  view_bindless_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+  view_bindless_heap_desc.NumDescriptors = kViewBindlessHeapSize;
+  view_bindless_heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+  view_bindless_heap_desc.NodeMask = 0;
+  if (FAILED(device->CreateDescriptorHeap(
+          &view_bindless_heap_desc, IID_PPV_ARGS(&view_bindless_heap_)))) {
+    XELOGE("Failed to create the bindless CBV/SRV/UAV descriptor heap");
+    return false;
   }
+  view_bindless_heap_cpu_start_ =
+      xe_d3d12_heap_cpu(view_bindless_heap_);
+  view_bindless_heap_gpu_start_ =
+      xe_d3d12_heap_gpu(view_bindless_heap_);
+
+  D3D12_DESCRIPTOR_HEAP_DESC sampler_bindless_heap_desc;
+  sampler_bindless_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
+  sampler_bindless_heap_desc.NumDescriptors = kSamplerHeapSize;
+  sampler_bindless_heap_desc.Flags =
+      D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+  sampler_bindless_heap_desc.NodeMask = 0;
+  if (FAILED(device->CreateDescriptorHeap(
+          &sampler_bindless_heap_desc,
+          IID_PPV_ARGS(&sampler_bindless_heap_current_)))) {
+    XELOGE("Failed to create the bindless sampler descriptor heap");
+    return false;
+  }
+  sampler_bindless_heap_cpu_start_ =
+      xe_d3d12_heap_cpu(sampler_bindless_heap_current_);
+  sampler_bindless_heap_gpu_start_ =
+      xe_d3d12_heap_gpu(sampler_bindless_heap_current_);
+  xe_sampler_table_clear(&sampler_bindless_table_);
 
   {
     // Fixed root signature for the native DXIL guest path. CBVs in space1,
@@ -848,7 +752,7 @@ bool D3D12CommandProcessor::SetupContext() {
 
   texture_cache_ = D3D12TextureCache::Create(
       *register_file_, *shared_memory_, draw_resolution_scale_x,
-      draw_resolution_scale_y, *this, bindless_resources_used_);
+      draw_resolution_scale_y, *this);
   if (!texture_cache_) {
     XELOGE("Failed to initialize the texture cache");
     return false;
@@ -860,7 +764,7 @@ bool D3D12CommandProcessor::SetupContext() {
 
   pipeline_cache_ = std::make_unique<PipelineCache>(
       *this, *register_file_, *render_target_cache_.get(),
-      bindless_resources_used_, zpd_hybrid_supported_);
+      zpd_hybrid_supported_);
   if (!pipeline_cache_->Initialize()) {
     XELOGE("Failed to initialize the graphics pipeline cache");
     return false;
@@ -1210,184 +1114,182 @@ bool D3D12CommandProcessor::SetupContext() {
     }
   }
 
-  if (bindless_resources_used_) {
-    // Create the system bindless descriptors once all resources are
-    // initialized.
-    // kNullRawSRV.
+  // Create the system bindless descriptors once all resources are
+  // initialized.
+  // kNullRawSRV.
+  ui::d3d12::util::CreateBufferRawSRV(
+      device,
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kNullRawSRV)),
+      nullptr, 0);
+  // kNullRawUAV.
+  ui::d3d12::util::CreateBufferRawUAV(
+      device,
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kNullRawUAV)),
+      nullptr, 0);
+  // kNullTexture2DArray.
+  D3D12_SHADER_RESOURCE_VIEW_DESC null_srv_desc;
+  null_srv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  null_srv_desc.Shader4ComponentMapping =
+      D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
+          D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
+          D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
+          D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
+          D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0);
+  null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+  null_srv_desc.Texture2DArray.MostDetailedMip = 0;
+  null_srv_desc.Texture2DArray.MipLevels = 1;
+  null_srv_desc.Texture2DArray.FirstArraySlice = 0;
+  null_srv_desc.Texture2DArray.ArraySize = 1;
+  null_srv_desc.Texture2DArray.PlaneSlice = 0;
+  null_srv_desc.Texture2DArray.ResourceMinLODClamp = 0.0f;
+  device->CreateShaderResourceView(
+      nullptr, &null_srv_desc,
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kNullTexture2DArray)));
+  // kNullTexture3D.
+  null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+  null_srv_desc.Texture3D.MostDetailedMip = 0;
+  null_srv_desc.Texture3D.MipLevels = 1;
+  null_srv_desc.Texture3D.ResourceMinLODClamp = 0.0f;
+  device->CreateShaderResourceView(
+      nullptr, &null_srv_desc,
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kNullTexture3D)));
+  // kNullTextureCube.
+  null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+  null_srv_desc.TextureCube.MostDetailedMip = 0;
+  null_srv_desc.TextureCube.MipLevels = 1;
+  null_srv_desc.TextureCube.ResourceMinLODClamp = 0.0f;
+  device->CreateShaderResourceView(
+      nullptr, &null_srv_desc,
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kNullTextureCube)));
+  // kSharedMemoryRawSRV.
+  shared_memory_->WriteRawSRVDescriptor(provider.OffsetViewDescriptor(
+      view_bindless_heap_cpu_start_,
+      uint32_t(SystemBindlessView::kSharedMemoryRawSRV)));
+  // kSharedMemoryRawUAV.
+  shared_memory_->WriteRawUAVDescriptor(provider.OffsetViewDescriptor(
+      view_bindless_heap_cpu_start_,
+      uint32_t(SystemBindlessView::kSharedMemoryRawUAV)));
+  // Device SRV + UAV pair for memexport draws that also read shared memory
+  // (guest vertex fetch via t0). Both address the device buffer.
+  shared_memory_->WriteRawSRVDescriptor(provider.OffsetViewDescriptor(
+      view_bindless_heap_cpu_start_,
+      uint32_t(SystemBindlessView::kSharedMemoryRawSRVForRW)));
+  shared_memory_->WriteRawUAVDescriptor(provider.OffsetViewDescriptor(
+      view_bindless_heap_cpu_start_,
+      uint32_t(SystemBindlessView::kSharedMemoryRawUAVForRW)));
+  // Host buffer pairs for two-buffer memexport routing, only when it exists.
+  // The read pair is [host SRV, null UAV], the write pair [null SRV, host
+  // UAV], matching the device layout above.
+  if (shared_memory_->GetHostBuffer()) {
     ui::d3d12::util::CreateBufferRawSRV(
         device,
         provider.OffsetViewDescriptor(
             view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kNullRawSRV)),
-        nullptr, 0);
-    // kNullRawUAV.
+            uint32_t(SystemBindlessView::kSharedMemoryHostRawSRV)),
+        shared_memory_->GetHostBuffer(), SharedMemory::kBufferSize);
     ui::d3d12::util::CreateBufferRawUAV(
         device,
         provider.OffsetViewDescriptor(
             view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kNullRawUAV)),
+            uint32_t(SystemBindlessView::kSharedMemoryHostNullRawUAV)),
         nullptr, 0);
-    // kNullTexture2DArray.
-    D3D12_SHADER_RESOURCE_VIEW_DESC null_srv_desc;
-    null_srv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    null_srv_desc.Shader4ComponentMapping =
-        D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
-            D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
-            D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
-            D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0,
-            D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_0);
-    null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-    null_srv_desc.Texture2DArray.MostDetailedMip = 0;
-    null_srv_desc.Texture2DArray.MipLevels = 1;
-    null_srv_desc.Texture2DArray.FirstArraySlice = 0;
-    null_srv_desc.Texture2DArray.ArraySize = 1;
-    null_srv_desc.Texture2DArray.PlaneSlice = 0;
-    null_srv_desc.Texture2DArray.ResourceMinLODClamp = 0.0f;
-    device->CreateShaderResourceView(
-        nullptr, &null_srv_desc,
+    ui::d3d12::util::CreateBufferRawSRV(
+        device,
         provider.OffsetViewDescriptor(
             view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kNullTexture2DArray)));
-    // kNullTexture3D.
-    null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
-    null_srv_desc.Texture3D.MostDetailedMip = 0;
-    null_srv_desc.Texture3D.MipLevels = 1;
-    null_srv_desc.Texture3D.ResourceMinLODClamp = 0.0f;
-    device->CreateShaderResourceView(
-        nullptr, &null_srv_desc,
+            uint32_t(SystemBindlessView::kSharedMemoryHostNullRawSRV)),
+        nullptr, 0);
+    ui::d3d12::util::CreateBufferRawUAV(
+        device,
         provider.OffsetViewDescriptor(
             view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kNullTexture3D)));
-    // kNullTextureCube.
-    null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-    null_srv_desc.TextureCube.MostDetailedMip = 0;
-    null_srv_desc.TextureCube.MipLevels = 1;
-    null_srv_desc.TextureCube.ResourceMinLODClamp = 0.0f;
-    device->CreateShaderResourceView(
-        nullptr, &null_srv_desc,
+            uint32_t(SystemBindlessView::kSharedMemoryHostRawUAV)),
+        shared_memory_->GetHostBuffer(), SharedMemory::kBufferSize);
+    // Host SRV + UAV pair for memexport draws that also read shared memory
+    // (guest vertex fetch via t0). Both address the host buffer.
+    ui::d3d12::util::CreateBufferRawSRV(
+        device,
         provider.OffsetViewDescriptor(
             view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kNullTextureCube)));
-    // kSharedMemoryRawSRV.
-    shared_memory_->WriteRawSRVDescriptor(provider.OffsetViewDescriptor(
-        view_bindless_heap_cpu_start_,
-        uint32_t(SystemBindlessView::kSharedMemoryRawSRV)));
-    // kSharedMemoryRawUAV.
-    shared_memory_->WriteRawUAVDescriptor(provider.OffsetViewDescriptor(
-        view_bindless_heap_cpu_start_,
-        uint32_t(SystemBindlessView::kSharedMemoryRawUAV)));
-    // Device SRV + UAV pair for memexport draws that also read shared memory
-    // (guest vertex fetch via t0). Both address the device buffer.
-    shared_memory_->WriteRawSRVDescriptor(provider.OffsetViewDescriptor(
-        view_bindless_heap_cpu_start_,
-        uint32_t(SystemBindlessView::kSharedMemoryRawSRVForRW)));
-    shared_memory_->WriteRawUAVDescriptor(provider.OffsetViewDescriptor(
-        view_bindless_heap_cpu_start_,
-        uint32_t(SystemBindlessView::kSharedMemoryRawUAVForRW)));
-    // Host buffer pairs for two-buffer memexport routing, only when it exists.
-    // The read pair is [host SRV, null UAV], the write pair [null SRV, host
-    // UAV], matching the device layout above.
-    if (shared_memory_->GetHostBuffer()) {
-      ui::d3d12::util::CreateBufferRawSRV(
-          device,
-          provider.OffsetViewDescriptor(
-              view_bindless_heap_cpu_start_,
-              uint32_t(SystemBindlessView::kSharedMemoryHostRawSRV)),
-          shared_memory_->GetHostBuffer(), SharedMemory::kBufferSize);
-      ui::d3d12::util::CreateBufferRawUAV(
-          device,
-          provider.OffsetViewDescriptor(
-              view_bindless_heap_cpu_start_,
-              uint32_t(SystemBindlessView::kSharedMemoryHostNullRawUAV)),
-          nullptr, 0);
-      ui::d3d12::util::CreateBufferRawSRV(
-          device,
-          provider.OffsetViewDescriptor(
-              view_bindless_heap_cpu_start_,
-              uint32_t(SystemBindlessView::kSharedMemoryHostNullRawSRV)),
-          nullptr, 0);
-      ui::d3d12::util::CreateBufferRawUAV(
-          device,
-          provider.OffsetViewDescriptor(
-              view_bindless_heap_cpu_start_,
-              uint32_t(SystemBindlessView::kSharedMemoryHostRawUAV)),
-          shared_memory_->GetHostBuffer(), SharedMemory::kBufferSize);
-      // Host SRV + UAV pair for memexport draws that also read shared memory
-      // (guest vertex fetch via t0). Both address the host buffer.
-      ui::d3d12::util::CreateBufferRawSRV(
-          device,
-          provider.OffsetViewDescriptor(
-              view_bindless_heap_cpu_start_,
-              uint32_t(SystemBindlessView::kSharedMemoryHostRawSRVForRW)),
-          shared_memory_->GetHostBuffer(), SharedMemory::kBufferSize);
-      ui::d3d12::util::CreateBufferRawUAV(
-          device,
-          provider.OffsetViewDescriptor(
-              view_bindless_heap_cpu_start_,
-              uint32_t(SystemBindlessView::kSharedMemoryHostRawUAVForRW)),
-          shared_memory_->GetHostBuffer(), SharedMemory::kBufferSize);
-    }
-    // kEdramRawSRV.
-    render_target_cache_->WriteEdramRawSRVDescriptor(
+            uint32_t(SystemBindlessView::kSharedMemoryHostRawSRVForRW)),
+        shared_memory_->GetHostBuffer(), SharedMemory::kBufferSize);
+    ui::d3d12::util::CreateBufferRawUAV(
+        device,
         provider.OffsetViewDescriptor(
             view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kEdramRawSRV)));
-    // kEdramR32UintSRV.
-    render_target_cache_->WriteEdramUintPow2SRVDescriptor(
-        provider.OffsetViewDescriptor(
-            view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kEdramR32UintSRV)),
-        2);
-    // kEdramR32G32UintSRV.
-    render_target_cache_->WriteEdramUintPow2SRVDescriptor(
-        provider.OffsetViewDescriptor(
-            view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kEdramR32G32UintSRV)),
-        3);
-    // kEdramR32G32B32A32UintSRV.
-    render_target_cache_->WriteEdramUintPow2SRVDescriptor(
-        provider.OffsetViewDescriptor(
-            view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kEdramR32G32B32A32UintSRV)),
-        4);
-    // kEdramRawUAV.
-    render_target_cache_->WriteEdramRawUAVDescriptor(
-        provider.OffsetViewDescriptor(
-            view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kEdramRawUAV)));
-    // kEdramR32UintUAV.
-    render_target_cache_->WriteEdramUintPow2UAVDescriptor(
-        provider.OffsetViewDescriptor(
-            view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kEdramR32UintUAV)),
-        2);
-    // kEdramR32G32UintUAV.
-    render_target_cache_->WriteEdramUintPow2UAVDescriptor(
-        provider.OffsetViewDescriptor(
-            view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kEdramR32G32UintUAV)),
-        3);
-    // kEdramR32G32B32A32UintUAV.
-    render_target_cache_->WriteEdramUintPow2UAVDescriptor(
-        provider.OffsetViewDescriptor(
-            view_bindless_heap_cpu_start_,
-            uint32_t(SystemBindlessView::kEdramR32G32B32A32UintUAV)),
-        4);
-    // kZpdCounterRawUAV.
-    WriteZPDCounterRawUAVDescriptor(provider.OffsetViewDescriptor(
-        view_bindless_heap_cpu_start_,
-        uint32_t(SystemBindlessView::kZpdCounterRawUAV)));
-    // kGammaRampTableSRV.
-    WriteGammaRampSRV(false,
-                      provider.OffsetViewDescriptor(
-                          view_bindless_heap_cpu_start_,
-                          uint32_t(SystemBindlessView::kGammaRampTableSRV)));
-    // kGammaRampPWLSRV.
-    WriteGammaRampSRV(true,
-                      provider.OffsetViewDescriptor(
-                          view_bindless_heap_cpu_start_,
-                          uint32_t(SystemBindlessView::kGammaRampPWLSRV)));
+            uint32_t(SystemBindlessView::kSharedMemoryHostRawUAVForRW)),
+        shared_memory_->GetHostBuffer(), SharedMemory::kBufferSize);
   }
+  // kEdramRawSRV.
+  render_target_cache_->WriteEdramRawSRVDescriptor(
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kEdramRawSRV)));
+  // kEdramR32UintSRV.
+  render_target_cache_->WriteEdramUintPow2SRVDescriptor(
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kEdramR32UintSRV)),
+      2);
+  // kEdramR32G32UintSRV.
+  render_target_cache_->WriteEdramUintPow2SRVDescriptor(
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kEdramR32G32UintSRV)),
+      3);
+  // kEdramR32G32B32A32UintSRV.
+  render_target_cache_->WriteEdramUintPow2SRVDescriptor(
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kEdramR32G32B32A32UintSRV)),
+      4);
+  // kEdramRawUAV.
+  render_target_cache_->WriteEdramRawUAVDescriptor(
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kEdramRawUAV)));
+  // kEdramR32UintUAV.
+  render_target_cache_->WriteEdramUintPow2UAVDescriptor(
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kEdramR32UintUAV)),
+      2);
+  // kEdramR32G32UintUAV.
+  render_target_cache_->WriteEdramUintPow2UAVDescriptor(
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kEdramR32G32UintUAV)),
+      3);
+  // kEdramR32G32B32A32UintUAV.
+  render_target_cache_->WriteEdramUintPow2UAVDescriptor(
+      provider.OffsetViewDescriptor(
+          view_bindless_heap_cpu_start_,
+          uint32_t(SystemBindlessView::kEdramR32G32B32A32UintUAV)),
+      4);
+  // kZpdCounterRawUAV.
+  WriteZPDCounterRawUAVDescriptor(provider.OffsetViewDescriptor(
+      view_bindless_heap_cpu_start_,
+      uint32_t(SystemBindlessView::kZpdCounterRawUAV)));
+  // kGammaRampTableSRV.
+  WriteGammaRampSRV(false,
+                    provider.OffsetViewDescriptor(
+                        view_bindless_heap_cpu_start_,
+                        uint32_t(SystemBindlessView::kGammaRampTableSRV)));
+  // kGammaRampPWLSRV.
+  WriteGammaRampSRV(true,
+                    provider.OffsetViewDescriptor(
+                        view_bindless_heap_cpu_start_,
+                        uint32_t(SystemBindlessView::kGammaRampPWLSRV)));
 
   // Initialize the occlusion query pool and resources.
   host_query_pool_ = std::make_unique<D3D12QueryPool>();
@@ -1459,23 +1361,14 @@ void D3D12CommandProcessor::ShutdownContext() {
 
   // Root signatures are used by pipelines, thus freed after the pipelines.
   ui::d3d12::util::ReleaseAndNull(root_signature_native_);
-  for (auto it : root_signatures_bindful_) {
-    it.second->Release();
-  }
-  root_signatures_bindful_.clear();
 
-  if (bindless_resources_used_) {
-    xe_sampler_table_clear(&sampler_bindless_table_);
-    ReleaseOverflowedSamplerHeaps();
-    xe_submitted_free(&sampler_bindless_heaps_overflowed_);
-    ui::d3d12::util::ReleaseAndNull(sampler_bindless_heap_current_);
-    xe_descriptor_index_batch_clear(&view_bindless_pending_);
-    xe_descriptor_indices_destroy(&view_bindless_indices_);
-    ui::d3d12::util::ReleaseAndNull(view_bindless_heap_);
-  } else {
-    sampler_bindful_heap_pool_.reset();
-    view_bindful_heap_pool_.reset();
-  }
+  xe_sampler_table_clear(&sampler_bindless_table_);
+  ReleaseOverflowedSamplerHeaps();
+  xe_submitted_free(&sampler_bindless_heaps_overflowed_);
+  ui::d3d12::util::ReleaseAndNull(sampler_bindless_heap_current_);
+  xe_descriptor_index_batch_clear(&view_bindless_pending_);
+  xe_descriptor_indices_destroy(&view_bindless_indices_);
+  ui::d3d12::util::ReleaseAndNull(view_bindless_heap_);
   constant_buffer_pool_.reset();
 
 #ifdef XENIA_LIBRETRO
@@ -2138,25 +2031,19 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                               : gamma_ramp_256_entry_table_up_to_date_) = true;
         }
 
-        // Destination, source, and if bindful, gamma ramp.
+        // Destination and source.
         ui::d3d12::util::DescriptorCpuGpuHandlePair apply_gamma_descriptors[3];
         ui::d3d12::util::DescriptorCpuGpuHandlePair
             apply_gamma_descriptor_gamma_ramp;
         if (!RequestOneUseSingleViewDescriptors(
-                bindless_resources_used_ ? 2 : 3, apply_gamma_descriptors)) {
+                2, apply_gamma_descriptors)) {
           return false;
         }
         // Must not call anything that can change the descriptor heap from now
         // on!
-        if (bindless_resources_used_) {
-          apply_gamma_descriptor_gamma_ramp = GetSystemBindlessViewHandlePair(
-              use_pwl_gamma_ramp ? SystemBindlessView::kGammaRampPWLSRV
-                                 : SystemBindlessView::kGammaRampTableSRV);
-        } else {
-          apply_gamma_descriptor_gamma_ramp = apply_gamma_descriptors[2];
-          WriteGammaRampSRV(use_pwl_gamma_ramp,
-                            apply_gamma_descriptor_gamma_ramp.first);
-        }
+        apply_gamma_descriptor_gamma_ramp = GetSystemBindlessViewHandlePair(
+            use_pwl_gamma_ramp ? SystemBindlessView::kGammaRampPWLSRV
+                               : SystemBindlessView::kGammaRampTableSRV);
 
         ID3D12Resource* guest_output_resource =
             static_cast<
@@ -2904,7 +2791,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
       XE_DRAW_EVENT(XE_DRAW_PLACEHOLDER, XE_DRAW_MISSING_DRAW);
       // No pipeline and no placeholder available (async_shader_skip_draws with
-      // no interpreter stand-in, bindful async, or a failed placeholder) - skip
+      // no interpreter stand-in or a failed placeholder) - skip
       // the draw until the real pipeline is ready.
       XELOGI(
           "Skipping draw - pipeline not ready: VS {:016X} mod {:016X}, PS "
@@ -3785,13 +3672,8 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     current_external_pipeline_ = nullptr;
     current_graphics_root_signature_ = nullptr;
     current_graphics_root_up_to_date_ = 0;
-    if (bindless_resources_used_) {
-      deferred_command_list_.SetDescriptorHeaps(view_bindless_heap_,
-                                                sampler_bindless_heap_current_);
-    } else {
-      view_bindful_heap_current_ = nullptr;
-      sampler_bindful_heap_current_ = nullptr;
-    }
+    deferred_command_list_.SetDescriptorHeaps(view_bindless_heap_,
+                                              sampler_bindless_heap_current_);
     primitive_topology_ = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
 
     render_target_cache_->BeginSubmission();
@@ -3815,28 +3697,12 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     cbuffer_binding_bool_loop_.up_to_date = false;
     cbuffer_binding_fetch_.up_to_date = false;
     cbuffer_binding_runtime_data_.up_to_date = false;
-    current_shared_memory_binding_is_uav_.reset();
-    if (bindless_resources_used_) {
-      cbuffer_binding_descriptor_indices_vertex_.up_to_date = false;
-      cbuffer_binding_descriptor_indices_pixel_.up_to_date = false;
-    } else {
-      draw_view_bindful_heap_index_ =
-          ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid;
-      draw_sampler_bindful_heap_index_ =
-          ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid;
-      bindful_textures_written_vertex_ = false;
-      bindful_textures_written_pixel_ = false;
-      bindful_samplers_written_vertex_ = false;
-      bindful_samplers_written_pixel_ = false;
-    }
+    cbuffer_binding_descriptor_indices_vertex_.up_to_date = false;
+    cbuffer_binding_descriptor_indices_pixel_.up_to_date = false;
 
     // Reclaim pool pages - no need to do this every small submission since some
     // may be reused.
     constant_buffer_pool_->Reclaim(frame_completed_);
-    if (!bindless_resources_used_) {
-      view_bindful_heap_pool_->Reclaim(frame_completed_);
-      sampler_bindful_heap_pool_->Reclaim(frame_completed_);
-    }
 
     pix_capturing_ =
         retro_atomic_exchange_int(&pix_capture_requested_, 0) != 0;
@@ -3973,13 +3839,8 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
       ui::d3d12::util::ReleaseAndNull(scratch_buffer_);
       scratch_buffer_size_ = 0;
 
-      if (bindless_resources_used_) {
-        xe_sampler_table_clear(&sampler_bindless_table_);
-        ReleaseOverflowedSamplerHeaps();
-      } else {
-        sampler_bindful_heap_pool_->ClearCache();
-        view_bindful_heap_pool_->ClearCache();
-      }
+      xe_sampler_table_clear(&sampler_bindless_table_);
+      ReleaseOverflowedSamplerHeaps();
       constant_buffer_pool_->ClearCache();
 
       texture_cache_->ClearCache();
@@ -4845,28 +4706,11 @@ void D3D12CommandProcessor::CreateQueryResources() {
   bool can_initialize_counter =
       (rov_path || zpd_hybrid_supported_) && command_list_2_;
 
-  ID3D12Resource* counter_buffer = nullptr;
-  uint32_t counter_capacity = 0;
-  if (host_query_pool_->EnsureInitialized(GetD3D12Provider(),
-                                          can_initialize_counter) &&
-      host_query_pool_->counter_initialized()) {
-    counter_buffer = host_query_pool_->counter_buffer();
-    counter_capacity = XE_QUERY_SLOTS;
-  }
-  if (bindless_resources_used_) {
-    WriteZPDCounterRawUAVDescriptor(GetD3D12Provider().OffsetViewDescriptor(
-        view_bindless_heap_cpu_start_,
-        uint32_t(SystemBindlessView::kZpdCounterRawUAV)));
-  } else if (bindful_zpd_counter_buffer_ != counter_buffer ||
-             bindful_zpd_counter_capacity_ != counter_capacity) {
-    // If the counter appears or changes after a bindful page was built,
-    // then an old page can end up counting into a null/stale UAV. So invalidate
-    // it and let the normal bindful rebuild pick up the current counter.
-    bindful_zpd_counter_buffer_ = counter_buffer;
-    bindful_zpd_counter_capacity_ = counter_capacity;
-    draw_view_bindful_heap_index_ =
-        ui::d3d12::D3D12DescriptorHeapPool::kHeapIndexInvalid;
-  }
+  host_query_pool_->EnsureInitialized(GetD3D12Provider(),
+                                      can_initialize_counter);
+  WriteZPDCounterRawUAVDescriptor(GetD3D12Provider().OffsetViewDescriptor(
+      view_bindless_heap_cpu_start_,
+      uint32_t(SystemBindlessView::kZpdCounterRawUAV)));
   if (zpd_rov_path_ && !IsQueryPoolReady()) {
     if (!command_list_2_) {
       XELOGW(

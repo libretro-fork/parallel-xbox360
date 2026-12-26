@@ -2119,9 +2119,11 @@ VulkanTextureCache::VulkanTexture::~VulkanTexture() {
       vulkan_texture_cache.command_processor_.GetVulkanDevice();
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
-  for (const auto& view_pair : views_) {
-    dfn.vkDestroyImageView(device, view_pair.second, nullptr);
+  for (uint32_t i = 0; i < views_.count; ++i) {
+    dfn.vkDestroyImageView(device, VkImageView(xe_views(&views_)[i].handle),
+                           nullptr);
   }
+  xe_views_free(&views_);
   // Clean up 3D-as-2D image views. The texture_3d_as_2d_ wrapper will clean
   // itself up via unique_ptr destructor.
   if (image_view_3d_as_2d_unsigned_ != VK_NULL_HANDLE) {
@@ -2179,11 +2181,14 @@ VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed,
   if (last_view_ != VK_NULL_HANDLE && last_view_key_ == view_key) {
     return last_view_;
   }
-  auto it = views_.find(view_key);
-  if (it != views_.end()) {
+  const xe_view* const existing = xe_view_find(&views_, view_key.key);
+  if (existing) {
     last_view_key_ = view_key;
-    last_view_ = it->second;
-    return it->second;
+    last_view_ = VkImageView(existing->handle);
+    return last_view_;
+  }
+  if (!xe_view_reserve(&views_)) {
+    return VK_NULL_HANDLE;
   }
 
   // Create a new view.
@@ -2226,7 +2231,7 @@ VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed,
         uint32_t(format), is_signed ? "" : "un", host_swizzle);
     return VK_NULL_HANDLE;
   }
-  views_.emplace(view_key, view);
+  xe_view_add(&views_, view_key.key, uint64_t(view));
   return view;
 }
 

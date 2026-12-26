@@ -1030,22 +1030,24 @@ void D3D12RenderTargetCache::Shutdown(bool from_destructor) {
   ui::d3d12::util::ReleaseAndNull(dump_root_signature_depth_);
   ui::d3d12::util::ReleaseAndNull(dump_root_signature_color_);
 
-  for (const auto& transfer_pipeline_array_pair :
-       transfer_stencil_bit_pipelines_) {
-    for (ID3D12PipelineState* transfer_pipeline :
-         transfer_pipeline_array_pair.second) {
+  uint32_t cursor = 0;
+  while (const std::array<ID3D12PipelineState*, 8>* const pipelines =
+             transfer_stencil_bit_pipelines_.Next(cursor)) {
+    for (ID3D12PipelineState* transfer_pipeline : *pipelines) {
       if (transfer_pipeline) {
         transfer_pipeline->Release();
       }
     }
   }
-  transfer_stencil_bit_pipelines_.clear();
-  for (const auto& transfer_pipeline_pair : transfer_pipelines_) {
-    if (transfer_pipeline_pair.second) {
-      transfer_pipeline_pair.second->Release();
+  transfer_stencil_bit_pipelines_.Clear();
+  cursor = 0;
+  while (ID3D12PipelineState* const* const transfer_pipeline =
+             transfer_pipelines_.Next(cursor)) {
+    if (*transfer_pipeline) {
+      (*transfer_pipeline)->Release();
     }
   }
-  transfer_pipelines_.clear();
+  transfer_pipelines_.Clear();
   for (size_t i = 0; i < xe::countof(transfer_root_signatures_); ++i) {
     ui::d3d12::util::ReleaseAndNull(transfer_root_signatures_[i]);
   }
@@ -2200,14 +2202,20 @@ D3D12RenderTargetCache::GetOrCreateTransferPipelines(
   bool dest_is_stencil_bit = (mode.output == EdramTransferOutput::kStencilBit);
 
   if (dest_is_stencil_bit) {
-    auto pipelines_it = transfer_stencil_bit_pipelines_.find(key);
-    if (pipelines_it != transfer_stencil_bit_pipelines_.end()) {
-      return pipelines_it->second[0] ? pipelines_it->second.data() : nullptr;
+    if (const std::array<ID3D12PipelineState*, 8>* const existing =
+            transfer_stencil_bit_pipelines_.Find(key)) {
+      return (*existing)[0] ? existing->data() : nullptr;
+    }
+    if (!transfer_stencil_bit_pipelines_.Reserve()) {
+      return nullptr;
     }
   } else {
-    auto pipeline_it = transfer_pipelines_.find(key);
-    if (pipeline_it != transfer_pipelines_.end()) {
-      return pipeline_it->second ? &pipeline_it->second : nullptr;
+    if (ID3D12PipelineState* const* const existing =
+            transfer_pipelines_.Find(key)) {
+      return *existing ? existing : nullptr;
+    }
+    if (!transfer_pipelines_.Reserve()) {
+      return nullptr;
     }
   }
 
@@ -2256,10 +2264,9 @@ D3D12RenderTargetCache::GetOrCreateTransferPipelines(
   if (!xe_dxil_build_edram_transfer(&options, &pixel_shader_dxil)) {
     XELOGE("D3D12RenderTargetCache: Failed to generate native ownership transfer shader 0x{:08X}", key.key);
     if (dest_is_stencil_bit) {
-      transfer_stencil_bit_pipelines_.emplace(
-          std::piecewise_construct, std::make_tuple(key), std::make_tuple());
+      transfer_stencil_bit_pipelines_.Add(key, {});
     } else {
-      transfer_pipelines_.emplace(key, nullptr);
+      transfer_pipelines_.Add(key, nullptr);
     }
     return nullptr;
   }
@@ -2310,10 +2317,7 @@ D3D12RenderTargetCache::GetOrCreateTransferPipelines(
     // Even if creation fails, still store the null pointers not to try to
     // create again.
     std::array<ID3D12PipelineState*, 8>& stencil_bit_pipelines =
-        transfer_stencil_bit_pipelines_
-            .emplace(std::piecewise_construct, std::make_tuple(key),
-                     std::make_tuple())
-            .first->second;
+        *transfer_stencil_bit_pipelines_.Add(key, {});
     bool stencil_pipelines_created = true;
     for (uint32_t i = 0; i < 8; ++i) {
       pipeline_desc.DepthStencilState.StencilWriteMask = UINT8(1) << i;
@@ -2370,7 +2374,7 @@ D3D12RenderTargetCache::GetOrCreateTransferPipelines(
     // again.
     // Return a pointer to the persistent location.
     ID3D12PipelineState*& inserted_pipeline =
-        transfer_pipelines_.emplace(key, pipeline).first->second;
+        *transfer_pipelines_.Add(key, pipeline);
     pipelines = inserted_pipeline ? &inserted_pipeline : nullptr;
   }
   // TODO(Triang3l): Pipeline state name debug names (lots of variables - but
