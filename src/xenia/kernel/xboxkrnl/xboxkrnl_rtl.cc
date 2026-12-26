@@ -525,14 +525,28 @@ static_assert(offsetof(X_KPCR, prcb_data) +
                   offsetof(X_KPRCB, current_thread) ==
               XE_GUEST_PCR_THREAD);
 
-void xeRtlInitializeCriticalSection(X_RTL_CRITICAL_SECTION* cs,
-                                    uint32_t cs_ptr) {
-  cs->header.type = X_OBJECT_TYPES::EventSynchronizationObject;
-  cs->header.absolute = 0;  // spin count div 256
+// A thread may be waiting for this in WaitForInitialization, on any host
+// thread: free only once the rest is there, and the first word last.
+static void InitializeCriticalSection(X_RTL_CRITICAL_SECTION* cs,
+                                      uint32_t spin_count_div_256) {
+  X_DISPATCH_HEADER header = cs->header;
+  header.type = X_OBJECT_TYPES::EventSynchronizationObject;
+  header.absolute = spin_count_div_256;
+  int first_word;
+  std::memcpy(&first_word, &header, sizeof(first_word));
   cs->header.signal_state = 0;
-  cs->lock_count = -1;
   cs->recursion_count = 0;
   cs->owning_thread = 0;
+  retro_atomic_int_t* const lock_count =
+      reinterpret_cast<retro_atomic_int_t*>(&cs->lock_count);
+  retro_atomic_int_t* const words = reinterpret_cast<retro_atomic_int_t*>(cs);
+  retro_atomic_store_release_int(lock_count, -1);
+  retro_atomic_store_release_int(words, first_word);
+}
+
+void xeRtlInitializeCriticalSection(X_RTL_CRITICAL_SECTION* cs,
+                                    uint32_t cs_ptr) {
+  InitializeCriticalSection(cs, 0);
 }
 
 void RtlInitializeCriticalSection_entry(pointer_t<X_RTL_CRITICAL_SECTION> cs) {
@@ -550,12 +564,7 @@ X_STATUS xeRtlInitializeCriticalSectionAndSpinCount(X_RTL_CRITICAL_SECTION* cs,
     spin_count_div_256 = 255;
   }
 
-  cs->header.type = X_OBJECT_TYPES::EventSynchronizationObject;
-  cs->header.absolute = spin_count_div_256;
-  cs->header.signal_state = 0;
-  cs->lock_count = -1;
-  cs->recursion_count = 0;
-  cs->owning_thread = 0;
+  InitializeCriticalSection(cs, spin_count_div_256);
 
   return X_STATUS_SUCCESS;
 }
@@ -576,6 +585,30 @@ static void CriticalSectionPrefetchW(const void* vp) {
 #endif
 }
 
+// Dead or Alive 4 starts its loader thread and only then initializes what that
+// thread enters first. The console's thread is there later. A thread that came
+// too early was counted as waiting for whoever has it, and with the count set
+// to free after that nobody ever woke it: no more was loaded.
+static void WaitForInitialization(X_RTL_CRITICAL_SECTION* cs) {
+  uint32_t words[7];
+  XThread* const thread = XThread::GetCurrentThread();
+  retro_atomic_int_t* const first_word =
+      reinterpret_cast<retro_atomic_int_t*>(cs);
+  uint64_t interval = uint64_t(int64_t(-10000));  // 1 ms
+  while (true) {
+    words[0] = uint32_t(retro_atomic_load_acquire_int(first_word));
+    if (words[0]) {
+      return;
+    }
+    std::memcpy(words + 1, reinterpret_cast<const uint8_t*>(cs) + 4,
+                sizeof(words) - 4);
+    if (!xe_guest_lock_is_blank(words)) {
+      return;
+    }
+    KeDelayExecutionThread(0, 0, &interval, thread->thread_state()->context());
+  }
+}
+
 void RtlEnterCriticalSection_entry(pointer_t<X_RTL_CRITICAL_SECTION> cs) {
   if (!cs.guest_address()) {
     XELOGE("Null critical section in RtlEnterCriticalSection!");
@@ -584,6 +617,7 @@ void RtlEnterCriticalSection_entry(pointer_t<X_RTL_CRITICAL_SECTION> cs) {
   CriticalSectionPrefetchW(&cs->lock_count);
   retro_atomic_int_t* lock_count =
       reinterpret_cast<retro_atomic_int_t*>(&cs->lock_count);
+  WaitForInitialization(cs);
   uint32_t cur_thread = XThread::GetCurrentThread()->guest_object();
   uint32_t spin_count = cs->header.absolute * 256;
 

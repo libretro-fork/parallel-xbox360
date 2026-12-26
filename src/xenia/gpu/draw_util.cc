@@ -856,7 +856,7 @@ uint32_t GetNormalizedColorMask(const RegisterFile& regs,
 }
 
 void AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
-                        std::vector<MemExportRange>& ranges_out) {
+                        xe_memexport_ranges& ranges_out) {
   if (!shader.memexport_eM_written()) {
     // The shader has eA writes, but no real exports.
     return;
@@ -864,7 +864,16 @@ void AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
   uint32_t float_constants_base = shader.type() == xenos::ShaderType::kVertex
                                       ? regs.Get<reg::SQ_VS_CONST>().base
                                       : regs.Get<reg::SQ_PS_CONST>().base;
-  for (uint32_t constant_index : shader.memexport_stream_constants()) {
+  const uint32_t* const constants = shader.memexport_stream_constants();
+  for (uint32_t constant_index = 0; constant_index < XE_MEMEXPORT_STREAMS;
+       ++constant_index) {
+    if (!(constants[constant_index >> 5] >> (constant_index & 31))) {
+      constant_index |= 31;
+      continue;
+    }
+    if (!((constants[constant_index >> 5] >> (constant_index & 31)) & 1)) {
+      continue;
+    }
     xenos::xe_gpu_memexport_stream_t stream =
         regs.GetMemExportStream(float_constants_base + constant_index);
     // Safety checks for stream constants potentially not set up if the export
@@ -904,23 +913,12 @@ void AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
     uint32_t stream_size_bytes =
         stream.index_count * (format_info.bits_per_pixel >> 3);
     // Mask to physical like the shader - the guest may use a mirror window.
-    uint32_t stream_base_address_dwords =
-        xenos::CpuToGpu(uint32_t(stream.base_address) << 2) >> 2;
     // Try to reduce the number of shared memory operations when writing
     // different elements into the same buffer through different exports
     // (happens in 4D5307E6).
-    bool range_reused = false;
-    for (MemExportRange& range : ranges_out) {
-      if (range.base_address_dwords == stream_base_address_dwords) {
-        range.size_bytes = std::max(range.size_bytes, stream_size_bytes);
-        range_reused = true;
-        break;
-      }
-    }
-    // Add a new range if haven't expanded an existing one.
-    if (!range_reused) {
-      ranges_out.emplace_back(stream_base_address_dwords, stream_size_bytes);
-    }
+    xe_memexport_ranges_add(&ranges_out,
+                            xenos::CpuToGpu(uint32_t(stream.base_address) << 2),
+                            stream_size_bytes);
   }
 }
 

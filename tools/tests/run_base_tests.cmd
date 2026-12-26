@@ -167,6 +167,14 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\index-cache-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_memory_watch_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\memory-watch-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\memory-watch-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_memexport_staged_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\memexport-staged-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\memexport-staged-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_xex_exports_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\xex-exports-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\xex-exports-check.exe

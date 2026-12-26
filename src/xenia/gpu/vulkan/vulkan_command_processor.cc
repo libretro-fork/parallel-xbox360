@@ -176,7 +176,7 @@ void VulkanCommandProcessor::ClearReadbackBuffers() {
   if (AwaitAllQueueOperationsCompletion()) {
     ClearReadbackStagingBuffers();
     // Their staging buffers are gone, so there is nothing left to copy out.
-    memexport_staged_.clear();
+    memexport_staged_.count = 0;
   }
 }
 
@@ -1559,7 +1559,7 @@ void VulkanCommandProcessor::ShutdownContext() {
   // null (routing disabled) until the pool is recreated.
   shared_memory_host_and_edram_descriptor_set_ = VK_NULL_HANDLE;
   ResetMemexportPages();
-  memexport_staged_.clear();
+  memexport_staged_.count = 0;
   zpd_counter_descriptor_buffer_ = VK_NULL_HANDLE;
   zpd_counter_descriptor_range_ = 0;
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
@@ -3444,7 +3444,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   const ui::vulkan::VulkanDevice::Properties& device_properties =
       GetVulkanDevice()->properties();
 
-  memexport_ranges_.clear();
+  memexport_ranges_.count = 0;
 
   // Vertex shader analysis.
   auto vertex_shader = static_cast<VulkanShader*>(active_vertex_shader());
@@ -3501,9 +3501,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   }
   // Exports land in guest RAM through the host buffer.
   if (shared_memory_host_and_edram_descriptor_set_ != VK_NULL_HANDLE) {
-    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
-      ProvideResolveOutputForGpuWrite(memexport_range.base_address_dwords << 2,
-                                      memexport_range.size_bytes);
+    for (uint32_t i = 0; i < memexport_ranges_.count; ++i) {
+      const xe_memexport_run& memexport_range = memexport_ranges_.runs[i];
+      ProvideResolveOutputForGpuWrite(memexport_range.base,
+                                      memexport_range.size);
     }
   }
 
@@ -4155,26 +4156,26 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // Synchronize the memory pages backing memory scatter export streams, and
   // calculate the range that includes the streams for the buffer barrier.
   uint32_t memexport_extent_start = UINT32_MAX, memexport_extent_end = 0;
-  for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
-    uint32_t memexport_range_base_bytes = memexport_range.base_address_dwords
-                                          << 2;
+  for (uint32_t i = 0; i < memexport_ranges_.count; ++i) {
+    const xe_memexport_run& memexport_range = memexport_ranges_.runs[i];
+    uint32_t memexport_range_base_bytes = memexport_range.base;
     // Host-routed producers write output to host_buffer_ (guest RAM), not the
     // device buffer, so this upload is redundant. It also drops the draw when
     // the guest committed only part of the declared capacity, so skip it.
     if (!route_to_host &&
         !shared_memory_->RequestRange(memexport_range_base_bytes,
-                                      memexport_range.size_bytes)) {
+                                      memexport_range.size)) {
       XELOGE(
           "Failed to request memexport stream at 0x{:08X} (size {}) in the "
           "shared memory",
-          memexport_range_base_bytes, memexport_range.size_bytes);
+          memexport_range_base_bytes, memexport_range.size);
       return false;
     }
     memexport_extent_start =
         std::min(memexport_extent_start, memexport_range_base_bytes);
     memexport_extent_end =
         std::max(memexport_extent_end,
-                 memexport_range_base_bytes + memexport_range.size_bytes);
+                 memexport_range_base_bytes + memexport_range.size);
   }
 
   // Insert the shared memory barrier if needed.
@@ -4279,23 +4280,22 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   PopDebugMarker();
 
   // Invalidate textures in memexported memory and watch for changes.
-  for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
-    shared_memory_->RangeWrittenByGpu(memexport_range.base_address_dwords << 2,
-                                      memexport_range.size_bytes,
-                                      !route_to_host);
+  for (uint32_t i = 0; i < memexport_ranges_.count; ++i) {
+    const xe_memexport_run& memexport_range = memexport_ranges_.runs[i];
+    shared_memory_->RangeWrittenByGpu(memexport_range.base,
+                                      memexport_range.size, !route_to_host);
   }
 
-  if (!memexport_ranges_.empty()) {
+  if (memexport_ranges_.count) {
     if (route_to_host) {
       // Producer draw: output landed in host_buffer_ (guest RAM), already CPU
       // coherent, so no readback. Just record the written pages. Consumers then
       // route to host_buffer_ (geometry) or copy their own range into the
       // device buffer on demand (texture loads).
-      for (const draw_util::MemExportRange& memexport_range :
-           memexport_ranges_) {
+      for (uint32_t i = 0; i < memexport_ranges_.count; ++i) {
+        const xe_memexport_run& memexport_range = memexport_ranges_.runs[i];
         MarkMemexportPagesWritten(
-            memexport_range.base_address_dwords << 2,
-            memexport_range.size_bytes,
+            memexport_range.base, memexport_range.size,
             IsMemexportAwaited(memexport_used_vertex, memexport_used_pixel));
       }
     } else if (!shared_memory_->is_zero_copy()) {
@@ -4313,19 +4313,20 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
 // out waits, so it is deferred to FlushMemexportStagingReadback, where one wait
 // covers every producer since the last one.
 void VulkanCommandProcessor::StageMemexportReadback() {
-  if (memexport_ranges_.empty()) {
+  if (!memexport_ranges_.count) {
     return;
   }
   shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
   SubmitBarriers(true);
   VkBuffer device_buffer = shared_memory_->buffer();
-  for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
-    uint32_t base_bytes = memexport_range.base_address_dwords << 2;
+  for (uint32_t i = 0; i < memexport_ranges_.count; ++i) {
+    const xe_memexport_run& memexport_range = memexport_ranges_.runs[i];
+    uint32_t base_bytes = memexport_range.base;
     if (base_bytes >= SharedMemory::kBufferSize) {
       continue;
     }
-    uint32_t size_bytes = std::min(memexport_range.size_bytes,
-                                   SharedMemory::kBufferSize - base_bytes);
+    uint32_t size_bytes =
+        std::min(memexport_range.size, SharedMemory::kBufferSize - base_bytes);
     // The declared capacity can run past what the guest committed, and the
     // copy out would write guest memory that isn't there.
     size_bytes = WritableGuestRangeLength(base_bytes, size_bytes);
@@ -4333,11 +4334,11 @@ void VulkanCommandProcessor::StageMemexportReadback() {
       continue;
     }
     uint64_t key = MakeReadbackResolveKey(base_bytes, size_bytes);
-    ReadbackStagingSlot* slot = AcquireReadbackStagingSlot(key, size_bytes);
-    if (slot == nullptr) {
+    const uint32_t staging_index = AcquireReadbackStaging(key, size_bytes);
+    if (staging_index == XE_STAGED_NONE) {
       continue;
     }
-    VkBuffer staging_buffer = slot->buffer.buffer;
+    VkBuffer staging_buffer = readback_staging_buffers_[staging_index].buffer;
     OrderReadbackStagingWrite(staging_buffer);
     SubmitBarriers(true);
     InsertDebugMarker("Memexport Readback (staging): 0x%08X, %u bytes",
@@ -4348,12 +4349,7 @@ void VulkanCommandProcessor::StageMemexportReadback() {
     copy_region.size = size_bytes;
     deferred_command_buffer_.CmdVkCopyBuffer(device_buffer, staging_buffer, 1,
                                              &copy_region);
-    // Its buffer now holds the newer output, so keep one entry, at the back -
-    // copy out order is what decides overlapping ranges.
-    std::erase_if(memexport_staged_, [key](const MemexportStagedRange& staged) {
-      return staged.key == key;
-    });
-    memexport_staged_.push_back({key, base_bytes, size_bytes, 0});
+    xe_staged_put(&memexport_staged_, staging_index, base_bytes, size_bytes);
     // The fence and coherency waits are driven by the page marks. Staged output
     // is awaited from either stage, as only a wait copies it before frame end.
     MarkMemexportPagesWritten(base_bytes, size_bytes,
@@ -4362,7 +4358,7 @@ void VulkanCommandProcessor::StageMemexportReadback() {
 }
 
 void VulkanCommandProcessor::FlushMemexportStagingReadback() {
-  if (memexport_staged_.empty()) {
+  if (!memexport_staged_.count) {
     return;
   }
   // Staged output is about to reach guest RAM, so no fence need await it.
@@ -4373,24 +4369,22 @@ void VulkanCommandProcessor::FlushMemexportStagingReadback() {
     XELOGE(
         "VulkanCommandProcessor: Failed to complete the submission for "
         "memexport staging readback");
-    memexport_staged_.clear();
+    memexport_staged_.count = 0;
     return;
   }
-  for (const MemexportStagedRange& staged : memexport_staged_) {
-    ReadbackStagingSlot* slot = FindReadbackStagingSlot(staged.key);
-    if (slot == nullptr) {
-      continue;
-    }
+  for (uint32_t i = 0; i < memexport_staged_.count; ++i) {
+    const xe_staged_copy& staged = memexport_staged_.copies[i];
     // The guest may have decommitted the range since the draw that staged it.
     uint32_t length = WritableGuestRangeLength(staged.address, staged.length);
     if (!length) {
       continue;
     }
-    const ReadbackStagingBuffer& staging = slot->buffer;
+    const ReadbackStagingBuffer& staging =
+        readback_staging_buffers_[staged.buffer];
     InvalidateReadbackStaging(staging);
     ReadbackStagingToGuestRam(staging, staged.offset, staged.address, length);
   }
-  memexport_staged_.clear();
+  memexport_staged_.count = 0;
 }
 
 bool VulkanCommandProcessor::EnsureMemexportRangeInDeviceBuffer(

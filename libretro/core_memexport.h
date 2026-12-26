@@ -14,6 +14,26 @@ typedef struct xe_memexport_map {
   int any;
 } xe_memexport_map;
 typedef struct xe_memexport_run { uint32_t base, size; } xe_memexport_run;
+/* What a draw may export to: one range for each stream constant, of which
+ * either shader has 256. */
+#define XE_MEMEXPORT_STREAMS 256
+typedef struct xe_memexport_ranges {
+  uint32_t count;
+  xe_memexport_run runs[XE_MEMEXPORT_STREAMS * 2];
+} xe_memexport_ranges;
+/* Streams with one base, for different elements of it, are one range. */
+static INLINE void xe_memexport_ranges_add(xe_memexport_ranges *ranges,
+    uint32_t base, uint32_t size) {
+  uint32_t i;
+  for (i = 0; i < ranges->count; ++i)
+    if (ranges->runs[i].base == base) {
+      if (ranges->runs[i].size < size) ranges->runs[i].size = size;
+      return;
+    }
+  if (ranges->count == XE_MEMEXPORT_STREAMS * 2) return;
+  ranges->runs[ranges->count].base = base;
+  ranges->runs[ranges->count++].size = size;
+}
 typedef struct xe_memexport_cursor {
   const uint64_t *words;
   uint32_t page, last, base, end;

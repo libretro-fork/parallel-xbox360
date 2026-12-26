@@ -11,6 +11,7 @@
 #define XENIA_GPU_SHARED_MEMORY_H_
 
 #include "libretro/core_compared_pages.h"
+#include "libretro/core_memory_watch.h"
 #include "libretro/core_upload_scan.h"
 #include "xenia/memory.h"
 
@@ -66,6 +67,7 @@ class SharedMemory {
   // Called with the global critical region locked. Do NOT watch or unwatch
   // ranges from within it! The watch for the callback is cancelled after the
   // callback - the handle becomes invalid.
+  // Null if there is no room: nobody will tell of changes.
   WatchHandle WatchMemoryRange(uint32_t start, uint32_t length,
                                WatchCallback callback, void* callback_context,
                                void* callback_data, uint64_t callback_argument);
@@ -175,7 +177,8 @@ class SharedMemory {
 
   bool EnsureHostGpuMemoryAllocated(uint32_t start, uint32_t length);
   uint32_t host_gpu_memory_sparse_granularity_log2_ = UINT32_MAX;
-  std::vector<uint64_t> host_gpu_memory_sparse_allocated_;
+  // Allocations are no smaller than kHostGpuMemoryOptimalSparseAllocationLog2.
+  uint64_t host_gpu_memory_sparse_allocated_[2] = {};
   uint32_t host_gpu_memory_sparse_allocations_ = 0;
   uint32_t host_gpu_memory_sparse_used_bytes_ = 0;
 
@@ -227,64 +230,15 @@ class SharedMemory {
     GlobalWatchCallback callback;
     void* callback_context;
   };
-  std::vector<GlobalWatch*> global_watches_;
-  struct WatchNode;
-  // Watched range placed by other GPU subsystems.
-  struct WatchRange {
-    union {
-      struct {
-        WatchCallback callback;
-        void* callback_context;
-        void* callback_data;
-        uint64_t callback_argument;
-        WatchNode* node_first;
-        uint32_t page_first;
-        uint32_t page_last;
-      };
-      WatchRange* next_free;
-    };
-  };
-  // Node for faster checking of watches when pages have been written to - all
-  // 512 MB are split into smaller equally sized buckets, and then ranges are
-  // linearly checked.
-  struct WatchNode {
-    union {
-      struct {
-        WatchRange* range;
-        // Link to another node of this watched range in the next bucket.
-        WatchNode* range_node_next;
-        // Links to nodes belonging to other watched ranges in the bucket.
-        WatchNode* bucket_node_previous;
-        WatchNode* bucket_node_next;
-      };
-      WatchNode* next_free;
-    };
-  };
-  static constexpr uint32_t kWatchBucketSizeLog2 = 22;
-  static constexpr uint32_t kWatchBucketCount =
-      1 << (kBufferSizeLog2 - kWatchBucketSizeLog2);
-  WatchNode* watch_buckets_[kWatchBucketCount] = {};
-  // Allocation from pools - taking new WatchRanges and WatchNodes from the free
-  // list, and if there are none, creating a pool if the current one is fully
-  // used, and linearly allocating from the current pool.
-  static constexpr uint32_t kWatchRangePoolSize = 8192;
-  static constexpr uint32_t kWatchNodePoolSize = 8192;
-  std::vector<WatchRange*> watch_range_pools_;
-  std::vector<WatchNode*> watch_node_pools_;
-  uint32_t watch_range_current_pool_allocated_ = 0;
-  uint32_t watch_node_current_pool_allocated_ = 0;
-  WatchRange* watch_range_first_free_ = nullptr;
-  WatchNode* watch_node_first_free_ = nullptr;
-
-
+  // The callback is null in those not registered.
+  GlobalWatch global_watches_[4] = {};
+  // Watched ranges placed by other GPU subsystems.
+  xe_memory_watch watches_ = {};
 
   // Triggers the watches (global and per-range), removing triggered range
   // watches.
   void FireWatches(uint32_t page_first, uint32_t page_last,
                    bool invalidated_by_gpu);
-  // Unlinks and frees the range and its nodes. Call this in the global critical
-  // region.
-  void UnlinkWatchRange(WatchRange* range);
 };
 
 }  // namespace gpu

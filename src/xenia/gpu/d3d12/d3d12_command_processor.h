@@ -16,6 +16,7 @@
 #include "libretro/core_submitted.h"
 #include "libretro/core_submission_counter.h"
 #include "libretro/core_memexport.h"
+#include "libretro/core_memexport_staged.h"
 #include "libretro/core_resolve_readback.h"
 #include "libretro/core_resolve_owners.h"
 #include "libretro/core_resolve_recent.h"
@@ -441,16 +442,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
   void AwaitMemexportSubmission(uint64_t submission) {
     CheckSubmissionCompletion(submission);
   }
-  // Export ranges staged but not yet copied out, in record order - a later
-  // copy of an overlapping range has to win.
-  struct MemexportStagedRange {
-    uint64_t key;
-    uint32_t address;
-    uint32_t length;
-    // Where address lies in the slot's buffer.
-    uint32_t offset;
-  };
-  std::vector<MemexportStagedRange> memexport_staged_;
 
  private:
   static constexpr uint32_t kQueueFrames = 3;
@@ -954,7 +945,7 @@ class D3D12CommandProcessor final : public CommandProcessor {
   bool pix_capturing_;
 
   // Temporary storage for memexport stream constants used in the draw.
-  std::vector<draw_util::MemExportRange> memexport_ranges_;
+  xe_memexport_ranges memexport_ranges_ = {};
 
   // Debug marker support for PIX/RenderDoc/debug tools.
   bool debug_markers_enabled_ = false;

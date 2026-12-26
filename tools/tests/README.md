@@ -421,8 +421,8 @@ beside other allocations.
 `run_guest_wait_tests.sh` and `.cmd` run guest threads that wait: two sets and a
 pulse with nobody run in between, a set and a reset at once, headers the title
 writes itself, a semaphore where an event was, a thread that ends with a read
-still pending, and requests issued as soon as the last one's status is there. A
-number after the test's name runs one group.
+still pending, requests issued as soon as the last one's status is there, and critical
+sections that are entered before they are initialized. A number after the test's name runs one group.
 
 `run_guest_music_tests.sh` and `.cmd` send the music player's messages as a title
 does, with silent songs and a sound device that takes blocks when it is let: lists,
@@ -448,6 +448,12 @@ holds `core_query_slots.h` against a plain list of the host's queries.
 the same for what waits for the GPU, for the host's samplers with the oldest dropped
 from a full table, and for converted index buffers with writes to them before, during
 and after the conversion.
+`core_memory_watch_test.c` holds the ranges of `core_memory_watch.h` against a list,
+its links and free places too, up to a full table. `core_memexport_staged_test.c`
+stages exports that overlap, with other writes between, and compares every byte that
+is copied out with what was written there last.
+`run_shared_memory_watch_tests.sh` has watches taken back while another thread writes to
+the memory, with the core's `SharedMemory`.
 
 `run_guest_xam_tests.sh` and `.cmd` do the same for XAM and for the thread and wait
 exports: streams and datagrams on the loopback, waits, tasks, threads that cannot be

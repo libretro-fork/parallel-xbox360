@@ -187,7 +187,7 @@ bool VulkanSharedMemory::Initialize() {
       Shutdown();
       return false;
     }
-    buffer_memory_.push_back(buffer_memory);
+    buffer_memory_[buffer_memory_count_++] = buffer_memory;
     if (dfn.vkBindBufferMemory(device, buffer_, buffer_memory, 0) !=
         VK_SUCCESS) {
       XELOGE("Shared memory: Failed to bind memory to the Vulkan buffer");
@@ -362,7 +362,7 @@ bool VulkanSharedMemory::TryInitializeZeroCopy() {
     buffer_ = VK_NULL_HANDLE;
     return false;
   }
-  buffer_memory_.push_back(buffer_memory);
+  buffer_memory_[buffer_memory_count_++] = buffer_memory;
   zero_copy_ = true;
   XELOGI("Shared memory: using zero-copy guest RAM aliasing");
   return true;
@@ -394,10 +394,10 @@ void VulkanSharedMemory::Shutdown(bool from_destructor) {
   const VkDevice device = vulkan_device->device();
 
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, buffer_);
-  for (VkDeviceMemory memory : buffer_memory_) {
-    dfn.vkFreeMemory(device, memory, nullptr);
+  for (uint32_t i = 0; i < buffer_memory_count_; ++i) {
+    dfn.vkFreeMemory(device, buffer_memory_[i], nullptr);
   }
-  buffer_memory_.clear();
+  buffer_memory_count_ = 0;
   zero_copy_ = false;
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
                                          host_buffer_);
@@ -492,7 +492,7 @@ bool VulkanSharedMemory::AllocateSparseHostGpuMemoryRange(
     XELOGE("Shared memory: Failed to allocate sparse buffer memory");
     return false;
   }
-  buffer_memory_.push_back(memory);
+  buffer_memory_[buffer_memory_count_++] = memory;
 
   VkPipelineStageFlags bind_wait_stage_mask =
       VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
@@ -572,7 +572,7 @@ bool VulkanSharedMemory::UploadRanges(
       command_processor_.deferred_command_buffer();
   uint64_t submission_current = command_processor_.GetCurrentSubmission();
   bool successful = true;
-  upload_regions_.clear();
+  upload_region_count_ = 0;
   VkBuffer upload_buffer_previous = VK_NULL_HANDLE;
 
   // for (auto upload_range : upload_page_ranges) {
@@ -629,15 +629,16 @@ bool VulkanSharedMemory::UploadRanges(
             memory().TranslatePhysical(upload_range_start << page_size_log2()),
             upload_buffer_size);
       }
-      if (upload_buffer_previous != upload_buffer && !upload_regions_.empty()) {
+      if (upload_region_count_ &&
+          (upload_buffer_previous != upload_buffer ||
+           upload_region_count_ == xe::countof(upload_regions_))) {
         assert_true(upload_buffer_previous != VK_NULL_HANDLE);
         command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
-                                       uint32_t(upload_regions_.size()),
-                                       upload_regions_.data());
-        upload_regions_.clear();
+                                       upload_region_count_, upload_regions_);
+        upload_region_count_ = 0;
       }
       upload_buffer_previous = upload_buffer;
-      VkBufferCopy& upload_region = upload_regions_.emplace_back();
+      VkBufferCopy& upload_region = upload_regions_[upload_region_count_++];
       upload_region.srcOffset = upload_buffer_offset;
       upload_region.dstOffset =
           VkDeviceSize(upload_range_start << page_size_log2());
@@ -651,12 +652,11 @@ bool VulkanSharedMemory::UploadRanges(
       break;
     }
   }
-  if (!upload_regions_.empty()) {
+  if (upload_region_count_) {
     assert_true(upload_buffer_previous != VK_NULL_HANDLE);
     command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
-                                   uint32_t(upload_regions_.size()),
-                                   upload_regions_.data());
-    upload_regions_.clear();
+                                   upload_region_count_, upload_regions_);
+    upload_region_count_ = 0;
   }
   command_processor_.PopDebugMarker();
   return successful;

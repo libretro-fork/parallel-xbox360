@@ -108,7 +108,7 @@ void D3D12CommandProcessor::ClearReadbackBuffers() {
   if (AwaitAllQueueOperationsCompletion()) {
     ClearReadbackStagingBuffers();
     // Their staging buffers are gone, so there is nothing left to copy out.
-    memexport_staged_.clear();
+    memexport_staged_.count = 0;
   }
 }
 
@@ -1404,7 +1404,7 @@ void D3D12CommandProcessor::ShutdownContext() {
   AwaitAllQueueOperationsCompletion();
 
   ResetMemexportPages();
-  memexport_staged_.clear();
+  memexport_staged_.count = 0;
   ResetResolveReadWatch();
   DestroyResolveFaultCopy();
   if (staged_resolve_buffer_.mapped) {
@@ -2672,7 +2672,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       pixel_shader && (pixel_shader->memexport_eM_written() != 0);
   const bool memexport_used = memexport_used_vertex || memexport_used_pixel;
 
-  memexport_ranges_.clear();
+  memexport_ranges_.count = 0;
   if (memexport_used_vertex) {
     draw_util::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
   }
@@ -2681,9 +2681,10 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
   // Exports land in guest RAM through the host buffer.
   if (shared_memory_->GetHostBuffer() != nullptr) {
-    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
-      ProvideResolveOutputForGpuWrite(memexport_range.base_address_dwords << 2,
-                                      memexport_range.size_bytes);
+    for (uint32_t i = 0; i < memexport_ranges_.count; ++i) {
+      const xe_memexport_run& memexport_range = memexport_ranges_.runs[i];
+      ProvideResolveOutputForGpuWrite(memexport_range.base,
+                                      memexport_range.size);
     }
   }
 
@@ -3129,15 +3130,14 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   // draw when the guest committed only part of the declared capacity, so skip
   // it.
   if (!route_to_host) {
-    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
-      if (!shared_memory_->RequestRange(
-              memexport_range.base_address_dwords << 2,
-              memexport_range.size_bytes)) {
+    for (uint32_t i = 0; i < memexport_ranges_.count; ++i) {
+      const xe_memexport_run& memexport_range = memexport_ranges_.runs[i];
+      if (!shared_memory_->RequestRange(memexport_range.base,
+                                        memexport_range.size)) {
         XELOGE(
             "Failed to request memexport stream at 0x{:08X} (size {}) in the "
             "shared memory",
-            memexport_range.base_address_dwords << 2,
-            memexport_range.size_bytes);
+            memexport_range.base, memexport_range.size);
         return false;
       }
     }
@@ -3335,7 +3335,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   PopDebugMarker();
 
   if (memexport_used) {
-    InsertDebugMarker("Memexport draw: %zu ranges", memexport_ranges_.size());
+    InsertDebugMarker("Memexport draw: %zu ranges",
+                      size_t(memexport_ranges_.count));
     // Make sure this memexporting draw is ordered with other work using shared
     // memory as a UAV.
     // TODO(Triang3l): Find some PM4 command that can be used for indication of
@@ -3343,20 +3344,19 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     route_to_host ? shared_memory_->MarkHostUAVWritesCommitNeeded()
                   : shared_memory_->MarkUAVWritesCommitNeeded();
     // Invalidate textures in memexported memory and watch for changes.
-    for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
-      shared_memory_->RangeWrittenByGpu(
-          memexport_range.base_address_dwords << 2, memexport_range.size_bytes,
-          !route_to_host);
+    for (uint32_t i = 0; i < memexport_ranges_.count; ++i) {
+      const xe_memexport_run& memexport_range = memexport_ranges_.runs[i];
+      shared_memory_->RangeWrittenByGpu(memexport_range.base,
+                                        memexport_range.size, !route_to_host);
     }
     if (route_to_host) {
       // Output landed in host_buffer_ (guest RAM), already CPU coherent, so no
       // readback. Record the written pages so geometry consumers route to the
       // host buffer and texture loads copy their range into the device buffer.
-      for (const draw_util::MemExportRange& memexport_range :
-           memexport_ranges_) {
+      for (uint32_t i = 0; i < memexport_ranges_.count; ++i) {
+        const xe_memexport_run& memexport_range = memexport_ranges_.runs[i];
         MarkMemexportPagesWritten(
-            memexport_range.base_address_dwords << 2,
-            memexport_range.size_bytes,
+            memexport_range.base, memexport_range.size,
             IsMemexportAwaited(memexport_used_vertex, memexport_used_pixel));
       }
     } else if (!shared_memory_->is_zero_copy()) {
@@ -3374,19 +3374,20 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
 // out waits, so it is deferred to FlushMemexportStagingReadback, where one wait
 // covers every producer since the last one.
 void D3D12CommandProcessor::StageMemexportReadback() {
-  if (memexport_ranges_.empty()) {
+  if (!memexport_ranges_.count) {
     return;
   }
   shared_memory_->UseAsCopySource();
   SubmitBarriers();
   ID3D12Resource* device_buffer = shared_memory_->GetBuffer();
-  for (const draw_util::MemExportRange& memexport_range : memexport_ranges_) {
-    uint32_t base_bytes = memexport_range.base_address_dwords << 2;
+  for (uint32_t i = 0; i < memexport_ranges_.count; ++i) {
+    const xe_memexport_run& memexport_range = memexport_ranges_.runs[i];
+    uint32_t base_bytes = memexport_range.base;
     if (base_bytes >= SharedMemory::kBufferSize) {
       continue;
     }
-    uint32_t size_bytes = std::min(memexport_range.size_bytes,
-                                   SharedMemory::kBufferSize - base_bytes);
+    uint32_t size_bytes =
+        std::min(memexport_range.size, SharedMemory::kBufferSize - base_bytes);
     // The declared capacity can run past what the guest committed, and the
     // copy out would write guest memory that isn't there.
     size_bytes = WritableGuestRangeLength(base_bytes, size_bytes);
@@ -3394,20 +3395,16 @@ void D3D12CommandProcessor::StageMemexportReadback() {
       continue;
     }
     uint64_t key = MakeReadbackResolveKey(base_bytes, size_bytes);
-    ReadbackStagingSlot* slot = AcquireReadbackStagingSlot(key, size_bytes);
-    if (slot == nullptr) {
+    const uint32_t staging_index = AcquireReadbackStaging(key, size_bytes);
+    if (staging_index == XE_STAGED_NONE) {
       continue;
     }
     InsertDebugMarker("Memexport Readback (staging): 0x%08X, %u bytes",
                       base_bytes, size_bytes);
     deferred_command_list_.D3DCopyBufferRegion(
-        slot->buffer.resource.Get(), 0, device_buffer, base_bytes, size_bytes);
-    // Its buffer now holds the newer output, so keep one entry, at the back -
-    // copy out order is what decides overlapping ranges.
-    std::erase_if(memexport_staged_, [key](const MemexportStagedRange& staged) {
-      return staged.key == key;
-    });
-    memexport_staged_.push_back({key, base_bytes, size_bytes, 0});
+        readback_staging_buffers_[staging_index].resource.Get(), 0,
+        device_buffer, base_bytes, size_bytes);
+    xe_staged_put(&memexport_staged_, staging_index, base_bytes, size_bytes);
     // The fence and coherency waits are driven by the page marks. Staged output
     // is awaited from either stage, as only a wait copies it before frame end.
     MarkMemexportPagesWritten(base_bytes, size_bytes,
@@ -3416,7 +3413,7 @@ void D3D12CommandProcessor::StageMemexportReadback() {
 }
 
 void D3D12CommandProcessor::FlushMemexportStagingReadback() {
-  if (memexport_staged_.empty()) {
+  if (!memexport_staged_.count) {
     return;
   }
   // Staged output is about to reach guest RAM, so no fence need await it.
@@ -3427,23 +3424,20 @@ void D3D12CommandProcessor::FlushMemexportStagingReadback() {
     XELOGE(
         "D3D12CommandProcessor: Failed to complete the submission for "
         "memexport staging readback");
-    memexport_staged_.clear();
+    memexport_staged_.count = 0;
     return;
   }
-  for (const MemexportStagedRange& staged : memexport_staged_) {
-    ReadbackStagingSlot* slot = FindReadbackStagingSlot(staged.key);
-    if (slot == nullptr) {
-      continue;
-    }
+  for (uint32_t i = 0; i < memexport_staged_.count; ++i) {
+    const xe_staged_copy& staged = memexport_staged_.copies[i];
     // The guest may have decommitted the range since the draw that staged it.
     uint32_t length = WritableGuestRangeLength(staged.address, staged.length);
     if (!length) {
       continue;
     }
-    ReadbackStagingToGuestRam(slot->buffer, staged.offset, staged.address,
-                              length);
+    ReadbackStagingToGuestRam(readback_staging_buffers_[staged.buffer],
+                              staged.offset, staged.address, length);
   }
-  memexport_staged_.clear();
+  memexport_staged_.count = 0;
 }
 
 void D3D12CommandProcessor::ResolveReadCallbackThunk(

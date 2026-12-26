@@ -6,6 +6,9 @@
 #define XE_CORE_GUEST_LOCK_H
 #include <stdint.h>
 
+#include <boolean.h>
+#include <retro_inline.h>
+
 /* Where things are, from the section's address in r3... */
 #define XE_GUEST_LOCK_COUNT     0x10 /* host order: -1 free, 0 taken, more: waiters */
 #define XE_GUEST_LOCK_RECURSION 0x14 /* big-endian from here */
@@ -17,5 +20,14 @@
 /* The last address the host has where the title has it: from 0xE0000000 on
  * it can be a page further. */
 #define XE_GUEST_LOCK_ADDRESS_MAX 0xDFFFFFFFu
+
+/* Whether nobody has initialised it yet, in memory that was cleared: its count
+ * would be that of one that is taken, but nobody has it to give it back. A
+ * thread is to wait until it is initialised, and must not count itself in
+ * before. @words are its seven, the first of which is written last. */
+static INLINE bool xe_guest_lock_is_blank(const uint32_t *words) {
+  return !(words[0] | words[1] | words[2] | words[3] | words[4] | words[5] |
+      words[6]);
+}
 
 #endif

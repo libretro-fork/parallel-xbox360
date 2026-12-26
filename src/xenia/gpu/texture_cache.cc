@@ -592,14 +592,20 @@ bool TextureCache::Texture::MakeUpToDateAndWatch(
     base_watch_handle_ = shared_memory.WatchMemoryRange(
         key().base_page << 12, GetGuestBaseSize(), TextureCache::WatchCallback,
         this, nullptr, 0);
-    xe_texture_dirty_update_locked(&outdated_, 0, XE_TEXTURE_DIRTY_BASE);
+    // Loaded again for the next use if nobody will tell of changes.
+    if (base_watch_handle_) {
+      xe_texture_dirty_update_locked(&outdated_, 0, XE_TEXTURE_DIRTY_BASE);
+    }
   }
   if (watch_mips) {
     assert_not_zero(GetGuestMipsSize());
     mips_watch_handle_ = shared_memory.WatchMemoryRange(
         key().mip_page << 12, GetGuestMipsSize(), TextureCache::WatchCallback,
         this, nullptr, 1);
-    xe_texture_dirty_update_locked(&outdated_, 0, XE_TEXTURE_DIRTY_MIPS);
+    // Loaded again for the next use if nobody will tell of changes.
+    if (mips_watch_handle_) {
+      xe_texture_dirty_update_locked(&outdated_, 0, XE_TEXTURE_DIRTY_MIPS);
+    }
   }
   return true;
 }

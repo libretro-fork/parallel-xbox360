@@ -19,7 +19,6 @@
 #define XE_SHADER_INTRUSIVE_VARIANT_INDEX 1
 #include <cstdint>
 #include <filesystem>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -963,7 +962,8 @@ class Shader {
   bool uses_subroutine_calls() const { return uses_subroutine_calls_; }
 
   // c# registers used as the addend in MAD operations to eA.
-  const std::set<uint32_t>& memexport_stream_constants() const {
+  // A bit for each float constant that is one.
+  const uint32_t* memexport_stream_constants() const {
     return memexport_stream_constants_;
   }
 
@@ -1153,7 +1153,7 @@ class Shader {
   // end of the shader, for the last memory export (or exports if the end has
   // multiple predecessor chains exporting to memory).
   uint8_t memexport_eM_potentially_written_before_end_ = 0;
-  std::set<uint32_t> memexport_stream_constants_;
+  uint32_t memexport_stream_constants_[256 / 32] = {};
   // Set during analysis if the shader contains any cond_call.
   bool uses_subroutine_calls_ = false;
 

@@ -10,7 +10,6 @@
 #include "xenia/gpu/shared_memory.h"
 
 #include "xenia/base/assert.h"
-#include "xenia/base/bit_range.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
 #include "xenia/base/xxhash.h"
@@ -36,6 +35,10 @@ bool SharedMemory::InitializeCommon() {
       !xe_compared_pages_init(&compared_pages_, kBufferSize >> page_size_log2_,
                               page_size_log2_)) {
     XELOGW("SharedMemory: No memory to compare pages in");
+  }
+  if (!xe_memory_watch_init(&watches_, page_size_log2_)) {
+    XELOGE("SharedMemory: No memory to watch pages with");
+    return false;
   }
   size_t num_system_page_flags_entries =
       ((kBufferSize >> page_size_log2_) + 63) / 64;
@@ -67,30 +70,14 @@ bool SharedMemory::InitializeCommon() {
 
 void SharedMemory::InitializeSparseHostGpuMemory(uint32_t granularity_log2) {
   assert_true(granularity_log2 <= kBufferSizeLog2);
+  assert_true(granularity_log2 >= kHostGpuMemoryOptimalSparseAllocationLog2);
   assert_true(host_gpu_memory_sparse_granularity_log2_ == UINT32_MAX);
   host_gpu_memory_sparse_granularity_log2_ = granularity_log2;
-  host_gpu_memory_sparse_allocated_.resize(
-      size_t(1) << (std::max(kBufferSizeLog2 - granularity_log2, uint32_t(6)) -
-                    6));
 }
 
 void SharedMemory::ShutdownCommon() {
   FireWatches(0, (kBufferSize - 1) >> page_size_log2_, false);
-  assert_true(global_watches_.empty());
-  // No watches now, so no references to the pools accessible by guest threads -
-  // safe not to enter the global critical region.
-  watch_node_first_free_ = nullptr;
-  watch_node_current_pool_allocated_ = 0;
-  for (WatchNode* pool : watch_node_pools_) {
-    delete[] pool;
-  }
-  watch_node_pools_.clear();
-  watch_range_first_free_ = nullptr;
-  watch_range_current_pool_allocated_ = 0;
-  for (WatchRange* pool : watch_range_pools_) {
-    delete[] pool;
-  }
-  watch_range_pools_.clear();
+  xe_memory_watch_free(&watches_);
 
   if (memory_invalidation_callback_handle_ != nullptr) {
     memory_.UnregisterPhysicalMemoryInvalidationCallback(
@@ -107,8 +94,8 @@ void SharedMemory::ShutdownCommon() {
     COUNT_profile_set("gpu/shared_memory/host_gpu_memory_sparse_allocations",
                       0);
   }
-  host_gpu_memory_sparse_allocated_.clear();
-  host_gpu_memory_sparse_allocated_.shrink_to_fit();
+  std::memset(host_gpu_memory_sparse_allocated_, 0,
+              sizeof(host_gpu_memory_sparse_allocated_));
   host_gpu_memory_sparse_granularity_log2_ = UINT32_MAX;
 
   // One AllocFixed backs both flag arrays; valid_ is its base pointer.
@@ -145,20 +132,6 @@ void SharedMemory::ClearCache() {
   xe_compared_pages_clear(&compared_pages_);
   // Keeping GPU-written data, so "invalidated by GPU".
   FireWatches(0, (kBufferSize - 1) >> page_size_log2_, true);
-  // No watches now, so no references to the pools accessible by guest threads -
-  // safe not to enter the global critical region.
-  watch_node_first_free_ = nullptr;
-  watch_node_current_pool_allocated_ = 0;
-  for (WatchNode* pool : watch_node_pools_) {
-    delete[] pool;
-  }
-  watch_node_pools_.clear();
-  watch_range_first_free_ = nullptr;
-  watch_range_current_pool_allocated_ = 0;
-  for (WatchRange* pool : watch_range_pools_) {
-    delete[] pool;
-  }
-  watch_range_pools_.clear();
   SetSystemPageBlocksValidWithGpuDataWritten();
 }
 
@@ -197,29 +170,21 @@ void SharedMemory::SetSystemPageBlocksValidWithGpuDataWritten() {
 
 SharedMemory::GlobalWatchHandle SharedMemory::RegisterGlobalWatch(
     GlobalWatchCallback callback, void* callback_context) {
-  GlobalWatch* watch = new GlobalWatch;
-  watch->callback = callback;
-  watch->callback_context = callback_context;
-
   auto global_lock = global_critical_region_.Acquire();
-  global_watches_.push_back(watch);
-
-  return reinterpret_cast<GlobalWatchHandle>(watch);
+  for (GlobalWatch& watch : global_watches_) {
+    if (!watch.callback) {
+      watch.callback = callback;
+      watch.callback_context = callback_context;
+      return &watch;
+    }
+  }
+  assert_always();
+  return nullptr;
 }
 
 void SharedMemory::UnregisterGlobalWatch(GlobalWatchHandle handle) {
-  auto watch = reinterpret_cast<GlobalWatch*>(handle);
-
-  {
-    auto global_lock = global_critical_region_.Acquire();
-    auto it = std::ranges::find(global_watches_, watch);
-    assert_false(it == global_watches_.end());
-    if (it != global_watches_.end()) {
-      global_watches_.erase(it);
-    }
-  }
-
-  delete watch;
+  auto global_lock = global_critical_region_.Acquire();
+  static_cast<GlobalWatch*>(handle)->callback = nullptr;
 }
 
 SharedMemory::WatchHandle SharedMemory::WatchMemoryRange(
@@ -229,75 +194,30 @@ SharedMemory::WatchHandle SharedMemory::WatchMemoryRange(
     return nullptr;
   }
   length = std::min(length, kBufferSize - start);
-  uint32_t watch_page_first = start >> page_size_log2_;
-  uint32_t watch_page_last = (start + length - 1) >> page_size_log2_;
-  uint32_t bucket_first =
-      watch_page_first << page_size_log2_ >> kWatchBucketSizeLog2;
-  uint32_t bucket_last =
-      watch_page_last << page_size_log2_ >> kWatchBucketSizeLog2;
   // chrispy: Not required the global lock is always held by the caller
   // auto global_lock = global_critical_region_.Acquire();
-
-  // Allocate the range.
-  WatchRange* range = watch_range_first_free_;
-  if (range != nullptr) {
-    watch_range_first_free_ = range->next_free;
-  } else {
-    if (watch_range_pools_.empty() ||
-        watch_range_current_pool_allocated_ >= kWatchRangePoolSize) {
-      watch_range_pools_.push_back(new WatchRange[kWatchRangePoolSize]);
-      watch_range_current_pool_allocated_ = 0;
-    }
-    range = &(watch_range_pools_.back()[watch_range_current_pool_allocated_++]);
+  xe_watch* const watch =
+      xe_memory_watch_add(&watches_, start >> page_size_log2_,
+                          (start + length - 1) >> page_size_log2_);
+  if (watch) {
+    watch->callback = reinterpret_cast<void (*)(void)>(callback);
+    watch->context = callback_context;
+    watch->data = callback_data;
+    watch->argument = callback_argument;
   }
-  range->callback = callback;
-  range->callback_context = callback_context;
-  range->callback_data = callback_data;
-  range->callback_argument = callback_argument;
-  range->page_first = watch_page_first;
-  range->page_last = watch_page_last;
-
-  // Allocate and link the nodes.
-  WatchNode* node_previous = nullptr;
-  for (uint32_t i = bucket_first; i <= bucket_last; ++i) {
-    WatchNode* node = watch_node_first_free_;
-    if (node != nullptr) {
-      watch_node_first_free_ = node->next_free;
-    } else {
-      if (watch_node_pools_.empty() ||
-          watch_node_current_pool_allocated_ >= kWatchNodePoolSize) {
-        watch_node_pools_.push_back(new WatchNode[kWatchNodePoolSize]);
-        watch_node_current_pool_allocated_ = 0;
-      }
-      node = &(watch_node_pools_.back()[watch_node_current_pool_allocated_++]);
-    }
-    node->range = range;
-    node->range_node_next = nullptr;
-    if (node_previous != nullptr) {
-      node_previous->range_node_next = node;
-    } else {
-      range->node_first = node;
-    }
-    node_previous = node;
-    node->bucket_node_previous = nullptr;
-    node->bucket_node_next = watch_buckets_[i];
-    if (watch_buckets_[i] != nullptr) {
-      watch_buckets_[i]->bucket_node_previous = node;
-    }
-    watch_buckets_[i] = node;
-  }
-
-  return reinterpret_cast<WatchHandle>(range);
+  return watch;
 }
 
 void SharedMemory::UnwatchMemoryRanges(WatchHandle* first, WatchHandle* second) {
   auto global_lock = global_critical_region_.Acquire();
-  WatchRange* first_range = static_cast<WatchRange*>(*first);
-  WatchRange* second_range = static_cast<WatchRange*>(*second);
+  xe_watch* const first_watch = static_cast<xe_watch*>(*first);
+  xe_watch* const second_watch = static_cast<xe_watch*>(*second);
   *first = nullptr;
   *second = nullptr;
-  if (first_range) UnlinkWatchRange(first_range);
-  if (second_range && second_range != first_range) UnlinkWatchRange(second_range);
+  if (first_watch) xe_memory_watch_remove(&watches_, first_watch);
+  if (second_watch && second_watch != first_watch) {
+    xe_memory_watch_remove(&watches_, second_watch);
+  }
 }
 
 void SharedMemory::FireWatches(uint32_t page_first, uint32_t page_last,
@@ -305,44 +225,25 @@ void SharedMemory::FireWatches(uint32_t page_first, uint32_t page_last,
   uint32_t address_first = page_first << page_size_log2_;
   uint32_t address_last =
       (page_last << page_size_log2_) + ((1 << page_size_log2_) - 1);
-  uint32_t bucket_first = address_first >> kWatchBucketSizeLog2;
-  uint32_t bucket_last = address_last >> kWatchBucketSizeLog2;
 
   auto global_lock = global_critical_region_.Acquire();
 
   // Fire global watches.
-  for (const auto global_watch : global_watches_) {
-    global_watch->callback(global_lock, global_watch->callback_context,
-                           address_first, address_last, invalidated_by_gpu);
+  for (const GlobalWatch& global_watch : global_watches_) {
+    if (global_watch.callback) {
+      global_watch.callback(global_lock, global_watch.callback_context,
+                            address_first, address_last, invalidated_by_gpu);
+    }
   }
 
   // Fire per-range watches.
-  for (uint32_t i = bucket_first; i <= bucket_last; ++i) {
-    WatchNode* node = watch_buckets_[i];
-    if (i + 1 <= bucket_last) {
-      WatchNode* nextnode = watch_buckets_[i + 1];
-      if (nextnode) {
-        swcache::PrefetchL1(nextnode->range);
-      }
-    }
-    while (node != nullptr) {
-      WatchRange* range = node->range;
-      // Store the next node now since when the callback is triggered, the links
-      // will be broken.
-      node = node->bucket_node_next;
-      if (node) {
-        swcache::PrefetchL1(node);
-      }
-      if (page_first <= range->page_last && page_last >= range->page_first) {
-        range->callback(global_lock, range->callback_context,
-                        range->callback_data, range->callback_argument,
-                        invalidated_by_gpu);
-        if (node && node->range) {
-          swcache::PrefetchL1(node->range);
-        }
-        UnlinkWatchRange(range);
-      }
-    }
+  xe_watch_cursor cursor;
+  xe_watch watch;
+  xe_memory_watch_written(&watches_, page_first, page_last, &cursor);
+  while (xe_memory_watch_next(&watches_, &cursor, &watch)) {
+    reinterpret_cast<WatchCallback>(watch.callback)(global_lock, watch.context,
+                                                    watch.data, watch.argument,
+                                                    invalidated_by_gpu);
   }
 }
 
@@ -434,29 +335,6 @@ void SharedMemory::MakePagesValid(uint32_t valid_page_first,
         (valid_page_last - valid_page_first + 1) << page_size_log2_, true,
         false);
   }
-}
-
-void SharedMemory::UnlinkWatchRange(WatchRange* range) {
-  uint32_t bucket =
-      range->page_first << page_size_log2_ >> kWatchBucketSizeLog2;
-  WatchNode* node = range->node_first;
-  while (node != nullptr) {
-    WatchNode* node_next = node->range_node_next;
-    if (node->bucket_node_previous != nullptr) {
-      node->bucket_node_previous->bucket_node_next = node->bucket_node_next;
-    } else {
-      watch_buckets_[bucket] = node->bucket_node_next;
-    }
-    if (node->bucket_node_next != nullptr) {
-      node->bucket_node_next->bucket_node_previous = node->bucket_node_previous;
-    }
-    node->next_free = watch_node_first_free_;
-    watch_node_first_free_ = node;
-    node = node_next;
-    ++bucket;
-  }
-  range->next_free = watch_range_first_free_;
-  watch_range_first_free_ = range;
 }
 
 bool SharedMemory::RequestRange(uint32_t start, uint32_t length) {
@@ -646,48 +524,46 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallback(
 
 bool SharedMemory::EnsureHostGpuMemoryAllocated(uint32_t start,
                                                 uint32_t length) {
-  if (host_gpu_memory_sparse_granularity_log2_ != UINT32_MAX && length) {
-    if (start <= kBufferSize && (kBufferSize - start) >= length) {
-      uint32_t page_first = start >> page_size_log2_;
-      uint32_t page_last = (start + length - 1) >> page_size_log2_;
-      uint32_t allocation_first = page_first << page_size_log2_ >>
-                                  host_gpu_memory_sparse_granularity_log2_;
-      uint32_t allocation_last = page_last << page_size_log2_ >>
-                                 host_gpu_memory_sparse_granularity_log2_;
-      while (true) {
-        std::pair<size_t, size_t> allocation_range =
-            xe::bit_range::NextUnsetRange(
-                host_gpu_memory_sparse_allocated_.data(), allocation_first,
-                allocation_last - allocation_first + 1);
-        if (!allocation_range.second) {
-          break;
-        }
-        if (!AllocateSparseHostGpuMemoryRange(
-                uint32_t(allocation_range.first),
-                uint32_t(allocation_range.second))) {
-          return false;
-        }
-        xe::bit_range::SetRange(host_gpu_memory_sparse_allocated_.data(),
-                                allocation_range.first,
-                                allocation_range.second);
-        ++host_gpu_memory_sparse_allocations_;
-        COUNT_profile_set(
-            "gpu/shared_memory/host_gpu_memory_sparse_allocations",
-            host_gpu_memory_sparse_allocations_);
-        host_gpu_memory_sparse_used_bytes_ +=
-            uint32_t(allocation_range.second)
-            << host_gpu_memory_sparse_granularity_log2_;
-        COUNT_profile_set(
-            "gpu/shared_memory/host_gpu_memory_sparse_used_mb",
-            (host_gpu_memory_sparse_used_bytes_ + ((1 << 20) - 1)) >> 20);
-        allocation_first =
-            uint32_t(allocation_range.first + allocation_range.second);
-      }
-    } else {
+  const uint32_t granularity_log2 = host_gpu_memory_sparse_granularity_log2_;
+  if (granularity_log2 == UINT32_MAX || !length) {
+    return true;
+  }
+  if (start > kBufferSize || kBufferSize - start < length) {
+    return false;
+  }
+  const auto is_allocated = [this](uint32_t index) {
+    return (host_gpu_memory_sparse_allocated_[index >> 6] >> (index & 63)) & 1;
+  };
+  // Whole host pages are uploaded.
+  uint32_t allocation =
+      start >> page_size_log2_ << page_size_log2_ >> granularity_log2;
+  const uint32_t allocation_last =
+      ((start + length - 1) | ((uint32_t(1) << page_size_log2_) - 1)) >>
+      granularity_log2;
+  while (allocation <= allocation_last) {
+    if (is_allocated(allocation)) {
+      ++allocation;
+      continue;
+    }
+    uint32_t end = allocation + 1;
+    while (end <= allocation_last && !is_allocated(end)) {
+      ++end;
+    }
+    if (!AllocateSparseHostGpuMemoryRange(allocation, end - allocation)) {
       return false;
     }
-  } else {
-    return true;
+    host_gpu_memory_sparse_used_bytes_ += (end - allocation)
+                                          << granularity_log2;
+    for (; allocation < end; ++allocation) {
+      host_gpu_memory_sparse_allocated_[allocation >> 6] |=
+          uint64_t(1) << (allocation & 63);
+    }
+    ++host_gpu_memory_sparse_allocations_;
+    COUNT_profile_set("gpu/shared_memory/host_gpu_memory_sparse_allocations",
+                      host_gpu_memory_sparse_allocations_);
+    COUNT_profile_set(
+        "gpu/shared_memory/host_gpu_memory_sparse_used_mb",
+        (host_gpu_memory_sparse_used_bytes_ + ((1 << 20) - 1)) >> 20);
   }
   return true;
 }

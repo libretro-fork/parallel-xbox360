@@ -9,7 +9,7 @@ class TestSharedMemory final : public xe::gpu::SharedMemory {
  public:
   explicit TestSharedMemory(xe::Memory& memory) : SharedMemory(memory) { CHECK(InitializeCommon()); }
  private:
-  bool UploadRanges(const std::pair<uint32_t, uint32_t>*, uint32_t) override { return false; }
+  bool UploadRanges(xe_upload_range*, uint32_t) override { return false; }
 };
 struct watch_slot { xe::gpu::SharedMemory::WatchHandle value; unsigned hits; };
 struct cancellation {

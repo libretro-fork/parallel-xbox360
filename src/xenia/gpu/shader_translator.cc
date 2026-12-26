@@ -588,8 +588,9 @@ void Shader::GatherAluInstructionInformation(
   if (instr.vector_and_constant_result.storage_target ==
       InstructionStorageTarget::kExportAddress) {
     uint32_t memexport_stream_constant = instr.GetMemExportStreamConstant();
-    if (memexport_stream_constant != UINT32_MAX) {
-      memexport_stream_constants_.insert(memexport_stream_constant);
+    if (memexport_stream_constant < 256) {
+      memexport_stream_constants_[memexport_stream_constant >> 5] |=
+          uint32_t(1) << (memexport_stream_constant & 31);
     } else {
       XELOGE(
           "ShaderTranslator::GatherAluInstructionInformation: Couldn't extract "

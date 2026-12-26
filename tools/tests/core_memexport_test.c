@@ -116,6 +116,15 @@ int main(void) {
   CHECK(query(0, 8192) == 0 && check_words() == 0);
   xe_memexport_reset(&map); memset(reference, 0, sizeof(reference));
   CHECK(query(0, UINT32_MAX) == 0);
+  {
+    /* One range for a base, the largest; all streams of two shaders fit. */
+    static xe_memexport_ranges ranges;
+    for (i = 0; i < 2000; ++i) xe_memexport_ranges_add(&ranges, (i % 512) << 12, i);
+    CHECK(ranges.count == 512);
+    for (i = 0; i < 512; ++i) CHECK(ranges.runs[i].base == i << 12 && ranges.runs[i].size == (i < 464 ? i + 1536 : i + 1024));
+    xe_memexport_ranges_add(&ranges, 1, 1);
+    CHECK(ranges.count == 512);
+  }
   printf("Memexport C89: %lu exact partial/whole queries, word-wise mark/clear, 65,536 borrowed runs and byte-clipped barriers match page reference\n", queries);
   return 0;
 }

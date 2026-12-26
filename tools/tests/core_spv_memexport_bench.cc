@@ -34,7 +34,7 @@ int main() {
                 1+mask+stage*32,words,count,std::endian::native);
             xe::StringBuffer disassembly; shader.AnalyzeUcode(disassembly);
             CHECK(shader.memexport_eM_written()==mask);
-            if(mask) CHECK(shader.memexport_stream_constants().count(1));
+            if(mask) CHECK((shader.memexport_stream_constants()[0] & 2));
             uint64_t modification=stage?translator.GetDefaultPixelShaderModification(8):translator.GetDefaultVertexShaderModification(8);
             auto* translation=shader.GetOrCreateTranslation(modification);
             size_t calls=xe_bench_allocations(), requested=xe_bench_requested();

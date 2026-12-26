@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <memory>
 #include <utility>
-#include <vector>
 
 #include "xenia/base/cvar.h"
 #include "xenia/gpu/shared_memory.h"
@@ -97,7 +96,11 @@ class VulkanSharedMemory : public SharedMemory {
   VkBuffer buffer_ = VK_NULL_HANDLE;
   uint32_t buffer_memory_type_;
   // Single for non-sparse, every allocation so far for sparse.
-  std::vector<VkDeviceMemory> buffer_memory_;
+  // One for the whole buffer, or one for each sparse allocation.
+  VkDeviceMemory
+      buffer_memory_[1 << (kBufferSizeLog2 -
+                           kHostGpuMemoryOptimalSparseAllocationLog2)] = {};
+  uint32_t buffer_memory_count_ = 0;
   // Buffer memory is imported guest RAM - no uploads or readback copies needed.
   bool zero_copy_ = false;
 
@@ -110,8 +113,9 @@ class VulkanSharedMemory : public SharedMemory {
   std::pair<uint32_t, uint32_t> last_written_range_;
 
   std::unique_ptr<ui::vulkan::VulkanUploadBufferPool> upload_buffer_pool_;
-  std::vector<VkBufferCopy> upload_regions_;
-
+  // Copied from one buffer in one command, or more if there are more.
+  VkBufferCopy upload_regions_[128];
+  uint32_t upload_region_count_ = 0;
 };
 
 }  // namespace vulkan

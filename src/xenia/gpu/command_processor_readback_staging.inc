@@ -18,8 +18,8 @@
 //
 // The include site must already provide memory_ (Memory*), frame_current_,
 // AlignReadbackBufferSize, xenia/base/assert.h, xenia/base/logging.h,
-// xenia/base/memory.h and <cstdint> <cstring> <unordered_map>. It must also
-// define, before including this:
+// xenia/base/memory.h, libretro/core_memexport_staged.h, <cstdint> and
+// <cstring>. It must also define, before including this:
 //   struct ReadbackStagingBuffer
 //     One host-visible buffer, persistently mapped as `void* mapped`.
 //   bool CreateReadbackStagingBuffer(ReadbackStagingBuffer&, uint32_t size)
@@ -27,82 +27,38 @@
 //   void PrepareReadbackStagingEviction()
 //     Called once before an eviction's first destroy, for backends that drain
 //     rather than defer.
-// And, anywhere in the class body:
-//   std::vector<MemexportStagedRange> memexport_staged_
-//     Staged export ranges by slot key, guest address, length and slot offset.
 // No include guard: injected into a class body.
 
-// Age eviction alone only runs at frame close, so a title that never swaps
-// would grow without bound.
-static constexpr uint64_t kMaxReadbackStagingBytes = 64 * 1024 * 1024;
-
-struct ReadbackStagingSlot {
-  ReadbackStagingBuffer buffer;
-  // 0 until the buffer is created. A key carries its own length, so a buffer
-  // is sized once and never resized - a copy recorded into one is never left
-  // pointing at a freed buffer.
-  uint32_t size = 0;
-  uint64_t last_used_frame = 0;
-};
-
-// Returns the slot for this key with its buffer ready, or null if the buffer
-// could not be created.
-ReadbackStagingSlot* AcquireReadbackStagingSlot(uint64_t key, uint32_t length) {
+// Returns the index of the buffer for this key, or XE_STAGED_NONE if it could
+// not be made. A key carries its own length, so a buffer is sized once.
+uint32_t AcquireReadbackStaging(uint64_t key, uint32_t length) {
   if (!length) {
-    return nullptr;
+    return XE_STAGED_NONE;
   }
-  ReadbackStagingSlot& slot = readback_staging_slots_[key];
-  if (slot.size) {
-    assert_true(slot.size >= length);
-    slot.last_used_frame = frame_current_;
-    return &slot;
+  uint32_t index = xe_staged_find(&memexport_staged_, key, frame_current_);
+  if (index != XE_STAGED_NONE) {
+    assert_true(memexport_staged_.buffers[index].size >= length);
+    return index;
   }
-  uint32_t size = AlignReadbackBufferSize(length);
-  EvictReadbackStagingToFit(size, key);
-  if (!CreateReadbackStagingBuffer(slot.buffer, size)) {
-    readback_staging_slots_.erase(key);
-    return nullptr;
-  }
-  slot.size = size;
-  readback_staging_bytes_ += size;
-  slot.last_used_frame = frame_current_;
-  return &slot;
-}
-
-// Frees least recently used slots until size more bytes fit. Skips keep_key
-// and anything used this frame, which may hold a copy waiting to be read out.
-void EvictReadbackStagingToFit(uint32_t size, uint64_t keep_key) {
+  // Age eviction alone only runs at frame close, so a title that never swaps
+  // would have more and more of them.
+  const uint32_t size = AlignReadbackBufferSize(length);
   bool eviction_prepared = false;
-  while (readback_staging_bytes_ + size > kMaxReadbackStagingBytes) {
-    auto oldest = readback_staging_slots_.end();
-    for (auto it = readback_staging_slots_.begin();
-         it != readback_staging_slots_.end(); ++it) {
-      if (it->first == keep_key ||
-          it->second.last_used_frame == frame_current_ || !it->second.size) {
-        continue;
-      }
-      if (oldest == readback_staging_slots_.end() ||
-          it->second.last_used_frame < oldest->second.last_used_frame) {
-        oldest = it;
-      }
-    }
-    if (oldest == readback_staging_slots_.end()) {
-      // All in use this frame - go over budget rather than drop a live copy.
-      return;
-    }
+  while ((index = xe_staged_surplus(&memexport_staged_, size,
+                                    frame_current_)) != XE_STAGED_NONE) {
     if (!eviction_prepared) {
       PrepareReadbackStagingEviction();
       eviction_prepared = true;
     }
-    DestroyReadbackStagingSlot(oldest->second);
-    readback_staging_slots_.erase(oldest);
+    DestroyReadbackStaging(index);
   }
-}
-
-// The slot held for this key, or null if there is none.
-ReadbackStagingSlot* FindReadbackStagingSlot(uint64_t key) {
-  auto slot = readback_staging_slots_.find(key);
-  return slot != readback_staging_slots_.end() ? &slot->second : nullptr;
+  index = xe_staged_room(&memexport_staged_);
+  if (index == XE_STAGED_NONE ||
+      !CreateReadbackStagingBuffer(readback_staging_buffers_[index], size)) {
+    return XE_STAGED_NONE;
+  }
+  xe_staged_made(&memexport_staged_, index, key, size, frame_current_);
+  return index;
 }
 
 // Copies length bytes out of a staging buffer into guest RAM at address. The
@@ -128,38 +84,7 @@ void ReadbackStagingToGuestRam(const ReadbackStagingBuffer& buffer,
 
 // Trims staged export output a later resolve overwrote, keeping the rest.
 void DropStagedMemexportOutput(uint32_t address, uint32_t length) {
-  if (!length) {
-    return;
-  }
-  uint64_t end = uint64_t(address) + length;
-  for (size_t i = 0; i < memexport_staged_.size();) {
-    MemexportStagedRange staged = memexport_staged_[i];
-    uint64_t staged_end = uint64_t(staged.address) + staged.length;
-    if (staged_end <= address || staged.address >= end) {
-      ++i;
-      continue;
-    }
-    // Split in place, copy out order decides overlapping ranges.
-    bool head = staged.address < address;
-    if (head) {
-      memexport_staged_[i].length = address - staged.address;
-      ++i;
-    }
-    if (staged_end > end) {
-      MemexportStagedRange tail = staged;
-      tail.offset += uint32_t(end - staged.address);
-      tail.address = uint32_t(end);
-      tail.length = uint32_t(staged_end - end);
-      if (head) {
-        memexport_staged_.insert(memexport_staged_.begin() + i, tail);
-      } else {
-        memexport_staged_[i] = tail;
-      }
-      ++i;
-    } else if (!head) {
-      memexport_staged_.erase(memexport_staged_.begin() + i);
-    }
-  }
+  xe_staged_drop(&memexport_staged_, address, length);
 }
 
 // Releases staging buffers untouched for kReadbackBufferEvictionAgeFrames.
@@ -168,40 +93,33 @@ void EvictOldReadbackStaging() {
   if (frame_current_ <= kReadbackBufferEvictionAgeFrames) {
     return;
   }
-  uint64_t oldest_kept = frame_current_ - kReadbackBufferEvictionAgeFrames;
   bool eviction_prepared = false;
-  for (auto it = readback_staging_slots_.begin();
-       it != readback_staging_slots_.end();) {
-    if (it->second.last_used_frame >= oldest_kept) {
-      ++it;
-      continue;
-    }
+  uint32_t index;
+  while ((index = xe_staged_old(
+              &memexport_staged_,
+              frame_current_ - kReadbackBufferEvictionAgeFrames)) !=
+         XE_STAGED_NONE) {
     if (!eviction_prepared) {
       PrepareReadbackStagingEviction();
       eviction_prepared = true;
     }
-    DestroyReadbackStagingSlot(it->second);
-    it = readback_staging_slots_.erase(it);
+    DestroyReadbackStaging(index);
   }
 }
 
 // Only safe where teardown is, the backend hook does not defer past shutdown.
 void ClearReadbackStagingBuffers() {
-  for (auto& slot : readback_staging_slots_) {
-    DestroyReadbackStagingSlot(slot.second);
-  }
-  readback_staging_slots_.clear();
-  readback_staging_bytes_ = 0;
-}
-
-void DestroyReadbackStagingSlot(ReadbackStagingSlot& slot) {
-  if (slot.size) {
-    DestroyReadbackStagingBuffer(slot.buffer);
-    readback_staging_bytes_ -= slot.size;
-    slot.size = 0;
+  while (memexport_staged_.used) {
+    DestroyReadbackStaging(memexport_staged_.used - 1);
   }
 }
 
-// One buffer per export range, keyed by MakeReadbackResolveKey.
-std::unordered_map<uint64_t, ReadbackStagingSlot> readback_staging_slots_;
-uint64_t readback_staging_bytes_ = 0;
+void DestroyReadbackStaging(uint32_t index) {
+  DestroyReadbackStagingBuffer(readback_staging_buffers_[index]);
+  xe_staged_gone(&memexport_staged_, index);
+}
+
+// Which buffer is for which export range, keyed by MakeReadbackResolveKey, and
+// what is still to be copied out.
+xe_staged memexport_staged_ = {};
+ReadbackStagingBuffer readback_staging_buffers_[XE_STAGED_BUFFERS];

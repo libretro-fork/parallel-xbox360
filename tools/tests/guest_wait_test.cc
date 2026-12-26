@@ -237,6 +237,46 @@ static void Again() {
   CHECK(Objects() == before);
 }
 
+// Threads enter a critical section before it is initialized, as one of Dead or
+// Alive 4's does. They get it afterwards, one at a time, and not while it is
+// had by the one who initialized it.
+static void Sections() {
+  const uint32_t section = scratch + 0x200, at = scratch + 0x310;
+  for (unsigned round = 0; round < 6; ++round) {
+    const unsigned count = 1 + round % 3;
+    std::atomic<unsigned> entered{0}, inside{0}, came{0};
+    std::vector<std::unique_ptr<Guest>> guests;
+    std::memset(At(section), 0, 28);
+    for (unsigned i = 0; i < count; ++i)
+      guests.push_back(std::make_unique<Guest>([&, i]() {
+        ++came;
+        Call("RtlEnterCriticalSection", {section});
+        CHECK(!inside.fetch_add(1));
+        Sleep(scratch + 0x400 + i * 0x20, 5);
+        ++entered;
+        CHECK(inside.fetch_sub(1) == 1);
+        Call("RtlLeaveCriticalSection", {section});
+      }));
+    Guest maker([&]() {
+      while (came != count) Sleep(at, 2);
+      Sleep(at, 20);
+      CHECK(!entered && !Call("RtlTryEnterCriticalSection", {section}));
+      if (round < 3) Call("RtlInitializeCriticalSection", {section});
+      else CHECK(!Call("RtlInitializeCriticalSectionAndSpinCount", {section, 1000}));
+      Call("RtlEnterCriticalSection", {section});
+      CHECK(!inside.fetch_add(1));
+      Sleep(at, 20);
+      CHECK(!entered && inside.fetch_sub(1) == 1);
+      Call("RtlLeaveCriticalSection", {section});
+    });
+    Finish(maker);
+    for (auto& guest : guests) Finish(*guest);
+    CHECK(entered == count);
+    // Free again: nobody was counted in too often.
+    CHECK(*reinterpret_cast<int32_t*>(At(section) + 0x10) == -1 && !Get32(section + 0x18));
+  }
+}
+
 static void Test(const fs::path&) {
   if (!group || group == 1) Signals();
   if (!group || group == 2) States();
@@ -244,6 +284,7 @@ static void Test(const fs::path&) {
   if (!group || group == 4) Exits();
   if (!group || group == 5) Requests();
   if (!group || group == 6) Again();
+  if (!group || group == 7) Sections();
 }
 
 int main(int argc, char** argv) {

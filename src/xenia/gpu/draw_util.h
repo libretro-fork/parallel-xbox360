@@ -14,15 +14,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <utility>
-#include <vector>
 
+#include "libretro/core_memexport.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/gpu/primitive_processor.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/shader.h"
-
 #include "xenia/gpu/xenos.h"
 #include "xenia/memory.h"
 
@@ -503,18 +502,10 @@ inline uint32_t GetD3D10SampleIndexForGuest2xMSAA(
   return guest_sample_index ? 3 : 0;
 }
 
-struct MemExportRange {
-  uint32_t base_address_dwords;
-  uint32_t size_bytes;
-
-  explicit MemExportRange(uint32_t base_address_dwords, uint32_t size_bytes)
-      : base_address_dwords(base_address_dwords), size_bytes(size_bytes) {}
-};
-
 // Gathers memory ranges involved in memexports in the shader with the float
 // constants from the registers, adding them to ranges_out.
 void AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
-                        std::vector<MemExportRange>& ranges_out);
+                        xe_memexport_ranges& ranges_out);
 
 // To avoid passing values that the shader won't understand (even though
 // Direct3D 9 shouldn't pass them anyway).

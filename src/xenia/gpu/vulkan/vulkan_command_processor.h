@@ -30,6 +30,7 @@
 #include "libretro/core_keyed_descriptor_reuse.h"
 #include "libretro/core_submission_counter.h"
 #include "libretro/core_memexport.h"
+#include "libretro/core_memexport_staged.h"
 #include "libretro/core_resolve_readback.h"
 #include "libretro/core_resolve_owners.h"
 #include "libretro/core_resolve_recent.h"
@@ -409,16 +410,6 @@ class VulkanCommandProcessor final : public CommandProcessor {
   void AwaitMemexportSubmission(uint64_t submission) {
     CheckSubmissionCompletionAndDeviceLoss(submission);
   }
-  // Export ranges staged but not yet copied out, in record order - a later
-  // copy of an overlapping range has to win.
-  struct MemexportStagedRange {
-    uint64_t key;
-    uint32_t address;
-    uint32_t length;
-    // Where address lies in the slot's buffer.
-    uint32_t offset;
-  };
-  std::vector<MemexportStagedRange> memexport_staged_;
 
   void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                  uint32_t frontbuffer_height) override;
@@ -1004,7 +995,7 @@ class VulkanCommandProcessor final : public CommandProcessor {
   draw_util::ViewportInfo previous_viewport_info_{};
 
   // Temporary storage for memexport stream constants used in the draw.
-  std::vector<draw_util::MemExportRange> memexport_ranges_;
+  xe_memexport_ranges memexport_ranges_ = {};
 
   // Backend-agnostic resolve-to-guest-RAM copy decisions and read-watch
   // consumption tracking, shared with the D3D12 backend.

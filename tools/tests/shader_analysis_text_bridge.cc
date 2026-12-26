@@ -36,7 +36,7 @@ extern "C" size_t xe_analysis_compare(const uint32_t* code,size_t count,unsigned
      full.cf_memexport_info().size()!=quiet.cf_memexport_info().size() ||
      full.memexport_eM_written()!=quiet.memexport_eM_written() ||
      full.memexport_eM_potentially_written_before_end()!=quiet.memexport_eM_potentially_written_before_end() ||
-     full.memexport_stream_constants()!=quiet.memexport_stream_constants())return 0;
+     std::memcmp(full.memexport_stream_constants(),quiet.memexport_stream_constants(),32))return 0;
   for(uint32_t i=0;i<full.cf_pair_index_bound()*2;++i)
     if(full.GetRegisterComponentsWrittenBeforeReentering(i)!=quiet.GetRegisterComponentsWrittenBeforeReentering(i))return 0;
   SpirvShaderTranslator::Features features(false);features.spirv_version=spv::Spv_1_3;

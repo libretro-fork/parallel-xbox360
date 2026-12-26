@@ -138,6 +138,7 @@ jobs:
           python3 tools/tests/check_primitive_upload_sites.py
           PLATFORM=linux-$(uname -m) sh tools/tests/run_load_failure_tests.sh
           PLATFORM=linux-$(uname -m) sh tools/tests/run_guest_heap_tests.sh
+          PLATFORM=linux-$(uname -m) sh tools/tests/run_shared_memory_watch_tests.sh
           PLATFORM=linux-$(uname -m) sh tools/tests/run_guest_file_tests.sh
           PLATFORM=linux-$(uname -m) sh tools/tests/run_guest_system_tests.sh
           PLATFORM=linux-$(uname -m) sh tools/tests/run_guest_xam_tests.sh

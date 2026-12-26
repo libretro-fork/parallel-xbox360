@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <memory>
 #include <utility>
-#include <vector>
 
 #include "xenia/gpu/shared_memory.h"
 #include "xenia/memory.h"
@@ -135,7 +134,10 @@ class D3D12SharedMemory : public SharedMemory {
   // The 512 MB tiled buffer.
   ID3D12Resource* buffer_ = nullptr;
   D3D12_GPU_VIRTUAL_ADDRESS buffer_gpu_address_ = 0;
-  std::vector<ID3D12Heap*> buffer_tiled_heaps_;
+  // One for the whole buffer, or one for each sparse allocation.
+  ID3D12Heap* buffer_tiled_heaps_
+      [1 << (kBufferSizeLog2 - kHostGpuMemoryOptimalSparseAllocationLog2)] = {};
+  uint32_t buffer_tiled_heaps_count_ = 0;
   D3D12_RESOURCE_STATES buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
   bool buffer_uav_writes_commit_needed_ = false;
   void CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATES new_state);

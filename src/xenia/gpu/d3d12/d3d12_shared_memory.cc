@@ -305,10 +305,10 @@ void D3D12SharedMemory::Shutdown(bool from_destructor) {
     host_buffer_view_ = nullptr;
   }
 
-  for (ID3D12Heap* heap : buffer_tiled_heaps_) {
-    heap->Release();
+  for (uint32_t i = 0; i < buffer_tiled_heaps_count_; ++i) {
+    buffer_tiled_heaps_[i]->Release();
   }
-  buffer_tiled_heaps_.clear();
+  buffer_tiled_heaps_count_ = 0;
 
   // If calling from the destructor, the SharedMemory destructor will call
   // ShutdownCommon.
@@ -423,7 +423,7 @@ bool D3D12SharedMemory::AllocateSparseHostGpuMemoryRange(
     XELOGE("Shared memory: Failed to create a tile heap");
     return false;
   }
-  buffer_tiled_heaps_.push_back(heap);
+  buffer_tiled_heaps_[buffer_tiled_heaps_count_++] = heap;
 
   D3D12_TILED_RESOURCE_COORDINATE region_start_coordinates;
   region_start_coordinates.X =
