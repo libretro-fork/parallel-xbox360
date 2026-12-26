@@ -59,6 +59,8 @@ typedef struct xenos_shader
    unsigned color_mask;       /* a pixel shader's colours written */
    unsigned writes_position;
    unsigned writes_depth;
+   /* A vertex shader whose position is exported after vertex fetches */
+   unsigned position_after_fetch;
    unsigned short *export_addresses;
    xenos_shader_slot_t inputs[XENOS_SHADER_MAX_SLOTS];
    xenos_shader_slot_t outputs[XENOS_SHADER_MAX_SLOTS];

@@ -45,36 +45,45 @@ instructions, subroutines.
 | Header | magic, where the microcode starts, its size, where the three parts below are | every field |
 | Constant table | Direct3D 9's table from the bytecode's `CTAB` comment, in big-endian | every field |
 | Definitions | the float constants the program defines: which fours of registers, runs of registers, where their values are | every field |
-| Description | microcode size, highest register, interpolator count and components, colour output | every field but the ones below |
+| Description | microcode size, highest register, interpolator count and components, how they are sampled, the colours and depth written, whether a vertex shader fetches before its position | every field but the ones below |
 | Vertex shader lists | each fetch and what it brings, each interpolator, every instruction that exports one | every field but the ones below |
 | Microcode | the defined constants' values, then the program | |
 
 Copied from the console compiler's output without knowing what they mean:
 
-- the one-entry list `0x290` every vertex shader has;
-- the flags of a vertex element: 1 on the first, 3 on the last, 0 between.
-  The first is the position's in every shader looked at, so the
-  position's fetch is put first here. An older compiler wrote 2 on the
-  last;
-- the pixel shader's sampling word, 8. An older compiler wrote 4;
+- the one-entry list `0x290` a vertex shader with inputs has;
+- the marks on vertex elements when there are two or more: 1 on the
+  first, 3 on the last, 0 between (an older compiler wrote 2 on the
+  last);
 - the word that says which bool and int constants are used, always 0
   here, because none are.
 
-A pixel shader that writes anything but colour 0 alone gets no container:
-no shader looked at shows how depth or several colours are described.
+A pixel shader has to write colour 0 and, if more, the colours right after
+it; `vPos` and pixel kills have their own bits, which are not written.
 
 ## Where the layout comes from
 
-33 shaders built by the console's compiler that open homebrew carries,
-most with their HLSL beside them: libxenon's cube example, ZLX,
-libSDLXenon, mupen64-360 and the pair in RetroArch's own libxenon video
-driver. `test --containers <files>` takes each apart and describes its
-microcode over again with this tool's writer; the description, the
-definitions and the microcode come out byte for byte for all 33, apart
-from the two older-compiler values and the bool/int word above, and one
-shader's int definitions, which this tool never writes. The
-RetroArch pair is in the test as a fixture, and those two have to come out
-with nothing let pass.
+Two sources of shaders the console's own compiler built:
+
+- 33 that open homebrew carries, most with their HLSL beside them:
+  libxenon's cube example, ZLX, libSDLXenon, mupen64-360 and the pair in
+  RetroArch's own libxenon video driver.
+- The console SDK's `fxc` (2.0.21256.0) run on RetroArch's Direct3D 9
+  programs and on small shaders written to isolate one field each.
+
+`test --containers <files>` takes each apart and describes its microcode
+over again with this tool's writer; the description, the definitions and
+the microcode have to come out byte for byte. What is let pass there is
+only what this tool never writes (bool and int constants, the kill bit)
+and the older compiler's mark on the last vertex element. Four of them are
+in the test as fixtures with nothing let pass: the RetroArch libxenon pair,
+and two of RetroArch's programs as the SDK's `fxc` builds them.
+
+`test --pair <pc.cso> <console shader>` runs a shader the console compiler
+built in the interpreter, with the constants the PC bytecode's table names
+and the same inputs, against the Direct3D 9 meaning of the PC bytecode.
+For RetroArch's programs the console compiler's code and this tool's give
+the same results, including where both differ from a PC (below).
 
 The microcode follows the same shaders where they show a convention:
 
@@ -91,11 +100,19 @@ The microcode follows the same shaders where they show a convention:
 
 No console, and no Direct3D from the console's SDK, has loaded a container
 this tool wrote. Xenia's interpreter runs the microcode, but texture and
-gradient fetches read as zero there, so these are encodings only:
+gradient fetches read as zero there, so a texture fetch in a vertex shader
+and a fetch under a predicate are encodings only. The gradient fetch
+behind `dsx` and `dsy` is written the way the console compiler writes
+`ddx` and `ddy`.
 
-- the gradient fetch behind `dsx` and `dsy` (no shader looked at uses
-  one; the layout is Xenia's);
-- a texture fetch in a vertex shader, and a fetch under a predicate.
+## Against the console's compiler
+
+The translation goes instruction by instruction from bytecode that was
+optimised for a PC, and writes loops out. The console's compiler, starting
+from HLSL, is shorter: on RetroArch's 26 programs it needs about 1,300
+instructions where this tool writes about 3,400, most of the difference in
+the two shaders with loops. Where that compiler is at hand, its output is
+the one to ship; this tool is for building without it.
 
 A vertex shader's additions and multiplications round toward zero on the
 console, which the interpreter reproduces. A program that multiplies a sine

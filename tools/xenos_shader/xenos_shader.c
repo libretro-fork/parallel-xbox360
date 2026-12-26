@@ -8,6 +8,8 @@
  * Not translated, and refused by name: a branch on a bool constant, a
  * loop whose count is not a literal, loop-counter addressing, pixel
  * kills, texture fetches with a bias, a level or gradients. */
+/* The gradient fetch is the console compiler's too: ddx and ddy built
+ * with it were looked at. */
 #include "xenos_shader.h"
 
 #include <stdio.h>
@@ -573,6 +575,15 @@ static void xs_gradients(xs_context_t *ctx, const xs_target_t *target,
          continue;
       xs_fetch(ctx, XS_FETCH_GRADIENTS, ctx->scratch + 3, &source,
             source.swizzle[2 * pair], source.swizzle[2 * pair + 1], 0);
+      /* As the console compiler writes one: the third coordinate the
+       * second over again, and no kind of texture */
+      if (!ctx->failed)
+      {
+         uint32_t *words = ctx->list[ctx->count - 1].words;
+         words[0] = (words[0] & 0x3FFFFFFFu)
+            | ((uint32_t)source.swizzle[2 * pair + 1] << 30);
+         words[2] = 0;
+      }
       for (i = 0; i < 4; i++)
          fetched.swizzle[i] = (unsigned char)((i & 1 ? 2 : 0)
                + (down ? 1 : 0));
@@ -1361,6 +1372,9 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
          if (ctx.list[i].interpolator != XS_NO_REGISTER)
             exports++;
       shader->register_count   = ctx.highest + 1;
+      /* The fetches come first here, whatever the position is made of */
+      shader->position_after_fetch = shader->is_vertex
+         && shader->input_count != 0;
       /* An empty instruction ends it, as the console compiler's do */
       shader->code_words       = (size_t)(slots + ctx.count + 1) * 3;
       shader->code             = (uint32_t*)calloc(shader->code_words,

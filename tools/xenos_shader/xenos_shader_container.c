@@ -260,10 +260,11 @@ int xenos_shader_container(const xenos_shader_t *shader,
    error[0]              = 0;
    if (!shader || !shader->code || !shader->code_words)
       return xc_fail(error, "no translated shader");
-   /* What no shader looked at has shown how to describe */
-   if (!shader->is_vertex && (shader->color_mask != 1 || shader->writes_depth))
+   /* Colours 0 up to some number, as every shader looked at has them */
+   if (!shader->is_vertex && (!shader->color_mask
+            || (shader->color_mask & (shader->color_mask + 1))))
       return xc_fail(error,
-            "only a pixel shader writing colour 0 alone can be described");
+            "a pixel shader has to write colour 0 and the ones after it");
    if (shader->is_vertex && !shader->writes_position)
       return xc_fail(error, "a vertex shader has to write its position");
    if (shader->register_count > 64 || shader->register_count == 0)
@@ -338,6 +339,7 @@ int xenos_shader_container(const xenos_shader_t *shader,
          ? shader->output_count : shader->input_count;
       uint32_t held                    = 0;
       uint32_t others                  = 0;
+      unsigned colors                  = 0;
       for (i = 0; i < count; i++)
       {
          unsigned mask = slots[i].mask ? slots[i].mask : 0xF;
@@ -346,39 +348,56 @@ int xenos_shader_container(const xenos_shader_t *shader,
          held |= (uint32_t)1 << i;
          if (slots[i].usage != XC_USAGE_COLOR)
             others |= (uint32_t)1 << i;
+         else
+            colors  = 1;
          exports += slots[i].export_count;
       }
       xc_put(&out, shader->literal_count * 16);
       xc_put(&out, (uint32_t)shader->code_words * 4);
-      /* The highest register used, in the stage's own field; a vertex
-       * shader's interpolators less one; a pixel shader's colour */
+      /* The highest register used, in the stage's own field. A vertex
+       * shader: whether its position waits for fetches, and its
+       * interpolators less one. A pixel shader: twice its colours,
+       * and one more with a depth */
       if (shader->is_vertex)
-         xc_put(&out, (shader->register_count - 1) | 0x10000u
+         xc_put(&out, (shader->register_count - 1)
+               | (shader->position_after_fetch ? 0x10000u : 0)
                | ((uint32_t)(count ? count - 1 : 0) << 20));
       else
-         xc_put(&out, ((shader->register_count - 1) << 8) | 0x10000000u);
-      xc_put(&out, shader->is_vertex ? 0 : 8);
+      {
+         unsigned written = 0;
+         for (i = 0; i < 4; i++)
+            written += (shader->color_mask >> i) & 1;
+         xc_put(&out, ((shader->register_count - 1) << 8)
+               | ((uint32_t)(written * 2 + (shader->writes_depth ? 1 : 0))
+                  << 27));
+      }
+      /* How a pixel shader's interpolators are sampled: at pixel
+       * centres, and at centroids as well once one is a colour */
+      xc_put(&out, shader->is_vertex || !count ? 0 : colors ? 8 : 4);
       xc_put(&out, 0);
       xc_put(&out, count | (count << 5) | ((uint32_t)components << 10));
       if (shader->is_vertex)
       {
-         xc_put(&out, 1);
+         /* A one-entry list where there is anything to fetch */
+         xc_put(&out, shader->input_count ? 1 : 0);
          xc_put(&out, shader->input_count);
          xc_put(&out, exports);
-         xc_put(&out, 0x290);
+         if (shader->input_count)
+            xc_put(&out, 0x290);
          /* Each fetch for Direct3D to fill in: where it is and what
           * of the vertex it is to bring */
          for (i = 0; i < shader->input_count; i++)
             xc_put(&out, shader->inputs[i].fetch_address
                   | ((uint32_t)shader->inputs[i].usage << 12)
                   | ((uint32_t)shader->inputs[i].usage_index << 16)
-                  | ((uint32_t)(i == 0 ? 1 : 0) << 20)
-                  | ((uint32_t)(i + 1 == shader->input_count ? 3 : 0) << 20));
+                  | ((uint32_t)(shader->input_count < 2 ? 0 : i == 0 ? 1
+                        : i + 1 == shader->input_count ? 3 : 0) << 20));
       }
       else
       {
          xc_put(&out, (others << 16) | held);
-         xc_put(&out, shader->color_mask);
+         xc_put(&out, shader->color_mask
+               | (shader->writes_depth ? 0x10 : 0));
       }
       for (i = 0; i < count; i++)
          xc_put(&out, slots[i].usage_index
