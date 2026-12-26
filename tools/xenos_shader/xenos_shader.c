@@ -1350,12 +1350,22 @@ static int xs_three_operands(unsigned vector)
       || vector == XS_V_DP2ADD || vector == 12 || vector == 14;
 }
 
+/* A vector operation that makes each component of its own operands'
+ * components alone: add to cndgt, in the order of their numbers */
+static int xs_componentwise(unsigned vector)
+{
+   return vector <= 14;
+}
+
 static unsigned xs_reads(const xs_instruction_t *instruction,
       unsigned char *registers, unsigned char *masks)
 {
    const uint32_t *w = instruction->words;
-   unsigned i;
+   unsigned i, j;
    unsigned count    = 0;
+   unsigned vector   = (w[2] >> 24) & 31;
+   unsigned written  = (w[0] >> 16) & 15;
+   int scalar        = (w[0] >> 26) != XS_S_RETAIN_PREV;
    if (instruction->marker)
       return 0;
    if (instruction->is_fetch)
@@ -1368,15 +1378,29 @@ static unsigned xs_reads(const xs_instruction_t *instruction,
    }
    for (i = 0; i < 3; i++)
    {
+      uint32_t swizzle = (w[1] >> (16 - 8 * i)) & 0xFF;
+      unsigned mask    = 0;
       /* The third is the scalar operation's, or a third operand */
-      if (i == 2 && !xs_three_operands((w[2] >> 24) & 31)
-            && (w[0] >> 26) == XS_S_RETAIN_PREV)
-         continue;
+      int of_vector    = i < 2 || xs_three_operands(vector);
       if (!((w[2] >> (31 - i)) & 1))
          continue;
+      if (of_vector && written)
+      {
+         if (!xs_componentwise(vector))
+            mask = xs_swizzle_mask(swizzle);
+         else
+            for (j = 0; j < 4; j++)
+               if (written & (1u << j))
+                  mask |= 1u << ((((swizzle >> (2 * j)) & 3) + j) & 3);
+      }
+      /* A scalar operation's two: the fourth place and the first */
+      if (i == 2 && scalar && !xs_three_operands(vector))
+         mask |= (1u << ((((swizzle >> 6) & 3) + 3) & 3))
+            | (1u << (swizzle & 3));
+      if (!mask)
+         continue;
       registers[count] = (unsigned char)((w[2] >> (16 - 8 * i)) & 63);
-      masks[count++]   =
-         (unsigned char)xs_swizzle_mask((w[1] >> (16 - 8 * i)) & 0xFF);
+      masks[count++]   = (unsigned char)mask;
    }
    return count;
 }
@@ -1473,6 +1497,80 @@ static int xs_vector_only(const xs_instruction_t *instruction)
    return xs_movable(instruction) && ((w[0] >> 16) & 15)
       && !((w[0] >> 20) & 15) && (w[0] >> 26) == XS_S_RETAIN_PREV
       && !xs_three_operands((w[2] >> 24) & 31);
+}
+
+/* Bytecode for a PC has an operation on two components in two
+ * instructions where its swizzles could not say it in one (shader
+ * model 2 allows few). Two instructions up to eight apart that do the
+ * same operation into the same register, on components of the same
+ * registers, become one where nothing is in the way of it. */
+static void xs_widen(xs_context_t *ctx)
+{
+   unsigned i, j, k, kept;
+   for (j = 1; j < ctx->count; j++)
+   {
+      xs_instruction_t *later = &ctx->list[j];
+      unsigned step;
+      if (later->words[0] == 0xFFFFFFFFu || !xs_vector_only(later))
+      {
+         /* Three operands, with the scalar half idle, as well */
+         const uint32_t *w = later->words;
+         if (     later->words[0] == 0xFFFFFFFFu || !xs_movable(later)
+               || !((w[0] >> 16) & 15) || ((w[0] >> 20) & 15)
+               || (w[0] >> 26) != XS_S_RETAIN_PREV)
+            continue;
+      }
+      if (!xs_componentwise((later->words[2] >> 24) & 31))
+         continue;
+      for (step = 1; step <= 8 && step <= j; step++)
+      {
+         xs_instruction_t *earlier = &ctx->list[j - step];
+         uint32_t mask_later, swizzles;
+         if (earlier->words[0] == 0xFFFFFFFFu && !earlier->marker)
+            continue;
+         if (     earlier->marker || earlier->sets_predicate
+               || earlier->is_fetch
+               || earlier->predicated != later->predicated)
+            break;
+         mask_later   = (later->words[0] >> 16) & 15;
+         /* The same but for the components written and where each is
+          * taken from. A component both write is the later one's, as
+          * it was */
+         if (     xs_movable(earlier)
+               && !((earlier->words[0] ^ later->words[0]) & 0xFFF0FFFFu)
+               && !((earlier->words[1] ^ later->words[1]) & 0xFF000000u)
+               && earlier->words[2] == later->words[2]
+               && !xs_feeds(earlier, later) && !xs_feeds(later, earlier))
+         {
+            swizzles = earlier->words[1];
+            for (k = 0; k < 4; k++)
+               if (mask_later & (1u << k))
+               {
+                  uint32_t places = (uint32_t)0x00030303 << (2 * k);
+                  swizzles = (swizzles & ~places)
+                     | (later->words[1] & places);
+               }
+            earlier->words[1]  = swizzles;
+            earlier->words[0] |= mask_later << 16;
+            later->words[0]    = 0xFFFFFFFFu;
+            break;
+         }
+         if (     xs_feeds(earlier, later) || xs_feeds(later, earlier)
+               || xs_same_target(earlier, later))
+            break;
+      }
+   }
+   kept = 0;
+   for (i = 0; i < ctx->count; i++)
+   {
+      if (ctx->list[i].words[0] == 0xFFFFFFFFu && !ctx->list[i].marker)
+      {
+         ctx->real--;
+         continue;
+      }
+      ctx->list[kept++] = ctx->list[i];
+   }
+   ctx->count = kept;
 }
 
 /* A Xenos instruction is a vector operation and a scalar one at once,
@@ -1729,6 +1827,7 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
       xs_fail(&ctx, "the program does nothing", 0);
    if (!ctx.failed)
    {
+      xs_widen(&ctx);
       xs_pair(&ctx);
       xs_hoist_allocs(&ctx);
    }

@@ -120,9 +120,14 @@ has not: its vector and its scalar half. What one component alone needs
 vector instruction up to eight instructions away, where neither reads what
 the other writes and nothing between them is in the way.
 
+Before that, two instructions up to eight apart that do the same operation
+into the same register from the same registers, a part of it each, become
+one: a PC's bytecode, shader model 2's above all, has those wherever its
+swizzles could not say the operation in one.
+
 The console's compiler, starting from HLSL, is still shorter: on
 RetroArch's 26 programs it needs about 1,300 instructions where this tool
-writes about 1,650, and it uses fewer registers. It works three snow
+writes about 1,640, and it uses fewer registers. It works three snow
 layers as one three-component vector where a PC's bytecode has them one
 after the other, which nothing here does. Where that compiler is at hand,
 its output is the one to ship; this tool is for building without it.

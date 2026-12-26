@@ -1170,6 +1170,58 @@ static void random_program(int vertex, unsigned major, unsigned length,
          else
             op(open[--depth] == 3 ? OP_ENDREP : OP_ENDIF, 0);
       }
+      if (turn == 3 || turn == 4)
+      {
+         /* One operation in two instructions, a part of the register
+          * each, as a PC's swizzles often force it: now and then with
+          * something between them, or not quite the same operation,
+          * or parts that overlap */
+         static const unsigned char split[] = {
+            OP_ADD, OP_SUB, OP_MUL, OP_MIN, OP_MAX, OP_MAD, OP_DP3 };
+         unsigned opcode  = split[rng() % sizeof(split)];
+         unsigned count   = opcode == OP_MAD ? 3 : 2;
+         unsigned first   = 1 + rng() % 14;
+         unsigned second  = ~first & 0xF & (1 + rng() % 15);
+         unsigned which   = rng() % temps;
+         unsigned odd     = rng() % 8;
+         uint32_t sources[3];
+         unsigned j;
+         if (!second)
+            second = ~first & 0xF;
+         if (odd == 0)
+            second |= first & (1 + rng() % 15);
+         for (j = 0; j < count; j++)
+            sources[j] = any_source(temps);
+         op(opcode, 1 + count);
+         emit(dst(T_TEMP, which, first, saturate));
+         for (j = 0; j < count; j++)
+            emit(sources[j]);
+         if (rng() & 1)
+         {
+            op(OP_MOV, 2);
+            emit(dst(T_TEMP, rng() % temps, 1 + rng() % 15, 0));
+            emit(any_source(temps));
+         }
+         op(opcode, 1 + count);
+         emit(dst(T_TEMP, which, second, odd == 1 ? !saturate : saturate));
+         for (j = 0; j < count; j++)
+         {
+            uint32_t source = (sources[j] & ~(uint32_t)0x00FF0000)
+               | ((uint32_t)(rng() & 0xFF) << 16);
+            /* Negated where the other was not */
+            if (odd == 2 && j == rng() % count)
+            {
+               static const unsigned char other[13] = {
+                  1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 11 };
+               source = (source & ~(uint32_t)0x0F000000)
+                  | ((uint32_t)other[(source >> 24) & 0xF] << 24);
+            }
+            if (odd == 3 && j == 0)
+               source = any_source(temps);
+            emit(source);
+         }
+         continue;
+      }
       if (vertex && turn == 2)
       {
          /* a0 anew, or constants read by it: one, or two at once */
