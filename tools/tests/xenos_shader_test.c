@@ -500,6 +500,7 @@ static unsigned code_highest(const parsed_t *c)
    unsigned i, j;
    int fetched      = 0;
    int position_seen = 0;
+   int params_seen  = 0;
    position_fetched = 0;
    loops_named      = 0;
    memset(kinds, 0, sizeof(kinds));
@@ -514,6 +515,8 @@ static unsigned code_highest(const parsed_t *c)
          unsigned what = high >> 12;
          if (what == 7)
             loops_named |= (uint32_t)1 << ((low >> 16) & 31);
+         if (what == 12 && ((high >> 9) & 3) == 2)
+            params_seen = 1;
          /* The position's alloc: whether a vertex was fetched before */
          if (what == 12 && ((high >> 9) & 3) == 1 && !position_seen)
          {
@@ -532,6 +535,13 @@ static unsigned code_highest(const parsed_t *c)
                if (     kinds[address + j] == 2
                      && !(c->code[(address + j) * 3] & 0x1F))
                   fetched = 1;
+               /* Nothing is exported before its kind is allocated */
+               if (     kinds[address + j] == 1
+                     && (c->code[(address + j) * 3] & 0x8000))
+               {
+                  unsigned to = c->code[(address + j) * 3] & 63;
+                  CHECK(to == 62 ? position_seen : to > 15 || params_seen);
+               }
             }
             if (run && address < first)
                first = address;
@@ -1395,18 +1405,53 @@ static void export_program(void)
    CHECK(xenos_shader_container(&shader, program, program_length,
             &container, &container_bytes, error));
    parse_container(container, container_bytes, &c);
-   CHECK(c.interpolator_count == 2 && c.export_count == 4);
-   CHECK(c.interpolators[0].first == 0 && c.interpolators[1].first == 3);
+   /* Three instructions write the first: its x and y alone are what
+    * a scalar half can write, and one of the two shares an instruction
+    * with the vector half that writes z and w */
+   CHECK(c.interpolator_count == 2 && c.export_count == 3);
+   CHECK(c.interpolators[0].first == 0 && c.interpolators[1].first == 2);
    CHECK(c.interpolators[0].usage == 5 && c.interpolators[1].usage == 10);
-   CHECK(!(c.exports[0] & 0xF000) && !(c.exports[1] & 0xF000));
+   CHECK(!(c.exports[0] & 0xF000));
+   CHECK((c.exports[1] & 0xF000) == 0x1000);
    CHECK((c.exports[2] & 0xF000) == 0x1000);
-   CHECK((c.exports[3] & 0xF000) == 0x1000);
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < 3; i++)
       CHECK((c.exports[i] & 0xFFF) == c.elements[0].address + 2 + i);
+   {
+      const uint32_t *both = &c.code[(c.exports[1] & 0xFFF) * 3];
+      CHECK(((both[0] >> 16) & 15) == 0xC);
+      CHECK(((both[0] >> 20) & 15) == 1 || ((both[0] >> 20) & 15) == 2);
+      CHECK((both[0] >> 26) == 5);
+   }
    free(c.code);
    free(container);
    xenos_shader_free(&shader);
    run_both(program, program_length, "exports");
+}
+
+/* A sine and cosine into the register they are taken of: whichever
+ * of the two would overwrite the angle is made last. */
+static void sincos_program(void)
+{
+   unsigned angle, again;
+   for (angle = 0; angle < 4; angle++)
+   {
+      program_length = 0;
+      emit(0xFFFF0300);
+      op(OP_DCL, 2); emit(0x80000000u | 5); emit(dst(T_INPUT, 0, 0xF, 0));
+      op(OP_MOV, 2);
+      emit(dst(T_TEMP, 0, 0xF, 0));
+      emit(src(T_INPUT, 0, XYZW, 0));
+      op(OP_SINCOS, 2);
+      emit(dst(T_TEMP, 0, 0x3, 0));
+      emit(src(T_TEMP, 0, angle * 0x55, 0));
+      op(OP_MOV, 2);
+      emit(dst(T_COLOROUT, 0, 0xF, 0));
+      emit(src(T_TEMP, 0, XYZW, 0));
+      emit(0x0000FFFF);
+      /* Of several angles: near zero the wrong order shows nothing */
+      for (again = 0; again < 8; again++)
+         run_both(program, program_length, "sincos");
+   }
 }
 
 /* A loop that is the last thing in a program and writes the colour:
@@ -1911,6 +1956,7 @@ int main(int argc, char **argv)
    gradient_program();
    console_programs();
    export_program();
+   sincos_program();
    loop_program();
    refused_program();
    printf("PASS: %u Direct3D 9 programs, %u components the same from "

@@ -58,6 +58,7 @@ enum
 };
 enum
 {
+   XS_S_MAX = 5, XS_S_FRC = 11,
    XS_S_SEQ = 7, XS_S_SETP_NE = 28, XS_S_EXP = 14, XS_S_LOG = 16, XS_S_RCP = 19, XS_S_RSQ = 22,
    XS_S_SIN = 48, XS_S_COS = 49, XS_S_RETAIN_PREV = 50
 };
@@ -334,6 +335,30 @@ static void xs_scalar(xs_context_t *ctx, unsigned scalar,
 {
    xs_operand_t source = xs_replicated(operand, 0);
    xs_alu(ctx, XS_V_MAX, scalar, target, &source, &source, &source);
+}
+
+/* Whether every component @mask takes of @operand is the same one:
+ * then the scalar half of an instruction can make them, which leaves
+ * its vector half to another (xs_pair). */
+static int xs_uniform(const xs_operand_t *operand, unsigned mask,
+      xs_operand_t *one)
+{
+   unsigned i;
+   unsigned first = 4;
+   for (i = 0; i < 4; i++)
+      if (mask & (1u << i))
+      {
+         if (first == 4)
+            first = operand->swizzle[i];
+         else if (operand->swizzle[i] != first)
+            return 0;
+      }
+   if (first == 4)
+      return 0;
+   *one = *operand;
+   for (i = 0; i < 4; i++)
+      one->swizzle[i] = (unsigned char)first;
+   return 1;
 }
 
 /* A register's number for a D3D9 temporary, handed out as they come */
@@ -1128,7 +1153,10 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
       {
          case XS_D3D9_MOV:
             a = xs_source(ctx, &q[1], 0);
-            xs_vector(ctx, XS_V_MAX, &target, &a, &a, NULL);
+            if (xs_uniform(&a, target.mask, &b))
+               xs_scalar(ctx, XS_S_MAX, &target, &b);
+            else
+               xs_vector(ctx, XS_V_MAX, &target, &a, &a, NULL);
             break;
          case XS_D3D9_ABS:
             a = xs_source(ctx, &q[1], 0);
@@ -1138,7 +1166,10 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             break;
          case XS_D3D9_FRC:
             a = xs_source(ctx, &q[1], 0);
-            xs_vector(ctx, XS_V_FRC, &target, &a, &a, NULL);
+            if (xs_uniform(&a, target.mask, &b))
+               xs_scalar(ctx, XS_S_FRC, &target, &b);
+            else
+               xs_vector(ctx, XS_V_FRC, &target, &a, &a, NULL);
             break;
          case XS_D3D9_ADD:
          case XS_D3D9_SUB:
@@ -1213,22 +1244,20 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             break;
          case XS_D3D9_SINCOS:
             a = xs_source(ctx, &q[1], 0);
-            /* The source may be the destination: the sine first, into
-             * a register of its own */
-            part = xs_register_target(ctx->scratch + 3, 0xF);
-            if (target.mask & 2)
-               xs_scalar(ctx, XS_S_SIN, &part, &a);
-            if (target.mask & 1)
             {
-               part      = target;
-               part.mask = 1;
-               xs_scalar(ctx, XS_S_COS, &part, &a);
-            }
-            if (target.mask & 2)
-            {
-               part      = target;
-               part.mask = 2;
-               xs_vector(ctx, XS_V_MAX, &part, &held, &held, NULL);
+               /* The cosine into x and the sine into y. The source may
+                * be one of those two: that one is written last */
+               int sine_first = !(   !target.is_export && !a.is_constant
+                     && a.index == target.index && a.swizzle[0] == 1);
+               unsigned turn;
+               for (turn = 0; turn < 2; turn++)
+               {
+                  int sine  = sine_first ? turn == 0 : turn == 1;
+                  part      = target;
+                  part.mask = (unsigned char)(target.mask & (sine ? 2 : 1));
+                  if (part.mask)
+                     xs_scalar(ctx, sine ? XS_S_SIN : XS_S_COS, &part, &a);
+               }
             }
             break;
          case XS_D3D9_POW:
@@ -1299,6 +1328,233 @@ static void xs_control(uint32_t *code, unsigned index, uint32_t low,
       pair[0] = low;
       pair[1] = high;
    }
+}
+
+/* What an instruction reads and writes, for telling whether two of
+ * them can change places or become one: registers with the components
+ * of each. An exported register counts as one past the temporaries. */
+#define XS_SET_EXPORT 64
+
+static unsigned xs_swizzle_mask(uint32_t swizzle)
+{
+   unsigned i;
+   unsigned mask = 0;
+   for (i = 0; i < 4; i++)
+      mask |= 1u << ((((swizzle >> (2 * i)) & 3) + i) & 3);
+   return mask;
+}
+
+static int xs_three_operands(unsigned vector)
+{
+   return vector == XS_V_MAD || vector == XS_V_CNDGE
+      || vector == XS_V_DP2ADD || vector == 12 || vector == 14;
+}
+
+static unsigned xs_reads(const xs_instruction_t *instruction,
+      unsigned char *registers, unsigned char *masks)
+{
+   const uint32_t *w = instruction->words;
+   unsigned i;
+   unsigned count    = 0;
+   if (instruction->marker)
+      return 0;
+   if (instruction->is_fetch)
+   {
+      if (instruction->is_vertex_fetch)
+         return 0;
+      registers[0] = (unsigned char)((w[0] >> 5) & 63);
+      masks[0]     = 0xF;
+      return 1;
+   }
+   for (i = 0; i < 3; i++)
+   {
+      /* The third is the scalar operation's, or a third operand */
+      if (i == 2 && !xs_three_operands((w[2] >> 24) & 31)
+            && (w[0] >> 26) == XS_S_RETAIN_PREV)
+         continue;
+      if (!((w[2] >> (31 - i)) & 1))
+         continue;
+      registers[count] = (unsigned char)((w[2] >> (16 - 8 * i)) & 63);
+      masks[count++]   =
+         (unsigned char)xs_swizzle_mask((w[1] >> (16 - 8 * i)) & 0xFF);
+   }
+   return count;
+}
+
+static unsigned xs_writes(const xs_instruction_t *instruction,
+      unsigned char *registers, unsigned char *masks)
+{
+   const uint32_t *w = instruction->words;
+   unsigned count    = 0;
+   unsigned vector   = (w[0] >> 16) & 15;
+   unsigned scalar   = (w[0] >> 20) & 15;
+   if (instruction->marker)
+      return 0;
+   if (instruction->is_fetch)
+   {
+      registers[0] = (unsigned char)((w[0] >> 12) & 63);
+      masks[0]     = 0xF;
+      return 1;
+   }
+   if ((w[0] >> 15) & 1)
+   {
+      registers[0] = (unsigned char)(XS_SET_EXPORT + (w[0] & 63));
+      masks[0]     = (unsigned char)(vector | scalar);
+      return 1;
+   }
+   if (vector)
+   {
+      registers[count] = (unsigned char)(w[0] & 63);
+      masks[count++]   = (unsigned char)vector;
+   }
+   if (scalar)
+   {
+      registers[count] = (unsigned char)((w[0] >> 8) & 63);
+      masks[count++]   = (unsigned char)scalar;
+   }
+   return count;
+}
+
+static int xs_overlap(const unsigned char *registers_a,
+      const unsigned char *masks_a, unsigned count_a,
+      const unsigned char *registers_b, const unsigned char *masks_b,
+      unsigned count_b)
+{
+   unsigned i, j;
+   for (i = 0; i < count_a; i++)
+      for (j = 0; j < count_b; j++)
+         if (registers_a[i] == registers_b[j] && (masks_a[i] & masks_b[j]))
+            return 1;
+   return 0;
+}
+
+/* Whether @first writes anything @second reads */
+static int xs_feeds(const xs_instruction_t *first,
+      const xs_instruction_t *second)
+{
+   unsigned char wr[2], wm[2], rr[3], rm[3];
+   unsigned writes = xs_writes(first, wr, wm);
+   unsigned reads  = xs_reads(second, rr, rm);
+   return xs_overlap(wr, wm, writes, rr, rm, reads);
+}
+
+static int xs_same_target(const xs_instruction_t *a,
+      const xs_instruction_t *b)
+{
+   unsigned char ar[2], am[2], br[2], bm[2];
+   unsigned writes_a = xs_writes(a, ar, am);
+   unsigned writes_b = xs_writes(b, br, bm);
+   return xs_overlap(ar, am, writes_a, br, bm, writes_b);
+}
+
+/* Arithmetic that can be moved past its neighbours or share an
+ * instruction: not a fetch, an end of a loop, what sets the predicate
+ * or a0, or what reads a constant by a0 or by its absolute value. */
+static int xs_movable(const xs_instruction_t *instruction)
+{
+   const uint32_t *w = instruction->words;
+   return !instruction->marker && !instruction->is_fetch
+      && !instruction->sets_predicate
+      && ((w[2] >> 24) & 31) != XS_V_MAXA
+      && !((w[1] >> 29) & 7) && !((w[0] >> 7) & 1);
+}
+
+static int xs_scalar_only(const xs_instruction_t *instruction)
+{
+   const uint32_t *w = instruction->words;
+   return xs_movable(instruction) && !((w[0] >> 16) & 15)
+      && (w[0] >> 26) != XS_S_RETAIN_PREV;
+}
+
+/* A vector operation of two operands with its scalar half idle */
+static int xs_vector_only(const xs_instruction_t *instruction)
+{
+   const uint32_t *w = instruction->words;
+   return xs_movable(instruction) && ((w[0] >> 16) & 15)
+      && !((w[0] >> 20) & 15) && (w[0] >> 26) == XS_S_RETAIN_PREV
+      && !xs_three_operands((w[2] >> 24) & 31);
+}
+
+/* A Xenos instruction is a vector operation and a scalar one at once,
+ * each with a destination of its own. The translation makes one or
+ * the other: here a scalar
+ * one is put into a vector one's idle half, up to eight instructions
+ * away, where neither reads what the other writes and nothing
+ * between them is in the way. */
+static void xs_pair(xs_context_t *ctx)
+{
+   unsigned i, j, kept;
+   for (j = 0; j < ctx->count; j++)
+   {
+      xs_instruction_t *scalar = &ctx->list[j];
+      int direction;
+      if (scalar->words[0] == 0xFFFFFFFFu || !xs_scalar_only(scalar))
+         continue;
+      for (direction = -1; direction <= 1 && scalar->words[0] != 0xFFFFFFFFu;
+            direction += 2)
+      {
+         unsigned step;
+         for (step = 1; step <= 8; step++)
+         {
+            xs_instruction_t *other;
+            if (direction < 0 ? step > j : j + step >= ctx->count)
+               break;
+            other = &ctx->list[direction < 0 ? j - step : j + step];
+            /* One already put elsewhere */
+            if (other->words[0] == 0xFFFFFFFFu && !other->marker)
+               continue;
+            if (     other->marker || other->sets_predicate
+                  || other->predicated != scalar->predicated)
+               break;
+            if (     xs_vector_only(other)
+                  && ((other->words[0] ^ scalar->words[0]) & 0x8000) == 0
+                  && (   !(other->words[0] & 0x8000)
+                      || ((other->words[0] ^ scalar->words[0]) & 0x3F) == 0)
+                  && !xs_same_target(other, scalar)
+                  && !xs_feeds(other, scalar) && !xs_feeds(scalar, other))
+            {
+               /* The scalar half and the third operand are its */
+               other->words[0] = (other->words[0] & 0x010F80FFu)
+                  | (scalar->words[0] & 0xFEF03F00u)
+                  | (other->words[0] & 0x8000);
+               other->words[1] = (other->words[1] & ~(uint32_t)0x010000FF)
+                  | (scalar->words[1] & 0x010000FF);
+               other->words[2] = (other->words[2] & ~(uint32_t)0x200000FF)
+                  | (scalar->words[2] & 0x200000FF);
+               /* An alloc it asked for is still made where it stood:
+                * what it was moved past may write the same kind */
+               if (scalar->alloc)
+               {
+                  unsigned next = direction < 0 ? j - step : j + 1;
+                  while (     ctx->list[next].words[0] == 0xFFFFFFFFu
+                           && !ctx->list[next].marker)
+                     next++;
+                  ctx->list[next].alloc |= scalar->alloc;
+               }
+               scalar->words[0] = 0xFFFFFFFFu;
+               break;
+            }
+            /* Past this one only if neither needs the other */
+            if (     xs_feeds(other, scalar) || xs_feeds(scalar, other)
+                  || xs_same_target(other, scalar))
+               break;
+            /* A fetch ends an exec: nothing is moved across one */
+            if (other->is_fetch)
+               break;
+         }
+      }
+   }
+   kept = 0;
+   for (i = 0; i < ctx->count; i++)
+   {
+      if (ctx->list[i].words[0] == 0xFFFFFFFFu && !ctx->list[i].marker)
+      {
+         ctx->real--;
+         continue;
+      }
+      ctx->list[kept++] = ctx->list[i];
+   }
+   ctx->count = kept;
 }
 
 /* More bits into a control flow instruction already written */
@@ -1472,7 +1728,10 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
    if (!ctx.failed && !ctx.real)
       xs_fail(&ctx, "the program does nothing", 0);
    if (!ctx.failed)
+   {
+      xs_pair(&ctx);
       xs_hoist_allocs(&ctx);
+   }
    if (!ctx.failed)
    {
       control                  = xs_schedule(&ctx, NULL, 0);

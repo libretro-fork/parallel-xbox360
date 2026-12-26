@@ -113,11 +113,19 @@ behind `dsx` and `dsy` is written the way the console compiler writes
 ## Against the console's compiler
 
 The translation goes instruction by instruction from bytecode that was
-optimised for a PC. The console's compiler, starting from HLSL, is shorter:
-on RetroArch's 26 programs it needs about 1,300 instructions where this
-tool writes about 1,800, and it uses fewer registers. Where that compiler
-is at hand, its output is the one to ship; this tool is for building
-without it.
+optimised for a PC, and then uses what a Xenos instruction has that a PC's
+has not: its vector and its scalar half. What one component alone needs
+(`rcp`, `rsq`, `exp`, `log`, a sine or cosine, a one-component `mov` or
+`frc`) is made by a scalar half, and put into the idle scalar half of a
+vector instruction up to eight instructions away, where neither reads what
+the other writes and nothing between them is in the way.
+
+The console's compiler, starting from HLSL, is still shorter: on
+RetroArch's 26 programs it needs about 1,300 instructions where this tool
+writes about 1,650, and it uses fewer registers. It works three snow
+layers as one three-component vector where a PC's bytecode has them one
+after the other, which nothing here does. Where that compiler is at hand,
+its output is the one to ship; this tool is for building without it.
 
 A vertex shader's additions and multiplications round toward zero on the
 console, which the interpreter reproduces. A program that multiplies a sine
