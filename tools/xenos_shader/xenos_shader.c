@@ -606,7 +606,12 @@ static xs_target_t xs_destination(xs_context_t *ctx, uint32_t token)
          }
          break;
       case XS_D3D9_DEPTHOUT:
+         /* One number, whatever the mask says: its first component, as
+          * the console compiler writes it */
          found                     = XS_EXPORT_DEPTH;
+         target.mask              &= 1;
+         if (!target.mask)
+            xs_fail(ctx, "a depth without its first component", token);
          ctx->shader->writes_depth = 1;
          break;
       default:

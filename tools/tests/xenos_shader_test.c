@@ -34,7 +34,7 @@ enum
 enum
 {
    T_TEMP = 0, T_INPUT, T_CONST, T_TEXTURE, T_RASTOUT, T_ATTROUT, T_OUTPUT,
-   T_CONSTINT, T_COLOROUT = 8, T_SAMPLER = 10, T_CONSTBOOL = 14, T_LOOPCOUNT = 15,
+   T_CONSTINT, T_COLOROUT = 8, T_DEPTHOUT, T_SAMPLER = 10, T_CONSTBOOL = 14, T_LOOPCOUNT = 15,
    T_MISC = 17,
    T_ADDRESS = 3              /* a0, where a vertex shader has no t# */
 };
@@ -49,9 +49,11 @@ typedef struct machine
    float outputs[16][4];     /* o# or oT#, then oD# at 8 */
    float position[4];
    float colors[4][4];
+   float depth[4];            /* oDepth: x alone counts */
    unsigned output_masks[16];
    unsigned position_mask;
    unsigned color_masks[4];
+   unsigned depth_mask;
    uint32_t ints[16];         /* turns, start and step, a byte each */
    int counter;               /* aL */
    int address[4];
@@ -149,6 +151,9 @@ static float *machine_register(machine_t *m, int vertex, unsigned major,
       case T_COLOROUT:
          *mask = &m->color_masks[index];
          return m->colors[index];
+      case T_DEPTHOUT:
+         *mask = &m->depth_mask;
+         return m->depth;
       default:
          break;
    }
@@ -310,6 +315,25 @@ static void machine_fetch(unsigned kind, unsigned how, const float *at,
 
 /* The program as Direct3D 9 defines it, but for its textures
  * (machine_fetch); a derivative is what it was taken of. */
+/* A number for each copy of a program whose results are a last bit off
+ * here and there; 0 for the program as it is */
+static uint32_t nudge;
+
+static float nudged(float value)
+{
+   union { float f; uint32_t u; } bits;
+   bits.f = value;
+   nudge ^= nudge << 13;
+   nudge ^= nudge >> 17;
+   nudge ^= nudge << 5;
+   /* What is whole is meant to be */
+   if (!(fabs(value) < 1e30) || value == (float)floor(value))
+      return value;
+   bits.u += nudge % 3;
+   bits.u -= 1;
+   return bits.f;
+}
+
 static void machine_run(machine_t *m, const uint32_t *tokens)
 {
    size_t at      = 1;
@@ -511,7 +535,7 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
             float value = r[i];
             if (p[0] & (1u << 20))
                value = value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
-            to[i] = value;
+            to[i] = nudge && opcode != OP_MOV ? nudged(value) : value;
             *mask |= 1u << i;
          }
    }
@@ -597,6 +621,25 @@ static unsigned compared, programs;
 static int lenient;
 static unsigned differences;
 
+static machine_t reference, others[32];
+static unsigned undecided;
+
+/* Whether the Direct3D 9 program itself gives something else for
+ * @wanted, one of the reference's outputs, with its results a last bit
+ * off: a chain that takes numbers apart by their fractions does */
+static int is_undecided(const float *wanted)
+{
+   size_t at = (size_t)(wanted - (const float*)&reference);
+   unsigned i;
+   for (i = 0; i < sizeof(others) / sizeof(others[0]); i++)
+   {
+      float other = ((const float*)&others[i])[at];
+      if (!(fabs(other - *wanted) <= 2e-3f * (1.0f + (float)fabs(*wanted))))
+         return 1;
+   }
+   return 0;
+}
+
 static void compare(const char *what, unsigned which, const float *wanted,
       const float *got, unsigned wanted_mask, unsigned got_mask)
 {
@@ -618,6 +661,11 @@ static void compare(const char *what, unsigned which, const float *wanted,
          {
             if (lenient)
             {
+               if (is_undecided(&wanted[i]))
+               {
+                  undecided++;
+                  continue;
+               }
                if (!differences++)
                   printf("        %s %u.%c: %g, wanted %g\n", what, which,
                         "xyzw"[i], got[i], wanted[i]);
@@ -1132,7 +1180,7 @@ static int container_rebuilt(const unsigned char *bytes, size_t size,
  * way something that loads one does. */
 static void run_both(const uint32_t *tokens, size_t count, const char *name)
 {
-   static machine_t m;
+   machine_t *const m = &reference;
    static parsed_t c;
    static float registers[64][4], constants[256][4], exports[64][4];
    static float vertex_floats[64];
@@ -1164,54 +1212,54 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
    CHECK(c.loops_used == shader.loops_used);
    CHECK(!(c.loops_defined & ~shader.loops_used));
    CHECK(container_rebuilt(container, container_bytes, 1, name));
-   memset(&m, 0, sizeof(m));
+   memset(m, 0, sizeof(*m));
    memset(registers, 0, sizeof(registers));
    memset(exports, 0, sizeof(exports));
    memset(export_masks, 0, sizeof(export_masks));
    for (i = 0; i < 256; i++)
       for (j = 0; j < 4; j++)
          /* The last eight are of a size safe to divide by */
-         constants[i][j] = m.constants[i][j] = i >= 248
+         constants[i][j] = m->constants[i][j] = i >= 248
             ? rng_float(0.5f, 2.0f) : rng_float(-2.0f, 2.0f);
    for (i = 0; i < c.literal_count; i++)
       memcpy(constants[c.literal_registers[i]], c.literals[i], 16);
    for (i = 0; i < 16; i++)
       for (j = 0; j < 4; j++)
       {
-         m.inputs[i][j] = i >= 2 ? rng_float(0.5f, 2.0f)
+         m->inputs[i][j] = i >= 2 ? rng_float(0.5f, 2.0f)
             : rng_float(-2.0f, 2.0f);
          if (i < 8)
-            m.textures[i][j] = rng_float(-2.0f, 2.0f);
+            m->textures[i][j] = rng_float(-2.0f, 2.0f);
       }
    /* The ints it does not define, which it is given: a few turns, a
     * start and a step either way. Where each stage's are */
    for (i = 0; i < 16; i++)
    {
       unsigned at = i + (c.vertex ? 0 : 16);
-      m.ints[i]   = (rng() & 3) | ((rng() & 3) << 8)
+      m->ints[i]   = (rng() & 3) | ((rng() & 3) << 8)
          | (((rng() % 4 - 1) & 0xFF) << 16);
       if (!(c.loops_defined & ((uint32_t)1 << at)))
-         c.loops[at] = m.ints[i];
+         c.loops[at] = m->ints[i];
    }
    /* The bools, where each stage's are; and the pixel's position in
     * the register the container says it arrives in */
-   m.bools = rng() & 0xFFFF;
+   m->bools = rng() & 0xFFFF;
    memset(bools, 0, sizeof(bools));
-   bools[c.vertex ? 0 : 4] = m.bools;
+   bools[c.vertex ? 0 : 4] = m->bools;
    for (j = 0; j < 4; j++)
-      m.pixel[j] = rng_float(0.5f, 700.0f);
+      m->pixel[j] = rng_float(0.5f, 700.0f);
    CHECK(((c.control >> 18) & 1) == shader.reads_pixel_position);
    if (!c.vertex && ((c.control >> 18) & 1))
    {
       CHECK((c.sampling & 2) && ((c.sampling >> 8) & 0xFF) <= c.highest);
-      memcpy(registers[(c.sampling >> 8) & 0xFF], m.pixel, 16);
+      memcpy(registers[(c.sampling >> 8) & 0xFF], m->pixel, 16);
       /* The facing is the sign of the first, of a zero too */
-      m.face[0] = m.face[1] = m.face[2] = m.face[3] =
+      m->face[0] = m->face[1] = m->face[2] = m->face[3] =
          rng() & 1 ? 1.0f : -1.0f;
       if (rng() % 4 == 0)
-         m.pixel[0] = 0.0f;
+         m->pixel[0] = 0.0f;
       registers[(c.sampling >> 8) & 0xFF][0] =
-         m.face[0] > 0.0f ? m.pixel[0] : -m.pixel[0];
+         m->face[0] > 0.0f ? m->pixel[0] : -m->pixel[0];
    }
    /* Each input where the container says it is read from. A vertex
     * shader's fetches are filled in for a vertex of four floats an
@@ -1222,7 +1270,7 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
       for (i = 0; i < c.element_count; i++)
       {
          uint32_t *fetch = &c.code[c.elements[i].address * 3];
-         value = machine_slot(&m, tokens, 0, c.elements[i].usage,
+         value = machine_slot(m, tokens, 0, c.elements[i].usage,
                c.elements[i].index, &mask);
          CHECK(value);
          CHECK(c.elements[i].address * 3u + 3 <= c.code_words);
@@ -1237,7 +1285,7 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
    else
       for (i = 0; i < c.interpolator_count; i++)
       {
-         value = machine_slot(&m, tokens, 0, c.interpolators[i].usage,
+         value = machine_slot(m, tokens, 0, c.interpolators[i].usage,
                c.interpolators[i].index, &mask);
          CHECK(value);
          memcpy(registers[c.interpolators[i].reg], value, 16);
@@ -1247,10 +1295,18 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
             &constants[0][0], &registers[0][0], vertex_floats,
             c.element_count * 4, &exports[0][0], export_masks, c.loops,
             bools));
-   machine_run(&m, tokens);
+   if (lenient)
+      for (i = 0; i < sizeof(others) / sizeof(others[0]); i++)
+      {
+         others[i] = *m;
+         nudge     = 0x9E3779B9u * (i + 1);
+         machine_run(&others[i], tokens);
+      }
+   nudge = 0;
+   machine_run(m, tokens);
    if (c.vertex)
    {
-      value = machine_slot(&m, tokens, 1, XENOS_SHADER_USAGE_POSITION, 0,
+      value = machine_slot(m, tokens, 1, XENOS_SHADER_USAGE_POSITION, 0,
             &mask);
       CHECK(shader.writes_position == (value && *mask));
       if (value)
@@ -1258,7 +1314,7 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
       for (i = 0; i < c.interpolator_count; i++)
       {
          const parsed_slot_t *slot = &c.interpolators[i];
-         value = machine_slot(&m, tokens, 1, slot->usage, slot->index,
+         value = machine_slot(m, tokens, 1, slot->usage, slot->index,
                &mask);
          CHECK(value);
          compare(name, slot->reg, value, exports[slot->reg], *mask,
@@ -1288,12 +1344,17 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
       }
    }
    else
+   {
+      compare(name, 61, m->depth, exports[61], m->depth_mask & 1,
+            export_masks[61]);
+      CHECK(((c.outputs >> 4) & 1) == (m->depth_mask & 1));
       for (i = 0; i < 4; i++)
       {
-         compare(name, i, m.colors[i], exports[i], m.color_masks[i],
+         compare(name, i, m->colors[i], exports[i], m->color_masks[i],
                export_masks[i]);
-         CHECK(((c.outputs >> i) & 1) == (m.color_masks[i] != 0));
+         CHECK(((c.outputs >> i) & 1) == (m->color_masks[i] != 0));
       }
+   }
    free(c.code);
    free(container);
    xenos_shader_free(&shader);
@@ -1700,10 +1761,19 @@ static void random_program(int vertex, unsigned major, unsigned length,
          { T_OUTPUT, T_OUTPUT, T_OUTPUT, T_OUTPUT } };
       unsigned outputs = vertex ? 4 : 1;
       unsigned rest[4], turn;
+      /* A depth, before the colour or after it */
+      unsigned depth_turn = vertex ? 4 : rng() % 8;
       for (i = 0; i < outputs; i++)
          rest[i] = vertex && major >= 3 && i == 2 ? 3 : 15;
-      for (turn = 0; turn < 2; turn++)
-         for (i = 0; i < outputs; i++)
+      for (turn = 0; turn < 3; turn++)
+      {
+         if (turn == depth_turn)
+         {
+            op(rng() & 1 ? OP_MOV : OP_RCP, 2);
+            emit(dst(T_DEPTHOUT, 0, 0xF, 0));
+            emit(src(T_TEMP, rng() % temps, (rng() & 3) * 0x55, 0));
+         }
+         for (i = 0; i < outputs && turn < 2; i++)
          {
             unsigned type = vertex ? types[major >= 3][i] : T_COLOROUT;
             unsigned mask = turn || (rng() & 1) ? rest[i]
@@ -1726,6 +1796,7 @@ static void random_program(int vertex, unsigned major, unsigned length,
                      mask, saturate));
             emit(src(T_TEMP, rng() % temps, XYZW, 0));
          }
+      }
    }
    emit(0x0000FFFF);
 }
@@ -3174,13 +3245,14 @@ static void file_program(const char *path)
    xenos_shader_free(&shader);
    lenient     = 1;
    differences = 0;
+   undecided   = 0;
    before      = compared;
    for (i = 0; i < 8; i++)
       run_both(tokens, count, path);
    lenient     = 0;
-   printf("%s %s: %u components the same, %u not\n",
+   printf("%s %s: %u components the same, %u not, %u hang on a last bit\n",
          differences ? "differs" : "same   ", path, compared - before,
-         differences);
+         differences, undecided);
 }
 
 static unsigned random_programs = 4000;

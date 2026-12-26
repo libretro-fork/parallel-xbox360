@@ -42,6 +42,7 @@ defines.
   vertex shader's bools are the first 128, a pixel shader's the next. The
   jump waits for fetches before it by an instruction that does nothing
   else, as the console compiler has it.
+- `oDepth`, its first component alone, as the console compiler writes it.
 - `texkill`, as one comparison of the register with its own negative that
   writes nothing.
 - `vPos`, in the register after the interpolators; and `vFace`, which is
@@ -198,4 +199,10 @@ fetch into arithmetic on what it is asked (its coordinates, level and
 gradients) and has its evaluator give the same, so that a fetch from the
 wrong register shows. `--random <programs> [seed]` runs more programs, or
 others. Given compiled shader files as arguments, the test binary
-compares those instead.
+compares those instead. Some shaders take numbers apart by their fractions,
+a texture's bits for one, and a last bit then decides a whole digit: where
+the two sides differ in such a place, the Direct3D 9 program is run again
+with its results a last bit off here and there, and what it does not agree
+with itself on is counted apart ("hang on a last bit"). The 147 shaders of the
+Direct3D 9 renderers of prboom, tyrquake and Supermodel have no other
+difference.
