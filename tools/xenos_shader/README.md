@@ -152,9 +152,13 @@ The translation goes instruction by instruction from bytecode that was
 optimised for a PC, and then uses what a Xenos instruction has that a PC's
 has not: its vector and its scalar half. What one component alone needs
 (`rcp`, `rsq`, `exp`, `log`, a sine or cosine, a one-component `mov` or
-`frc`) is made by a scalar half, and put into the idle scalar half of a
-vector instruction up to eight instructions away, where neither reads what
-the other writes and nothing between them is in the way.
+`frc`) is made by a scalar half. So can an addition, multiplication,
+minimum or maximum of one component be, of two components of the same
+register or constant or of a constant and a register. Between two places
+the control flow goes to or from, arithmetic is put in another order, what
+most waits for first, two at a time where they go together. That is done
+in a few ways and the one kept that costs least, a register counting for
+one part in 64 of a program's instructions.
 
 Before all of that, what a copy was made of is read where the copy was: a
 PC's bytecode copies constants and inputs because one of its instructions
@@ -171,8 +175,7 @@ swizzles could not say the operation in one.
 
 The console's compiler, starting from HLSL, is still shorter: on
 RetroArch's 26 programs it needs 1,279 instructions where this tool
-writes 1,606. This tool's use 126 registers together and that compiler's
-139. It works three snow layers as one three-component vector where a PC's bytecode has them one
+writes 1,451, with 139 registers together in both. It works three snow layers as one three-component vector where a PC's bytecode has them one
 after the other, which nothing here does. Where that compiler is at hand,
 its output is the one to ship; this tool is for building without it.
 

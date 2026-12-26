@@ -1692,28 +1692,40 @@ static void random_program(int vertex, unsigned major, unsigned length,
    }
    while (depth)
       close_block(open[--depth]);
-   /* Out through every kind of output the stage has */
-   if (vertex)
+   /* Out through every kind of output the stage has: a part and then
+    * the rest of it now and then, the outputs' parts among each other */
    {
-      for (i = 0; i < 4; i++)
-      {
-         op(OP_MOV, 2);
-         if (major >= 3)
-            emit(dst(T_OUTPUT, i, i == 2 ? 0x3 : 0xF, 0));
-         else if (i == 0)
-            emit(dst(T_RASTOUT, 0, 0xF, 0));
-         else if (i == 3)
-            emit(dst(T_ATTROUT, 0, 0xF, 1));
-         else
-            emit(dst(T_OUTPUT, i, 0xF, 0));
-         emit(src(T_TEMP, i, XYZW, 0));
-      }
-   }
-   else
-   {
-      op(OP_MOV, 2);
-      emit(dst(T_COLOROUT, 0, 0xF, 0));
-      emit(src(T_TEMP, rng() % temps, XYZW, 0));
+      static const unsigned types[2][4] = {
+         { T_RASTOUT, T_OUTPUT, T_OUTPUT, T_ATTROUT },
+         { T_OUTPUT, T_OUTPUT, T_OUTPUT, T_OUTPUT } };
+      unsigned outputs = vertex ? 4 : 1;
+      unsigned rest[4], turn;
+      for (i = 0; i < outputs; i++)
+         rest[i] = vertex && major >= 3 && i == 2 ? 3 : 15;
+      for (turn = 0; turn < 2; turn++)
+         for (i = 0; i < outputs; i++)
+         {
+            unsigned type = vertex ? types[major >= 3][i] : T_COLOROUT;
+            unsigned mask = turn || (rng() & 1) ? rest[i]
+               : rest[i] & (1 + rng() % 15);
+            int saturate  = type == T_ATTROUT || rng() % 8 == 0;
+            if (!mask)
+               continue;
+            rest[i] &= ~mask;
+            if (rng() & 1)
+            {
+               op(OP_ADD, 3);
+               emit(dst(type, type == T_ATTROUT || type == T_RASTOUT ? 0 : i,
+                        mask, saturate));
+               emit(any_source(temps));
+               emit(any_source(temps));
+               continue;
+            }
+            op(OP_MOV, 2);
+            emit(dst(type, type == T_ATTROUT || type == T_RASTOUT ? 0 : i,
+                     mask, saturate));
+            emit(src(T_TEMP, rng() % temps, XYZW, 0));
+         }
    }
    emit(0x0000FFFF);
 }
@@ -2234,7 +2246,7 @@ static void short_programs(void)
    emit(src(T_TEMP, 0, XYZW, 0));
    emit(src(T_TEMP, 1, XYZW, 0));
    emit(0x0000FFFF);
-   CHECK(made_of(&registers) == 4 && registers <= 3);
+   CHECK(made_of(&registers) == 3 && registers <= 3);
    /* Eight registers one after another, never two at once */
    program_length = 0;
    emit(0xFFFF0300);
@@ -3222,7 +3234,8 @@ int main(int argc, char **argv)
    {
       int vertex     = (int)(i & 1);
       unsigned major = 2 + ((i >> 1) & 1);
-      random_program(vertex, major, 4 + rng() % 28, (int)((i >> 2) & 1));
+      random_program(vertex, major,
+            i % 16 == 5 ? 60 + rng() % 60 : 4 + rng() % 28, (int)((i >> 2) & 1));
       run_both(program, program_length,
             vertex ? "vertex program" : "pixel program");
    }

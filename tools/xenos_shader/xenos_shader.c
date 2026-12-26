@@ -67,6 +67,9 @@ enum
 {
    XS_S_MAX = 5, XS_S_SGE = 9, XS_S_FRC = 11, XS_S_RCPC = 17,
    XS_S_SEQ = 7, XS_S_SETP_NE = 28, XS_S_EXP = 14, XS_S_LOG = 16, XS_S_RCP = 19, XS_S_RSQ = 22,
+   XS_S_ADD = 0, XS_S_MUL = 2, XS_S_MIN = 6, XS_S_SUB = 25,
+   /* Of a constant and a register, the one after each for an odd one */
+   XS_S_MULC = 42, XS_S_ADDC = 44, XS_S_SUBC = 46,
    XS_S_SIN = 48, XS_S_COS = 49, XS_S_RETAIN_PREV = 50
 };
 
@@ -1986,6 +1989,28 @@ static int xs_vector_acts(unsigned vector)
    return vector >= 20 && vector != 28;
 }
 
+/* A scalar operation of a constant and a register: the register's number
+ * is where its operand has no use for it, in the operation's lowest bit,
+ * the bit for a register and the middle of the swizzle */
+static int xs_scalar_mixed(const xs_instruction_t *instruction)
+{
+   unsigned scalar = instruction->words[0] >> 26;
+   return !instruction->is_fetch && !instruction->marker
+      && scalar >= XS_S_MULC && scalar <= XS_S_SUBC + 1;
+}
+
+static unsigned xs_mixed_register(const uint32_t *w)
+{
+   return ((w[0] >> 26) & 1) | ((w[2] >> 28) & 2) | (w[1] & 0x3C);
+}
+
+static void xs_set_mixed_register(uint32_t *w, unsigned index)
+{
+   w[0] = (w[0] & ~((uint32_t)1 << 26)) | ((uint32_t)(index & 1) << 26);
+   w[1] = (w[1] & ~(uint32_t)0x3C) | (index & 0x3C);
+   w[2] = (w[2] & ~((uint32_t)1 << 29)) | ((uint32_t)(index & 2) << 28);
+}
+
 /* The places of the swizzle of operand @which that the instruction goes
  * by, a bit each */
 static unsigned xs_places(const xs_instruction_t *instruction,
@@ -2036,6 +2061,12 @@ static unsigned xs_reads(const xs_instruction_t *instruction,
       uint32_t swizzle = (w[1] >> (16 - 8 * i)) & 0xFF;
       unsigned places  = xs_places(instruction, i);
       unsigned mask    = 0;
+      if (i == 2 && xs_scalar_mixed(instruction))
+      {
+         registers[count] = (unsigned char)xs_mixed_register(w);
+         masks[count++]   = (unsigned char)(1u << (swizzle & 3));
+         continue;
+      }
       if (!((w[2] >> (31 - i)) & 1))
          continue;
       for (j = 0; j < 4; j++)
@@ -2595,12 +2626,14 @@ static void xs_write_out(xs_context_t *ctx)
  * free meanwhile. A console's program runs on as many vertices or pixels
  * at once as their registers have room for. What arrives in a register
  * stays in it. A moment is the start, or after an instruction. */
-static unsigned xs_give(uint32_t (*taken)[2], unsigned from, unsigned to)
+static unsigned xs_give(uint32_t (*taken)[2], unsigned from, unsigned to,
+      unsigned first)
 {
-   unsigned index, i;
-   for (index = 0; index < XS_MAX_REGISTERS; index++)
+   unsigned tried, i;
+   for (tried = 0; tried < XS_MAX_REGISTERS; tried++)
    {
-      uint32_t bit = (uint32_t)1 << (index & 31);
+      unsigned index = (first + tried) % XS_MAX_REGISTERS;
+      uint32_t bit   = (uint32_t)1 << (index & 31);
       for (i = from; i <= to && !(taken[i][index >> 5] & bit); i++)
          ;
       if (i <= to)
@@ -2630,7 +2663,9 @@ static void xs_rename(const xs_instruction_t *was,
          w[0] = (w[0] & ~((uint32_t)63 << 12)) | ((uint32_t)to << 12);
       return;
    }
-   for (i = 0; reads && i < 3; i++)
+   if (reads && xs_scalar_mixed(was) && xs_mixed_register(v) == from)
+      xs_set_mixed_register(w, to);
+   for (i = 0; reads && i < (xs_scalar_mixed(was) ? 2u : 3u); i++)
       if (     ((v[2] >> (31 - i)) & 1) && xs_places(was, i)
             && ((v[2] >> (16 - 8 * i)) & 63) == from)
          w[2] = (w[2] & ~((uint32_t)63 << (16 - 8 * i)))
@@ -2653,7 +2688,10 @@ static int xs_wrote(const xs_instruction_t *instruction, unsigned index)
    return 0;
 }
 
-static void xs_registers(xs_context_t *ctx)
+/* With @apart each is given the next after the one before it instead, so
+ * that two values share one only where there are no more: what is done
+ * in which order then goes by the values alone. */
+static void xs_registers(xs_context_t *ctx, int apart)
 {
    unsigned i, j, k, r;
    unsigned given = ctx->shader->is_vertex ? 1 : ctx->shader->input_count;
@@ -2667,6 +2705,7 @@ static void xs_registers(xs_context_t *ctx)
    xs_instruction_t *made = (xs_instruction_t*)malloc(
          (ctx->count + 1) * sizeof(*made));
    unsigned highest       = 0;
+   unsigned next          = given;
    if (!after || !taken || !written || !made)
    {
       if (after)
@@ -2685,7 +2724,7 @@ static void xs_registers(xs_context_t *ctx)
       uint32_t *w = ctx->list[i].words;
       if (ctx->list[i].marker || ctx->list[i].is_fetch)
          continue;
-      for (j = 0; j < 3; j++)
+      for (j = 0; j < (xs_scalar_mixed(&ctx->list[i]) ? 2u : 3u); j++)
          if (((w[2] >> (31 - j)) & 1) && !xs_places(&ctx->list[i], j))
          {
             w[1] &= ~((uint32_t)0xFF << (16 - 8 * j))
@@ -2741,12 +2780,13 @@ static void xs_registers(xs_context_t *ctx)
                {
                   unsigned to = xs_give(taken, i + 1,
                         end > i && !xs_wrote(&ctx->list[end], r)
-                        ? end : end + 1);
+                        ? end : end + 1, apart ? next : 0);
                   if (to == XS_NO_REGISTER)
                      goto full;
                   for (j = i; j <= end; j++)
                      xs_rename(&ctx->list[j], &made[j], r, to,
                            j > i, 1);
+                  next = to + 1;
                   if (to > highest)
                      highest = to;
                }
@@ -2904,28 +2944,303 @@ static void xs_widen(xs_context_t *ctx)
    xs_close_up(ctx);
 }
 
+/* An addition, multiplication, minimum or maximum that makes a single
+ * component, as a scalar operation: of two components of the same
+ * register or constant, or of a constant and a register. A scalar one
+ * has one sign and one absolute value for the both of them. */
+static int xs_as_scalar(const xs_instruction_t *instruction,
+      xs_instruction_t *made)
+{
+   const uint32_t *w = instruction->words;
+   unsigned vector   = (w[2] >> 24) & 31;
+   unsigned mask     = (w[0] >> 16) & 15;
+   unsigned place    = mask == 1 ? 0 : mask == 2 ? 1 : mask == 4 ? 2 : 3;
+   unsigned a, b, scalar;
+   uint32_t swizzle, operand, negate;
+   int is_a, is_b;           /* in a register */
+   int negate_a, negate_b;
+   if (     !xs_vector_only(instruction) || !mask || (mask & (mask - 1))
+         || (   vector != XS_V_ADD && vector != XS_V_MUL
+             && vector != XS_V_MIN && vector != XS_V_MAX))
+      return 0;
+   a        = (((w[1] >> (16 + 2 * place)) & 3) + place) & 3;
+   b        = (((w[1] >> (8 + 2 * place)) & 3) + place) & 3;
+   is_a     = (w[2] >> 31) & 1;
+   is_b     = (w[2] >> 30) & 1;
+   negate_a = (w[1] >> 26) & 1;
+   negate_b = (w[1] >> 25) & 1;
+   if (is_a == is_b && !(((w[2] >> 16) ^ (w[2] >> 8)) & 0xFF))
+   {
+      /* The first where the fourth place takes it, the second where
+       * the first one does */
+      scalar = vector == XS_V_ADD ? XS_S_ADD
+         : vector == XS_V_MUL ? XS_S_MUL
+         : vector == XS_V_MIN ? XS_S_MIN : XS_S_MAX;
+      if (negate_a != negate_b)
+      {
+         if (vector != XS_V_ADD)
+            return 0;
+         scalar = XS_S_SUB;
+      }
+      swizzle = ((uint32_t)((a - 3) & 3) << 6) | b;
+      operand = ((w[2] >> 16) & 0xFF) | (is_a ? (uint32_t)1 << 29 : 0);
+      negate  = (uint32_t)negate_a << 24;
+   }
+   else if (is_a != is_b)
+   {
+      unsigned index    = (w[2] >> (is_a ? 16 : 8)) & 0xFF;
+      unsigned constant = (w[2] >> (is_a ? 8 : 16)) & 0xFF;
+      int negate_c      = is_a ? negate_b : negate_a;
+      if ((index & 0x80) || (vector != XS_V_ADD && vector != XS_V_MUL))
+         return 0;
+      scalar = vector == XS_V_MUL ? XS_S_MULC : XS_S_ADDC;
+      if (negate_a != negate_b)
+      {
+         if (vector != XS_V_ADD)
+            return 0;
+         scalar = XS_S_SUBC;
+      }
+      swizzle = ((uint32_t)(((is_a ? b : a) - 3) & 3) << 6)
+         | (is_a ? a : b);
+      operand = constant;
+      negate  = (uint32_t)negate_c << 24;
+      *made   = *instruction;
+      made->words[0] = scalar << 26;
+      made->words[1] = swizzle;
+      made->words[2] = operand;
+      xs_set_mixed_register(made->words, index);
+      scalar  = made->words[0] >> 26;
+      swizzle = made->words[1];
+      operand = made->words[2];
+   }
+   else
+      return 0;
+   *made          = *instruction;
+   /* The vector half: the greater of nothing in particular */
+   made->words[0] = (w[0] & 0x0300803Fu) | ((w[0] & 63) << 8)
+      | ((uint32_t)mask << 20) | ((uint32_t)scalar << 26);
+   made->words[1] = (w[1] & 0xF8000000u) | negate | swizzle;
+   made->words[2] = ((uint32_t)XS_V_MAX << 24) | 0xC0000000u | operand;
+   return 1;
+}
+
+/* A scalar copy or fraction of one component, as a vector operation */
+static int xs_as_vector(const xs_instruction_t *instruction,
+      xs_instruction_t *made)
+{
+   const uint32_t *w = instruction->words;
+   unsigned scalar   = w[0] >> 26;
+   unsigned from     = (((w[1] >> 6) & 3) + 3) & 3;
+   unsigned operand  = w[2] & 0xFF;
+   uint32_t swizzle  = 0;
+   unsigned i;
+   if (     !xs_scalar_only(instruction)
+         || (scalar != XS_S_FRC && (scalar != XS_S_MAX
+               || (w[1] & 3) != from)))
+      return 0;
+   for (i = 0; i < 4; i++)
+      swizzle |= (uint32_t)((from - i) & 3) << (2 * i);
+   *made          = *instruction;
+   made->words[0] = (w[0] & 0x03008000u) | ((w[0] >> 8) & 63)
+      | (((w[0] >> 20) & 15) << 16)
+      | ((uint32_t)XS_S_RETAIN_PREV << 26);
+   made->words[1] = (w[1] & 0xF8000000u) | (swizzle << 16) | (swizzle << 8)
+      | (((w[1] >> 24) & 1) ? 0x06000000u : 0);
+   made->words[2] = ((uint32_t)(scalar == XS_S_FRC ? XS_V_FRC : XS_V_MAX)
+         << 24) | ((uint32_t)operand << 16) | ((uint32_t)operand << 8)
+      | (((w[2] >> 29) & 1) ? 0xE0000000u : 0);
+   return 1;
+}
+
+/* @scalar into the idle half of @vector: that and the third operand are
+ * its */
+static void xs_join(xs_instruction_t *vector, const xs_instruction_t *scalar)
+{
+   uint32_t *w       = vector->words;
+   const uint32_t *v = scalar->words;
+   w[0] = (w[0] & 0x010F80FFu) | (v[0] & 0xFEF03F00u);
+   w[1] = (w[1] & ~(uint32_t)0x010000FF) | (v[1] & 0x010000FF);
+   w[2] = (w[2] & ~(uint32_t)0x200000FF) | (v[2] & 0x200000FF);
+}
+
+/* Whether the two can be one instruction, which each of them reads
+ * before either writes: @first is the vector half and @second the
+ * scalar one, turned into such where they have to be */
+static int xs_together(const xs_instruction_t *first,
+      const xs_instruction_t *second, xs_instruction_t *made)
+{
+   xs_instruction_t scalar;
+   if (     xs_same_target(first, second)
+         || ((first->words[0] ^ second->words[0]) & 0x8000)
+         || (   (first->words[0] & 0x8000)
+             && ((first->words[0] ^ second->words[0]) & 0x3F)))
+      return 0;
+   if (xs_vector_only(first))
+      *made  = *first;
+   else if (!xs_as_vector(first, made))
+      return 0;
+   if (xs_scalar_only(second))
+      scalar = *second;
+   else if (!xs_as_scalar(second, &scalar))
+      return 0;
+   xs_join(made, &scalar);
+   made->alloc |= second->alloc;
+   return 1;
+}
+
+/* The most instructions looked at together */
+#define XS_WINDOW 96
+
+/* A stretch of arithmetic in another order: by how much waits for each
+ * or as it was, two at a time where they go together. @before is a bit for each one
+ * that has to be before, and @with for those of them that may as well be
+ * in the same instruction. */
+static void xs_order(xs_instruction_t *list, unsigned count,
+      int by_waiting, uint32_t (*before)[XS_WINDOW / 32],
+      uint32_t (*with)[XS_WINDOW / 32])
+{
+   xs_instruction_t made[XS_WINDOW];
+   unsigned waiting[XS_WINDOW];
+   uint32_t done[XS_WINDOW / 32];
+   unsigned i, j, placed = 0, left = count;
+   for (i = 0; i < count; i++)
+      for (j = 0; j < XS_WINDOW / 32; j++)
+         before[i][j] = with[i][j] = 0;
+   for (i = 0; i < count; i++)
+      for (j = 0; j < i; j++)
+      {
+         uint32_t bit = (uint32_t)1 << (j & 31);
+         int exported = ((list[i].words[0] & list[j].words[0]) >> 15) & 1;
+         if (xs_feeds(&list[j], &list[i]) || xs_same_target(&list[j], &list[i])
+               || (exported && (list[i].alloc || list[j].alloc
+                     || ((list[i].words[0] ^ list[j].words[0]) & 0x3F))))
+            before[i][j >> 5] |= bit;
+         else if (xs_feeds(&list[i], &list[j]))
+         {
+            before[i][j >> 5] |= bit;
+            with[i][j >> 5]   |= bit;
+         }
+      }
+   for (i = count; i--;)
+   {
+      waiting[i] = 0;
+      for (j = i + 1; j < count; j++)
+         if (     (before[j][i >> 5] & ~with[j][i >> 5]
+                  & ((uint32_t)1 << (i & 31)))
+               && waiting[j] + 1 > waiting[i])
+            waiting[i] = waiting[j] + 1;
+   }
+   memset(done, 0, sizeof(done));
+   while (left)
+   {
+      unsigned best = count, mate = count;
+      xs_instruction_t both;
+      for (i = 0; i < count; i++)
+      {
+         if (done[i >> 5] & ((uint32_t)1 << (i & 31)))
+            continue;
+         for (j = 0; j < XS_WINDOW / 32 && !(before[i][j] & ~done[j]); j++)
+            ;
+         if (j == XS_WINDOW / 32
+               && (best == count
+                  || (by_waiting && waiting[i] > waiting[best])))
+            best = i;
+      }
+      /* One that can go with it: ready as well, or only for its having
+       * been read by then */
+      for (i = 0; i < count; i++)
+      {
+         uint32_t also[XS_WINDOW / 32];
+         xs_instruction_t tried;
+         if (i == best || (done[i >> 5] & ((uint32_t)1 << (i & 31))))
+            continue;
+         for (j = 0; j < XS_WINDOW / 32; j++)
+            also[j] = done[j];
+         if (with[i][best >> 5] & ((uint32_t)1 << (best & 31)))
+            also[best >> 5] |= (uint32_t)1 << (best & 31);
+         for (j = 0; j < XS_WINDOW / 32 && !(before[i][j] & ~also[j]); j++)
+            ;
+         if (     j < XS_WINDOW / 32
+               || (mate != count && waiting[i] <= waiting[mate]))
+            continue;
+         if (     xs_together(&list[best], &list[i], &tried)
+               || xs_together(&list[i], &list[best], &tried))
+         {
+            mate = i;
+            both = tried;
+         }
+      }
+      made[placed++]    = mate == count ? list[best] : both;
+      done[best >> 5]  |= (uint32_t)1 << (best & 31);
+      left--;
+      if (mate != count)
+      {
+         done[mate >> 5] |= (uint32_t)1 << (mate & 31);
+         left--;
+      }
+   }
+   memcpy(list, made, placed * sizeof(*list));
+   for (i = placed; i < count; i++)
+   {
+      memset(&list[i], 0, sizeof(list[i]));
+      list[i].words[0]     = 0xFFFFFFFFu;
+      list[i].interpolator = XS_NO_REGISTER;
+   }
+}
+
+static void xs_arrange(xs_context_t *ctx, int by_waiting)
+{
+   uint32_t before[XS_WINDOW][XS_WINDOW / 32];
+   uint32_t with[XS_WINDOW][XS_WINDOW / 32];
+   unsigned first = 0;
+   while (first < ctx->count)
+   {
+      unsigned count = 0;
+      while (     first + count < ctx->count && count < XS_WINDOW
+               && xs_movable(&ctx->list[first + count])
+               && ctx->list[first + count].predicated
+               == ctx->list[first].predicated)
+         count++;
+      if (count > 1)
+         xs_order(&ctx->list[first], count, by_waiting, before, with);
+      first += count ? count : 1;
+   }
+   xs_close_up(ctx);
+}
+
 /* A Xenos instruction is a vector operation and a scalar one at once,
  * each with a destination of its own. The translation makes one or
  * the other: here a scalar
  * one is put into a vector one's idle half, up to eight instructions
  * away, where neither reads what the other writes and nothing
- * between them is in the way. */
-static void xs_pair(xs_context_t *ctx)
+ * between them is in the way. With @converting a vector operation that
+ * could be a scalar one is taken for that, and a scalar copy for a
+ * vector one. */
+static void xs_pair(xs_context_t *ctx, int converting)
 {
    unsigned j;
    for (j = 0; j < ctx->count; j++)
    {
-      xs_instruction_t *scalar = &ctx->list[j];
+      xs_instruction_t *given  = &ctx->list[j];
+      xs_instruction_t *scalar = given;
+      xs_instruction_t turned;
       int direction;
-      if (scalar->words[0] == 0xFFFFFFFFu || !xs_scalar_only(scalar))
+      if (XS_GONE(given))
          continue;
-      for (direction = -1; direction <= 1 && scalar->words[0] != 0xFFFFFFFFu;
+      if (!xs_scalar_only(given))
+      {
+         if (!converting || !xs_as_scalar(given, &turned))
+            continue;
+         scalar = &turned;
+      }
+      for (direction = -1; direction <= 1 && given->words[0] != 0xFFFFFFFFu;
             direction += 2)
       {
          unsigned step;
          for (step = 1; step <= 8; step++)
          {
             xs_instruction_t *other;
+            xs_instruction_t vector;
             if (direction < 0 ? step > j : j + step >= ctx->count)
                break;
             other = &ctx->list[direction < 0 ? j - step : j + step];
@@ -2936,6 +3251,14 @@ static void xs_pair(xs_context_t *ctx)
                   || other->barrier
                   || other->predicated != scalar->predicated)
                break;
+            /* Two scalar ones, one of which could as well be a vector */
+            if (converting && xs_as_vector(other, &vector)
+                  && !xs_same_target(other, scalar)
+                  && !xs_feeds(other, scalar) && !xs_feeds(scalar, other)
+                  && ((other->words[0] ^ scalar->words[0]) & 0x8000) == 0
+                  && (   !(other->words[0] & 0x8000)
+                      || ((other->words[0] ^ scalar->words[0]) & 0x3F) == 0))
+               *other = vector;
             if (     xs_vector_only(other)
                   && ((other->words[0] ^ scalar->words[0]) & 0x8000) == 0
                   && (   !(other->words[0] & 0x8000)
@@ -2943,14 +3266,7 @@ static void xs_pair(xs_context_t *ctx)
                   && !xs_same_target(other, scalar)
                   && !xs_feeds(other, scalar) && !xs_feeds(scalar, other))
             {
-               /* The scalar half and the third operand are its */
-               other->words[0] = (other->words[0] & 0x010F80FFu)
-                  | (scalar->words[0] & 0xFEF03F00u)
-                  | (other->words[0] & 0x8000);
-               other->words[1] = (other->words[1] & ~(uint32_t)0x010000FF)
-                  | (scalar->words[1] & 0x010000FF);
-               other->words[2] = (other->words[2] & ~(uint32_t)0x200000FF)
-                  | (scalar->words[2] & 0x200000FF);
+               xs_join(other, scalar);
                /* An alloc it asked for is still made where it stood:
                 * what it was moved past may write the same kind */
                if (scalar->alloc)
@@ -2961,7 +3277,7 @@ static void xs_pair(xs_context_t *ctx)
                      next++;
                   ctx->list[next].alloc |= scalar->alloc;
                }
-               scalar->words[0] = 0xFFFFFFFFu;
+               given->words[0] = 0xFFFFFFFFu;
                break;
             }
             /* Past this one only if neither needs the other */
@@ -2975,6 +3291,65 @@ static void xs_pair(xs_context_t *ctx)
       }
    }
    xs_close_up(ctx);
+}
+
+/* Two halves to an instruction, in each of the ways there are here, and
+ * the one that costs least kept. A register is taken for one part in 64
+ * of a program's instructions: a rule of thumb, for how many vertices or
+ * pixels the console has room for at once. */
+static void xs_shorten(xs_context_t *ctx)
+{
+   unsigned way;
+   unsigned long best_cost = 0;
+   unsigned best_real      = 0;
+   unsigned best_highest   = 0;
+   unsigned best_count     = 0;
+   unsigned count          = ctx->count;
+   unsigned real           = ctx->real;
+   size_t bytes            = count * sizeof(*ctx->list);
+   xs_instruction_t *given = (xs_instruction_t*)malloc(bytes);
+   xs_instruction_t *best  = (xs_instruction_t*)malloc(bytes);
+   if (!given || !best)
+   {
+      free(given);
+      free(best);
+      xs_fail(ctx, "out of memory", count);
+      return;
+   }
+   memcpy(given, ctx->list, bytes);
+   for (way = 0; way < 5 && !ctx->failed; way++)
+   {
+      unsigned long cost;
+      memcpy(ctx->list, given, bytes);
+      ctx->count = count;
+      ctx->real  = real;
+      if (!way)
+      {
+         xs_pair(ctx, 0);
+         xs_pair(ctx, 1);
+      }
+      else
+      {
+         if (way & 1)
+            xs_registers(ctx, 1);
+         xs_arrange(ctx, way > 2);
+      }
+      xs_registers(ctx, 0);
+      cost = (unsigned long)ctx->real * (65 + ctx->highest);
+      if (way && cost >= best_cost)
+         continue;
+      best_cost    = cost;
+      best_real    = ctx->real;
+      best_highest = ctx->highest;
+      best_count   = ctx->count;
+      memcpy(best, ctx->list, best_count * sizeof(*best));
+   }
+   memcpy(ctx->list, best, best_count * sizeof(*best));
+   ctx->count   = best_count;
+   ctx->real    = best_real;
+   ctx->highest = best_highest;
+   free(given);
+   free(best);
 }
 
 /* More bits into a control flow instruction already written */
@@ -3194,8 +3569,7 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
       xs_trim(&ctx);
       xs_write_out(&ctx);
       xs_widen(&ctx);
-      xs_pair(&ctx);
-      xs_registers(&ctx);
+      xs_shorten(&ctx);
       xs_waits(&ctx);
       xs_hoist_allocs(&ctx);
    }
