@@ -26,10 +26,16 @@ defines.
 - `ifc`, `else`, `endif`, nested up to eight deep. There is no jump: each
   level of nesting keeps whether it runs in a register, and its
   instructions are predicated on that.
-- `rep`, `endrep` whose count is a literal (`defi`), as a loop of the
-  console's own on an int constant the container defines. Past 255 turns,
-  which one constant cannot count, the instructions between are written
-  out that many times instead.
+- `rep` and `loop`, as loops of the console's own. A literal count
+  (`defi`) goes in an int constant the container defines, given out from
+  the stage's last down past those the program is given; a count the
+  program is given is the console's int constant of the same number, a
+  pixel shader's from 16 on. A `rep` past 255 turns, which one constant
+  cannot count, is written out that many times instead.
+- Float constants read by `aL` in a vertex shader.
+- `break` and `break_lt` and the like. The loop's turns get a level of
+  their own, as a branch does, which the break clears: the rest of the turn
+  does nothing and the console's loop ends on its predicate.
 - `if b0`, `else`, `endif` on a bool constant the program does not define
   itself, as jumps on the console's own bool constants: over what follows
   where the bool is not set, and from the end of that over the `else`. A
@@ -41,22 +47,34 @@ defines.
 - `vPos`, in the register after the interpolators; and `vFace`, which is
   the sign of that register's first component, made one above or below
   zero once at the start.
-- In a pixel shader `texld`, `texldp`, `texldb` and `texldl`, of 2D, cube
-  and volume samplers. A bias or a level is set from the fourth coordinate
-  by a fetch of its own before the one that uses it; a projected fetch
+- In a pixel shader `texld`, `texldp`, `texldb`, `texldl` and `texldd`, and
+  in a vertex shader `texldl`, of 2D, cube and volume samplers. A bias, a
+  level or the gradients are set by fetches of their own right before the
+  one that uses them. A vertex shader's samplers are the console's from 16
+  on. A fetch from what the one before it brings waits for it. A projected
+  fetch
   divides first; a cube is fetched by its face and the place on it, which
   the console's cube operation gives.
 - `mova` and float constants read by `a0` in a vertex shader.
 - `dsx`, `dsy`, through the texture unit's gradient fetch.
 
 Refused by name, never approximated: a branch on a bool the program
-defines (`defb`), a loop whose count the program sets at run time, `loop`
-and `aL` addressing, `break`, `texldd`, any texture fetch in a vertex
-shader, fog and point size outputs, predicated instructions, subroutines.
+defines (`defb`), a `loop` past 255 turns, `aL` read inside a `rep` in its
+loop or for anything but a float constant, fog and point size outputs,
+predicated instructions and `breakp`, subroutines.
 
 `vFace` and cube fetches need numbers the program does not have. They go
 in the last float constant the program does not read, which the container
-defines like any the program does itself.
+defines like any the program does itself. A vertex shader that addresses
+constants relatively needs its `CTAB` for that: without it nothing says how
+far its arrays go, and the program is refused.
+
+The console compiler's own shaders with a `break` in them do not compute
+what Direct3D 9 says when Xenia's interpreter runs them, not even a simple
+one: it keeps a counter with the `setp_*_push` and `setp_pop` operations.
+Which of the two is wrong is not known here. This tool uses `setp_ne`
+alone, and the ending of a loop on its predicate, which that compiler
+writes the same way.
 
 ## The container
 

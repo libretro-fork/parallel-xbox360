@@ -38,6 +38,8 @@ enum
    XS_D3D9_ELSE = 42, XS_D3D9_ENDIF = 43, XS_D3D9_MOVA = 46,
    XS_D3D9_DEFB = 47, XS_D3D9_DEFI = 48,
    XS_D3D9_TEX = 66, XS_D3D9_TEXLDL = 95,
+   XS_D3D9_TEXLDD = 93, XS_D3D9_LOOP = 27, XS_D3D9_ENDLOOP = 29,
+   XS_D3D9_BREAK = 44, XS_D3D9_BREAKC = 45,
    XS_D3D9_DEF = 81,
    XS_D3D9_CMP = 88,
    XS_D3D9_DP2ADD = 90, XS_D3D9_DSX = 91, XS_D3D9_DSY = 92,
@@ -49,7 +51,7 @@ enum
 {
    XS_D3D9_TEMP = 0, XS_D3D9_INPUT, XS_D3D9_CONST, XS_D3D9_TEXTURE,
    XS_D3D9_RASTOUT, XS_D3D9_ATTROUT, XS_D3D9_OUTPUT, XS_D3D9_CONSTINT,
-   XS_D3D9_CONSTBOOL = 14, XS_D3D9_MISC = 17,
+   XS_D3D9_CONSTBOOL = 14, XS_D3D9_LOOPCOUNT = 15, XS_D3D9_MISC = 17,
    XS_D3D9_COLOROUT = 8, XS_D3D9_DEPTHOUT = 9, XS_D3D9_SAMPLER = 10
 };
 
@@ -75,16 +77,20 @@ enum
 #define XS_MAX_INSTRUCTIONS 4000
 #define XS_MAX_DEPTH       8
 #define XS_MAX_LOOPS       4
+#define XS_MAX_PARAMETERS  5
 /* Fetch operations: a texture's texels, a register's screen gradients */
 #define XS_FETCH_TEXTURE   1
 #define XS_FETCH_GRADIENTS 18
 #define XS_FETCH_SET_LOD   24
+#define XS_FETCH_SET_ACROSS 25
+#define XS_FETCH_SET_DOWN  26
 
 /* How a texture is fetched */
 #define XS_TEXTURE_PLAIN     0
 #define XS_TEXTURE_PROJECTED 1
 #define XS_TEXTURE_BIASED    2
 #define XS_TEXTURE_LOD       3
+#define XS_TEXTURE_GRADIENTS 4
 
 /* D3DSAMPLER_TEXTURE_TYPE */
 #define XS_SAMPLER_2D     2
@@ -97,6 +103,11 @@ enum
 #define XS_ALLOC_POSITION  1
 #define XS_ALLOC_PARAMS    2
 
+/* What a constant's number is relative to: the bits an instruction has
+ * for it. The two highest say which of its constants are */
+#define XS_BY_A0   7
+#define XS_BY_LOOP 6
+
 typedef struct xs_operand
 {
    unsigned char is_constant;
@@ -104,7 +115,7 @@ typedef struct xs_operand
    unsigned char swizzle[4];
    unsigned char negate;
    unsigned char absolute;
-   unsigned char relative;   /* a constant, a0 added to its number */
+   unsigned char relative;   /* a constant, XS_BY_* added to its number */
 } xs_operand_t;
 
 /* A parameter of a Direct3D 9 instruction */
@@ -120,6 +131,10 @@ typedef struct xs_loop
    size_t start;
    uint32_t left;             /* turns still to write out, or 0 */
    unsigned char constant;    /* the int constant a real one counts by */
+   unsigned char is_real;     /* the console's own, not written out */
+   unsigned char has_counter; /* a loop, with aL; not a rep */
+   unsigned char breaks;      /* its turns run by a level of their own */
+   unsigned level;            /* and which */
 } xs_loop_t;
 
 /* What stands in the list of instructions for a loop's two ends */
@@ -152,6 +167,7 @@ typedef struct xs_instruction
    unsigned char constant;     /* its loop's int, its branch's bool */
    unsigned char barrier;      /* stays where it is, and others by it */
    unsigned char serialize;    /* waits for the fetches before it */
+   unsigned char breaks;       /* XS_LOOP_END: where the predicate is not */
 } xs_instruction_t;
 
 typedef struct xs_context
@@ -171,8 +187,10 @@ typedef struct xs_context
    unsigned address_component; /* of it in a0, or 4 */
    unsigned loop_depth;
    xs_loop_t loops[XS_MAX_LOOPS];
-   uint32_t ints[16];
+   uint32_t ints[16];         /* turns, start and step, as the console's */
+   uint32_t int_turns[16];
    unsigned char int_defined[16];
+   uint32_t ints_given;       /* a bit for each the program is given */
    unsigned char int_constant[16]; /* the console's, or XS_NO_REGISTER */
    unsigned char bool_defined[16];
    unsigned char branches[32]; /* each open one: whether on a bool */
@@ -312,7 +330,11 @@ static void xs_alu(xs_context_t *ctx, unsigned vector, unsigned scalar,
       {
          absolute_constants |= operand->absolute;
          if (operand->relative)
-            relative_constants = 1;
+         {
+            if (relative_constants && relative_constants != operand->relative)
+               xs_fail(ctx, "a0 and aL in one instruction", 0);
+            relative_constants = operand->relative;
+         }
          else
             plain_constants    = 1;
       }
@@ -343,7 +365,7 @@ static void xs_alu(xs_context_t *ctx, unsigned vector, unsigned scalar,
    if (relative_constants && plain_constants)
       xs_fail(ctx, "relative and plain constants in one instruction", 0);
    if (relative_constants)
-      negates |= (uint32_t)7 << 29;
+      negates |= (uint32_t)relative_constants << 29;
    made->words[0] = target->index
       | ((uint32_t)absolute_constants << 7)
       | ((uint32_t)target->index << 8)
@@ -493,9 +515,20 @@ static xs_operand_t xs_source(xs_context_t *ctx,
       if (type != XS_D3D9_CONST || !ctx->shader->is_vertex)
          xs_fail(ctx, "only float constants are addressed relatively",
                type);
+      else if (by == XS_D3D9_LOOPCOUNT)
+      {
+         /* aL is that of the innermost loop with one. The console's is
+          * that of its innermost loop of either kind */
+         unsigned depth = ctx->loop_depth;
+         while (depth && !ctx->loops[depth - 1].is_real)
+            depth--;
+         if (!depth || !ctx->loops[depth - 1].has_counter)
+            xs_fail(ctx, "aL inside a rep, or outside a loop", depth);
+         operand.relative = XS_BY_LOOP;
+      }
       else if (by != XS_D3D9_TEXTURE /* a0 in a vertex shader */
             || ctx->address_copy == XS_NO_REGISTER)
-         xs_fail(ctx, "loop-counter addressing is not translated", by);
+         xs_fail(ctx, "addressing by a register that is not a0 or aL", by);
       else
       {
          /* a0 has one component here: the one this constant goes by */
@@ -509,7 +542,7 @@ static xs_operand_t xs_source(xs_context_t *ctx,
             xs_vector(ctx, XS_V_MAXA, &into, &from, &from, NULL);
             ctx->address_component = component;
          }
-         operand.relative = 1;
+         operand.relative = XS_BY_A0;
       }
    }
    if (operand.is_constant && (operand.absolute || operand.relative))
@@ -588,13 +621,13 @@ static xs_target_t xs_destination(xs_context_t *ctx, uint32_t token)
 
 /* A fetch reads a register as it is: @source in one, copied if need be */
 static xs_operand_t xs_fetch_source(xs_context_t *ctx,
-      const xs_operand_t *source)
+      const xs_operand_t *source, unsigned slot)
 {
    unsigned i;
    xs_operand_t made = *source;
    if (made.is_constant || made.negate || made.absolute)
    {
-      xs_target_t copy = xs_register_target(ctx->scratch, 0xF);
+      xs_target_t copy = xs_register_target(ctx->scratch + slot, 0xF);
       xs_operand_t all = made;
       for (i = 0; i < 4; i++)
          all.swizzle[i] = (unsigned char)i;
@@ -602,7 +635,7 @@ static xs_operand_t xs_fetch_source(xs_context_t *ctx,
       made.is_constant = 0;
       made.negate      = 0;
       made.absolute    = 0;
-      made.index       = (unsigned char)ctx->scratch;
+      made.index       = (unsigned char)(ctx->scratch + slot);
    }
    return made;
 }
@@ -615,7 +648,15 @@ static void xs_fetch(xs_context_t *ctx, unsigned operation, unsigned into,
       const xs_operand_t *source, unsigned x, unsigned y, unsigned sampler)
 {
    xs_instruction_t *made = xs_append(ctx);
+   unsigned i;
    made->is_fetch         = 1;
+   /* One whose coordinates are what a fetch right before it brings
+    * waits for that */
+   for (i = ctx->count - 1; !ctx->failed && i && ctx->list[i - 1].is_fetch
+         && !ctx->list[i].serialize; i--)
+      if (     (ctx->list[i - 1].words[1] & 0xFFF) != 0xFFF
+            && ((ctx->list[i - 1].words[0] >> 12) & 63) == source->index)
+         made->serialize  = 1;
    xs_touch(ctx, source->index);
    xs_touch(ctx, into);
    made->words[0]         = operation
@@ -643,44 +684,50 @@ static xs_operand_t xs_made_constant(const xs_context_t *ctx,
    return operand;
 }
 
-static void xs_texture_fetch(xs_context_t *ctx, const xs_target_t *target,
-      const xs_operand_t *coordinates, unsigned sampler, unsigned how)
+/* What the next texture fetch goes by besides its coordinates: a level
+ * or a gradient. Right after another fetch, that has to have happened
+ * first. */
+static void xs_fetch_setting(xs_context_t *ctx, unsigned operation,
+      const xs_operand_t *source, unsigned x, unsigned y, unsigned z,
+      int waits)
 {
-   xs_operand_t source;
+   xs_fetch(ctx, operation, 0, source, x, y, 0);
+   if (!ctx->failed)
+   {
+      xs_instruction_t *made = &ctx->list[ctx->count - 1];
+      made->words[0]  = (made->words[0] & 0x3FFFFFFFu) | ((uint32_t)z << 30);
+      made->words[1]  = 0x0F1FFFFFu;
+      made->words[2]  = 0;
+      made->serialize = (unsigned char)waits;
+   }
+}
+
+/* @gradients are the coordinates' change across and down, for
+ * XS_TEXTURE_GRADIENTS. */
+static void xs_texture_fetch(xs_context_t *ctx, const xs_target_t *target,
+      const xs_operand_t *coordinates, unsigned sampler, unsigned how,
+      const xs_parameter_t *gradients)
+{
+   xs_operand_t source, given;
    unsigned i, kind;
    int direct          = !target->is_export && target->mask == 0xF
       && !target->saturate;
    unsigned into       = direct ? target->index : ctx->scratch + 3;
-   if (sampler >= 32)
+   if (sampler >= 16)
    {
       xs_fail(ctx, "sampler out of range", sampler);
       return;
    }
-   if (ctx->shader->is_vertex)
+   if (ctx->shader->is_vertex && how != XS_TEXTURE_LOD)
    {
-      xs_fail(ctx, "a vertex shader's texture fetch is not translated",
+      xs_fail(ctx, "a vertex shader's texture fetch that is no texldl",
             sampler);
       return;
    }
    kind   = ctx->sampler_kind[sampler] ? ctx->sampler_kind[sampler]
       : XS_SAMPLER_2D;
-   source = xs_fetch_source(ctx, coordinates);
-   if (how == XS_TEXTURE_BIASED || how == XS_TEXTURE_LOD)
-   {
-      /* The level, or what is added to the one worked out, is set
-       * from the fourth coordinate before the fetch that uses it; and
-       * after another fetch that has to have happened first */
-      int waits = ctx->count && ctx->list[ctx->count - 1].is_fetch;
-      xs_fetch(ctx, XS_FETCH_SET_LOD, 0, &source, source.swizzle[3], 1, 0);
-      if (!ctx->failed)
-      {
-         xs_instruction_t *made = &ctx->list[ctx->count - 1];
-         made->words[0] = (made->words[0] & 0x3FFFFFFFu) | (2u << 30);
-         made->words[1] = 0x0F1FFFFFu;
-         made->words[2] = 0;
-         made->serialize = (unsigned char)waits;
-      }
-   }
+   source = xs_fetch_source(ctx, coordinates, 0);
+   given  = source;
    if (how == XS_TEXTURE_PROJECTED)
    {
       /* Each coordinate over the fourth */
@@ -731,8 +778,34 @@ static void xs_texture_fetch(xs_context_t *ctx, const xs_target_t *target,
       xs_vector(ctx, XS_V_MAD, &place, &part, &of, &half);
       source               = xs_temporary(ctx->scratch + 2);
    }
+   if (how == XS_TEXTURE_BIASED || how == XS_TEXTURE_LOD)
+      /* The level, or what is added to the one worked out: the fourth
+       * coordinate */
+      xs_fetch_setting(ctx, XS_FETCH_SET_LOD, &given, given.swizzle[3],
+            1, 2, ctx->count && ctx->list[ctx->count - 1].is_fetch);
+   else if (how == XS_TEXTURE_GRADIENTS)
+   {
+      /* Both, across and then down, right before the fetch. What has to
+       * be copied for it goes where the coordinates are not */
+      int waits;
+      xs_operand_t across = xs_source(ctx, &gradients[0], 1);
+      xs_operand_t down   = xs_source(ctx, &gradients[1],
+            kind == XS_SAMPLER_CUBE ? 0 : 2);
+      across              = xs_fetch_source(ctx, &across, 1);
+      down                = xs_fetch_source(ctx, &down,
+            kind == XS_SAMPLER_CUBE ? 0 : 2);
+      waits               = ctx->count
+         && ctx->list[ctx->count - 1].is_fetch;
+      xs_fetch_setting(ctx, XS_FETCH_SET_ACROSS, &across,
+            across.swizzle[0], across.swizzle[1],
+            across.swizzle[kind == XS_SAMPLER_2D ? 0 : 2], waits);
+      xs_fetch_setting(ctx, XS_FETCH_SET_DOWN, &down,
+            down.swizzle[0], down.swizzle[1],
+            down.swizzle[kind == XS_SAMPLER_2D ? 0 : 2], 0);
+   }
+   /* A vertex shader's samplers follow a pixel shader's 16 */
    xs_fetch(ctx, XS_FETCH_TEXTURE, into, &source, source.swizzle[0],
-         source.swizzle[1], sampler);
+         source.swizzle[1], sampler + (ctx->shader->is_vertex ? 16 : 0));
    if (!ctx->failed)
    {
       /* A third coordinate where the texture has one; which of the
@@ -746,6 +819,8 @@ static void xs_texture_fetch(xs_context_t *ctx, const xs_target_t *target,
           : how == XS_TEXTURE_BIASED ? 0x30000000u : 0x10000000u);
       words[2]    = kind == XS_SAMPLER_CUBE ? 0xC000
          : kind == XS_SAMPLER_VOLUME ? 0x8000 : 0x4000;
+      if (how == XS_TEXTURE_GRADIENTS)
+         words[2] |= 1;
    }
    ctx->shader->sampler_mask |= 1u << sampler;
    if (!direct)
@@ -758,7 +833,7 @@ static void xs_gradients(xs_context_t *ctx, const xs_target_t *target,
       const xs_operand_t *of, int down)
 {
    unsigned pair, i;
-   xs_operand_t source = xs_fetch_source(ctx, of);
+   xs_operand_t source = xs_fetch_source(ctx, of, 0);
    for (pair = 0; pair < 2; pair++)
    {
       xs_target_t part     = *target;
@@ -946,6 +1021,62 @@ static void xs_implicit_outputs(xs_context_t *ctx, const uint32_t *tokens,
          }
 }
 
+/* Whether the loop whose instructions start at @at is broken out of */
+static int xs_loop_breaks(const uint32_t *tokens, size_t token_count,
+      size_t at)
+{
+   unsigned nested = 0;
+   while (at < token_count && (tokens[at] & 0xFFFF) != XS_D3D9_END)
+   {
+      unsigned opcode = tokens[at] & 0xFFFF;
+      if (opcode == XS_D3D9_COMMENT)
+      {
+         at += 1 + ((tokens[at] >> 16) & 0x7FFF);
+         continue;
+      }
+      if (opcode == XS_D3D9_REP || opcode == XS_D3D9_LOOP)
+         nested++;
+      else if (opcode == XS_D3D9_ENDREP || opcode == XS_D3D9_ENDLOOP)
+      {
+         if (!nested--)
+            break;
+      }
+      else if (!nested
+            && (opcode == XS_D3D9_BREAK || opcode == XS_D3D9_BREAKC))
+         return 1;
+      at += 1 + ((tokens[at] >> 24) & 0xF);
+   }
+   return 0;
+}
+
+/* Every float constant the table in the bytecode's comment has: an
+ * array that is addressed relatively is named whole there alone */
+static int xs_named_by_table(xs_context_t *ctx, const uint32_t *words,
+      size_t count)
+{
+   size_t i;
+   size_t bytes = count * 4;
+   uint32_t entries, first;
+   if (count < 8 || words[0] != 0x42415443u)      /* CTAB */
+      return 0;
+   words++;
+   bytes  -= 4;
+   entries = words[3];
+   first   = words[4];
+   if ((first & 3) || first > bytes || entries > (bytes - first) / 20)
+      return 0;
+   for (i = 0; i < entries; i++)
+   {
+      const uint32_t *entry = words + first / 4 + 5 * i;
+      unsigned at           = entry[1] >> 16;
+      unsigned left         = entry[2] & 0xFFFF;
+      if ((entry[1] & 0xFFFF) == 2)               /* floats */
+         for (; left && at < 256; left--, at++)
+            ctx->constants_named[at >> 5] |= (uint32_t)1 << (at & 31);
+   }
+   return 1;
+}
+
 /* Declarations, constants and the registers everything gets. */
 static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
       size_t token_count)
@@ -958,6 +1089,8 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
    unsigned open          = 0;
    unsigned char kinds[32];
    int addresses          = 0;
+   int relative           = 0;
+   int tabled             = 0;
    xenos_shader_t *shader = ctx->shader;
    /* A vertex shader starts with its vertex's index in r0.x */
    unsigned next_register = shader->is_vertex ? 1 : 0;
@@ -970,7 +1103,11 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
          break;
       if (opcode == XS_D3D9_COMMENT)
       {
-         at += 1 + ((token >> 16) & 0x7FFF);
+         size_t words = (token >> 16) & 0x7FFF;
+         if (at + 1 + words < token_count
+               && xs_named_by_table(ctx, &tokens[at + 1], words))
+            tabled = 1;
+         at += 1 + words;
          continue;
       }
       if (at + length >= token_count)
@@ -1007,24 +1144,38 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
          unsigned index = tokens[at + 1] & 0x7FF;
          if (index < 16)
          {
-            ctx->ints[index]        = tokens[at + 2];
+            /* A byte each, the step with a sign */
+            ctx->int_turns[index]   = tokens[at + 2];
+            ctx->ints[index]        = (tokens[at + 2] & 0xFF)
+               | ((tokens[at + 3] & 0xFF) << 8)
+               | ((tokens[at + 4] & 0xFF) << 16);
             ctx->int_defined[index] = 1;
          }
       }
       else if (opcode != XS_D3D9_DEFI && opcode != XS_D3D9_DEFB)
       {
-         /* A register for each depth of comparisons alone */
-         if (opcode == XS_D3D9_IFC || opcode == XS_D3D9_IF)
+         /* A register for each depth of comparisons, and of loops that
+          * are broken out of */
+         if (     opcode == XS_D3D9_IFC || opcode == XS_D3D9_IF
+               || opcode == XS_D3D9_REP || opcode == XS_D3D9_LOOP)
          {
+            int levels = opcode == XS_D3D9_IFC || (opcode != XS_D3D9_IF
+                  && xs_loop_breaks(tokens, token_count, at + 1 + length));
             if (open < sizeof(kinds))
-               kinds[open] = opcode == XS_D3D9_IF;
+               kinds[open] = (unsigned char)levels;
             open++;
-            if (opcode == XS_D3D9_IFC && ++depth > deepest)
+            if (levels && ++depth > deepest)
                deepest = depth;
+            /* An int constant the program does not define is given it */
+            if (     (opcode == XS_D3D9_REP || opcode == XS_D3D9_LOOP)
+                  && length && (tokens[at + length] & 0x7FF) < 16
+                  && !ctx->int_defined[tokens[at + length] & 0x7FF])
+               ctx->ints_given |= 1u << (tokens[at + length] & 0x7FF);
          }
-         else if (opcode == XS_D3D9_ENDIF && open)
+         else if ((   opcode == XS_D3D9_ENDIF || opcode == XS_D3D9_ENDREP
+                   || opcode == XS_D3D9_ENDLOOP) && open)
          {
-            if (--open < sizeof(kinds) && !kinds[open] && depth)
+            if (--open < sizeof(kinds) && kinds[open] && depth)
                depth--;
          }
          else if (opcode == XS_D3D9_MOVA)
@@ -1036,6 +1187,8 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
                | ((parameter >> 8) & 0x18);
             if (type == XS_D3D9_TEMP && (parameter & 0x7FF) < 32)
                temps |= 1u << (parameter & 0x7FF);
+            if (type == XS_D3D9_CONST && (parameter & (1u << 13)))
+               relative = 1;
             if (type == XS_D3D9_CONST && (parameter & 0x7FF) < 256)
                ctx->constants_named[(parameter & 0x7FF) >> 5]
                   |= (uint32_t)1 << (parameter & 31);
@@ -1056,12 +1209,15 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
    ctx->made_constant = XS_NO_REGISTER;
    if (ctx->wants_face)
       ctx->face = next_register++;
-   if (!shader->is_vertex && (ctx->wants_face || ctx->wants_cube))
+   if (ctx->wants_face || ctx->wants_cube)
    {
       /* What those are worked out with, in the last float constant the
        * program does not read: where the console compiler has its own */
       static const float values[4] = { -1.0f, 2.0f, 1.5f, 0.0f };
       unsigned index = 256;
+      if (relative && !tabled)
+         xs_fail(ctx, "a cube fetch beside constants addressed relatively"
+               " with no table to say which", 0);
       while (index && (ctx->constants_named[(index - 1) >> 5]
                & ((uint32_t)1 << ((index - 1) & 31))))
          index--;
@@ -1112,7 +1268,7 @@ static unsigned xs_parameters(const xs_context_t *ctx, const uint32_t *p,
 {
    unsigned used  = 0;
    unsigned count = 0;
-   while (used < length && count < 4)
+   while (used < length && count < XS_MAX_PARAMETERS)
    {
       memset(&made[count], 0, sizeof(made[count]));
       made[count].token = p[used++];
@@ -1142,6 +1298,25 @@ static void xs_set_predicate(xs_context_t *ctx, unsigned index)
    ctx->address_component = 4;
 }
 
+/* One in @target where @a compares with @b as a branch's token has it,
+ * and zero where not */
+static void xs_compare(xs_context_t *ctx, unsigned comparison,
+      const xs_target_t *target, const xs_operand_t *a,
+      const xs_operand_t *b)
+{
+   static const unsigned char operation[7] = { 0, XS_V_SGT, XS_V_SEQ,
+      XS_V_SGE, XS_V_SGT, XS_V_SNE, XS_V_SGE };
+   xs_operand_t left  = xs_replicated(a, 0);
+   xs_operand_t right = xs_replicated(b, 0);
+   if (comparison < 1 || comparison > 6)
+      xs_fail(ctx, "comparison is not translated", comparison);
+   /* Less-than and less-or-equal are the others turned round */
+   else if (comparison == 4 || comparison == 6)
+      xs_vector(ctx, operation[comparison], target, &right, &left, NULL);
+   else
+      xs_vector(ctx, operation[comparison], target, &left, &right, NULL);
+}
+
 /* if, else and endif without a jump: each level of nesting has a
  * register whose x is 1 where its instructions are to run, and every
  * instruction in it is predicated on that. */
@@ -1152,23 +1327,15 @@ static void xs_branch(xs_context_t *ctx, unsigned opcode,
    xs_operand_t mine, parent;
    if (opcode == XS_D3D9_IFC)
    {
-      static const unsigned char operation[7] = { 0, XS_V_SGT, XS_V_SEQ,
-         XS_V_SGE, XS_V_SGT, XS_V_SNE, XS_V_SGE };
-      xs_operand_t left  = xs_replicated(a, 0);
-      xs_operand_t right = xs_replicated(b, 0);
-      if (comparison < 1 || comparison > 6 || ctx->depth >= XS_MAX_DEPTH)
+      if (ctx->depth >= XS_MAX_DEPTH)
       {
-         xs_fail(ctx, "comparison is not translated", comparison);
+         xs_fail(ctx, "branches nested too deep", ctx->depth);
          return;
       }
       level            = xs_register_target(ctx->levels + ctx->depth, 1);
       mine             = xs_temporary(ctx->levels + ctx->depth);
       ctx->predicating = 0;
-      /* Less-than and less-or-equal are the others turned round */
-      if (comparison == 4 || comparison == 6)
-         xs_vector(ctx, operation[comparison], &level, &right, &left, NULL);
-      else
-         xs_vector(ctx, operation[comparison], &level, &left, &right, NULL);
+      xs_compare(ctx, comparison, &level, a, b);
       if (ctx->depth)
       {
          parent = xs_temporary(ctx->levels + ctx->depth - 1);
@@ -1206,6 +1373,20 @@ static void xs_branch(xs_context_t *ctx, unsigned opcode,
       xs_set_predicate(ctx, ctx->levels + ctx->depth - 1);
 }
 
+/* A wait for what was fetched, before the control flow goes elsewhere:
+ * an instruction that does nothing else, as the console compiler has
+ * it */
+static void xs_wait(xs_context_t *ctx)
+{
+   if (ctx->count && ctx->list[ctx->count - 1].is_fetch)
+   {
+      xs_instruction_t *made = xs_append(ctx);
+      made->serialize        = 1;
+      made->barrier          = 1;
+      made->predicated       = 0;
+   }
+}
+
 /* if on a bool constant, its else and endif: jumps in the control
  * flow, which the scheduler writes from these markers. */
 static void xs_bool_branch(xs_context_t *ctx, unsigned marker,
@@ -1230,15 +1411,7 @@ static void xs_bool_branch(xs_context_t *ctx, unsigned marker,
       /* A pixel shader's bools follow a vertex shader's 128 */
       constant = index + (ctx->shader->is_vertex ? 0 : 128);
       ctx->shader->bools_used |= 1u << (3 - constant / 64);
-      /* What was fetched is waited for before a jump, as the console
-       * compiler has it: by an instruction that does nothing else */
-      if (ctx->count && ctx->list[ctx->count - 1].is_fetch)
-      {
-         made            = xs_append(ctx);
-         made->serialize = 1;
-         made->barrier   = 1;
-         made->predicated = 0;
-      }
+      xs_wait(ctx);
    }
    made           = xs_append(ctx);
    made->marker   = (unsigned char)marker;
@@ -1247,20 +1420,60 @@ static void xs_bool_branch(xs_context_t *ctx, unsigned marker,
    ctx->address_component = 4;
 }
 
-/* rep and endrep with a literal count: the instructions between are
- * translated that many times over. */
-static void xs_repeat(xs_context_t *ctx, size_t *at, unsigned opcode,
-      uint32_t counter)
+/* The console's int constant for the program's @index: the same one
+ * where the program is given it, and where it defines it one that is
+ * given out from the stage's last down, as its compiler does. */
+static unsigned xs_loop_constant(xs_context_t *ctx, unsigned index)
 {
-   if (opcode == XS_D3D9_REP)
+   xenos_shader_t *shader = ctx->shader;
+   unsigned base          = shader->is_vertex ? 0 : 16;
+   if (ctx->int_constant[index] == XS_NO_REGISTER)
+   {
+      unsigned constant = index;
+      if (ctx->int_defined[index])
+      {
+         xenos_shader_loop_t *defined;
+         constant = 16;
+         while (constant && (   (ctx->ints_given & (1u << (constant - 1)))
+                  || (shader->loops_used
+                     & ((uint32_t)1 << (base + constant - 1)))))
+            constant--;
+         if (!constant || shader->loop_count == XENOS_SHADER_MAX_LOOPS)
+         {
+            xs_fail(ctx, "too many loop counts", shader->loop_count);
+            return 0;
+         }
+         constant--;
+         defined                    = &shader->loops[shader->loop_count++];
+         defined->constant_register = (unsigned char)(base + constant);
+         defined->value             = ctx->ints[index];
+      }
+      shader->loops_used      |= (uint32_t)1 << (base + constant);
+      ctx->int_constant[index] = (unsigned char)(base + constant);
+   }
+   return ctx->int_constant[index];
+}
+
+/* rep and loop, and what closes them: a loop of the console's own, but
+ * for a literal count past what one can count, which is written out
+ * that many times over.
+ *
+ * One that is broken out of has a level like a branch's, which starts
+ * as the one outside and a break clears: the turn's remaining
+ * instructions do nothing, and the console's loop ends where that is
+ * what its predicate says. */
+static void xs_repeat(xs_context_t *ctx, const uint32_t *tokens,
+      size_t token_count, size_t *at, unsigned opcode, uint32_t counter)
+{
+   xs_instruction_t *made;
+   xs_loop_t *loop;
+   if (opcode == XS_D3D9_REP || opcode == XS_D3D9_LOOP)
    {
       unsigned type  = ((counter >> 28) & 7) | ((counter >> 8) & 0x18);
       unsigned index = counter & 0x7FF;
-      xs_loop_t *loop;
-      if (type != XS_D3D9_CONSTINT || index >= 16
-            || !ctx->int_defined[index])
+      if (type != XS_D3D9_CONSTINT || index >= 16)
       {
-         xs_fail(ctx, "a loop's count has to be a literal", index);
+         xs_fail(ctx, "a loop's count that is no int constant", index);
          return;
       }
       if (ctx->loop_depth == XS_MAX_LOOPS)
@@ -1268,58 +1481,130 @@ static void xs_repeat(xs_context_t *ctx, size_t *at, unsigned opcode,
          xs_fail(ctx, "loops nested too deep", ctx->loop_depth);
          return;
       }
-      loop        = &ctx->loops[ctx->loop_depth++];
-      loop->start = *at;
-      loop->left  = ctx->ints[index];
-      if (loop->left <= 255)
+      loop              = &ctx->loops[ctx->loop_depth];
+      memset(loop, 0, sizeof(*loop));
+      loop->start       = *at;
+      loop->has_counter = opcode == XS_D3D9_LOOP;
+      loop->is_real     = !ctx->int_defined[index]
+         || ctx->int_turns[index] <= 255;
+      if (loop->is_real)
+         loop->constant = (unsigned char)xs_loop_constant(ctx, index);
+      else if (loop->has_counter)
       {
-         /* A loop of the console's own. Its int constants are given
-          * out from the stage's last one down, as its compiler does */
-         xenos_shader_t *shader = ctx->shader;
-         xs_instruction_t *made;
-         if (ctx->int_constant[index] == XS_NO_REGISTER)
+         xs_fail(ctx, "a loop of more than 255 turns", ctx->int_turns[index]);
+         return;
+      }
+      else
+         loop->left     = ctx->int_turns[index];
+      if (loop->is_real)
+         xs_wait(ctx);
+      if (xs_loop_breaks(tokens, token_count, *at))
+      {
+         xs_target_t level;
+         xs_operand_t from;
+         if (ctx->depth >= XS_MAX_DEPTH)
          {
-            xenos_shader_loop_t *defined;
-            if (shader->loop_count == XENOS_SHADER_MAX_LOOPS)
-            {
-               xs_fail(ctx, "too many loop counts", shader->loop_count);
-               return;
-            }
-            defined                    = &shader->loops[shader->loop_count];
-            defined->constant_register = (unsigned char)(
-                  (shader->is_vertex ? 15 : 31) - shader->loop_count++);
-            defined->value             = loop->left;
-            shader->loops_used        |= (uint32_t)1
-               << defined->constant_register;
-            ctx->int_constant[index]   = defined->constant_register;
+            xs_fail(ctx, "branches nested too deep", ctx->depth);
+            return;
          }
-         loop->left     = 0;
-         loop->constant = ctx->int_constant[index];
+         level            = xs_register_target(ctx->levels + ctx->depth, 1);
+         ctx->predicating = 0;
+         if (ctx->depth)
+         {
+            from = xs_temporary(ctx->levels + ctx->depth - 1);
+            xs_vector(ctx, XS_V_MAX, &level, &from, &from, NULL);
+         }
+         else
+         {
+            /* A one out of whatever is there: whether it differs from
+             * itself, which is zero or one, and that against itself */
+            from = xs_temporary(ctx->levels);
+            xs_vector(ctx, XS_V_SNE, &level, &from, &from, NULL);
+            xs_vector(ctx, XS_V_SEQ, &level, &from, &from, NULL);
+         }
+         loop->breaks = 1;
+         loop->level  = ctx->depth;
+         xs_set_predicate(ctx, ctx->levels + ctx->depth);
+         ctx->depth++;
+      }
+      ctx->loop_depth++;
+      if (loop->is_real)
+      {
          made           = xs_append(ctx);
          made->marker   = XS_LOOP_START;
          made->constant = loop->constant;
          ctx->real--;
-         /* Each turn starts with a0 and the predicate as the last left
-          * them */
-         ctx->address_component = 4;
-         return;
       }
+      /* Each turn starts with a0 and the predicate as the last left
+       * them */
+      ctx->address_component = 4;
       return;
    }
-   if (!ctx->loop_depth)
-      xs_fail(ctx, "endrep without a rep", 0);
-   else if (!ctx->loops[ctx->loop_depth - 1].left)
+   if (     !ctx->loop_depth
+         || ctx->loops[ctx->loop_depth - 1].has_counter
+         != (opcode == XS_D3D9_ENDLOOP))
    {
-      xs_instruction_t *made = xs_append(ctx);
+      xs_fail(ctx, "endrep or endloop without what it closes", opcode);
+      return;
+   }
+   loop = &ctx->loops[ctx->loop_depth - 1];
+   if (loop->is_real)
+   {
+      xs_wait(ctx);
+      made                   = xs_append(ctx);
       made->marker           = XS_LOOP_END;
-      made->constant         = ctx->loops[--ctx->loop_depth].constant;
+      made->constant         = loop->constant;
+      made->breaks           = loop->breaks;
       ctx->real--;
       ctx->address_component = 4;
    }
-   else if (--ctx->loops[ctx->loop_depth - 1].left)
-      *at = ctx->loops[ctx->loop_depth - 1].start;
+   else if (--loop->left)
+   {
+      *at = loop->start;
+      return;
+   }
+   ctx->loop_depth--;
+   if (loop->breaks)
+   {
+      ctx->depth--;
+      ctx->predicating       = 0;
+      ctx->address_component = 4;
+      if (ctx->depth)
+         xs_set_predicate(ctx, ctx->levels + ctx->depth - 1);
+   }
+}
+
+/* break, and with @a and @b where they compare as @comparison has it:
+ * where it happens every level from the loop's in is cleared. */
+static void xs_break(xs_context_t *ctx, unsigned comparison,
+      const xs_operand_t *a, const xs_operand_t *b)
+{
+   unsigned i;
+   xs_target_t happens   = xs_register_target(ctx->scratch + 3, 1);
+   xs_operand_t happened = xs_temporary(ctx->scratch + 3);
+   xs_operand_t runs;
+   if (!ctx->loop_depth || !ctx->loops[ctx->loop_depth - 1].breaks
+         || !ctx->depth)
+   {
+      xs_fail(ctx, "a break outside a loop", 0);
+      return;
+   }
+   runs             = xs_temporary(ctx->levels + ctx->depth - 1);
+   ctx->predicating = 0;
+   if (a)
+   {
+      xs_compare(ctx, comparison, &happens, a, b);
+      xs_vector(ctx, XS_V_MUL, &happens, &happened, &runs, NULL);
+   }
    else
-      ctx->loop_depth--;
+      xs_vector(ctx, XS_V_MAX, &happens, &runs, &runs, NULL);
+   for (i = ctx->loops[ctx->loop_depth - 1].level; i < ctx->depth; i++)
+   {
+      xs_target_t level = xs_register_target(ctx->levels + i, 1);
+      runs              = xs_temporary(ctx->levels + i);
+      xs_vector(ctx, XS_V_SGT, &level, &runs, &happened, NULL);
+   }
+   xs_set_predicate(ctx, ctx->levels + ctx->depth - 1);
 }
 
 static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
@@ -1346,7 +1631,7 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
    {
       xs_target_t target, part, result;
       xs_operand_t a, b, c, held;
-      xs_parameter_t q[4];
+      xs_parameter_t q[XS_MAX_PARAMETERS];
       unsigned parameters;
       uint32_t token   = tokens[at];
       unsigned opcode  = token & 0xFFFF;
@@ -1434,8 +1719,28 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             }
             continue;
          case XS_D3D9_REP:
+         case XS_D3D9_LOOP:
          case XS_D3D9_ENDREP:
-            xs_repeat(ctx, &at, opcode, parameters ? q[0].token : 0);
+         case XS_D3D9_ENDLOOP:
+            if ((opcode == XS_D3D9_REP && parameters != 1)
+                  || (opcode == XS_D3D9_LOOP && parameters != 2))
+               xs_fail(ctx, "truncated instruction", opcode);
+            else
+               xs_repeat(ctx, tokens, token_count, &at, opcode,
+                     parameters ? q[parameters - 1].token : 0);
+            continue;
+         case XS_D3D9_BREAK:
+            xs_break(ctx, 0, NULL, NULL);
+            continue;
+         case XS_D3D9_BREAKC:
+            if (parameters != 2)
+            {
+               xs_fail(ctx, "truncated instruction", opcode);
+               continue;
+            }
+            a = xs_source(ctx, &q[0], 0);
+            b = xs_source(ctx, &q[1], 1);
+            xs_break(ctx, (token >> 16) & 7, &a, &b);
             continue;
          case XS_D3D9_MOVA:
             if (parameters != 2 || ctx->address_copy == XS_NO_REGISTER)
@@ -1459,7 +1764,7 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
          case XS_D3D9_LRP: case XS_D3D9_FRC: case XS_D3D9_POW:
          case XS_D3D9_ABS: case XS_D3D9_NRM: case XS_D3D9_SINCOS:
          case XS_D3D9_TEX: case XS_D3D9_CMP: case XS_D3D9_DP2ADD:
-         case XS_D3D9_TEXLDL:
+         case XS_D3D9_TEXLDL: case XS_D3D9_TEXLDD:
          case XS_D3D9_DSX: case XS_D3D9_DSY:
             break;
          default:
@@ -1626,6 +1931,16 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             a = xs_source(ctx, &q[1], 0);
             xs_gradients(ctx, &target, &a, opcode == XS_D3D9_DSY);
             break;
+         case XS_D3D9_TEXLDD:
+            if (parameters != 5)
+            {
+               xs_fail(ctx, "truncated instruction", opcode);
+               break;
+            }
+            a = xs_source(ctx, &q[1], 0);
+            xs_texture_fetch(ctx, &target, &a, q[2].token & 0x7FF,
+                  XS_TEXTURE_GRADIENTS, &q[3]);
+            break;
          case XS_D3D9_TEX:
          case XS_D3D9_TEXLDL:
             /* texld, and with its controls texldp and texldb */
@@ -1639,7 +1954,7 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             a = xs_source(ctx, &q[1], 0);
             xs_texture_fetch(ctx, &target, &a, q[2].token & 0x7FF,
                   opcode == XS_D3D9_TEXLDL ? XS_TEXTURE_LOD
-                  : (token >> 16) & 0xFF);
+                  : (token >> 16) & 0xFF, NULL);
             break;
          default:
             xs_fail(ctx, "instruction is not translated", opcode);
@@ -2086,7 +2401,9 @@ static unsigned xs_schedule(xs_context_t *ctx, uint32_t *code,
          {
             /* Back to the loop's first, and past this from its start */
             xs_control(code, made, (start + 1)
-                  | ((uint32_t)ctx->list[at].constant << 16), 0x8400);
+                  | ((uint32_t)ctx->list[at].constant << 16)
+                  | (ctx->list[at].breaks ? 0x200000u : 0),
+                  ctx->list[at].breaks ? 0x8000 : 0x8400);
             xs_control_or(code, start, made + 1);
          }
          made++;
