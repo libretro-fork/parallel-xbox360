@@ -5,6 +5,10 @@
  * by its reader in one exec, the empty instruction at the end) is so
  * because shaders that compiler built were looked at; see README.md.
  *
+ * A rep with a literal count is a loop of the console's own, on an int
+ * constant the container defines; past 255 turns, which one constant
+ * cannot count, its instructions are written out that many times.
+ *
  * Not translated, and refused by name: a branch on a bool constant, a
  * loop whose count is not a literal, loop-counter addressing, pixel
  * kills, texture fetches with a bias, a level or gradients. */
@@ -96,8 +100,13 @@ typedef struct xs_parameter
 typedef struct xs_loop
 {
    size_t start;
-   uint32_t left;
+   uint32_t left;             /* turns still to write out, or 0 */
+   unsigned char constant;    /* the int constant a real one counts by */
 } xs_loop_t;
+
+/* What stands in the list of instructions for a loop's two ends */
+#define XS_LOOP_START 1
+#define XS_LOOP_END   2
 
 typedef struct xs_target
 {
@@ -116,6 +125,8 @@ typedef struct xs_instruction
    unsigned char predicated;
    unsigned char sets_predicate;
    unsigned char interpolator; /* exported to, or XS_NO_REGISTER */
+   unsigned char marker;       /* XS_LOOP_*: no instruction at all */
+   unsigned char constant;     /* its loop's int constant */
 } xs_instruction_t;
 
 typedef struct xs_context
@@ -137,6 +148,8 @@ typedef struct xs_context
    xs_loop_t loops[XS_MAX_LOOPS];
    uint32_t ints[16];
    unsigned char int_defined[16];
+   unsigned char int_constant[16]; /* the console's, or XS_NO_REGISTER */
+   unsigned real;            /* instructions that are not markers */
    unsigned char temp_map[32];
    unsigned char input_map[16];
    unsigned char texture_map[8];
@@ -158,7 +171,7 @@ static xs_instruction_t *xs_append(xs_context_t *ctx)
 {
    static xs_instruction_t dropped;
    xs_instruction_t *made;
-   if (ctx->count >= XS_MAX_INSTRUCTIONS)
+   if (ctx->real >= XS_MAX_INSTRUCTIONS || ctx->count >= 4 * XS_MAX_INSTRUCTIONS)
    {
       xs_fail(ctx, "program too long to address", ctx->count);
       memset(&dropped, 0, sizeof(dropped));
@@ -182,6 +195,7 @@ static xs_instruction_t *xs_append(xs_context_t *ctx)
    memset(made, 0, sizeof(*made));
    made->predicated   = (unsigned char)ctx->predicating;
    made->interpolator = XS_NO_REGISTER;
+   ctx->real++;
    return made;
 }
 
@@ -943,8 +957,8 @@ static void xs_branch(xs_context_t *ctx, unsigned opcode,
 
 /* rep and endrep with a literal count: the instructions between are
  * translated that many times over. */
-static void xs_repeat(xs_context_t *ctx, const uint32_t *tokens,
-      size_t token_count, size_t *at, unsigned opcode, uint32_t counter)
+static void xs_repeat(xs_context_t *ctx, size_t *at, unsigned opcode,
+      uint32_t counter)
 {
    if (opcode == XS_D3D9_REP)
    {
@@ -965,33 +979,51 @@ static void xs_repeat(xs_context_t *ctx, const uint32_t *tokens,
       loop        = &ctx->loops[ctx->loop_depth++];
       loop->start = *at;
       loop->left  = ctx->ints[index];
-      if (!loop->left)
+      if (loop->left <= 255)
       {
-         /* Not once: on past its endrep */
-         unsigned nested = 1;
-         while (*at < token_count && nested)
+         /* A loop of the console's own. Its int constants are given
+          * out from the stage's last one down, as its compiler does */
+         xenos_shader_t *shader = ctx->shader;
+         xs_instruction_t *made;
+         if (ctx->int_constant[index] == XS_NO_REGISTER)
          {
-            uint32_t token = tokens[*at];
-            unsigned other = token & 0xFFFF;
-            if (other == XS_D3D9_END)
-               break;
-            if (other == XS_D3D9_COMMENT)
+            xenos_shader_loop_t *defined;
+            if (shader->loop_count == XENOS_SHADER_MAX_LOOPS)
             {
-               *at += 1 + ((token >> 16) & 0x7FFF);
-               continue;
+               xs_fail(ctx, "too many loop counts", shader->loop_count);
+               return;
             }
-            if (other == XS_D3D9_REP)
-               nested++;
-            else if (other == XS_D3D9_ENDREP)
-               nested--;
-            *at += 1 + ((token >> 24) & 0xF);
+            defined                    = &shader->loops[shader->loop_count];
+            defined->constant_register = (unsigned char)(
+                  (shader->is_vertex ? 15 : 31) - shader->loop_count++);
+            defined->value             = loop->left;
+            shader->loops_used        |= (uint32_t)1
+               << defined->constant_register;
+            ctx->int_constant[index]   = defined->constant_register;
          }
-         ctx->loop_depth--;
+         loop->left     = 0;
+         loop->constant = ctx->int_constant[index];
+         made           = xs_append(ctx);
+         made->marker   = XS_LOOP_START;
+         made->constant = loop->constant;
+         ctx->real--;
+         /* Each turn starts with a0 and the predicate as the last left
+          * them */
+         ctx->address_component = 4;
+         return;
       }
       return;
    }
    if (!ctx->loop_depth)
       xs_fail(ctx, "endrep without a rep", 0);
+   else if (!ctx->loops[ctx->loop_depth - 1].left)
+   {
+      xs_instruction_t *made = xs_append(ctx);
+      made->marker           = XS_LOOP_END;
+      made->constant         = ctx->loops[--ctx->loop_depth].constant;
+      ctx->real--;
+      ctx->address_component = 4;
+   }
    else if (--ctx->loops[ctx->loop_depth - 1].left)
       *at = ctx->loops[ctx->loop_depth - 1].start;
    else
@@ -1048,8 +1080,7 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             continue;
          case XS_D3D9_REP:
          case XS_D3D9_ENDREP:
-            xs_repeat(ctx, tokens, token_count, &at, opcode,
-                  parameters ? q[0].token : 0);
+            xs_repeat(ctx, &at, opcode, parameters ? q[0].token : 0);
             continue;
          case XS_D3D9_MOVA:
             if (parameters != 2 || ctx->address_copy == XS_NO_REGISTER)
@@ -1270,16 +1301,59 @@ static void xs_control(uint32_t *code, unsigned index, uint32_t low,
    }
 }
 
+/* More bits into a control flow instruction already written */
+static void xs_control_or(uint32_t *code, unsigned index, uint32_t low)
+{
+   uint32_t *pair = code + (index / 2) * 3;
+   if (index & 1)
+   {
+      pair[1] |= low << 16;
+      pair[2] |= low >> 16;
+   }
+   else
+      pair[0] |= low;
+}
+
+/* An alloc inside a loop would be made on every turn: it is made
+ * before the outermost loop it is in. */
+static void xs_hoist_allocs(xs_context_t *ctx)
+{
+   unsigned i;
+   unsigned depth = 0;
+   unsigned outer = 0;
+   for (i = 0; i < ctx->count; i++)
+   {
+      xs_instruction_t *instruction = &ctx->list[i];
+      if (instruction->marker == XS_LOOP_START)
+      {
+         if (!depth++)
+            outer = i;
+      }
+      else if (instruction->marker == XS_LOOP_END)
+         depth--;
+      else if (depth && instruction->alloc)
+      {
+         ctx->list[outer].alloc |= instruction->alloc;
+         instruction->alloc      = 0;
+      }
+   }
+}
+
 /* The control flow in front of the instructions: an exec for up to six
- * of them, the last one ending the program, and an alloc before the
- * first write of each kind of output. An exec ends after its fetches,
- * so that what reads them is in a later one, and after an instruction
- * that sets the predicate. With @code NULL, only counted. */
+ * of them, the last one ending the program, an alloc before the first
+ * write of each kind of output, and a loop's two ends, each naming the
+ * control flow instruction after the other. An exec ends after its
+ * fetches, so that what reads them is in a later one, and after an
+ * instruction that sets the predicate. With @code NULL, only counted. */
 static unsigned xs_schedule(xs_context_t *ctx, uint32_t *code,
       unsigned first)
 {
-   unsigned at   = 0;
-   unsigned made = 0;
+   unsigned at    = 0;
+   unsigned made  = 0;
+   unsigned real  = 0;
+   unsigned depth = 0;
+   unsigned starts[XS_MAX_LOOPS];
+   int ended      = 0;
    while (at < ctx->count)
    {
       unsigned count    = 0;
@@ -1300,9 +1374,34 @@ static unsigned xs_schedule(xs_context_t *ctx, uint32_t *code,
             xs_control(code, made, 0, 0xC000 | (2u << 9));
          made++;
       }
+      if (ctx->list[at].marker == XS_LOOP_START)
+      {
+         if (code)
+            xs_control(code, made, (uint32_t)ctx->list[at].constant << 16,
+                  0x7000);
+         starts[depth++] = made++;
+         at++;
+         continue;
+      }
+      if (ctx->list[at].marker == XS_LOOP_END)
+      {
+         unsigned start = starts[--depth];
+         if (code)
+         {
+            /* Back to the loop's first, and past this from its start */
+            xs_control(code, made, (start + 1)
+                  | ((uint32_t)ctx->list[at].constant << 16), 0x8400);
+            xs_control_or(code, start, made + 1);
+         }
+         made++;
+         at++;
+         continue;
+      }
       while (count < 6 && at + count < ctx->count)
       {
          const xs_instruction_t *instruction = &ctx->list[at + count];
+         if (instruction->marker)
+            break;
          if (count && (   instruction->alloc
                        || instruction[-1].sets_predicate
                        || (instruction[-1].is_fetch
@@ -1316,14 +1415,22 @@ static unsigned xs_schedule(xs_context_t *ctx, uint32_t *code,
             clean     = 0;
          count++;
       }
+      ended = at + count == ctx->count;
       if (code)
          xs_control(code, made,
-               (first + at) | ((uint32_t)count << 12) | (sequence << 16)
+               (first + real) | ((uint32_t)count << 12) | (sequence << 16)
                | ((uint32_t)(fetched & 0xF) << 28),
-               (at + count == ctx->count ? 0x2000 : 0x1000) | (clean << 9)
-               | (fetched >> 4));
+               (ended ? 0x2000 : 0x1000) | (clean << 9) | (fetched >> 4));
       made++;
-      at += count;
+      real += count;
+      at   += count;
+   }
+   /* A loop was the last of it: an end with nothing more to run */
+   if (!ended)
+   {
+      if (code)
+         xs_control(code, made, first + real, 0x2000 | (1u << 9));
+      made++;
    }
    return made;
 }
@@ -1332,7 +1439,7 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
       xenos_shader_t *shader)
 {
    xs_context_t ctx;
-   unsigned i, j, control, slots, exports;
+   unsigned i, j, control, slots, exports, real;
    memset(shader, 0, sizeof(*shader));
    memset(&ctx, 0, sizeof(ctx));
    memset(ctx.temp_map, XS_NO_REGISTER, sizeof(ctx.temp_map));
@@ -1341,6 +1448,7 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
    memset(ctx.output_map, XS_NO_REGISTER, sizeof(ctx.output_map));
    memset(ctx.attr_map, XS_NO_REGISTER, sizeof(ctx.attr_map));
    memset(ctx.texcrd_map, XS_NO_REGISTER, sizeof(ctx.texcrd_map));
+   memset(ctx.int_constant, XS_NO_REGISTER, sizeof(ctx.int_constant));
    ctx.shader = shader;
    if (!tokens || !token_count)
       xs_fail(&ctx, "no bytecode", 0);
@@ -1361,8 +1469,10 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
       xs_vertex_fetches(&ctx);
    if (!ctx.failed)
       xs_translate(&ctx, tokens, token_count);
-   if (!ctx.failed && !ctx.count)
+   if (!ctx.failed && !ctx.real)
       xs_fail(&ctx, "the program does nothing", 0);
+   if (!ctx.failed)
+      xs_hoist_allocs(&ctx);
    if (!ctx.failed)
    {
       control                  = xs_schedule(&ctx, NULL, 0);
@@ -1376,22 +1486,26 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
       shader->position_after_fetch = shader->is_vertex
          && shader->input_count != 0;
       /* An empty instruction ends it, as the console compiler's do */
-      shader->code_words       = (size_t)(slots + ctx.count + 1) * 3;
+      shader->code_words       = (size_t)(slots + ctx.real + 1) * 3;
       shader->code             = (uint32_t*)calloc(shader->code_words,
             sizeof(uint32_t));
       shader->export_addresses = (unsigned short*)calloc(exports + 1,
             sizeof(unsigned short));
       if (!shader->code || !shader->export_addresses)
          xs_fail(&ctx, "out of memory", (unsigned)shader->code_words);
-      else if (slots + ctx.count > 4096)
-         xs_fail(&ctx, "program too long to address", ctx.count);
+      else if (slots + ctx.real > 4096 || control > 4096)
+         xs_fail(&ctx, "program too long to address", ctx.real);
       else
       {
          xs_schedule(&ctx, shader->code, slots);
+         real = 0;
          for (i = 0; i < ctx.count; i++)
          {
             const xs_instruction_t *instruction = &ctx.list[i];
-            uint32_t *words = &shader->code[(slots + i) * 3];
+            uint32_t *words = &shader->code[(slots + real) * 3];
+            if (instruction->marker)
+               continue;
+            real++;
             memcpy(words, instruction->words, sizeof(instruction->words));
             /* Run where the predicate is set */
             if (instruction->predicated && instruction->is_fetch)
@@ -1410,10 +1524,16 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
          {
             xenos_shader_slot_t *slot = &shader->outputs[j];
             slot->export_first        = (unsigned short)exports;
+            real                      = 0;
             for (i = 0; i < ctx.count; i++)
+            {
+               if (ctx.list[i].marker)
+                  continue;
                if (ctx.list[i].interpolator == slot->slot_register)
                   shader->export_addresses[exports++] =
-                     (unsigned short)(slots + i);
+                     (unsigned short)(slots + real);
+               real++;
+            }
             slot->export_count        =
                (unsigned short)(exports - slot->export_first);
          }

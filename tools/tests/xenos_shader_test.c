@@ -471,6 +471,8 @@ typedef struct parsed
    unsigned literal_registers[64];
    float literals[64][4];
    uint32_t loops[32];
+   uint32_t loops_defined;    /* a bit for each of them the container has */
+   uint32_t loops_used;       /* and for each its control flow names */
 } parsed_t;
 
 static uint32_t big(const unsigned char *at)
@@ -485,6 +487,8 @@ static unsigned char kinds[4096];
 
 /* Whether it fetched a vertex before allocating its position */
 static int position_fetched;
+/* The int constants its loops count by */
+static uint32_t loops_named;
 
 /* The highest register the microcode itself reads or writes */
 static unsigned code_highest(const parsed_t *c)
@@ -497,6 +501,7 @@ static unsigned code_highest(const parsed_t *c)
    int fetched      = 0;
    int position_seen = 0;
    position_fetched = 0;
+   loops_named      = 0;
    memset(kinds, 0, sizeof(kinds));
    CHECK(count && count <= sizeof(kinds));
    while (at < first && at < count)
@@ -507,6 +512,8 @@ static unsigned code_highest(const parsed_t *c)
          uint32_t low  = i ? (pair[1] >> 16) | (pair[2] << 16) : pair[0];
          unsigned high = i ? pair[2] >> 16 : pair[1] & 0xFFFF;
          unsigned what = high >> 12;
+         if (what == 7)
+            loops_named |= (uint32_t)1 << ((low >> 16) & 31);
          /* The position's alloc: whether a vertex was fetched before */
          if (what == 12 && ((high >> 9) & 3) == 1 && !position_seen)
          {
@@ -676,16 +683,30 @@ static void parse_container(const unsigned char *bytes, size_t size,
          }
          e += 8;
       }
-      if (big(e + 4))
-         c->other_definitions = 1;
       /* The int constants: each a loop's count, start and step */
-      for (e += 4; big(e); e += 8 + 4 * (big(e) & 0xFFFF))
+      for (e += 4; big(e); e += 4 + 4 * (big(e) & 0xFFFF))
       {
          unsigned first = ((big(e) >> 16) - 8992) / 4;
          unsigned k;
-         for (k = 0; k < (big(e) & 0xFFFF) && first + k < 32; k++)
-            c->loops[first + k] = big(e + 4 + 4 * k);
+         CHECK((big(e) >> 16) >= 8992 && !((big(e) >> 16) & 3));
+         for (k = 0; k < (big(e) & 0xFFFF); k++)
+         {
+            CHECK(first + k < 32);
+            CHECK(c->vertex ? first + k < 16 : first + k >= 16);
+            c->loops[first + k]  = big(e + 4 + 4 * k);
+            c->loops_defined    |= (uint32_t)1 << (first + k);
+         }
       }
+      /* Which of them, the last in the lowest bit */
+      {
+         uint32_t mask = 0;
+         for (i = 0; i < 32; i++)
+            if (c->loops_defined & ((uint32_t)1 << i))
+               mask |= (uint32_t)1 << (31 - i);
+         CHECK(big(bytes + c->definitions_at + 8) == mask);
+      }
+      if (big(e + 4))
+         c->other_definitions = 1;
       /* Which fours of registers are defined: the highest four in
        * the lowest bit of the second word */
       {
@@ -700,6 +721,16 @@ static void parse_container(const unsigned char *bytes, size_t size,
       }
    }
    c->highest        = code_highest(c);
+   c->loops_used     = loops_named;
+   /* The description's word for them: a bit for every two, the last
+    * two in the lowest */
+   {
+      uint32_t pairs = 0;
+      for (i = 0; i < 32; i++)
+         if (c->loops_used & ((uint32_t)1 << i))
+            pairs |= (uint32_t)1 << ((31 - i) / 2);
+      CHECK((big(d + 16) & 0xFFFF) == pairs);
+   }
    c->position_reads = position_fetched;
    if (!c->vertex)
       for (i = 0; i < count; i++)
@@ -731,6 +762,14 @@ static int container_rebuilt(const unsigned char *bytes, size_t size,
    shader.register_count   = c.highest + 1;
    shader.export_addresses = addresses;
    shader.literal_count    = c.literal_count;
+   shader.loops_used       = c.loops_used;
+   for (i = 0; i < 32; i++)
+      if (c.loops_defined & ((uint32_t)1 << i))
+      {
+         shader.loops[shader.loop_count].constant_register =
+            (unsigned char)i;
+         shader.loops[shader.loop_count++].value = c.loops[i];
+      }
    for (i = 0; i < c.literal_count; i++)
    {
       shader.literals[i].constant_register =
@@ -800,12 +839,9 @@ static int container_rebuilt(const unsigned char *bytes, size_t size,
    {
       uint32_t mine   = big(made + again.description_at + i);
       uint32_t theirs = big(bytes + c.description_at + i);
-      /* Past the literals that ints and bools were left out with */
-      if (i == 0 && c.other_definitions && !strict)
-         continue;
-      /* The bool and int constants used; a pixel shader that kills */
+      /* The bool constants used; a pixel shader that kills */
       if (!strict && i == 16)
-         continue;
+         theirs &= 0xFFFF;
       if (!strict && !c.vertex && i == 28)
          theirs &= ~(uint32_t)0x20;
       /* An older compiler's mark on the last vertex element */
@@ -860,6 +896,8 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
    CHECK(c.code_words == shader.code_words);
    CHECK(c.highest + 1 == shader.register_count);
    CHECK(c.literal_count == shader.literal_count && !c.other_definitions);
+   CHECK(c.loops_used == shader.loops_used);
+   CHECK(c.loops_defined == shader.loops_used);
    CHECK(container_rebuilt(container, container_bytes, 1, name));
    memset(&m, 0, sizeof(m));
    memset(registers, 0, sizeof(registers));
@@ -911,7 +949,7 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
       }
    CHECK(xenos_shader_bridge_run(c.code, c.code_words, c.vertex,
             &constants[0][0], &registers[0][0], vertex_floats,
-            c.element_count * 4, &exports[0][0], export_masks, NULL));
+            c.element_count * 4, &exports[0][0], export_masks, c.loops));
    machine_run(&m, tokens);
    if (c.vertex)
    {
@@ -1371,6 +1409,77 @@ static void export_program(void)
    run_both(program, program_length, "exports");
 }
 
+/* A loop that is the last thing in a program and writes the colour:
+ * the colour's alloc comes before the loop, not on every turn of it,
+ * and an exec that runs nothing ends the program after it. */
+static void loop_program(void)
+{
+   xenos_shader_t shader;
+   unsigned i, first = 0xFFFF;
+   unsigned alloc_at = 0xFFFF, start_at = 0xFFFF, end_at = 0xFFFF;
+   unsigned last = 0;
+   program_length = 0;
+   emit(0xFFFF0300);
+   op(OP_DEFI, 5);
+   emit(dst(T_CONSTINT, 0, 0xF, 0));
+   emit(3); emit(0); emit(0); emit(0);
+   op(OP_DCL, 2); emit(0x80000000u | 5); emit(dst(T_INPUT, 0, 0xF, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_TEMP, 0, 0xF, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   op(OP_REP, 1);
+   emit(src(T_CONSTINT, 0, XYZW, 0));
+   op(OP_ADD, 3);
+   emit(dst(T_TEMP, 0, 0xF, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_COLOROUT, 0, 0xF, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   op(OP_ENDREP, 0);
+   emit(0x0000FFFF);
+   CHECK(xenos_shader_from_d3d9(program, program_length, &shader));
+   CHECK(shader.loop_count == 1 && shader.loops[0].constant_register == 31);
+   CHECK(shader.loops[0].value == 3 && shader.loops_used == 0x80000000u);
+   for (i = 0; i / 2 < first && i / 2 < shader.code_words / 3; i++)
+   {
+      const uint32_t *pair = &shader.code[(i / 2) * 3];
+      uint32_t low  = (i & 1) ? (pair[1] >> 16) | (pair[2] << 16) : pair[0];
+      unsigned high = (i & 1) ? pair[2] >> 16 : pair[1] & 0xFFFF;
+      unsigned what = high >> 12;
+      if (what == 1 || what == 2)
+      {
+         if ((low & 0xFFF) < first)
+            first = low & 0xFFF;
+         last = what;
+         /* The one that ends it runs nothing */
+         CHECK(what == 1 || !((low >> 12) & 7));
+      }
+      else if (what == 12)
+      {
+         CHECK(alloc_at == 0xFFFF);
+         alloc_at = i;
+      }
+      else if (what == 7)
+      {
+         start_at = i;
+         CHECK(((low >> 16) & 31) == 31);
+      }
+      else if (what == 8)
+      {
+         end_at = i;
+         /* Back to the loop's first, and its start past this */
+         CHECK((low & 0x1FFF) == start_at + 1);
+         CHECK((shader.code[(start_at / 2) * 3 + (start_at & 1)]
+                  >> (start_at & 1 ? 16 : 0) & 0x1FFF) == i + 1);
+      }
+   }
+   CHECK(alloc_at < start_at && start_at < end_at && end_at != 0xFFFF);
+   CHECK(last == 2);
+   xenos_shader_free(&shader);
+   run_both(program, program_length, "loop");
+}
+
 /* What is not translated is refused, and says what it was. */
 static void refused_program(void)
 {
@@ -1802,6 +1911,7 @@ int main(int argc, char **argv)
    gradient_program();
    console_programs();
    export_program();
+   loop_program();
    refused_program();
    printf("PASS: %u Direct3D 9 programs, %u components the same from "
          "Xenia's interpreter\n", programs, compared);

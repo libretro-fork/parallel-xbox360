@@ -13,6 +13,7 @@ extern "C" {
 
 #define XENOS_SHADER_MAX_SLOTS    16
 #define XENOS_SHADER_MAX_LITERALS 64
+#define XENOS_SHADER_MAX_LOOPS    16
 
 /* D3DDECLUSAGE */
 enum xenos_shader_usage
@@ -46,6 +47,15 @@ typedef struct xenos_shader_literal
    float value[4];
 } xenos_shader_literal_t;
 
+/* A loop's int constant, which the program defines itself: which of
+ * the console's 32 (a vertex shader's are 0 to 15, a pixel shader's 16
+ * to 31), and its count, start and step, a byte each from the lowest. */
+typedef struct xenos_shader_loop
+{
+   unsigned char constant_register;
+   uint32_t value;
+} xenos_shader_loop_t;
+
 typedef struct xenos_shader
 {
    uint32_t *code;            /* host-endian words, three an instruction */
@@ -55,6 +65,8 @@ typedef struct xenos_shader
    unsigned input_count;
    unsigned output_count;     /* a vertex shader's interpolators */
    unsigned literal_count;
+   unsigned loop_count;
+   uint32_t loops_used;       /* a bit for each int constant a loop reads */
    unsigned sampler_mask;     /* texture fetch constants read */
    unsigned color_mask;       /* a pixel shader's colours written */
    unsigned writes_position;
@@ -65,6 +77,7 @@ typedef struct xenos_shader
    xenos_shader_slot_t inputs[XENOS_SHADER_MAX_SLOTS];
    xenos_shader_slot_t outputs[XENOS_SHADER_MAX_SLOTS];
    xenos_shader_literal_t literals[XENOS_SHADER_MAX_LITERALS];
+   xenos_shader_loop_t loops[XENOS_SHADER_MAX_LOOPS];
    char error[128];           /* why it could not be translated */
 } xenos_shader_t;
 

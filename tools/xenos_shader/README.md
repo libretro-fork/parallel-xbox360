@@ -27,8 +27,10 @@ defines.
 - `ifc`, `else`, `endif`, nested up to eight deep. There is no jump: each
   level of nesting keeps whether it runs in a register, and its
   instructions are predicated on that.
-- `rep`, `endrep` whose count is a literal (`defi`). The instructions
-  between are written out that many times, so no int constant is needed.
+- `rep`, `endrep` whose count is a literal (`defi`), as a loop of the
+  console's own on an int constant the container defines. Past 255 turns,
+  which one constant cannot count, the instructions between are written
+  out that many times instead.
 - `mova` and float constants read by `a0` in a vertex shader.
 - `dsx`, `dsy`, through the texture unit's gradient fetch.
 
@@ -55,8 +57,9 @@ Copied from the console compiler's output without knowing what they mean:
 - the marks on vertex elements when there are two or more: 1 on the
   first, 3 on the last, 0 between (an older compiler wrote 2 on the
   last);
-- the word that says which bool and int constants are used, always 0
-  here, because none are.
+- nothing else: the word that says which int constants loops read and
+  which bool constants branches read is understood (a bit for every two
+  ints, one for every 64 bools), and only its loop half is ever set here.
 
 A pixel shader has to write colour 0 and, if more, the colours right after
 it; `vPos` and pixel kills have their own bits, which are not written.
@@ -74,7 +77,7 @@ Two sources of shaders the console's own compiler built:
 `test --containers <files>` takes each apart and describes its microcode
 over again with this tool's writer; the description, the definitions and
 the microcode have to come out byte for byte. What is let pass there is
-only what this tool never writes (bool and int constants, the kill bit)
+only what this tool never writes (bool constants, the kill bit)
 and the older compiler's mark on the last vertex element. Four of them are
 in the test as fixtures with nothing let pass: the RetroArch libxenon pair,
 and two of RetroArch's programs as the SDK's `fxc` builds them.
@@ -92,7 +95,9 @@ The microcode follows the same shaders where they show a convention:
   the fetches by the container's list.
 - A fetch ends its exec; what reads it is in a later one.
 - An `alloc` sits in front of the first exec that writes that kind of
-  output.
+  output, and in front of a loop that does.
+- A loop's start names the control flow instruction after its end, and
+  its end the one after its start.
 - An exec whose last instruction sets the predicate says so.
 - An empty instruction ends the program.
 
@@ -108,11 +113,11 @@ behind `dsx` and `dsy` is written the way the console compiler writes
 ## Against the console's compiler
 
 The translation goes instruction by instruction from bytecode that was
-optimised for a PC, and writes loops out. The console's compiler, starting
-from HLSL, is shorter: on RetroArch's 26 programs it needs about 1,300
-instructions where this tool writes about 3,400, most of the difference in
-the two shaders with loops. Where that compiler is at hand, its output is
-the one to ship; this tool is for building without it.
+optimised for a PC. The console's compiler, starting from HLSL, is shorter:
+on RetroArch's 26 programs it needs about 1,300 instructions where this
+tool writes about 1,800, and it uses fewer registers. Where that compiler
+is at hand, its output is the one to ship; this tool is for building
+without it.
 
 A vertex shader's additions and multiplications round toward zero on the
 console, which the interpreter reproduces. A program that multiplies a sine

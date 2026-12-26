@@ -251,6 +251,9 @@ int xenos_shader_container(const xenos_shader_t *shader,
 {
    xc_buffer_t out;
    unsigned i, j, components, order[XENOS_SHADER_MAX_LITERALS];
+   unsigned loop_order[XENOS_SHADER_MAX_LOOPS];
+   uint32_t loop_mask    = 0;
+   uint32_t loop_pairs   = 0;
    unsigned exports      = 0;
    uint32_t blocks[2]    = { 0, 0 };
    size_t definitions_at = 0;
@@ -290,7 +293,26 @@ int xenos_shader_container(const xenos_shader_t *shader,
       }
       order[at] = i;
    }
-   if (shader->literal_count)
+   /* The loops' int constants the same way */
+   for (i = 0; i < shader->loop_count; i++)
+   {
+      unsigned at = i;
+      while (at && shader->loops[loop_order[at - 1]].constant_register
+            > shader->loops[i].constant_register)
+      {
+         loop_order[at] = loop_order[at - 1];
+         at--;
+      }
+      loop_order[at] = i;
+      loop_mask     |= (uint32_t)1
+         << (31 - (shader->loops[i].constant_register & 31));
+   }
+   /* The int constants its loops read, defined here or not, a bit for
+    * every two of them, the last two in the lowest */
+   for (i = 0; i < 32; i++)
+      if (shader->loops_used & ((uint32_t)1 << i))
+         loop_pairs |= (uint32_t)1 << ((31 - i) / 2);
+   if (shader->literal_count || shader->loop_count)
    {
       definitions_at = out.size;
       /* Which fours of float registers are defined, the highest four
@@ -303,7 +325,7 @@ int xenos_shader_container(const xenos_shader_t *shader,
       }
       xc_put(&out, blocks[0]);
       xc_put(&out, blocks[1]);
-      xc_put(&out, 0);
+      xc_put(&out, loop_mask);
       xc_put(&out, 0);
       {
          size_t size_at = out.size;
@@ -321,8 +343,23 @@ int xenos_shader_container(const xenos_shader_t *shader,
                      << 16) | ((j - i) * 4));
             xc_put(&out, i * 16);
          }
-         /* The ends of the float, int and bool lists */
+         /* The end of the floats; the ints, each run of registers
+          * with its values after it; the ends of the int and bool
+          * lists */
          xc_put(&out, 0);
+         for (i = 0; i < shader->loop_count; i = j)
+         {
+            unsigned first =
+               shader->loops[loop_order[i]].constant_register;
+            unsigned k;
+            for (j = i + 1; j < shader->loop_count
+                  && shader->loops[loop_order[j]].constant_register
+                     == first + (j - i); j++)
+               ;
+            xc_put(&out, ((uint32_t)(8992 + 4 * first) << 16) | (j - i));
+            for (k = i; k < j; k++)
+               xc_put(&out, shader->loops[loop_order[k]].value);
+         }
          xc_put(&out, 0);
          xc_put(&out, 0);
          if (!out.failed)
@@ -374,7 +411,7 @@ int xenos_shader_container(const xenos_shader_t *shader,
       /* How a pixel shader's interpolators are sampled: at pixel
        * centres, and at centroids as well once one is a colour */
       xc_put(&out, shader->is_vertex || !count ? 0 : colors ? 8 : 4);
-      xc_put(&out, 0);
+      xc_put(&out, loop_pairs);
       xc_put(&out, count | (count << 5) | ((uint32_t)components << 10));
       if (shader->is_vertex)
       {
