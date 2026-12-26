@@ -37,7 +37,7 @@
 #include "libretro/core_resolve_rearm.h"
 #include "libretro/core_resolve_staged.h"
 #include "xenia/base/assert.h"
-#include "xenia/base/hash.h"
+#include "xenia/base/xxhash.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/profiling.h"
@@ -58,7 +58,6 @@
 #include "xenia/gpu/xenos.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/ui/vulkan/linked_type_descriptor_set_allocator.h"
-#include "xenia/ui/vulkan/vulkan_descriptor_pool_chain.h"
 #include "xenia/ui/vulkan/vulkan_gpu_completion_timeline.h"
 #include "xenia/ui/vulkan/vulkan_presenter.h"
 #include "xenia/ui/vulkan/vulkan_provider.h"
@@ -83,6 +82,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
     // Scratch buffer plus the destination image of a texture load, for the
     // compute blit that replaces vkCmdCopyBufferToImage.
     kStorageBufferAndStorageImage,
+    // Source and destination of a downscaled resolve.
+    kStorageBufferPair,
     kCount,
   };
 
@@ -847,14 +848,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // Resolve downscale compute shader for scaled resolution readback.
   // Downscales scaled resolve buffer data back to 1x resolution on the GPU,
   // avoiding expensive CPU-side downscaling and reducing transfer bandwidth.
-  VkDescriptorSetLayout resolve_downscale_descriptor_set_layout_ =
-      VK_NULL_HANDLE;
   VkPipelineLayout resolve_downscale_pipeline_layout_ = VK_NULL_HANDLE;
   VkPipeline resolve_downscale_pipeline_ = VK_NULL_HANDLE;
-  // Descriptor pool chain for resolve downscale shader (2 storage buffers per
-  // set). Uses pool chain to avoid mid-frame GPU stalls on pool exhaustion.
-  std::unique_ptr<ui::vulkan::VulkanDescriptorPoolChain>
-      resolve_downscale_descriptor_pool_chain_;
 
   // FXAA source texture - R16G16B16A16_SFLOAT for luma in alpha.
   static constexpr VkFormat kFxaaSourceFormat = VK_FORMAT_R16G16B16A16_SFLOAT;

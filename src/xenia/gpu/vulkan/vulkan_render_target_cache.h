@@ -21,7 +21,6 @@
 #include <span>
 #include <type_traits>
 
-#include "xenia/base/hash.h"
 #include "xenia/base/key_table.h"
 #include "xenia/base/xxhash.h"
 #include "xenia/gpu/edram_dump_shader.h"

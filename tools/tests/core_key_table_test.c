@@ -42,7 +42,7 @@ static void keys(uint32_t words, uint32_t value_words) {
   static xe_key_table t;
   uint32_t step, i, j, key[XE_KEY_WORDS], blocks, used;
   uint64_t stamp = 1, *value;
-  xe_key_table_init(&t, words, value_words * 8);
+  xe_key_table_init(&t, words * 4, value_words * 8);
   count = 0;
   key_of(1, words, key);
   CHECK(!xe_key_find(&t, key));
@@ -85,6 +85,29 @@ static void keys(uint32_t words, uint32_t value_words) {
   xe_key_table_free(&t);
   CHECK(!t.count && !t.blocks[0] && !xe_key_find(&t, key));
   CHECK(xe_key_add(&t, key) && xe_key_find(&t, key));
+  xe_key_table_free(&t);
+}
+
+/* A packed key that ends within a word, with other bytes behind it. */
+static void odd_size(void) {
+  static xe_key_table t;
+  unsigned char key[60];
+  uint32_t i;
+  uint32_t *value;
+  xe_key_table_init(&t, 58, 4);
+  memset(key, 0x5A, sizeof(key));
+  for (i = 0; i < 1000; ++i) {
+    key[56] = (unsigned char)i; key[57] = (unsigned char)(i >> 8); key[58] = (unsigned char)(i * 3);
+    CHECK(!xe_key_find(&t, key));
+    value = (uint32_t *)xe_key_add(&t, key);
+    CHECK(value != NULL);
+    *value = i;
+  }
+  for (i = 0; i < 1000; ++i) {
+    key[56] = (unsigned char)i; key[57] = (unsigned char)(i >> 8); key[58] = (unsigned char)(i * 5);
+    value = (uint32_t *)xe_key_find(&t, key);
+    CHECK(value && *value == i && !memcmp(xe_key_of(&t, value), key, 58));
+  }
   xe_key_table_free(&t);
 }
 
@@ -138,6 +161,7 @@ int main(void) {
   keys(4, 1);
   keys(12, 7);
   keys(16, 2);
+  odd_size();
   views();
   extents();
   puts("made by key, views, extents: PASS");

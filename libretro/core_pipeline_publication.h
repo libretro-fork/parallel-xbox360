@@ -88,14 +88,6 @@ static INLINE void xe_pipeline_publish_failure(xe_pipeline_publication *p) {
     next=(old & ~(XE_PIPELINE_PENDING|XE_PIPELINE_PLACEHOLDER)) | XE_PIPELINE_FAILED;
   } while(!retro_atomic_cas_int(&p->flags,old,next));
 }
-/* Destination is unpublished; source and its handles must remain alive. Copy
- * loads the handle first so subsequent metadata observes its publication. */
-static INLINE void xe_pipeline_publication_copy(xe_pipeline_publication *dst,
-    const xe_pipeline_publication *src) {
-  retro_atomic_64_init(&dst->handle,(int64_t)xe_pipeline_handle_load(src));
-  retro_atomic_64_init(&dst->placeholder,(int64_t)xe_pipeline_placeholder_load(src));
-  retro_atomic_int_init(&dst->flags,(int)xe_pipeline_flags_load(src));
-}
 static INLINE xe_pipeline_draw xe_pipeline_for_draw(const xe_pipeline_publication *p) {
   xe_pipeline_draw result;
   result.handle=xe_pipeline_handle_load(p);

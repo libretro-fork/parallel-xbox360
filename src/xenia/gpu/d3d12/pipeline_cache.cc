@@ -180,23 +180,25 @@ void PipelineCache::Shutdown() {
 
   // Destroy all pipelines.
   current_pipeline_ = nullptr;
-  for (auto it : pipelines_) {
+  uint32_t cursor = 0;
+  while (const Pipeline* const pipeline = pipelines_.Next(cursor)) {
     ID3D12PipelineState* state =
-        reinterpret_cast<ID3D12PipelineState*>(static_cast<uintptr_t>(xe_pipeline_handle_load(&it.second->publication)));
+        reinterpret_cast<ID3D12PipelineState*>(static_cast<uintptr_t>(
+            xe_pipeline_handle_load(&pipeline->publication)));
     if (state) {
       state->Release();
     }
-    delete it.second;
   }
-  pipelines_.clear();
+  pipelines_.Clear();
   xe_ready_owned_clear(&native_geometry_dxil_cache_, &DestroyNativeGeometryDxil);
   COUNT_profile_set("gpu/pipeline_cache/pipelines", 0);
 
   // Destroy all shaders.
-  for (auto it : shaders_) {
-    delete it.second;
+  cursor = 0;
+  while (SpirvShader* const* const shader = shaders_.Next(cursor)) {
+    delete *shader;
   }
-  shaders_.clear();
+  shaders_.Clear();
 }
 
 void PipelineCache::InitializeShaderStorage(
@@ -228,15 +230,14 @@ void PipelineCache::InitializeShaderStorage(
               uint32_t ucode_dword_count, uint64_t ucode_data_hash) {
             SpirvShader* shader = LoadShader(
                 type, ucode_dwords, ucode_dword_count, ucode_data_hash);
-            if (shader->ucode_storage_index() == storage_index) {
+            if (!shader || shader->ucode_storage_index() == storage_index) {
               return true;  // Already loaded.
             }
             shader->set_ucode_storage_index(storage_index);
             return true;
           },
           // Shader analyze callback. Only the ucode analysis is needed.
-          [this](const std::set<std::pair<uint64_t, uint64_t>>
-                     & translations_needed) {
+          [this](const StoredTranslations& translations_needed) {
             AnalyzeShadersForStorage(translations_needed);
           },
           pipeline_stored_descriptions)) {
@@ -277,40 +278,29 @@ void PipelineCache::InitializeShaderStorage(
       // TODO(Triang3l): On Vulkan, skip pipelines requiring unsupported device
       // features (to keep the cache files mostly shareable across devices).
       // Skip already known pipelines - those have already been enqueued.
-      auto found_range =
-          pipelines_.equal_range(pipeline_stored_description.description_hash);
-      bool pipeline_found = false;
-      for (auto it = found_range.first; it != found_range.second; ++it) {
-        Pipeline* found_pipeline = it->second;
-        if (!std::memcmp(&found_pipeline->description.description,
-                         &pipeline_description, sizeof(pipeline_description))) {
-          pipeline_found = true;
-          break;
-        }
-      }
-      if (pipeline_found) {
+      if (pipelines_.Find(pipeline_description)) {
         ++pipelines_already_exist;
         continue;
       }
 
       // Re-translate the guest shaders to DXIL at the current resolution from
       // the stored guest modifications, then create the PSO.
-      auto vertex_shader_it =
-          shaders_.find(pipeline_description.vertex_shader_hash);
-      if (vertex_shader_it == shaders_.end()) {
+      SpirvShader* const* const found_vertex_shader =
+          shaders_.Find(pipeline_description.vertex_shader_hash);
+      if (!found_vertex_shader) {
         ++pipelines_vs_not_found;
         continue;
       }
-      SpirvShader* native_vertex_shader = vertex_shader_it->second;
+      SpirvShader* native_vertex_shader = *found_vertex_shader;
       SpirvShader* native_pixel_shader = nullptr;
       if (pipeline_description.pixel_shader_hash) {
-        auto pixel_shader_it =
-            shaders_.find(pipeline_description.pixel_shader_hash);
-        if (pixel_shader_it == shaders_.end()) {
+        SpirvShader* const* const found_pixel_shader =
+            shaders_.Find(pipeline_description.pixel_shader_hash);
+        if (!found_pixel_shader) {
           ++pipelines_ps_not_found;
           continue;
         }
-        native_pixel_shader = pixel_shader_it->second;
+        native_pixel_shader = *found_pixel_shader;
       }
       // Value-initialize so the runtime pointer fields (native_*_dxil,
       // native_*_translation) start null. CreateD3D12Pipeline reads them and
@@ -348,13 +338,14 @@ void PipelineCache::InitializeShaderStorage(
         ++pipelines_vs_translation_missing;
         continue;
       }
-      Pipeline* new_pipeline = new Pipeline;
+      Pipeline* const new_pipeline = pipelines_.Emplace(pipeline_description);
+      if (!new_pipeline) {
+        break;
+      }
       new_pipeline->from_storage = true;
       std::memcpy(&new_pipeline->description, &native_runtime_description,
                   sizeof(native_runtime_description));
-      pipelines_.emplace(pipeline_stored_description.description_hash,
-                         new_pipeline);
-      COUNT_profile_set("gpu/pipeline_cache/pipelines", pipelines_.size());
+      COUNT_profile_set("gpu/pipeline_cache/pipelines", pipelines_.count());
       if (creation_queue_.has_threads()) {
         // Creation thread builds the Native DXIL off the main thread (the
         // deferred block in EnsurePipelineShadersTranslated), then the PSO.
@@ -486,17 +477,19 @@ SpirvShader* PipelineCache::LoadShader(xenos::ShaderType shader_type,
                                        const uint32_t* host_address,
                                        uint32_t dword_count,
                                        uint64_t data_hash) {
-  auto it = shaders_.find(data_hash);
-  if (it != shaders_.end()) {
+  if (SpirvShader* const* const existing = shaders_.Find(data_hash)) {
     // Shader has been previously loaded.
-    return it->second;
+    return *existing;
+  }
+  if (!shaders_.Reserve()) {
+    return nullptr;
   }
   // Always create the shader and stash it away.
   // We need to track it even if it fails translation so we know not to try
   // again.
   SpirvShader* shader =
       new D3D12Shader(shader_type, data_hash, host_address, dword_count);
-  shaders_.emplace(data_hash, shader);
+  shaders_.Add(data_hash, shader);
   return shader;
 }
 
@@ -797,15 +790,15 @@ const XeDxilShaderBinary* PipelineCache::GetGuestNativePixelDxil(
   return static_cast<const XeDxilShaderBinary*>(native.native_snapshot().binary);
 }
 SpirvShader* PipelineCache::GetGuestShader(uint64_t ucode_hash) {
-  auto it = shaders_.find(ucode_hash);
-  if (it == shaders_.end()) {
+  SpirvShader* const* const shader = shaders_.Find(ucode_hash);
+  if (!shader) {
     return nullptr;
   }
   // The bindings may still be translating on a creation thread (deferred pixel
   // shader). Only expose the shader once they are published, so draw-thread
   // readers (texture mask, bindless index buffers) never see partial bindings -
   // until then the draw uses the no-PS placeholder, which needs none.
-  return it->second->bindings_ready() ? it->second : nullptr;
+  return (*shader)->bindings_ready() ? *shader : nullptr;
 }
 
 const XeDxilShaderBinary* PipelineCache::GetGuestNativeGeometryDxil(GeometryShaderKey key) {
@@ -1096,29 +1089,20 @@ bool PipelineCache::ConfigurePipeline(
   }
 
   // Find an existing pipeline in the cache.
-  uint64_t hash = XXH3_64bits(&description, sizeof(description));
   // A warm-up entry whose creation failed is rebuilt below instead of returned.
   // Only this thread touches the map, so creation threads can flag but not act.
-  Pipeline* rebuild_pipeline = nullptr;
-  auto found_range = pipelines_.equal_range(hash);
-  for (auto it = found_range.first; it != found_range.second; ++it) {
-    Pipeline* found_pipeline = it->second;
-    if (found_pipeline->description.description == description) {
-      if (found_pipeline->wants_rebuild()) {
-        rebuild_pipeline = found_pipeline;
-        break;
-      }
-      PromotePipeline(found_pipeline);
-      current_pipeline_ = found_pipeline;
-      *pipeline_handle_out = found_pipeline;
-      *root_signature_out = found_pipeline->description.root_signature;
-      return true;
-    }
+  Pipeline* new_pipeline = pipelines_.Find(description);
+  const bool rebuild_pipeline = new_pipeline && new_pipeline->wants_rebuild();
+  if (new_pipeline && !rebuild_pipeline) {
+    PromotePipeline(new_pipeline);
+    current_pipeline_ = new_pipeline;
+    *pipeline_handle_out = new_pipeline;
+    *root_signature_out = new_pipeline->description.root_signature;
+    return true;
   }
 
-  Pipeline* new_pipeline = rebuild_pipeline;
-  if (new_pipeline) {
-    // Already keyed under this hash. The description built above replaces the
+  if (rebuild_pipeline) {
+    // Already there. The description built above replaces the
     // one whose DXIL never arrived, so the rebuild uses live state.
     XELOGW("Rebuilding pipeline that failed to create (VS {:016X}, PS {:016X})",
            vertex_shader->shader().ucode_data_hash(),
@@ -1126,9 +1110,11 @@ bool PipelineCache::ConfigurePipeline(
     // A live build from here on, so a second failure is final.
     new_pipeline->from_storage = false;
   } else {
-    new_pipeline = new Pipeline;
-    pipelines_.emplace(hash, new_pipeline);
-    COUNT_profile_set("gpu/pipeline_cache/pipelines", pipelines_.size());
+    new_pipeline = pipelines_.Emplace(description);
+    if (!new_pipeline) {
+      return false;
+    }
+    COUNT_profile_set("gpu/pipeline_cache/pipelines", pipelines_.count());
   }
   std::memcpy(&new_pipeline->description, &runtime_description,
               sizeof(runtime_description));
@@ -1189,7 +1175,8 @@ bool PipelineCache::ConfigurePipeline(
   // reload can rebuild the DXIL (translated at the then-current resolution).
   // A rebuilt entry came from storage, so writing it again would duplicate it.
   if (storage_writer_.is_active() && !rebuild_pipeline) {
-    storage_writer_.QueuePipelineWrite(hash, &description);
+    storage_writer_.QueuePipelineWrite(
+        XXH3_64bits(&description, sizeof(description)), &description);
   }
 
   current_pipeline_ = new_pipeline;
@@ -1199,27 +1186,28 @@ bool PipelineCache::ConfigurePipeline(
 }
 
 void PipelineCache::AnalyzeShadersForStorage(
-    const std::set<std::pair<uint64_t, uint64_t>>& translations_needed) {
+    const StoredTranslations& translations_needed) {
   uint64_t analysis_start = xe::Clock::QueryHostTickCount();
 
   // Only shaders referenced by a stored pipeline need analyzing. Analysis is
   // per ucode, not per translation, so the modification in the pair is ignored
   // here.
-  const size_t capacity = std::min(shaders_.size(), translations_needed.size());
+  const size_t capacity =
+      std::min(shaders_.count(), translations_needed.count());
   if (!capacity) return;
   xe_gpu_worklist shaders_to_analyze = {};
   std::unique_ptr<xe_gpu_worklist, decltype(&xe_gpu_worklist_close)> storage(
       &shaders_to_analyze, &xe_gpu_worklist_close);
   if (!xe_gpu_worklist_init(&shaders_to_analyze, capacity, sizeof(SpirvShader*)))
     throw std::bad_alloc();
-  for (auto& shader_pair : shaders_) {
-    SpirvShader* shader = shader_pair.second;
-    uint64_t ucode_data_hash = shader->ucode_data_hash();
-    if (translations_needed.lower_bound(
-            std::make_pair(ucode_data_hash, uint64_t(0))) !=
-        translations_needed.upper_bound(
-            std::make_pair(ucode_data_hash, UINT64_MAX))) {
-      new (xe_gpu_worklist_append(&shaders_to_analyze)) SpirvShader*(shader);
+  xe::KeyTable<uint64_t, uint32_t> hashes_seen;
+  uint32_t cursor = 0;
+  while (const uint32_t* const entry = translations_needed.Next(cursor)) {
+    const uint64_t hash = translations_needed.KeyOf(entry).shader_hash;
+    SpirvShader* const* const shader = shaders_.Find(hash);
+    // Each once, since two threads must not analyze the same one.
+    if (shader && !hashes_seen.Find(hash) && hashes_seen.Add(hash, 1)) {
+      new (xe_gpu_worklist_append(&shaders_to_analyze)) SpirvShader*(*shader);
     }
   }
 

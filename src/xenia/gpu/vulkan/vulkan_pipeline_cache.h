@@ -15,15 +15,11 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <deque>
 #include <filesystem>
 #include <memory>
-#include <set>
-#include <unordered_map>
 #include <utility>
-#include <vector>
 
-#include "xenia/base/hash.h"
+#include "xenia/base/key_table.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/threading.h"
 #include "xenia/base/xxhash.h"
@@ -69,16 +65,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
       retro_atomic_store_relaxed_ptr(&pipeline_layout,
           const_cast<PipelineLayoutProvider*>(provider));
     }
-    // Metadata copies do not duplicate the original entry's reserved slot.
-    Pipeline(const Pipeline& other) {
-      xe_pipeline_publication_copy(&publication, &other.publication);
-      retro_atomic_ptr_init(&pipeline_layout,
-          retro_atomic_load_acquire_ptr(&other.pipeline_layout));
-    }
-    // The old move copied atomic handles; it did not transfer native ownership.
-    Pipeline(Pipeline&& other) noexcept : Pipeline(static_cast<const Pipeline&>(other)) {}
+    Pipeline(const Pipeline&) = delete;
     Pipeline& operator=(const Pipeline&) = delete;
-    Pipeline& operator=(Pipeline&&) = delete;
   };
 
   VulkanPipelineCache(VulkanCommandProcessor& command_processor,
@@ -279,11 +267,6 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
     }
     void Reset() { std::memset(this, 0, sizeof(*this)); }
     uint64_t GetHash() const { return XXH3_64bits(this, sizeof(*this)); }
-    struct Hasher {
-      size_t operator()(const PipelineDescription& description) const {
-        return size_t(description.GetHash());
-      }
-    };
 
     // Bumped for the line geometry shader widening geometry_shader.
     static constexpr uint32_t kVersion = 0x20260926;
@@ -302,7 +285,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
   // creation threads, with everything needed from caches pre-looked-up.
   struct PipelineCreationArguments {
-    std::pair<const PipelineDescription, Pipeline>* pipeline;
+    // Its description is the key it has in pipelines_.
+    Pipeline* pipeline;
     VulkanShader::VulkanTranslation* vertex_shader;
     VulkanShader::VulkanTranslation* pixel_shader;
     VkShaderModule geometry_shader;
@@ -322,9 +306,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
                                bool use_try_claim = false);
 
   // Translates shaders in parallel for storage loading.
-  void TranslateShadersForStorage(
-      const std::set<std::pair<uint64_t, uint64_t>>& translations_needed,
-      bool edram_fsi_used);
+  void TranslateShadersForStorage(const StoredTranslations& translations_needed,
+                                  bool edram_fsi_used);
 
   // Guest graphics pipeline layout for the given (translated) shaders. Binding
   // counts come from translation, so untranslated shaders yield the minimal
@@ -429,9 +412,7 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   GuestSpirvShaderCache guest_shader_cache_;
 
   // Ucode hash -> shader.
-  std::unordered_map<uint64_t, VulkanShader*,
-                     xe::hash::IdentityHasher<uint64_t>>
-      shaders_;
+  xe::KeyTable<uint64_t, VulkanShader*> shaders_;
 
   // Exclusively used by command-thread geometry creation (preload runs on that
   // thread or while it is paused). vkCreateShaderModule consumes the words inline.
@@ -439,9 +420,7 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   xe_spv_binary geometry_shader_code_ = {};
   // Geometry shaders for Xenos primitive types not supported by Vulkan.
   // Stores VK_NULL_HANDLE if failed to create.
-  std::unordered_map<GeometryShaderKey, VkShaderModule,
-                     GeometryShaderKey::Hasher>
-      geometry_shaders_;
+  xe::KeyTable<GeometryShaderKey, VkShaderModule> geometry_shaders_;
 
   // Empty depth-only pixel shader for writing to depth buffer using fragment
   // shader interlock when no Xenos pixel shader provided.
@@ -497,11 +476,12 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   // Vulkan pipeline cache for faster pipeline creation.
   VkPipelineCache vk_pipeline_cache_ = VK_NULL_HANDLE;
 
-  std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher>
-      pipelines_;
+  // Only the command thread looks one up or adds one. The creation threads use
+  // the entries they are given, which stay where they are.
+  xe::KeyTable<PipelineDescription, Pipeline> pipelines_;
 
   // Previously used pipeline, to avoid lookups if the state wasn't changed.
-  std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
+  Pipeline* last_pipeline_ = nullptr;
 
   // Each worker owns reusable translator and descriptor-layout scratch.
   struct CreationContext {

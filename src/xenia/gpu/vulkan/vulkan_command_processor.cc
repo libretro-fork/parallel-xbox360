@@ -401,6 +401,19 @@ bool VulkanCommandProcessor::SetupContext() {
         "and a storage image");
     return false;
   }
+  // Transient: what a resolve wrote at a scaled resolution, and guest memory.
+  descriptor_set_layout_bindings_storage_buffer_and_image[1].descriptorType =
+      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  if (dfn.vkCreateDescriptorSetLayout(
+          device, &descriptor_set_layout_create_info, nullptr,
+          &descriptor_set_layouts_single_transient_[size_t(
+              SingleTransientDescriptorLayout::kStorageBufferPair)]) !=
+      VK_SUCCESS) {
+    XELOGE(
+        "Failed to create a Vulkan descriptor set layout for two storage "
+        "buffers");
+    return false;
+  }
 
   shared_memory_ = std::make_unique<VulkanSharedMemory>(
       *this, *memory_, guest_shader_pipeline_stages_);
@@ -1326,41 +1339,7 @@ bool VulkanCommandProcessor::SetupContext() {
   }
 
   // Resolve downscale compute shader for scaled resolution readback.
-  // Descriptor set layout: binding 0 = source storage buffer,
-  //                        binding 1 = destination storage buffer.
   {
-    std::array<VkDescriptorSetLayoutBinding, 2> resolve_downscale_bindings;
-    // Source buffer (readonly).
-    resolve_downscale_bindings[0].binding = 0;
-    resolve_downscale_bindings[0].descriptorType =
-        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    resolve_downscale_bindings[0].descriptorCount = 1;
-    resolve_downscale_bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    resolve_downscale_bindings[0].pImmutableSamplers = nullptr;
-    // Destination buffer (writeonly).
-    resolve_downscale_bindings[1].binding = 1;
-    resolve_downscale_bindings[1].descriptorType =
-        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    resolve_downscale_bindings[1].descriptorCount = 1;
-    resolve_downscale_bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    resolve_downscale_bindings[1].pImmutableSamplers = nullptr;
-
-    VkDescriptorSetLayoutCreateInfo resolve_downscale_set_layout_create_info;
-    resolve_downscale_set_layout_create_info.sType =
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    resolve_downscale_set_layout_create_info.pNext = nullptr;
-    resolve_downscale_set_layout_create_info.flags = 0;
-    resolve_downscale_set_layout_create_info.bindingCount =
-        uint32_t(resolve_downscale_bindings.size());
-    resolve_downscale_set_layout_create_info.pBindings =
-        resolve_downscale_bindings.data();
-    if (dfn.vkCreateDescriptorSetLayout(
-            device, &resolve_downscale_set_layout_create_info, nullptr,
-            &resolve_downscale_descriptor_set_layout_) != VK_SUCCESS) {
-      XELOGE("Failed to create the resolve downscale descriptor set layout");
-      return false;
-    }
-
     // Pipeline layout with push constants.
     VkPushConstantRange resolve_downscale_push_constant_range;
     resolve_downscale_push_constant_range.stageFlags =
@@ -1376,7 +1355,8 @@ bool VulkanCommandProcessor::SetupContext() {
     resolve_downscale_pipeline_layout_create_info.flags = 0;
     resolve_downscale_pipeline_layout_create_info.setLayoutCount = 1;
     resolve_downscale_pipeline_layout_create_info.pSetLayouts =
-        &resolve_downscale_descriptor_set_layout_;
+        &descriptor_set_layouts_single_transient_[size_t(
+            SingleTransientDescriptorLayout::kStorageBufferPair)];
     resolve_downscale_pipeline_layout_create_info.pushConstantRangeCount = 1;
     resolve_downscale_pipeline_layout_create_info.pPushConstantRanges =
         &resolve_downscale_push_constant_range;
@@ -1425,17 +1405,6 @@ bool VulkanCommandProcessor::SetupContext() {
       XELOGE("Failed to create the resolve downscale compute pipeline");
       return false;
     }
-
-    // Descriptor pool chain for resolve downscale shader.
-    // Uses pool chain to avoid mid-frame GPU stalls on pool exhaustion.
-    // Each pool has 64 sets with 2 storage buffers each.
-    VkDescriptorPoolSize resolve_downscale_pool_size;
-    resolve_downscale_pool_size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    resolve_downscale_pool_size.descriptorCount = 128;  // 64 sets * 2 buffers
-    resolve_downscale_descriptor_pool_chain_ =
-        std::make_unique<ui::vulkan::VulkanDescriptorPoolChain>(
-            vulkan_device, 0, 64, &resolve_downscale_pool_size, 1,
-            resolve_downscale_descriptor_set_layout_);
   }
 
   // Initialize the occlusion query pool and resources.
@@ -1522,10 +1491,6 @@ void VulkanCommandProcessor::ShutdownContext() {
                                          resolve_downscale_pipeline_);
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
                                          resolve_downscale_pipeline_layout_);
-  ui::vulkan::util::DestroyAndNullHandle(
-      dfn.vkDestroyDescriptorSetLayout, device,
-      resolve_downscale_descriptor_set_layout_);
-  resolve_downscale_descriptor_pool_chain_.reset();
 
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyDescriptorPool, device,
                                          swap_descriptor_pool_);
@@ -3101,6 +3066,12 @@ VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
         descriptor_counts[1].descriptorCount = 1;
         descriptor_count_count = 2;
         break;
+      case SingleTransientDescriptorLayout::kStorageBufferPair:
+        transient_descriptor_allocator =
+            &transient_descriptor_allocator_storage_buffer_;
+        descriptor_counts[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        descriptor_counts[0].descriptorCount = 2;
+        break;
       default:
         transient_descriptor_allocator =
             &transient_descriptor_allocator_uniform_buffer_;
@@ -4534,14 +4505,12 @@ bool VulkanCommandProcessor::DownscaleScaledResolve(
                   written_address, readback_length);
   do {
     // Allocate descriptor set for source and destination buffers.
-    // Uses pool chain to avoid mid-frame GPU stalls on pool exhaustion.
-    VkDescriptorSet descriptor_set =
-        resolve_downscale_descriptor_pool_chain_->Allocate(
-            GetCurrentSubmission());
+    VkDescriptorSet descriptor_set = AllocateSingleTransientDescriptor(
+        SingleTransientDescriptorLayout::kStorageBufferPair);
     if (descriptor_set == VK_NULL_HANDLE) {
       XELOGE(
           "VulkanCommandProcessor: Failed to allocate resolve downscale "
-          "descriptor set from pool chain");
+          "descriptor set");
       PopDebugMarker();
       return false;
     }
@@ -5242,11 +5211,6 @@ void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
 
   texture_cache_->CompletedSubmissionUpdated(completed_submission);
 
-  // Reclaim descriptor pools that the GPU has finished using.
-  if (resolve_downscale_descriptor_pool_chain_) {
-    resolve_downscale_descriptor_pool_chain_->Reclaim(completed_submission);
-  }
-
   PumpQueryResolves();
   PumpPendingRetire();
 
@@ -5679,11 +5643,6 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     submission_history_[submission_history_next_] = submission_in_progress_;
     submission_history_next_ =
         (submission_history_next_ + 1) % kSubmissionHistorySize;
-
-    // Mark descriptor pool chains with submission index for reclaim tracking.
-    if (resolve_downscale_descriptor_pool_chain_) {
-      resolve_downscale_descriptor_pool_chain_->EndSubmission(submission_index);
-    }
 
     submission_open_ = false;
 

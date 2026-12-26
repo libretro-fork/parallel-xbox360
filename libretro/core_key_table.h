@@ -34,11 +34,11 @@ typedef struct xe_key_table {
   unsigned char *blocks[XE_KEY_BLOCKS];
 } xe_key_table;
 
-/* Takes no memory yet. */
-static INLINE void xe_key_table_init(xe_key_table *t, uint32_t key_words,
+/* Sizes in bytes, of a key at most XE_KEY_WORDS * 4. Takes no memory yet. */
+static INLINE void xe_key_table_init(xe_key_table *t, uint32_t key_size,
     uint32_t value_size) {
   memset(t, 0, sizeof(*t));
-  t->key_size = key_words * 4;
+  t->key_size = key_size;
   t->value_at = (uint32_t)sizeof(xe_key_entry) + ((t->key_size + 7) & ~7u);
   t->stride = (t->value_at + value_size + 7) & ~7u;
 }
@@ -75,8 +75,9 @@ static INLINE const void *xe_key_of(const xe_key_table *t, const void *value) {
 static INLINE void *xe_key_find(const xe_key_table *t, const void *key) {
   uint32_t words[XE_KEY_WORDS], hash, place, number;
   if (!t->count) return NULL;
+  words[(t->key_size - 1) / 4] = 0;
   memcpy(words, key, t->key_size);
-  hash = xe_key_hash(words, t->key_size / 4);
+  hash = xe_key_hash(words, (t->key_size + 3) / 4);
   place = hash & (t->place_count - 1);
   while ((number = t->places[place]) != 0) {
     xe_key_entry *entry = xe_key_entry_at(t, number);
@@ -124,9 +125,10 @@ static INLINE void *xe_key_add(xe_key_table *t, const void *key) {
   number = t->free_entry;
   if (number) t->free_entry = xe_key_entry_at(t, number)->number;
   else number = ++t->used;
+  words[(t->key_size - 1) / 4] = 0;
   memcpy(words, key, t->key_size);
   entry = xe_key_entry_at(t, number);
-  entry->hash = xe_key_hash(words, t->key_size / 4);
+  entry->hash = xe_key_hash(words, (t->key_size + 3) / 4);
   entry->number = number;
   entry->there = 1;
   entry->unused = 0;

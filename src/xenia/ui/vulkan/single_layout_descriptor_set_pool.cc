@@ -9,8 +9,11 @@
 
 #include "xenia/ui/vulkan/single_layout_descriptor_set_pool.h"
 
+#include <algorithm>
+
 #include "xenia/base/assert.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/math.h"
 
 namespace xe {
 namespace ui {
@@ -23,10 +26,11 @@ SingleLayoutDescriptorSetPool::SingleLayoutDescriptorSetPool(
     const VkDescriptorSetLayout set_layout)
     : vulkan_device_(vulkan_device),
       pool_set_count_(pool_set_count),
+      pool_descriptor_count_count_(set_layout_descriptor_counts_count),
       set_layout_(set_layout) {
   assert_not_null(vulkan_device);
   assert_not_zero(pool_set_count);
-  pool_descriptor_counts_.resize(set_layout_descriptor_counts_count);
+  assert_true(set_layout_descriptor_counts_count <= kMaxDescriptorTypes);
   for (uint32_t i = 0; i < set_layout_descriptor_counts_count; ++i) {
     VkDescriptorPoolSize& pool_descriptor_type_count =
         pool_descriptor_counts_[i];
@@ -41,78 +45,78 @@ SingleLayoutDescriptorSetPool::SingleLayoutDescriptorSetPool(
 SingleLayoutDescriptorSetPool::~SingleLayoutDescriptorSetPool() {
   const VulkanDevice::Functions& dfn = vulkan_device_->functions();
   const VkDevice device = vulkan_device_->device();
-  if (current_pool_ != VK_NULL_HANDLE) {
-    dfn.vkDestroyDescriptorPool(device, current_pool_, nullptr);
+  for (uint32_t i = 0; i < pools_.count; ++i) {
+    dfn.vkDestroyDescriptorPool(
+        device, VkDescriptorPool(xe_handle_pool_get(&pools_, i)), nullptr);
   }
-  for (VkDescriptorPool pool : full_pools_) {
-    dfn.vkDestroyDescriptorPool(device, pool, nullptr);
-  }
+  xe_handle_pool_free(&pools_);
+  xe_handle_pool_free(&descriptor_sets_);
 }
 
 size_t SingleLayoutDescriptorSetPool::Allocate() {
-  if (!descriptor_sets_free_.empty()) {
-    size_t free_index = descriptor_sets_free_.back();
-    descriptor_sets_free_.pop_back();
-    return free_index;
+  uint32_t index;
+  if (!xe_handle_pool_take(&descriptor_sets_, &index)) {
+    if (!CreatePool() || !xe_handle_pool_take(&descriptor_sets_, &index)) {
+      return SIZE_MAX;
+    }
   }
+  return index;
+}
 
+bool SingleLayoutDescriptorSetPool::CreatePool() {
+  if (!xe_handle_pool_reserve(&pools_, 1) ||
+      !xe_handle_pool_reserve(&descriptor_sets_, pool_set_count_)) {
+    return false;
+  }
   const VulkanDevice::Functions& dfn = vulkan_device_->functions();
   const VkDevice device = vulkan_device_->device();
-
-  // Two iterations so if vkAllocateDescriptorSets fails even with a non-zero
-  // current_pool_sets_remaining_, another attempt will be made in a new pool.
-  for (uint32_t i = 0; i < 2; ++i) {
-    if (current_pool_ != VK_NULL_HANDLE && !current_pool_sets_remaining_) {
-      full_pools_.push_back(current_pool_);
-      current_pool_ = VK_NULL_HANDLE;
-    }
-    if (current_pool_ == VK_NULL_HANDLE) {
-      VkDescriptorPoolCreateInfo pool_create_info;
-      pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-      pool_create_info.pNext = nullptr;
-      pool_create_info.flags = 0;
-      pool_create_info.maxSets = pool_set_count_;
-      pool_create_info.poolSizeCount = uint32_t(pool_descriptor_counts_.size());
-      pool_create_info.pPoolSizes = pool_descriptor_counts_.data();
-      if (dfn.vkCreateDescriptorPool(device, &pool_create_info, nullptr,
-                                     &current_pool_) != VK_SUCCESS) {
-        XELOGE(
-            "SingleLayoutDescriptorSetPool: Failed to create a descriptor "
-            "pool");
-        return SIZE_MAX;
-      }
-      current_pool_sets_remaining_ = pool_set_count_;
-    }
-
-    VkDescriptorSetAllocateInfo descriptor_set_allocate_info;
-    descriptor_set_allocate_info.sType =
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    descriptor_set_allocate_info.pNext = nullptr;
-    descriptor_set_allocate_info.descriptorPool = current_pool_;
-    descriptor_set_allocate_info.descriptorSetCount = 1;
-    descriptor_set_allocate_info.pSetLayouts = &set_layout_;
-    VkDescriptorSet descriptor_set;
-    if (dfn.vkAllocateDescriptorSets(device, &descriptor_set_allocate_info,
-                                     &descriptor_set) != VK_SUCCESS) {
-      XELOGE(
-          "SingleLayoutDescriptorSetPool: Failed to allocate a descriptor set");
-      if (current_pool_sets_remaining_ >= pool_set_count_) {
-        // Failed to allocate in a new pool - something completely wrong, don't
-        // store empty pools as full.
-        dfn.vkDestroyDescriptorPool(device, current_pool_, nullptr);
-        current_pool_ = VK_NULL_HANDLE;
-        return SIZE_MAX;
-      }
-      full_pools_.push_back(current_pool_);
-      current_pool_ = VK_NULL_HANDLE;
-    }
-    --current_pool_sets_remaining_;
-    descriptor_sets_.push_back(descriptor_set);
-    return descriptor_sets_.size() - 1;
+  VkDescriptorPoolCreateInfo pool_create_info;
+  pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+  pool_create_info.pNext = nullptr;
+  pool_create_info.flags = 0;
+  pool_create_info.maxSets = pool_set_count_;
+  pool_create_info.poolSizeCount = pool_descriptor_count_count_;
+  pool_create_info.pPoolSizes = pool_descriptor_counts_;
+  VkDescriptorPool pool;
+  if (dfn.vkCreateDescriptorPool(device, &pool_create_info, nullptr, &pool) !=
+      VK_SUCCESS) {
+    XELOGE("SingleLayoutDescriptorSetPool: Failed to create a descriptor pool");
+    return false;
   }
 
-  // Both attempts have failed.
-  return SIZE_MAX;
+  VkDescriptorSetLayout set_layouts[32];
+  VkDescriptorSet sets[32];
+  for (VkDescriptorSetLayout& set_layout : set_layouts) {
+    set_layout = set_layout_;
+  }
+  VkDescriptorSetAllocateInfo descriptor_set_allocate_info;
+  descriptor_set_allocate_info.sType =
+      VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+  descriptor_set_allocate_info.pNext = nullptr;
+  descriptor_set_allocate_info.descriptorPool = pool;
+  descriptor_set_allocate_info.pSetLayouts = set_layouts;
+  uint32_t allocated = 0;
+  while (allocated < pool_set_count_) {
+    const uint32_t count =
+        std::min(uint32_t(xe::countof(sets)), pool_set_count_ - allocated);
+    descriptor_set_allocate_info.descriptorSetCount = count;
+    if (dfn.vkAllocateDescriptorSets(device, &descriptor_set_allocate_info,
+                                     sets) != VK_SUCCESS) {
+      XELOGE(
+          "SingleLayoutDescriptorSetPool: Failed to allocate descriptor sets");
+      break;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+      xe_handle_pool_put(&descriptor_sets_, uint64_t(sets[i]));
+    }
+    allocated += count;
+  }
+  if (!allocated) {
+    dfn.vkDestroyDescriptorPool(device, pool, nullptr);
+    return false;
+  }
+  xe_handle_pool_put(&pools_, uint64_t(pool));
+  return true;
 }
 
 }  // namespace vulkan

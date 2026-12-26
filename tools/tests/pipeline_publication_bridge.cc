@@ -58,7 +58,7 @@ extern "C" uint64_t xe_pipeline_native_draw(unsigned backend,void *p,unsigned *f
   *flags=0;return 0;
 #endif
 }
-extern "C" int xe_pipeline_native_clone(unsigned backend,void *p){
+extern "C" int xe_pipeline_native_noncopyable(unsigned backend){
   if(!backend) {
 #ifndef XE_PIPELINE_VULKAN_ONLY
     return NativeD3D::noncopyable();
@@ -66,17 +66,8 @@ extern "C" int xe_pipeline_native_clone(unsigned backend,void *p){
     return 0;
 #endif
   }
-  auto* entry=static_cast<NativeVK::Pipeline*>(p);
-  auto* original=entry->retirement;
-  auto* sentinel=reinterpret_cast<xe_pipeline_retire_slot*>(uintptr_t(0x1230));
-  entry->retirement=sentinel;
-  NativeVK::Pipeline copy(*entry),moved(std::move(copy));
-  const bool sole_owner=entry->retirement==sentinel && !copy.retirement && !moved.retirement;
-  entry->retirement=original;
-  return sole_owner && xe_pipeline_handle_load(&entry->publication)==xe_pipeline_handle_load(&moved.publication) &&
-      xe_pipeline_placeholder_load(&entry->publication)==xe_pipeline_placeholder_load(&moved.publication) &&
-      xe_pipeline_flags_load(&entry->publication)==xe_pipeline_flags_load(&moved.publication) &&
-      retro_atomic_load_acquire_ptr(&entry->pipeline_layout)==retro_atomic_load_acquire_ptr(&moved.pipeline_layout);
+  return !std::is_copy_constructible_v<NativeVK::Pipeline> &&
+      !std::is_move_constructible_v<NativeVK::Pipeline>;
 }
 extern "C" unsigned xe_pipeline_native_size(unsigned backend){
   if(backend) return static_cast<unsigned>(sizeof(NativeVK::Pipeline));

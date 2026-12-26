@@ -597,9 +597,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
 
   bool msaa_2x_supported_ = false;
 
-  std::shared_ptr<ui::d3d12::D3D12CpuDescriptorPool> descriptor_pool_color_;
-  std::shared_ptr<ui::d3d12::D3D12CpuDescriptorPool> descriptor_pool_depth_;
-  std::shared_ptr<ui::d3d12::D3D12CpuDescriptorPool> descriptor_pool_srv_;
+  std::unique_ptr<ui::d3d12::D3D12CpuDescriptorPool> descriptor_pool_color_;
+  std::unique_ptr<ui::d3d12::D3D12CpuDescriptorPool> descriptor_pool_depth_;
+  std::unique_ptr<ui::d3d12::D3D12CpuDescriptorPool> descriptor_pool_srv_;
   ui::d3d12::D3D12CpuDescriptorPool::Descriptor null_rtv_descriptor_ss_;
   ui::d3d12::D3D12CpuDescriptorPool::Descriptor null_rtv_descriptor_ms_;
 

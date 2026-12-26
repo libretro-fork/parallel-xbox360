@@ -15,13 +15,11 @@
 #include "libretro/core_pipeline_retire.h"
 #include <cstdio>
 #include <memory>
-#include <set>
 #include <string>
-#include <unordered_map>
 #include <utility>
 
 #include "xenia/base/assert.h"
-#include "xenia/base/hash.h"
+#include "xenia/base/key_table.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/string_buffer.h"
 #include "xenia/base/threading.h"
@@ -367,11 +365,6 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
 
     GeometryShaderKey() : key(0) { static_assert_size(*this, sizeof(key)); }
 
-    struct Hasher {
-      size_t operator()(const GeometryShaderKey& key) const {
-        return std::hash<uint32_t>{}(key.key);
-      }
-    };
     bool operator==(const GeometryShaderKey& other_key) const {
       return key == other_key.key;
     }
@@ -385,8 +378,7 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
                           uint64_t data_hash);
 
   // Analyze guest instructions before parallel native shader generation.
-  void AnalyzeShadersForStorage(
-      const std::set<std::pair<uint64_t, uint64_t>>& translations_needed);
+  void AnalyzeShadersForStorage(const StoredTranslations& translations_needed);
 
   // Build native stages and the fixed root signature for storage warm-up.
   bool BuildNativePipelineDxil(Shader::Translation* vertex_translation,
@@ -454,8 +446,7 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
   XeDxilShaderBinary native_guest_rov_depth_pixel_shaders_[3][2] = {};
 
   // Ucode hash -> shader.
-  std::unordered_map<uint64_t, SpirvShader*, xe::hash::IdentityHasher<uint64_t>>
-      shaders_;
+  xe::KeyTable<uint64_t, SpirvShader*> shaders_;
 
   // Host-depth helpers indexed by conversion mode and coverage counting.
   // Containers are owned directly, without a second bytecode allocation.
@@ -494,10 +485,10 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
   void EnsurePipelineShadersTranslated(
       Pipeline* pipeline);
 
-  // All previously generated pipelines identified by hash and the description.
-  std::unordered_multimap<uint64_t, Pipeline*,
-                          xe::hash::IdentityHasher<uint64_t>>
-      pipelines_;
+  // All previously generated pipelines by their descriptions. Only the command
+  // thread looks one up or adds one. The creation threads use the entries they
+  // are given, which stay where they are.
+  xe::KeyTable<PipelineDescription, Pipeline> pipelines_;
 
   // Previously used pipeline. This matches our current state settings and
   // allows us to quickly(ish) reuse the pipeline if no registers have been

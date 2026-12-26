@@ -133,11 +133,6 @@ class GuestSpirvShaderCache {
       uint32_t has_point_coordinates : 1;
     };
     GeometryShaderKey() : key(0) { static_assert_size(*this, sizeof(key)); }
-    struct Hasher {
-      size_t operator()(const GeometryShaderKey& key) const {
-        return std::hash<uint32_t>{}(key.key);
-      }
-    };
     bool operator==(const GeometryShaderKey& other) const {
       return key == other.key;
     }

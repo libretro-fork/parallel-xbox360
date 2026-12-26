@@ -12,8 +12,8 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
+#include "libretro/core_handle_pool.h"
 #include "xenia/base/assert.h"
 #include "xenia/ui/vulkan/vulkan_device.h"
 
@@ -23,10 +23,12 @@ namespace vulkan {
 
 class SingleLayoutDescriptorSetPool {
  public:
+  static constexpr uint32_t kMaxDescriptorTypes = 2;
+
   // set_layout_descriptor_counts must contain the numbers of descriptors of
   // each type in a single set with the layout (the multiplication by the pool
   // set count will be done internally). The descriptor set layout must not be
-  // destroyed until this object is also destroyed.
+  // destroyed until this object is also destroyed. At most kMaxDescriptorTypes.
   SingleLayoutDescriptorSetPool(
       const VulkanDevice* vulkan_device, uint32_t pool_set_count,
       uint32_t set_layout_descriptor_counts_count,
@@ -37,23 +39,28 @@ class SingleLayoutDescriptorSetPool {
   // Returns SIZE_MAX in case of a failure.
   size_t Allocate();
   void Free(size_t index) {
-    assert_true(index < descriptor_sets_.size());
-    descriptor_sets_free_.push_back(index);
+    const bool was_allocated =
+        xe_handle_pool_give_back(&descriptor_sets_, uint32_t(index));
+    assert_true(was_allocated);
+    (void)was_allocated;
   }
-  VkDescriptorSet Get(size_t index) const { return descriptor_sets_[index]; }
+  VkDescriptorSet Get(size_t index) const {
+    return VkDescriptorSet(
+        xe_handle_pool_get(&descriptor_sets_, uint32_t(index)));
+  }
 
  private:
   const VulkanDevice* vulkan_device_;
   uint32_t pool_set_count_;
-  std::vector<VkDescriptorPoolSize> pool_descriptor_counts_;
+  uint32_t pool_descriptor_count_count_;
+  VkDescriptorPoolSize pool_descriptor_counts_[kMaxDescriptorTypes];
   VkDescriptorSetLayout set_layout_;
 
-  std::vector<VkDescriptorPool> full_pools_;
-  VkDescriptorPool current_pool_ = VK_NULL_HANDLE;
-  uint32_t current_pool_sets_remaining_ = 0;
+  // Makes a pool with all of its sets.
+  bool CreatePool();
 
-  std::vector<VkDescriptorSet> descriptor_sets_;
-  std::vector<size_t> descriptor_sets_free_;
+  xe_handle_pool pools_ = {};
+  xe_handle_pool descriptor_sets_ = {};
 };
 
 }  // namespace vulkan

@@ -19,12 +19,12 @@
 #include <file/file_path.h>
 #include <cstring>
 #include <filesystem>
-#include <set>
 
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/byte_order.h"
 #include "xenia/base/filesystem.h"
+#include "xenia/base/key_table.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/xxhash.h"
@@ -168,6 +168,14 @@ XEPACKEDSTRUCT(PipelineStorageFileHeader, {
 
 using PipelineStorageRecords = std::unique_ptr<xe_file_records, decltype(&xe_file_records_close)>;
 
+// The translations of shaders that stored pipelines are made of. Those there is
+// no room for are translated when a pipeline is made of them.
+struct StoredTranslation {
+  uint64_t shader_hash;
+  uint64_t modification;
+};
+using StoredTranslations = xe::KeyTable<StoredTranslation, uint32_t>;
+
 // Template class for shader and pipeline storage management.
 // TPipelineStoredDescription is the API-specific pipeline description type.
 template <typename TPipelineStoredDescription>
@@ -198,10 +206,16 @@ class ShaderStorageWriter {
       ShaderLoad&& load_shader, Translate&& translate_shaders,
       PipelineStorageRecords& pipeline_descriptions_out) {
     pipeline_descriptions_out.reset();
-    std::set<std::pair<uint64_t, uint64_t>> translations_needed;
+    StoredTranslations translations_needed;
     struct RecordContext {
       TPipelineStoredDescription desc;
-      std::set<std::pair<uint64_t, uint64_t>>* translations;
+      StoredTranslations* translations;
+      void Need(uint64_t shader_hash, uint64_t modification) {
+        const StoredTranslation needed = {shader_hash, modification};
+        if (!translations->Find(needed)) {
+          translations->Add(needed, 1);
+        }
+      }
     } record_context;
     record_context.translations = &translations_needed;
     cache_root_ = cache_root;
@@ -260,9 +274,11 @@ class ShaderStorageWriter {
             RecordContext* context = static_cast<RecordContext*>(opaque);
             std::memcpy(static_cast<void*>(&context->desc), bytes, size);
             const auto& desc = context->desc.description;
-            context->translations->emplace(desc.vertex_shader_hash, desc.vertex_shader_modification);
+            context->Need(desc.vertex_shader_hash,
+                          desc.vertex_shader_modification);
             if (desc.pixel_shader_hash)
-              context->translations->emplace(desc.pixel_shader_hash, desc.pixel_shader_modification);
+              context->Need(desc.pixel_shader_hash,
+                            desc.pixel_shader_modification);
             return 1;
           }, &record_context, &pipeline_description_count)) {
         return CloseStorageFilesAfterInitializationFailure();
@@ -362,10 +378,10 @@ class ShaderStorageWriter {
 
     // Translation keys were collected during validation, avoiding another file pass.
     XELOGI("Loaded {} pipeline descriptions, {} shader translations needed",
-           pipeline_description_count, translations_needed.size());
+           pipeline_description_count, translations_needed.count());
 
     // Translate shaders (callback handles parallel translation).
-    if (!translations_needed.empty()) {
+    if (translations_needed.count()) {
       translate_shaders(translations_needed);
     }
 

@@ -82,7 +82,7 @@ static void requests(void) {
   CHECK(xe_pipeline_claim(&p) && !xe_pipeline_promote(&p));
 }
 static void transitions(void) {
-  xe_pipeline_publication p,copy;xe_pipeline_draw draw,saved;unsigned mask,bit;
+  xe_pipeline_publication p;xe_pipeline_draw draw,saved;unsigned mask,bit;
   for(mask=0;mask<16;++mask) {
     xe_pipeline_publication_init(&p);draw=xe_pipeline_for_draw(&p);
     CHECK(!draw.handle && !draw.placeholder && !draw.interpreter);
@@ -90,9 +90,7 @@ static void transitions(void) {
     xe_pipeline_placeholder_store(&p,UINT64_C(0x1234567800001000));
     xe_pipeline_handle_store(&p,UINT64_C(0x1234567800001000));
     draw=xe_pipeline_for_draw(&p);CHECK(draw.placeholder && draw.interpreter==!!(mask&XE_PIPELINE_INTERPRETER));
-    xe_pipeline_publication_copy(&copy,&p);
-    CHECK(xe_pipeline_handle_load(&copy)==draw.handle && xe_pipeline_placeholder_load(&copy)==draw.handle);
-    CHECK(xe_pipeline_flags_load(&copy)==mask);saved=draw;
+    saved=draw;
     CHECK(xe_pipeline_handle_exchange(&p,UINT64_C(0xfedcba9800002000))==saved.handle);
     draw=xe_pipeline_for_draw(&p);CHECK(draw.handle==UINT64_C(0xfedcba9800002000) && !draw.placeholder && !draw.interpreter);
     CHECK(saved.placeholder && saved.handle==UINT64_C(0x1234567800001000));
@@ -137,7 +135,7 @@ void *xe_pipeline_native_new(unsigned);
 void xe_pipeline_native_free(unsigned,void *);
 xe_pipeline_publication *xe_pipeline_native_state(unsigned,void *);
 uint64_t xe_pipeline_native_draw(unsigned,void *,unsigned *);
-int xe_pipeline_native_clone(unsigned,void *);
+int xe_pipeline_native_noncopyable(unsigned);
 unsigned xe_pipeline_native_size(unsigned);
 static void native_tests(void) {
   unsigned backend,flags,first=0;void *entry;xe_pipeline_publication *p;
@@ -150,10 +148,9 @@ static void native_tests(void) {
     xe_pipeline_flag_store(p,XE_PIPELINE_PLACEHOLDER|XE_PIPELINE_INTERPRETER|XE_PIPELINE_PENDING,1);
     xe_pipeline_placeholder_store(p,4096);xe_pipeline_handle_store(p,4096);
     CHECK(xe_pipeline_native_draw(backend,entry,&flags)==4096 && flags==3);
-    CHECK(xe_pipeline_native_clone(backend,entry));
+    CHECK(xe_pipeline_native_noncopyable(backend));
     CHECK(xe_pipeline_handle_exchange(p,8192)==4096);
     CHECK(xe_pipeline_native_draw(backend,entry,&flags)==8192 && !flags);
-    CHECK(xe_pipeline_native_clone(backend,entry));
     printf("native backend %u entry %u bytes; publication %lu bytes\n",backend,xe_pipeline_native_size(backend),(unsigned long)sizeof(*p));
     xe_pipeline_native_free(backend,entry);
   }

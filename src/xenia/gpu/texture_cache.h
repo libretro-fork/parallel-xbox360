@@ -21,7 +21,7 @@
 #include "libretro/core_texture_dirty.h"
 #include "libretro/core_texture_memo.h"
 #include "xenia/base/assert.h"
-#include "xenia/base/hash.h"
+#include "xenia/base/xxhash.h"
 #include "xenia/base/key_table.h"
 #include "xenia/base/math.h"
 #include "xenia/base/mutex.h"

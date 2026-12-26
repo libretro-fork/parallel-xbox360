@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- With Vulkan, a render target could be given a descriptor set that was never made, if the driver ran out of room for one earlier than it should: the failure was noted and then went on as if it had worked. All sets of a pool are made with it now, and only those that were are given out.
+- Shaders and pipelines are found in the same kind of table as render targets and textures (`libretro/core_key_table.h`), and a pipeline's own data is in it instead of in an allocation of its own. Direct3D 12 looked for them by a hash it computed for each draw that changed its pipeline, and then compared the descriptions of those with that hash.
+- Descriptors of render targets are in a pool with no lists besides it (`libretro/core_handle_pool.h`, C89) in both backends. With Direct3D 12 each was counted with atomic operations, and its address asked of the driver's heap whenever it was used.
+- Vulkan's downscaling of resolves for the emulated CPU takes its descriptor sets from where other passes do. It had pools of its own, and lost track of those still free when a set could not be made.
+
 - Which render target has the newest contents of each tile of the EDRAM is kept in a table of fixed size (`libretro/core_edram_owners.h`, C89). It was a tree with an allocation for each range, made and freed as a frame's passes took tiles from each other, and walked again for every draw that changed its targets.
 - Render targets, textures, and Vulkan's render passes and framebuffers are found in tables of one kind (`libretro/core_key_table.h`, C89), as are the pipelines that move EDRAM contents between render targets. They take memory for 64 entries at a time and use a place that was given back again. They were hash maps with an allocation for every entry. The few views of a texture are in the texture itself (`libretro/core_view_list.h`), and no lists are allocated for the barriers of generated mipmaps.
 - The Direct3D 12 renderer's other way to bind textures, for GPUs without resource binding tier 2, is gone. The core has not started on those, so it was never used, but its descriptors were made and its choice was asked for at every draw.

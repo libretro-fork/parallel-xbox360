@@ -14,7 +14,7 @@
 #include <memory>
 #include <utility>
 
-#include "xenia/base/hash.h"
+#include "xenia/base/xxhash.h"
 #include "xenia/gpu/texture_cache.h"
 #include "xenia/gpu/vulkan/vulkan_shader.h"
 #include "xenia/gpu/vulkan/vulkan_shared_memory.h"
