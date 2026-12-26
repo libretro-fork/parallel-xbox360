@@ -20,132 +20,103 @@ namespace ui {
 namespace vulkan {
 
 VulkanGPUCompletionTimeline::~VulkanGPUCompletionTimeline() {
-#ifndef NDEBUG
-  assert_zero(fences_acquired_);
-#endif
-
-  if (!pending_submission_fences_.empty()) {
-    if (vulkan_device_->functions().vkWaitForFences(
-            vulkan_device_->device(), 1,
-            &pending_submission_fences_.back().second, VK_TRUE,
-            UINT64_MAX) == VK_ERROR_DEVICE_LOST) {
+  const VulkanDevice::Functions& dfn = vulkan_device_->functions();
+  const VkDevice device = vulkan_device_->device();
+  if (pending_submission_count()) {
+    const xe_submitted* const last =
+        xe_submitted_at(&fences_, fences_.count - 1);
+    const VkFence fence = VkFence(last->handle);
+    if (dfn.vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) ==
+        VK_ERROR_DEVICE_LOST) {
       XELOGE(
           "VulkanGPUCompletionTimeline[{}]: DEVICE_LOST waiting on final "
           "submission {} during destruction ({} fences pending)",
-          name_, pending_submission_fences_.back().first,
-          pending_submission_fences_.size());
+          name_, last->submission, pending_submission_count());
       if (vulkan_device_->SetLost()) {
         vulkan_device_->LogFaultInfo();
       }
     }
-
-    while (!pending_submission_fences_.empty()) {
-      vulkan_device_->functions().vkDestroyFence(
-          vulkan_device_->device(), pending_submission_fences_.back().second,
-          nullptr);
-      pending_submission_fences_.pop_back();
-    }
   }
-
-  while (!free_fences_.empty()) {
-    vulkan_device_->functions().vkDestroyFence(vulkan_device_->device(),
-                                               free_fences_.back(), nullptr);
-    free_fences_.pop_back();
+  xe_submitted entry;
+  while (xe_submitted_take(&fences_, UINT64_MAX, &entry)) {
+    dfn.vkDestroyFence(device, VkFence(entry.handle), nullptr);
   }
-}
-
-std::optional<VulkanGPUCompletionTimeline::FenceAcquisition>
-VulkanGPUCompletionTimeline::AcquireFenceForSubmission(
-    VkResult* const result_out_opt) {
-  // Reuse fences if completion was not awaited or updated explicitly.
-  UpdateAndGetCompletedSubmission();
-
-  VkFence fence = VK_NULL_HANDLE;
-
-  if (!free_fences_.empty()) {
-    const VkResult fence_reset_result =
-        vulkan_device_->functions().vkResetFences(vulkan_device_->device(), 1,
-                                                  &free_fences_.back());
-    if (fence_reset_result != VK_SUCCESS) {
-      XELOGE("Failed to reset a Vulkan fence: {}",
-             vk::to_string(vk::Result(fence_reset_result)));
-    } else {
-      fence = free_fences_.back();
-      free_fences_.pop_back();
-    }
-  }
-
-  if (fence == VK_NULL_HANDLE) {
-    const VkFenceCreateInfo fence_create_info = {
-        VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    const VkResult fence_create_result =
-        vulkan_device_->functions().vkCreateFence(
-            vulkan_device_->device(), &fence_create_info, nullptr, &fence);
-    if (fence_create_result != VK_SUCCESS) {
-      XELOGE("Failed to create a Vulkan fence: {}",
-             vk::to_string(vk::Result(fence_create_result)));
-      if (result_out_opt != nullptr) {
-        *result_out_opt = fence_create_result;
-      }
-      return std::nullopt;
-    }
-  }
-
-#ifndef NDEBUG
-  ++fences_acquired_;
-#endif
-
-  if (result_out_opt != nullptr) {
-    *result_out_opt = VK_SUCCESS;
-  }
-  return FenceAcquisition(this, fence);
+  xe_submitted_free(&fences_);
 }
 
 VkResult VulkanGPUCompletionTimeline::AcquireFenceAndSubmit(
     const uint32_t queue_family_index, const uint32_t queue_index,
     const uint32_t submit_count, const VkSubmitInfo* const submits) {
-  VkResult fence_acquire_result;
-  std::optional<FenceAcquisition> fence_acquisition =
-      AcquireFenceForSubmission(&fence_acquire_result);
-  if (!fence_acquisition.has_value()) {
-    return fence_acquire_result;
+  const VulkanDevice::Functions& dfn = vulkan_device_->functions();
+  const VkDevice device = vulkan_device_->device();
+
+  // Reuse fences if completion was not awaited or updated explicitly.
+  UpdateAndGetCompletedSubmission();
+
+  VkFence fence = VK_NULL_HANDLE;
+  if (fences_completed_) {
+    xe_submitted entry;
+    xe_submitted_take(&fences_, UINT64_MAX, &entry);
+    --fences_completed_;
+    fence = VkFence(entry.handle);
+    const VkResult fence_reset_result = dfn.vkResetFences(device, 1, &fence);
+    if (fence_reset_result != VK_SUCCESS) {
+      XELOGE("Failed to reset a Vulkan fence: {}",
+             vk::to_string(vk::Result(fence_reset_result)));
+      dfn.vkDestroyFence(device, fence, nullptr);
+      fence = VK_NULL_HANDLE;
+    }
+  }
+  if (fence == VK_NULL_HANDLE) {
+    const VkFenceCreateInfo fence_create_info = {
+        VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    const VkResult fence_create_result =
+        dfn.vkCreateFence(device, &fence_create_info, nullptr, &fence);
+    if (fence_create_result != VK_SUCCESS) {
+      XELOGE("Failed to create a Vulkan fence: {}",
+             vk::to_string(vk::Result(fence_create_result)));
+      return fence_create_result;
+    }
   }
 
-  VkResult submit_result;
-  {
+  // Before submitting, as it must be known afterwards.
+  VkResult submit_result = VK_ERROR_OUT_OF_HOST_MEMORY;
+  if (xe_submitted_reserve(&fences_, 1)) {
     const VulkanDevice::Queue::Acquisition queue_acquisition =
         vulkan_device_->AcquireQueue(queue_family_index, queue_index);
     submit_result = vulkan_device_->SubmitAndUpdateLost(
-        queue_acquisition.queue(), submit_count, submits,
-        fence_acquisition->GetFenceForSubmitting());
+        queue_acquisition.queue(), submit_count, submits, fence);
   }
   if (submit_result != VK_SUCCESS) {
-    fence_acquisition->SetSubmissionFailedOrAborted();
+    dfn.vkDestroyFence(device, fence, nullptr);
+    return submit_result;
   }
-  return submit_result;
+  xe_submitted_put(&fences_, GetUpcomingSubmission(), uint64_t(fence), 0);
+  IncrementUpcomingSubmission();
+  return VK_SUCCESS;
 }
 
 void VulkanGPUCompletionTimeline::UpdateCompletedSubmission() {
-  while (!pending_submission_fences_.empty()) {
+  while (pending_submission_count()) {
+    const xe_submitted* const entry =
+        xe_submitted_at(&fences_, fences_completed_);
     const VkResult fence_status = vulkan_device_->functions().vkGetFenceStatus(
-        vulkan_device_->device(), pending_submission_fences_.front().second);
+        vulkan_device_->device(), VkFence(entry->handle));
     if (fence_status != VK_SUCCESS) {
       // Not ready, or an error.
       if (fence_status == VK_ERROR_DEVICE_LOST) {
         XELOGE(
             "VulkanGPUCompletionTimeline[{}]: DEVICE_LOST polling fence for "
             "submission {} ({} fences pending)",
-            name_, pending_submission_fences_.front().first,
-            pending_submission_fences_.size());
+            name_, entry->submission, pending_submission_count());
         if (vulkan_device_->SetLost()) {
           vulkan_device_->LogFaultInfo();
         }
       }
       break;
     }
-    SetCompletedSubmission(pending_submission_fences_.front().first);
-    free_fences_.push_back(pending_submission_fences_.front().second);
-    pending_submission_fences_.pop_front();
+    SetCompletedSubmission(entry->submission);
+    ++fences_completed_;
   }
 }
 
@@ -160,23 +131,23 @@ void VulkanGPUCompletionTimeline::AwaitSubmissionImpl(
   // or vkQueueBindSparse additionally include in the first synchronization
   // scope any semaphore and fence signal operations that occur earlier in
   // signal operation order."
-  auto submission_end_iterator = pending_submission_fences_.cbegin();
-  while (submission_end_iterator != pending_submission_fences_.cend() &&
-         submission_end_iterator->first <= awaited_submission) {
-    submission_end_iterator = std::next(submission_end_iterator);
+  uint32_t end = fences_completed_;
+  while (end < fences_.count &&
+         xe_submitted_at(&fences_, end)->submission <= awaited_submission) {
+    ++end;
   }
-  if (submission_end_iterator != pending_submission_fences_.cbegin()) {
+  if (end != fences_completed_) {
+    const xe_submitted* const last = xe_submitted_at(&fences_, end - 1);
+    const VkFence fence = VkFence(last->handle);
     const VkResult fence_wait_result =
         vulkan_device_->functions().vkWaitForFences(
-            vulkan_device_->device(), 1,
-            &std::prev(submission_end_iterator)->second, VK_TRUE, UINT64_MAX);
+            vulkan_device_->device(), 1, &fence, VK_TRUE, UINT64_MAX);
     if (fence_wait_result != VK_SUCCESS) {
       XELOGE(
           "VulkanGPUCompletionTimeline[{}]: vkWaitForFences -> {} (awaited "
           "submission {}, last-pending {}, {} fences pending)",
           name_, vk::to_string(vk::Result(fence_wait_result)),
-          awaited_submission, std::prev(submission_end_iterator)->first,
-          pending_submission_fences_.size());
+          awaited_submission, last->submission, pending_submission_count());
       if (fence_wait_result == VK_ERROR_DEVICE_LOST) {
         if (vulkan_device_->SetLost()) {
           vulkan_device_->LogFaultInfo();
@@ -184,13 +155,7 @@ void VulkanGPUCompletionTimeline::AwaitSubmissionImpl(
       }
       return;
     }
-    for (auto free_fence_iterator = pending_submission_fences_.cbegin();
-         free_fence_iterator != submission_end_iterator;
-         free_fence_iterator = std::next(free_fence_iterator)) {
-      free_fences_.push_back(free_fence_iterator->second);
-    }
-    pending_submission_fences_.erase(pending_submission_fences_.cbegin(),
-                                     submission_end_iterator);
+    fences_completed_ = end;
   }
   if (GetCompletedSubmissionFromLastUpdate() < awaited_submission) {
     SetCompletedSubmission(awaited_submission);

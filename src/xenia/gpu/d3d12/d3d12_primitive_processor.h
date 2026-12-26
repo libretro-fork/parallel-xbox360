@@ -11,7 +11,6 @@
 #define XENIA_GPU_D3D12_D3D12_PRIMITIVE_PROCESSOR_H_
 
 #include <cstdint>
-#include <deque>
 #include <memory>
 
 #include "xenia/base/assert.h"
@@ -49,10 +48,6 @@ class D3D12PrimitiveProcessor final : public PrimitiveProcessor {
     return D3D12_GPU_VIRTUAL_ADDRESS(builtin_index_buffer_gpu_address_ +
                                      GetBuiltinIndexBufferOffsetBytes(handle));
   }
-  D3D12_GPU_VIRTUAL_ADDRESS GetConvertedIndexBufferGpuAddress(
-      size_t handle) const {
-    return frame_index_buffers_[handle];
-  }
 
  protected:
   bool InitializeBuiltinIndexBuffer(
@@ -60,8 +55,8 @@ class D3D12PrimitiveProcessor final : public PrimitiveProcessor {
 
   void* RequestHostConvertedIndexBufferForCurrentFrame(
       xenos::IndexFormat format, uint32_t index_count, bool coalign_for_simd,
-      uint32_t coalignment_original_address,
-      size_t& backend_handle_out) override;
+      uint32_t coalignment_original_address, size_t& backend_handle_out,
+      uint64_t& backend_offset_out) override;
 
  private:
   D3D12CommandProcessor& command_processor_;
@@ -78,8 +73,6 @@ class D3D12PrimitiveProcessor final : public PrimitiveProcessor {
   uint64_t builtin_index_buffer_upload_submission_ = UINT64_MAX;
 
   std::unique_ptr<ui::d3d12::D3D12UploadBufferPool> frame_index_buffer_pool_;
-  // Indexed by the backend handles.
-  std::deque<D3D12_GPU_VIRTUAL_ADDRESS> frame_index_buffers_;
 };
 
 }  // namespace d3d12

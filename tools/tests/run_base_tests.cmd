@@ -155,6 +155,18 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\query-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_submitted_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\submitted-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\submitted-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_sampler_table_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\sampler-table-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\sampler-table-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_index_cache_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\index-cache-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\index-cache-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_xex_exports_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\xex-exports-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\xex-exports-check.exe

@@ -20,6 +20,7 @@
 #include "xenia/gpu/vulkan/vulkan_shader.h"
 #include "xenia/gpu/vulkan/vulkan_shared_memory.h"
 #include "xenia/ui/vulkan/vulkan_texture_memory.h"
+#include "libretro/core_sampler_table.h"
 #include "libretro/core_vk_source_views.h"
 
 namespace xe {
@@ -56,11 +57,6 @@ class VulkanTextureCache final : public TextureCache {
     };
 
     SamplerParameters() : value(0) { static_assert_size(*this, sizeof(value)); }
-    struct Hasher {
-      size_t operator()(const SamplerParameters& parameters) const {
-        return std::hash<uint32_t>{}(parameters.value);
-      }
-    };
     bool operator==(const SamplerParameters& parameters) const {
       return value == parameters.value;
     }
@@ -402,13 +398,6 @@ class VulkanTextureCache final : public TextureCache {
     }
   };
 
-  struct Sampler {
-    VkSampler sampler;
-    uint64_t last_usage_submission;
-    std::pair<const SamplerParameters, Sampler>* used_previous;
-    std::pair<const SamplerParameters, Sampler>* used_next;
-  };
-
   static constexpr bool AreDimensionsCompatible(
       xenos::FetchOpDimension binding_dimension,
       xenos::DataDimension resource_dimension) {
@@ -572,10 +561,7 @@ class VulkanTextureCache final : public TextureCache {
 
   xenos::AnisoFilter max_anisotropy_;
 
-  std::unordered_map<SamplerParameters, Sampler, SamplerParameters::Hasher>
-      samplers_;
-  std::pair<const SamplerParameters, Sampler>* sampler_used_first_ = nullptr;
-  std::pair<const SamplerParameters, Sampler>* sampler_used_last_ = nullptr;
+  xe_sampler_table samplers_ = {};
 
   // Scaled resolve buffer storage (simple non-overlapping, fallback path)
   ScaledResolveBuffer scaled_resolve_fallback_;

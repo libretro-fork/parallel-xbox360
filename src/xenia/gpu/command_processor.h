@@ -13,7 +13,6 @@
 #include <array>
 #include <atomic>
 #include <cstring>
-#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -487,7 +486,6 @@ class CommandProcessor {
   uint32_t wrapped_shader_[0x4000];
 
   // MicroEngine binary from PM4_ME_INIT
-  std::vector<uint32_t> me_bin_;
 
   uint32_t counter_ = 0;
   // Another number whenever the title may have written memory for the commands

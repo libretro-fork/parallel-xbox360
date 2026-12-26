@@ -437,14 +437,11 @@ VulkanTextureCache::~VulkanTextureCache() {
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
 
-  for (const std::pair<const SamplerParameters, Sampler>& sampler_pair :
-       samplers_) {
-    dfn.vkDestroySampler(device, sampler_pair.second.sampler, nullptr);
+  while (const xe_sampler_entry* sampler = xe_sampler_oldest(&samplers_)) {
+    dfn.vkDestroySampler(device, VkSampler(sampler->handle), nullptr);
+    xe_sampler_drop_oldest(&samplers_);
   }
-  samplers_.clear();
   COUNT_profile_set("gpu/texture_cache/vulkan/samplers", 0);
-  sampler_used_last_ = nullptr;
-  sampler_used_first_ = nullptr;
 
   if (null_image_view_3d_ != VK_NULL_HANDLE) {
     dfn.vkDestroyImageView(device, null_image_view_3d_, nullptr);
@@ -797,31 +794,11 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters,
   uint64_t submission_current = command_processor_.GetCurrentSubmission();
 
   // Try to find an existing sampler.
-  auto it_existing = samplers_.find(parameters);
-  if (it_existing != samplers_.end()) {
-    std::pair<const SamplerParameters, Sampler>& sampler = *it_existing;
-    assert_true(sampler.second.last_usage_submission <= submission_current);
-    // This is called very frequently, don't relink unless needed for caching.
-    if (sampler.second.last_usage_submission < submission_current) {
-      // Move to the front of the LRU queue.
-      sampler.second.last_usage_submission = submission_current;
-      if (sampler.second.used_next) {
-        if (sampler.second.used_previous) {
-          sampler.second.used_previous->second.used_next =
-              sampler.second.used_next;
-        } else {
-          sampler_used_first_ = sampler.second.used_next;
-        }
-        sampler.second.used_next->second.used_previous =
-            sampler.second.used_previous;
-        sampler.second.used_previous = sampler_used_last_;
-        sampler.second.used_next = nullptr;
-        sampler_used_last_->second.used_next = &sampler;
-        sampler_used_last_ = &sampler;
-      }
-    }
+  const uint32_t existing = xe_sampler_find(&samplers_, parameters.value);
+  if (existing != XE_SAMPLER_NONE) {
+    xe_sampler_use(&samplers_, existing, submission_current);
     has_overflown_out = false;
-    return sampler.second.sampler;
+    return VkSampler(samplers_.entries[existing].handle);
   }
 
   const ui::vulkan::VulkanDevice* const vulkan_device =
@@ -831,35 +808,19 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters,
 
   // See if an existing sampler can be destroyed to create space for the new
   // one.
-  if (samplers_.size() >= sampler_max_count_) {
-    assert_not_null(sampler_used_first_);
-    if (!sampler_used_first_) {
+  if (samplers_.count >= sampler_max_count_) {
+    const xe_sampler_entry* const oldest = xe_sampler_oldest(&samplers_);
+    assert_not_null(oldest);
+    if (!oldest) {
       has_overflown_out = false;
       return VK_NULL_HANDLE;
     }
-    if (sampler_used_first_->second.last_usage_submission >
-        command_processor_.GetCompletedSubmission()) {
+    if (oldest->submission > command_processor_.GetCompletedSubmission()) {
       has_overflown_out = true;
       return VK_NULL_HANDLE;
     }
-    auto it_reuse = samplers_.find(sampler_used_first_->first);
-    dfn.vkDestroySampler(device, sampler_used_first_->second.sampler, nullptr);
-    if (sampler_used_first_->second.used_next) {
-      sampler_used_first_->second.used_next->second.used_previous =
-          sampler_used_first_->second.used_previous;
-    } else {
-      sampler_used_last_ = sampler_used_first_->second.used_previous;
-    }
-    sampler_used_first_ = sampler_used_first_->second.used_next;
-    assert_true(it_reuse != samplers_.end());
-    if (it_reuse != samplers_.end()) {
-      // This destroys the Sampler object.
-      samplers_.erase(it_reuse);
-      COUNT_profile_set("gpu/texture_cache/vulkan/samplers", samplers_.size());
-    } else {
-      has_overflown_out = false;
-      return VK_NULL_HANDLE;
-    }
+    dfn.vkDestroySampler(device, VkSampler(oldest->handle), nullptr);
+    xe_sampler_drop_oldest(&samplers_);
   }
 
   // Create a new sampler and make it the least recently used.
@@ -976,45 +937,15 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters,
     has_overflown_out = false;
     return VK_NULL_HANDLE;
   }
-  std::pair<const SamplerParameters, Sampler>& new_sampler =
-      *(samplers_
-            .emplace(std::piecewise_construct,
-                     std::forward_as_tuple(parameters), std::forward_as_tuple())
-            .first);
-  COUNT_profile_set("gpu/texture_cache/vulkan/samplers", samplers_.size());
-  new_sampler.second.sampler = vulkan_sampler;
-  new_sampler.second.last_usage_submission = submission_current;
-  new_sampler.second.used_previous = sampler_used_last_;
-  new_sampler.second.used_next = nullptr;
-  if (sampler_used_last_) {
-    sampler_used_last_->second.used_next = &new_sampler;
-  } else {
-    sampler_used_first_ = &new_sampler;
-  }
-  sampler_used_last_ = &new_sampler;
+  xe_sampler_add(&samplers_, parameters.value, uint64_t(vulkan_sampler),
+                 submission_current);
+  COUNT_profile_set("gpu/texture_cache/vulkan/samplers", samplers_.count);
   return vulkan_sampler;
 }
 
 uint64_t VulkanTextureCache::GetSubmissionToAwaitOnSamplerOverflow(
     uint32_t overflowed_sampler_count) const {
-  if (!overflowed_sampler_count) {
-    return 0;
-  }
-  std::pair<const SamplerParameters, Sampler>* sampler_used =
-      sampler_used_first_;
-  if (!sampler_used_first_) {
-    return 0;
-  }
-  for (uint32_t samplers_remaining = overflowed_sampler_count - 1;
-       samplers_remaining; --samplers_remaining) {
-    std::pair<const SamplerParameters, Sampler>* sampler_used_next =
-        sampler_used->second.used_next;
-    if (!sampler_used_next) {
-      break;
-    }
-    sampler_used = sampler_used_next;
-  }
-  return sampler_used->second.last_usage_submission;
+  return xe_sampler_await(&samplers_, overflowed_sampler_count);
 }
 
 VkImageView VulkanTextureCache::RequestSwapTexture(
@@ -3417,7 +3348,8 @@ bool VulkanTextureCache::Initialize() {
   // VkDevice (true in a regular emulation scenario), so taking over all the
   // allocation slots exclusively.
   // Also leaving a few slots for use by things like overlay applications.
-  sampler_max_count_ = device_properties.maxSamplerAllocationCount - 16;
+  sampler_max_count_ = std::min(
+      device_properties.maxSamplerAllocationCount - 16, uint32_t(XE_SAMPLERS));
 
   if (device_properties.samplerAnisotropy) {
     max_anisotropy_ = xenos::AnisoFilter(

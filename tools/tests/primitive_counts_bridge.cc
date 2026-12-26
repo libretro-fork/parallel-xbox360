@@ -116,7 +116,8 @@ class PrimitiveInitAccess final : public xe::gpu::PrimitiveProcessor {
     return !fail && bytes<=capacity && xe_primitive_builtin_fill(mapping,bytes,&layout)!=0;
   }
   void* RequestHostConvertedIndexBufferForCurrentFrame(xe::gpu::xenos::IndexFormat,
-      uint32_t,bool,uint32_t,size_t&) override { return nullptr; }
+      uint32_t,bool,uint32_t,size_t&,
+      uint64_t&) override { return nullptr; }
 };
 extern "C" int xe_primitive_initialize(unsigned flags,void* mapping,size_t capacity,
     xe_primitive_builtin_layout* layout,size_t* size,unsigned* calls,int fail) {

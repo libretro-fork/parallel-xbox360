@@ -445,6 +445,10 @@ makes of two reports. `core_viz_test.c` and `core_zpd_test.c` cover
 `core_viz.h` and `core_zpd.h` by themselves, answers in any order, late, lost
 or for an earlier use of a query among them. `core_query_slots_test.c`
 holds `core_query_slots.h` against a plain list of the host's queries.
+`core_submitted_test.c`, `core_sampler_table_test.c` and `core_index_cache_test.c` do
+the same for what waits for the GPU, for the host's samplers with the oldest dropped
+from a full table, and for converted index buffers with writes to them before, during
+and after the conversion.
 
 `run_guest_xam_tests.sh` and `.cmd` do the same for XAM and for the thread and wait
 exports: streams and datagrams on the loopback, waits, tasks, threads that cannot be

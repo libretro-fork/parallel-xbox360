@@ -190,17 +190,11 @@ void PrimitiveProcessor::ShutdownCommon() {
     // callback.
     {
       auto global_lock = global_critical_region_.Acquire();
-      cache_map_.clear();
-      cache_bucket_free_first_entry_ = SIZE_MAX;
-      std::memset(cache_buckets_non_empty_l1_, 0,
-                  sizeof(cache_buckets_non_empty_l1_));
-      std::memset(cache_buckets_non_empty_l2_, 0,
-                  sizeof(cache_buckets_non_empty_l2_));
+      xe_index_cache_clear(&index_cache_);
     }
     memory_.UnregisterPhysicalMemoryInvalidationCallback(
         memory_invalidation_callback_handle_);
     memory_invalidation_callback_handle_ = nullptr;
-    cache_entry_pool_.clear();
   }
   // The cache may never have registered an invalidation callback. Range storage
   // is owned independently and also closes on initialization failure.
@@ -213,16 +207,7 @@ void PrimitiveProcessor::ClearPerFrameCache() {
     return;
   }
   auto global_lock = global_critical_region_.Acquire();
-  for (const std::pair<CacheKey, size_t>& cache_map_entry : cache_map_) {
-    cache_entry_pool_[cache_map_entry.second].free_next =
-        cache_bucket_free_first_entry_;
-    cache_bucket_free_first_entry_ = cache_map_entry.second;
-  }
-  cache_map_.clear();
-  std::memset(cache_buckets_non_empty_l1_, 0,
-              sizeof(cache_buckets_non_empty_l1_));
-  std::memset(cache_buckets_non_empty_l2_, 0,
-              sizeof(cache_buckets_non_empty_l2_));
+  xe_index_cache_clear(&index_cache_);
 }
 
 bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
@@ -393,6 +378,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   cacheable.guest_draw_vertex_count = guest_draw_vertex_count;
   cacheable.host_primitive_reset_enabled = false;
   cacheable.host_index_buffer_handle = SIZE_MAX;
+  cacheable.host_index_buffer_offset = 0;
   if (host_vertex_shader_type ==
           Shader::HostVertexShaderType::kPointListAsTriangleStrip ||
       host_vertex_shader_type ==
@@ -506,7 +492,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
                 RequestHostConvertedIndexBufferForCurrentFrame(
                     xenos::IndexFormat::kInt16,
                     cacheable.host_draw_vertex_count, false, 0,
-                    cacheable.host_index_buffer_handle));
+                    cacheable.host_index_buffer_handle,
+                    cacheable.host_index_buffer_offset));
             if (!host_indices) {
               return false;
             }
@@ -562,7 +549,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
                 RequestHostConvertedIndexBufferForCurrentFrame(
                     xenos::IndexFormat::kInt16,
                     cacheable.host_draw_vertex_count, false, 0,
-                    cacheable.host_index_buffer_handle));
+                    cacheable.host_index_buffer_handle,
+                    cacheable.host_index_buffer_offset));
             if (!host_indices) {
               return false;
             }
@@ -754,7 +742,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           auto host_indices = reinterpret_cast<uint16_t*>(
               RequestHostConvertedIndexBufferForCurrentFrame(
                   xenos::IndexFormat::kInt16, cacheable.host_draw_vertex_count,
-                  false, guest_index_base, cacheable.host_index_buffer_handle));
+                  false, guest_index_base, cacheable.host_index_buffer_handle,
+                  cacheable.host_index_buffer_offset));
           if (!host_indices) {
             return false;
           }
@@ -789,7 +778,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           auto host_indices = reinterpret_cast<uint32_t*>(
               RequestHostConvertedIndexBufferForCurrentFrame(
                   xenos::IndexFormat::kInt32, cacheable.host_draw_vertex_count,
-                  false, guest_index_base, cacheable.host_index_buffer_handle));
+                  false, guest_index_base, cacheable.host_index_buffer_handle,
+                  cacheable.host_index_buffer_offset));
           if (!host_indices) {
             return false;
           }
@@ -887,7 +877,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
                     RequestHostConvertedIndexBufferForCurrentFrame(
                         cacheable.host_index_format, guest_draw_vertex_count,
                         true, guest_index_base,
-                        cacheable.host_index_buffer_handle);
+                        cacheable.host_index_buffer_handle,
+                        cacheable.host_index_buffer_offset);
                 if (!host_indices_ptr) {
                   return false;
                 }
@@ -936,7 +927,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
               auto host_indices = reinterpret_cast<uint32_t*>(
                   RequestHostConvertedIndexBufferForCurrentFrame(
                       xenos::IndexFormat::kInt32, guest_draw_vertex_count, true,
-                      guest_index_base, cacheable.host_index_buffer_handle));
+                      guest_index_base, cacheable.host_index_buffer_handle,
+                      cacheable.host_index_buffer_offset));
               if (!host_indices) {
                 return false;
               }
@@ -1007,6 +999,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   result_out.host_primitive_reset_enabled =
       cacheable.host_primitive_reset_enabled;
   result_out.host_index_buffer_handle = cacheable.host_index_buffer_handle;
+  result_out.host_index_buffer_offset = cacheable.host_index_buffer_offset;
   return true;
 }
 
@@ -1376,7 +1369,7 @@ uint32_t PrimitiveProcessor::GetMultiPrimitiveHostIndexCountAndRanges(
 PrimitiveProcessor::CacheTransaction::CacheTransaction(
     PrimitiveProcessor& processor, CacheKey key)
     : processor_(processor), key_(key) {
-  assert_zero(processor_.cache_currently_processing_size_bytes_);
+  assert_zero(processor_.index_cache_.busy_size);
   if (key_.count < 4096) {
     // Don't cache if the vertex count is too small.
     key_.key = 0;
@@ -1390,15 +1383,15 @@ PrimitiveProcessor::CacheTransaction::CacheTransaction(
       key_.count;
   {
     auto global_lock = processor_.global_critical_region_.Acquire();
-    auto cache_map_it = processor_.cache_map_.find(key_);
-    if (cache_map_it != processor_.cache_map_.end()) {
-      result_ = processor_.cache_entry_pool_[cache_map_it->second].result;
+    const void* const found =
+        xe_index_cache_find(&processor_.index_cache_, key_.key);
+    if (found) {
+      std::memcpy(&result_, found, sizeof(result_));
       result_type_ = ResultType::kExisting;
     } else {
-      // Inhibit writing the new result if the range happens to be modified
-      // during the processing outside the lock.
-      processor_.cache_currently_processing_base_ = key_.base;
-      processor_.cache_currently_processing_size_bytes_ = size_bytes;
+      // The conversion is done while the lock is released, since it may take a
+      // long time. If the range is written meanwhile, the result is not kept.
+      xe_index_cache_begin(&processor_.index_cache_, key_.base, size_bytes);
     }
   }
   if (result_type_ != ResultType::kExisting) {
@@ -1423,61 +1416,8 @@ PrimitiveProcessor::CacheTransaction::~CacheTransaction() {
 
   auto global_lock = processor_.global_critical_region_.Acquire();
 
-  // The invalidation callback zeroes the size if the range was written during
-  // processing, which may have read the old indices.
-  const bool written = !processor_.cache_currently_processing_size_bytes_;
-  processor_.cache_currently_processing_base_ = 0;
-  processor_.cache_currently_processing_size_bytes_ = 0;
-
-  if (result_type_ == ResultType::kNewSet && !written) {
-    size_t new_entry_index;
-    if (processor_.cache_bucket_free_first_entry_ != SIZE_MAX) {
-      new_entry_index = processor_.cache_bucket_free_first_entry_;
-      processor_.cache_bucket_free_first_entry_ =
-          processor_.cache_entry_pool_[new_entry_index].free_next;
-    } else {
-      new_entry_index = processor_.cache_entry_pool_.size();
-      processor_.cache_entry_pool_.emplace_back();
-    }
-    CacheEntry& new_entry = processor_.cache_entry_pool_[new_entry_index];
-
-    // Put the entry in 1 or 2 buckets.
-    uint32_t bucket_start_index = key_.base >> kCacheBucketSizeBytesLog2;
-    uint32_t bucket_count = CacheEntry::GetBucketCount(key_);
-    for (uint32_t link_index = 0; link_index < bucket_count; ++link_index) {
-      new_entry.buckets_prev[link_index] = SIZE_MAX;
-      uint32_t bucket_index = bucket_start_index + link_index;
-      uint64_t& bucket_non_empty_l1_ref =
-          processor_.cache_buckets_non_empty_l1_[bucket_index >> 6];
-      uint64_t bucket_non_empty_l1_bit = uint64_t(1) << (bucket_index & 63);
-      size_t& bucket_first_entry_ref =
-          processor_.cache_bucket_first_entries_[bucket_index];
-      if (bucket_non_empty_l1_ref & bucket_non_empty_l1_bit) {
-        // There is at least one entry already in the bucket - link to the
-        // first.
-        new_entry.buckets_next[link_index] = bucket_first_entry_ref;
-        CacheEntry& bucket_first_entry =
-            processor_.cache_entry_pool_[bucket_first_entry_ref];
-        // If the start ([0]) bucket of bucket_first_entry is bucket_index,
-        // update its link [0]. Otherwise, since a cache entry may belong only
-        // to at most 2 buckets, bucket_index must be its [1] bucket.
-        bucket_first_entry
-            .buckets_prev[size_t((bucket_first_entry.key.base >>
-                                  kCacheBucketSizeBytesLog2) != bucket_index)] =
-            new_entry_index;
-      } else {
-        new_entry.buckets_next[link_index] = SIZE_MAX;
-        bucket_non_empty_l1_ref |= bucket_non_empty_l1_bit;
-        processor_.UpdateCacheBucketsNonEmptyL2(bucket_index >> 6, global_lock);
-      }
-      bucket_first_entry_ref = new_entry_index;
-    }
-
-    new_entry.key = key_;
-    new_entry.result = result_;
-
-    processor_.cache_map_.emplace(key_, new_entry_index);
-  }
+  xe_index_cache_end(&processor_.index_cache_, key_.key,
+                     result_type_ == ResultType::kNewSet ? &result_ : nullptr);
 }
 
 std::pair<uint32_t, uint32_t> PrimitiveProcessor::MemoryInvalidationCallback(
@@ -1491,155 +1431,13 @@ std::pair<uint32_t, uint32_t> PrimitiveProcessor::MemoryInvalidationCallback(
     // Invalidate entire buckets if this is an access callback rather than
     // something like a file read to disable access violation handling for a
     // bigger range for higher performance.
-    physical_address_start &= ~(kCacheBucketSizeBytes - 1);
+    physical_address_start &= ~(XE_INDEX_CACHE_STRETCH - 1);
     physical_address_end =
-        xe::align(physical_address_end, kCacheBucketSizeBytes);
+        xe::align(physical_address_end, uint32_t(XE_INDEX_CACHE_STRETCH));
   }
-  bool any_invalidated = false;
-  uint32_t bucket_index_first =
-      physical_address_start >> kCacheBucketSizeBytesLog2;
-  uint32_t bucket_index_last =
-      (physical_address_end - 1) >> kCacheBucketSizeBytesLog2;
-  uint32_t bucket_l1_bits_index_first = bucket_index_first >> 6;
-  uint32_t bucket_l1_bits_index_last = bucket_index_last >> 6;
-  uint32_t bucket_l2_bits_index_first = bucket_index_first >> 12;
-  uint32_t bucket_l2_bits_index_last = bucket_index_last >> 12;
   auto global_lock = global_critical_region_.Acquire();
-  if (cache_currently_processing_size_bytes_ &&
-      cache_currently_processing_base_ < physical_address_end &&
-      cache_currently_processing_base_ +
-              cache_currently_processing_size_bytes_ >
-          physical_address_start) {
-    cache_currently_processing_size_bytes_ = 0;
-  }
-  for (uint32_t bucket_l2_bits_index = bucket_l2_bits_index_first;
-       bucket_l2_bits_index <= bucket_l2_bits_index_last;
-       ++bucket_l2_bits_index) {
-    uint64_t bucket_l2_bits_mask = UINT64_MAX;
-    if (bucket_l2_bits_index == bucket_l2_bits_index_first) {
-      bucket_l2_bits_mask &=
-          ~((uint64_t(1) << (bucket_l1_bits_index_first & 63)) - 1);
-    }
-    if (bucket_l2_bits_index == bucket_l2_bits_index_last &&
-        (bucket_l1_bits_index_last & 63) != 63) {
-      bucket_l2_bits_mask &=
-          (uint64_t(1) << ((bucket_l1_bits_index_last & 63) + 1)) - 1;
-    }
-    // Not caching L2 bits because they may be modified by unlinking.
-    // Loop until any bits in the 64-bit portion of the L2 bit set are left.
-    while (bucket_l2_bits_mask) {
-      uint32_t bucket_l2_bit_shift;
-      if (!xe::bit_scan_forward(
-              cache_buckets_non_empty_l2_[bucket_l2_bits_index] &
-                  bucket_l2_bits_mask,
-              &bucket_l2_bit_shift)) {
-        break;
-      }
-      bucket_l2_bits_mask &= ~(uint64_t(1) << bucket_l2_bit_shift);
-      uint32_t bucket_l1_bits_index =
-          (bucket_l2_bits_index << 6) | bucket_l2_bit_shift;
-      uint64_t bucket_l1_bits_mask = UINT64_MAX;
-      if (bucket_l1_bits_index == bucket_l1_bits_index_first) {
-        bucket_l1_bits_mask &=
-            ~((uint64_t(1) << (bucket_index_first & 63)) - 1);
-      }
-      if (bucket_l1_bits_index == bucket_l1_bits_index_last &&
-          (bucket_index_last & 63) != 63) {
-        bucket_l1_bits_mask &=
-            (uint64_t(1) << ((bucket_index_last & 63) + 1)) - 1;
-      }
-      // Not caching L1 bits because they may be modified by unlinking.
-      // Loop over buckets until any bits in the 64-bit portion of the L1 bit
-      // set are left.
-      while (bucket_l1_bits_mask) {
-        uint32_t bucket_l1_bit_shift;
-        if (!xe::bit_scan_forward(
-                cache_buckets_non_empty_l1_[bucket_l1_bits_index] &
-                    bucket_l1_bits_mask,
-                &bucket_l1_bit_shift)) {
-          break;
-        }
-        bucket_l1_bits_mask &= ~(uint64_t(1) << bucket_l1_bit_shift);
-        uint32_t bucket_index =
-            (bucket_l1_bits_index << 6) | bucket_l1_bit_shift;
-        // Invalidate the entries in the bucket, fully or partially.
-        size_t entry_index = cache_bucket_first_entries_[bucket_index];
-        do {
-          CacheEntry& entry = cache_entry_pool_[entry_index];
-          CacheKey entry_key = entry.key;
-          // If the start ([0]) bucket of the entry is bucket_index, the link
-          // within this bucket is its link [0]. Otherwise, since a cache entry
-          // may belong only to at most 2 buckets, bucket_index must be its [1]
-          // bucket.
-          uint32_t entry_bucket_index_first =
-              entry_key.base >> kCacheBucketSizeBytesLog2;
-          assert_true((bucket_index - entry_bucket_index_first) <= 1,
-                      "Cache entries only store list links within two buckets");
-          size_t next_entry_index =
-              entry.buckets_next[bucket_index - entry_bucket_index_first];
-          // For exact_range, don't invalidate bucket entries that are outside
-          // the specified range.
-          if (entry_key.base < physical_address_end) {
-            uint32_t entry_end = entry_key.base + entry_key.GetSizeBytes();
-            if (entry_end > physical_address_start) {
-              // Invalidate the entry.
-              any_invalidated = true;
-              // Remove the entry from the cache map.
-              auto entry_map_it = cache_map_.find(entry_key);
-              assert_true(entry_map_it != cache_map_.end());
-              if (entry_map_it != cache_map_.end()) {
-                cache_map_.erase(entry_map_it);
-              }
-              // Unlink the entry from the bucket's list.
-              uint32_t entry_link_index_last =
-                  ((entry_end - 1) >> kCacheBucketSizeBytesLog2) -
-                  entry_bucket_index_first;
-              assert_true(
-                  entry_link_index_last <= 1,
-                  "Cache entries only store list links within two buckets");
-              for (uint32_t entry_link_index = 0;
-                   entry_link_index <= entry_link_index_last;
-                   ++entry_link_index) {
-                uint32_t entry_bucket_index =
-                    entry_bucket_index_first + entry_link_index;
-                size_t entry_link_prev = entry.buckets_prev[entry_link_index];
-                size_t entry_link_next = entry.buckets_next[entry_link_index];
-                if (entry_link_prev != SIZE_MAX) {
-                  CacheEntry& entry_prev = cache_entry_pool_[entry_link_prev];
-                  entry_prev.buckets_next[size_t(
-                      (entry_prev.key.base >> kCacheBucketSizeBytesLog2) !=
-                      entry_bucket_index)] = entry_link_next;
-                } else {
-                  if (entry_link_next != SIZE_MAX) {
-                    cache_bucket_first_entries_[entry_bucket_index] =
-                        entry_link_next;
-                  } else {
-                    // The only entry that was remaining in the bucket - it's
-                    // empty now.
-                    cache_buckets_non_empty_l1_[entry_bucket_index >> 6] &=
-                        ~(uint64_t(1) << (entry_bucket_index & 63));
-                    UpdateCacheBucketsNonEmptyL2(entry_bucket_index >> 6,
-                                                 global_lock);
-                  }
-                }
-                if (entry_link_next != SIZE_MAX) {
-                  CacheEntry& entry_next = cache_entry_pool_[entry_link_next];
-                  entry_next.buckets_prev[size_t(
-                      (entry_next.key.base >> kCacheBucketSizeBytesLog2) !=
-                      entry_bucket_index)] = entry_link_prev;
-                }
-              }
-              // Make the entry free for reuse.
-              entry.free_next = cache_bucket_free_first_entry_;
-              cache_bucket_free_first_entry_ = entry_index;
-            }
-          }
-          entry_index = next_entry_index;
-        } while (entry_index != SIZE_MAX);
-      }
-    }
-  }
-  return any_invalidated
+  return xe_index_cache_written(&index_cache_, physical_address_start,
+                                physical_address_end)
              ? std::make_pair(physical_address_start,
                               physical_address_end - physical_address_start)
              : std::make_pair(uint32_t(0), UINT32_MAX);

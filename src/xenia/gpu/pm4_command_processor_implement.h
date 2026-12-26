@@ -471,10 +471,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_ME_INIT(uint32_t packet,
   if (COMMAND_PROCESSOR::debug_markers_enabled()) {
     COMMAND_PROCESSOR::InsertDebugMarker("PM4_ME_INIT: %u dwords", count);
   }
-  me_bin_.resize(count);
-  for (uint32_t i = 0; i < count; i++) {
-    me_bin_[i] = reader_.ReadAndSwap<uint32_t>();
-  }
+  reader_.AdvanceRead(count * sizeof(uint32_t));
   return true;
 }
 

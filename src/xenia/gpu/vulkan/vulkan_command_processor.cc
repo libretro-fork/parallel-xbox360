@@ -1623,56 +1623,28 @@ void VulkanCommandProcessor::ShutdownContext() {
   xe_sparse_bind_clear(&sparse_binds_);
 
   deferred_command_buffer_.Reset();
-  for (const auto& command_buffer_pair : command_buffers_submitted_) {
-    dfn.vkDestroyCommandPool(device, command_buffer_pair.second.pool, nullptr);
-  }
-  command_buffers_submitted_.clear();
-  for (const CommandBuffer& command_buffer : command_buffers_writable_) {
-    dfn.vkDestroyCommandPool(device, command_buffer.pool, nullptr);
-  }
-  command_buffers_writable_.clear();
+  DestroyCommandBuffers();
+  xe_submitted_free(&command_buffers_submitted_);
 
-  for (const auto& destroy_pair : destroy_framebuffers_) {
-    dfn.vkDestroyFramebuffer(device, destroy_pair.second, nullptr);
-  }
-  destroy_framebuffers_.clear();
-  for (const auto& destroy_pair : destroy_buffers_) {
-    dfn.vkDestroyBuffer(device, destroy_pair.second, nullptr);
-  }
-  destroy_buffers_.clear();
-  for (const auto& destroy_pair : destroy_image_views_) {
-    dfn.vkDestroyImageView(device, destroy_pair.second, nullptr);
-  }
-  destroy_image_views_.clear();
-  for (const auto& destroy_pair : destroy_images_) {
-    dfn.vkDestroyImage(device, destroy_pair.second, nullptr);
-  }
-  destroy_images_.clear();
-  for (const auto& destroy_pair : destroy_memory_) {
-    dfn.vkFreeMemory(device, destroy_pair.second, nullptr);
-  }
-  destroy_memory_.clear();
+  DestroyDiscarded(UINT64_MAX);
+  xe_submitted_free(&discarded_);
 
   std::memset(closed_frame_submissions_, 0, sizeof(closed_frame_submissions_));
   frame_completed_ = 0;
   frame_current_ = 1;
   frame_open_ = false;
 
-  for (const auto& semaphore : submissions_in_flight_semaphores_) {
-    dfn.vkDestroySemaphore(device, semaphore.second, nullptr);
+  xe_submitted semaphore_submitted;
+  while (xe_submitted_take(&semaphores_submitted_, UINT64_MAX,
+                           &semaphore_submitted)) {
+    dfn.vkDestroySemaphore(device, VkSemaphore(semaphore_submitted.handle),
+                           nullptr);
   }
-  submissions_in_flight_semaphores_.clear();
-  current_submission_wait_stage_masks_.clear();
-  for (VkSemaphore semaphore : current_submission_wait_semaphores_) {
-    dfn.vkDestroySemaphore(device, semaphore, nullptr);
-  }
-  current_submission_wait_semaphores_.clear();
+  xe_submitted_free(&semaphores_submitted_);
+  submission_wait_stages_ = 0;
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroySemaphore, device,
+                                         submission_wait_semaphore_);
   submission_open_ = false;
-
-  for (VkSemaphore semaphore : semaphores_free_) {
-    dfn.vkDestroySemaphore(device, semaphore, nullptr);
-  }
-  semaphores_free_.clear();
 
   device_lost_ = false;
 
@@ -2244,12 +2216,15 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
             // Need to resize the FXAA source texture.
             if (GetCompletedSubmission() < fxaa_source_last_submission_) {
               // Still in use - defer destruction.
-              destroy_memory_.emplace_back(fxaa_source_last_submission_,
-                                           fxaa_source_memory_);
-              destroy_images_.emplace_back(fxaa_source_last_submission_,
-                                           fxaa_source_image_);
-              destroy_image_views_.emplace_back(fxaa_source_last_submission_,
-                                                fxaa_source_image_view_);
+              DestroyWhenCompleted(fxaa_source_last_submission_,
+                                   Discarded::kImageView,
+                                   uint64_t(fxaa_source_image_view_));
+              DestroyWhenCompleted(fxaa_source_last_submission_,
+                                   Discarded::kImage,
+                                   uint64_t(fxaa_source_image_));
+              DestroyWhenCompleted(fxaa_source_last_submission_,
+                                   Discarded::kMemory,
+                                   uint64_t(fxaa_source_memory_));
             } else {
               dfn.vkDestroyImageView(device, fxaa_source_image_view_, nullptr);
               dfn.vkDestroyImage(device, fxaa_source_image_, nullptr);
@@ -3040,17 +3015,55 @@ void VulkanCommandProcessor::EndRenderPass() {
 
 void VulkanCommandProcessor::DestroyScratchImageWhenIdle(
     VkImage image, VkImageView image_view, VkDeviceMemory memory) {
-  // GetCurrentSubmission() only grows, so the deques stay sorted by it.
-  uint64_t submission_current = GetCurrentSubmission();
-  if (image_view != VK_NULL_HANDLE) {
-    destroy_image_views_.emplace_back(submission_current, image_view);
+  const uint64_t submission = GetCurrentSubmission();
+  DestroyWhenCompleted(submission, Discarded::kImageView, uint64_t(image_view));
+  DestroyWhenCompleted(submission, Discarded::kImage, uint64_t(image));
+  DestroyWhenCompleted(submission, Discarded::kMemory, uint64_t(memory));
+}
+
+void VulkanCommandProcessor::DestroyWhenCompleted(uint64_t submission,
+                                                  Discarded what,
+                                                  uint64_t handle) {
+  if (handle &&
+      !xe_submitted_put(&discarded_, submission, handle, uint64_t(what))) {
+    // It is lost, but nothing the GPU still uses is destroyed.
+    XELOGE("No memory to destroy a Vulkan object later");
   }
-  if (image != VK_NULL_HANDLE) {
-    destroy_images_.emplace_back(submission_current, image);
+}
+
+void VulkanCommandProcessor::DestroyDiscarded(uint64_t completed_submission) {
+  const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+  const VkDevice device = vulkan_device->device();
+  xe_submitted entry;
+  while (xe_submitted_take(&discarded_, completed_submission, &entry)) {
+    switch (Discarded(entry.extra)) {
+      case Discarded::kBuffer:
+        dfn.vkDestroyBuffer(device, VkBuffer(entry.handle), nullptr);
+        break;
+      case Discarded::kImageView:
+        dfn.vkDestroyImageView(device, VkImageView(entry.handle), nullptr);
+        break;
+      case Discarded::kImage:
+        dfn.vkDestroyImage(device, VkImage(entry.handle), nullptr);
+        break;
+      case Discarded::kMemory:
+        dfn.vkFreeMemory(device, VkDeviceMemory(entry.handle), nullptr);
+        break;
+    }
   }
-  if (memory != VK_NULL_HANDLE) {
-    destroy_memory_.emplace_back(submission_current, memory);
+}
+
+void VulkanCommandProcessor::DestroyCommandBuffers() {
+  const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+  const VkDevice device = vulkan_device->device();
+  xe_submitted entry;
+  while (xe_submitted_take(&command_buffers_submitted_, UINT64_MAX, &entry)) {
+    dfn.vkDestroyCommandPool(device, VkCommandPool(entry.handle), nullptr);
   }
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyCommandPool, device,
+                                         command_buffer_next_.pool);
 }
 
 VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
@@ -3297,14 +3310,10 @@ VulkanCommandProcessor::AcquireScratchGpuBuffer(
       dfn.vkFreeMemory(device, scratch_buffer_memory_, nullptr);
     }
   } else {
-    if (scratch_buffer_ != VK_NULL_HANDLE) {
-      destroy_buffers_.emplace_back(scratch_buffer_last_usage_submission_,
-                                    scratch_buffer_);
-    }
-    if (scratch_buffer_memory_ != VK_NULL_HANDLE) {
-      destroy_memory_.emplace_back(scratch_buffer_last_usage_submission_,
-                                   scratch_buffer_memory_);
-    }
+    DestroyWhenCompleted(scratch_buffer_last_usage_submission_,
+                         Discarded::kBuffer, uint64_t(scratch_buffer_));
+    DestroyWhenCompleted(scratch_buffer_last_usage_submission_,
+                         Discarded::kMemory, uint64_t(scratch_buffer_memory_));
   }
 
   scratch_buffer_memory_ = new_scratch_buffer_memory;
@@ -4235,8 +4244,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         index_buffer.second = primitive_processing_result.guest_index_base;
         break;
       case PrimitiveProcessor::ProcessedIndexBufferType::kHostConverted:
-        index_buffer = primitive_processor_->GetConvertedIndexBuffer(
-            primitive_processing_result.host_index_buffer_handle);
+        index_buffer.first =
+            VkBuffer(primitive_processing_result.host_index_buffer_handle);
+        index_buffer.second =
+            primitive_processing_result.host_index_buffer_offset;
         break;
       case PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForAuto:
       case PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForDMA:
@@ -4949,14 +4960,14 @@ bool VulkanCommandProcessor::CloseQuery(uint64_t report_handle,
       // consumer draw that can't. A newer survey on the same ID replaces the
       // queued copy, so the older generation can't be consumed.
       PendingVIZCopy* queued = nullptr;
-      for (PendingVIZCopy& copy : viz_pending_copies_) {
-        if (copy.id == viz.id) {
-          queued = &copy;
+      for (uint32_t i = 0; i < viz_pending_copy_count_; ++i) {
+        if (viz_pending_copies_[i].id == viz.id) {
+          queued = &viz_pending_copies_[i];
           break;
         }
       }
       if (!queued) {
-        queued = &viz_pending_copies_.emplace_back();
+        queued = &viz_pending_copies_[viz_pending_copy_count_++];
         queued->id = viz.id;
       }
       queued->query_index = active_query_index_;
@@ -5058,12 +5069,10 @@ void VulkanCommandProcessor::CreateVIZPredicateBuffer() {
     viz_predicate_buffer_memory_ = VK_NULL_HANDLE;
     return;
   }
-  // At most one for each.
-  viz_pending_copies_.reserve(XE_VIZ_QUERIES);
 }
 
 void VulkanCommandProcessor::RecordVIZPredicateCopies() {
-  if (viz_pending_copies_.empty()) {
+  if (!viz_pending_copy_count_) {
     return;
   }
 
@@ -5076,7 +5085,8 @@ void VulkanCommandProcessor::RecordVIZPredicateCopies() {
   }
 
   bool counter_copies = false;
-  for (const PendingVIZCopy& copy : viz_pending_copies_) {
+  for (uint32_t i = 0; i < viz_pending_copy_count_; ++i) {
+    const PendingVIZCopy& copy = viz_pending_copies_[i];
     counter_copies |= copy.fsi;
   }
 
@@ -5109,7 +5119,8 @@ void VulkanCommandProcessor::RecordVIZPredicateCopies() {
       nullptr);
 
   // 32 bit results with the query wait folded into the copy. Non-zero draws.
-  for (const PendingVIZCopy& copy : viz_pending_copies_) {
+  for (uint32_t i = 0; i < viz_pending_copy_count_; ++i) {
+    const PendingVIZCopy& copy = viz_pending_copies_[i];
     const VkDeviceSize predicate_offset =
         VkDeviceSize(copy.id) * sizeof(uint32_t);
     if (copy.fsi) {
@@ -5128,7 +5139,7 @@ void VulkanCommandProcessor::RecordVIZPredicateCopies() {
         VK_QUERY_RESULT_WAIT_BIT);
   }
 
-  viz_pending_copies_.clear();
+  viz_pending_copy_count_ = 0;
 
   // Make the values visible to conditional rendering.
   // Hand the counter back to the fragment shaders.
@@ -5148,7 +5159,8 @@ VkBuffer VulkanCommandProcessor::BindVIZPredicate(VkDeviceSize& offset_out) {
     return VK_NULL_HANDLE;
   }
 
-  for (const PendingVIZCopy& copy : viz_pending_copies_) {
+  for (uint32_t i = 0; i < viz_pending_copy_count_; ++i) {
+    const PendingVIZCopy& copy = viz_pending_copies_[i];
     if (copy.id == viz_.predicate.id) {
       // The value is still queued and this draw needs it, even at the cost of
       // splitting the pass. Everything queued rides the same split.
@@ -5218,8 +5230,8 @@ void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
         "awaiting submission {}, current {}, completed {}, in-flight {}, "
         "frame {} (frame_open: {}, submission_open: {})",
         await_submission, GetCurrentSubmission(), GetCompletedSubmission(),
-        command_buffers_submitted_.size(), frame_current_, frame_open_,
-        submission_open_);
+        GetCurrentSubmission() - 1 - GetCompletedSubmission(), frame_current_,
+        frame_open_, submission_open_);
     LogRecentSubmissions("submission-check");
     device_lost_ = true;
     graphics_system_->OnHostGpuLossFromAnyThread(true);
@@ -5227,27 +5239,6 @@ void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
   }
 
   const uint64_t completed_submission = GetCompletedSubmission();
-
-  // Reclaim semaphores.
-  while (!submissions_in_flight_semaphores_.empty()) {
-    const auto& semaphore_submission =
-        submissions_in_flight_semaphores_.front();
-    if (semaphore_submission.first > completed_submission) {
-      break;
-    }
-    semaphores_free_.push_back(semaphore_submission.second);
-    submissions_in_flight_semaphores_.pop_front();
-  }
-
-  // Reclaim command pools.
-  while (!command_buffers_submitted_.empty()) {
-    const auto& command_buffer_pair = command_buffers_submitted_.front();
-    if (command_buffer_pair.first > completed_submission) {
-      break;
-    }
-    command_buffers_writable_.push_back(command_buffer_pair.second);
-    command_buffers_submitted_.pop_front();
-  }
 
   shared_memory_->CompletedSubmissionUpdated();
 
@@ -5266,48 +5257,7 @@ void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
   PumpPendingRetire();
 
   // Destroy objects scheduled for destruction.
-  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
-  const VkDevice device = vulkan_device->device();
-  while (!destroy_framebuffers_.empty()) {
-    const auto& destroy_pair = destroy_framebuffers_.front();
-    if (destroy_pair.first > completed_submission) {
-      break;
-    }
-    dfn.vkDestroyFramebuffer(device, destroy_pair.second, nullptr);
-    destroy_framebuffers_.pop_front();
-  }
-  while (!destroy_buffers_.empty()) {
-    const auto& destroy_pair = destroy_buffers_.front();
-    if (destroy_pair.first > completed_submission) {
-      break;
-    }
-    dfn.vkDestroyBuffer(device, destroy_pair.second, nullptr);
-    destroy_buffers_.pop_front();
-  }
-  while (!destroy_image_views_.empty()) {
-    const auto& destroy_pair = destroy_image_views_.front();
-    if (destroy_pair.first > completed_submission) {
-      break;
-    }
-    dfn.vkDestroyImageView(device, destroy_pair.second, nullptr);
-    destroy_image_views_.pop_front();
-  }
-  while (!destroy_images_.empty()) {
-    const auto& destroy_pair = destroy_images_.front();
-    if (destroy_pair.first > completed_submission) {
-      break;
-    }
-    dfn.vkDestroyImage(device, destroy_pair.second, nullptr);
-    destroy_images_.pop_front();
-  }
-  while (!destroy_memory_.empty()) {
-    const auto& destroy_pair = destroy_memory_.front();
-    if (destroy_pair.first > completed_submission) {
-      break;
-    }
-    dfn.vkFreeMemory(device, destroy_pair.second, nullptr);
-    destroy_memory_.pop_front();
-  }
+  DestroyDiscarded(completed_submission);
 }
 
 bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
@@ -5495,20 +5445,22 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
 
   // Make sure everything needed for submitting exist.
   if (submission_open_) {
-    if (sparse_binds_.count != 0 && semaphores_free_.empty()) {
-      VkSemaphoreCreateInfo semaphore_create_info;
-      semaphore_create_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-      semaphore_create_info.pNext = nullptr;
-      semaphore_create_info.flags = 0;
-      VkSemaphore semaphore;
-      if (dfn.vkCreateSemaphore(device, &semaphore_create_info, nullptr,
-                                &semaphore) != VK_SUCCESS) {
-        XELOGE("Failed to create a Vulkan semaphore");
-        return false;
-      }
-      semaphores_free_.push_back(semaphore);
+    const uint64_t completed_submission = GetCompletedSubmission();
+    // After submitting, what it uses must be known.
+    if (!xe_submitted_reserve(&command_buffers_submitted_, 1) ||
+        !xe_submitted_reserve(&semaphores_submitted_, 2)) {
+      XELOGE("No memory for a Vulkan submission");
+      return false;
     }
-    if (command_buffers_writable_.empty()) {
+    xe_submitted submitted;
+    if (command_buffer_next_.pool == VK_NULL_HANDLE &&
+        xe_submitted_take(&command_buffers_submitted_, completed_submission,
+                          &submitted)) {
+      command_buffer_next_.pool = VkCommandPool(submitted.handle);
+      command_buffer_next_.buffer =
+          reinterpret_cast<VkCommandBuffer>(uintptr_t(submitted.extra));
+    }
+    if (command_buffer_next_.pool == VK_NULL_HANDLE) {
       CommandBuffer command_buffer;
       VkCommandPoolCreateInfo command_pool_create_info;
       command_pool_create_info.sType =
@@ -5535,7 +5487,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
         dfn.vkDestroyCommandPool(device, command_buffer.pool, nullptr);
         return false;
       }
-      command_buffers_writable_.push_back(command_buffer);
+      command_buffer_next_ = command_buffer;
     }
   }
 
@@ -5561,13 +5513,27 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     // Submit sparse binds earlier, before executing the deferred command
     // buffer, to reduce latency.
     if (sparse_binds_.count != 0) {
-      assert_false(semaphores_free_.empty());
-      VkSemaphore bind_sparse_semaphore = semaphores_free_.back();
+      VkSemaphore bind_sparse_semaphore;
+      xe_submitted submitted;
+      if (xe_submitted_take(&semaphores_submitted_, GetCompletedSubmission(),
+                            &submitted)) {
+        bind_sparse_semaphore = VkSemaphore(submitted.handle);
+      } else {
+        const VkSemaphoreCreateInfo semaphore_create_info = {
+            VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        if (dfn.vkCreateSemaphore(device, &semaphore_create_info, nullptr,
+                                  &bind_sparse_semaphore) != VK_SUCCESS) {
+          XELOGE("Failed to create a Vulkan semaphore");
+          return false;
+        }
+      }
       VkBindSparseInfo bind_sparse_info;
       bind_sparse_info.sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO;
       bind_sparse_info.pNext = nullptr;
-      bind_sparse_info.waitSemaphoreCount = 0;
-      bind_sparse_info.pWaitSemaphores = nullptr;
+      // One that a submission which failed was to wait for.
+      bind_sparse_info.waitSemaphoreCount =
+          submission_wait_semaphore_ != VK_NULL_HANDLE ? 1 : 0;
+      bind_sparse_info.pWaitSemaphores = &submission_wait_semaphore_;
       bind_sparse_info.bufferBindCount = uint32_t(sparse_binds_.count);
       bind_sparse_info.pBufferBinds = sparse_binds_.infos;
       bind_sparse_info.imageOpaqueBindCount = 0;
@@ -5586,12 +5552,16 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       }
       if (bind_sparse_result != VK_SUCCESS) {
         XELOGE("Failed to submit Vulkan sparse binds");
+        dfn.vkDestroySemaphore(device, bind_sparse_semaphore, nullptr);
         return false;
       }
-      current_submission_wait_semaphores_.push_back(bind_sparse_semaphore);
-      semaphores_free_.pop_back();
-      current_submission_wait_stage_masks_.push_back(
-          sparse_binds_.wait_stages);
+      if (submission_wait_semaphore_ != VK_NULL_HANDLE) {
+        // There is room for it and the one of this submission.
+        xe_submitted_put(&semaphores_submitted_, GetCurrentSubmission(),
+                         uint64_t(submission_wait_semaphore_), 0);
+      }
+      submission_wait_semaphore_ = bind_sparse_semaphore;
+      submission_wait_stages_ |= sparse_binds_.wait_stages;
       xe_sparse_bind_clear(&sparse_binds_);
     }
     // Can't cross command buffer boundaries. Close the active segment first.
@@ -5600,8 +5570,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
 
     SubmitBarriers(true);
 
-    assert_false(command_buffers_writable_.empty());
-    CommandBuffer command_buffer = command_buffers_writable_.back();
+    const CommandBuffer command_buffer = command_buffer_next_;
     if (dfn.vkResetCommandPool(device, command_buffer.pool, 0) != VK_SUCCESS) {
       XELOGE("Failed to reset a Vulkan command pool");
       return false;
@@ -5663,12 +5632,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     const uint64_t submission_index = GetCurrentSubmission();
 
     VkSubmitInfo submit_info = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    if (!current_submission_wait_semaphores_.empty()) {
-      submit_info.waitSemaphoreCount =
-          uint32_t(current_submission_wait_semaphores_.size());
-      submit_info.pWaitSemaphores = current_submission_wait_semaphores_.data();
-      submit_info.pWaitDstStageMask =
-          current_submission_wait_stage_masks_.data();
+    if (submission_wait_semaphore_ != VK_NULL_HANDLE) {
+      submit_info.waitSemaphoreCount = 1;
+      submit_info.pWaitSemaphores = &submission_wait_semaphore_;
+      submit_info.pWaitDstStageMask = &submission_wait_stages_;
     }
     submit_info.commandBufferCount = 1;
     submit_info.pCommandBuffers = &command_buffer.buffer;
@@ -5682,9 +5649,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
           "wait_semaphores: {}, draw_resolution_scale: {}x{}",
           static_cast<int32_t>(submit_result),
           static_cast<uint32_t>(submit_result), GetCurrentSubmission(),
-          GetCompletedSubmission(), command_buffers_submitted_.size(),
-          frame_current_, frame_open_, is_closing_frame,
-          submit_info.waitSemaphoreCount,
+          GetCompletedSubmission(),
+          GetCurrentSubmission() - 1 - GetCompletedSubmission(), frame_current_,
+          frame_open_, is_closing_frame, submit_info.waitSemaphoreCount,
           render_target_cache_ ? render_target_cache_->draw_resolution_scale_x()
                                : 0,
           render_target_cache_ ? render_target_cache_->draw_resolution_scale_y()
@@ -5701,17 +5668,19 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       }
       return false;
     }
-    current_submission_wait_stage_masks_.clear();
-    for (VkSemaphore semaphore : current_submission_wait_semaphores_) {
-      submissions_in_flight_semaphores_.emplace_back(submission_index,
-                                                     semaphore);
+    if (submission_wait_semaphore_ != VK_NULL_HANDLE) {
+      xe_submitted_put(&semaphores_submitted_, submission_index,
+                       uint64_t(submission_wait_semaphore_), 0);
+      submission_wait_semaphore_ = VK_NULL_HANDLE;
+      submission_wait_stages_ = 0;
     }
-    current_submission_wait_semaphores_.clear();
     SubmitStagedResolveFence(submission_index);
     xe_submission_publish(&resolve_submitted_through_, submission_index);
     OnResolveSubmissionEnded();
-    command_buffers_submitted_.emplace_back(submission_index, command_buffer);
-    command_buffers_writable_.pop_back();
+    xe_submitted_put(&command_buffers_submitted_, submission_index,
+                     uint64_t(command_buffer.pool),
+                     uint64_t(uintptr_t(command_buffer.buffer)));
+    command_buffer_next_ = {};
 
     submission_history_[submission_history_next_] = submission_in_progress_;
     submission_history_next_ =
@@ -5753,11 +5722,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
 
       DestroyScratchBuffer();
 
-      assert_true(command_buffers_submitted_.empty());
-      for (const CommandBuffer& command_buffer : command_buffers_writable_) {
-        dfn.vkDestroyCommandPool(device, command_buffer.pool, nullptr);
-      }
-      command_buffers_writable_.clear();
+      DestroyCommandBuffers();
 
       ClearTransientDescriptorPools();
 

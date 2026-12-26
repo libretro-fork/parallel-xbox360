@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <array>
+#include "libretro/core_sampler_table.h"
+#include "libretro/core_submitted.h"
 #include "libretro/core_submission_counter.h"
 #include "libretro/core_memexport.h"
 #include "libretro/core_resolve_readback.h"
@@ -23,7 +25,6 @@
 #include "libretro/core_descriptor_indices.h"
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -730,27 +731,23 @@ class D3D12CommandProcessor final : public CommandProcessor {
   // FIXME(Triang3l): Investigate the issue with the sampler 2047 on Nvidia.
   static constexpr uint32_t kSamplerHeapSize = 2000;
   static_assert(kSamplerHeapSize <= D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE);
+  static_assert(kSamplerHeapSize <= XE_SAMPLERS);
   std::unique_ptr<ui::d3d12::D3D12DescriptorHeapPool>
       sampler_bindful_heap_pool_;
   ID3D12DescriptorHeap* sampler_bindful_heap_current_;
   ID3D12DescriptorHeap* sampler_bindless_heap_current_ = nullptr;
   D3D12_CPU_DESCRIPTOR_HANDLE sampler_bindless_heap_cpu_start_;
   D3D12_GPU_DESCRIPTOR_HANDLE sampler_bindless_heap_gpu_start_;
-  // Currently the sampler heap is used only for texture cache samplers, so
-  // individual samplers are never freed, and using a simple linear allocator
-  // inside the current heap without a free list.
-  uint32_t sampler_bindless_heap_allocated_ = 0;
-  // <Heap, overflow submission number>, if total sampler count used so far
+  // The samplers in the current heap by D3D12TextureCache::SamplerParameters,
+  // each where its index says. None is freed until the heap is switched.
+  xe_sampler_table sampler_bindless_table_ = {};
+  // Heaps the GPU may still use, if total sampler count used so far
   // exceeds kSamplerHeapSize, and the heap has been switched (this is not a
   // totally impossible situation considering Direct3D 9 has sampler parameter
   // state instead of sampler objects, and having one "unimportant" parameter
-  // changed may result in doubling of sampler count). Sorted by the submission
-  // number (so checking if the first can be reused is enough).
-  std::deque<std::pair<ID3D12DescriptorHeap*, uint64_t>>
-      sampler_bindless_heaps_overflowed_;
-  // D3D12TextureCache::SamplerParameters::value -> indices within the current
-  // bindless sampler heap.
-  std::unordered_map<uint32_t, uint32_t> texture_cache_bindless_sampler_map_;
+  // changed may result in doubling of sampler count). The oldest is used again
+  // once its submission is done.
+  xe_submitted_queue sampler_bindless_heaps_overflowed_ = {};
 
   // Root signatures for different descriptor counts.
   std::unordered_map<uint32_t, ID3D12RootSignature*> root_signatures_bindful_;
@@ -837,8 +834,12 @@ class D3D12CommandProcessor final : public CommandProcessor {
   Microsoft::WRL::ComPtr<ID3D12Resource> fxaa_source_texture_;
   uint64_t fxaa_source_texture_submission_ = 0;
 
-  // <Submission where requested, resource>, sorted by the submission number.
-  std::deque<std::pair<uint64_t, ID3D12Resource*>> resources_for_deletion_;
+  // Released once the GPU is done with them.
+  xe_submitted_queue discarded_ = {};
+  // Takes over the reference. Null is left out.
+  void ReleaseWhenCompleted(uint64_t submission, ID3D12Resource* resource);
+  void ReleaseDiscarded(uint64_t completed_submission);
+  void ReleaseOverflowedSamplerHeaps();
 
   static constexpr uint32_t kScratchBufferSizeIncrement = 16 * 1024 * 1024;
   ID3D12Resource* scratch_buffer_ = nullptr;

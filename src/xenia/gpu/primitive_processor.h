@@ -15,11 +15,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <mutex>
-#include <unordered_map>
 #include <utility>
 
+#include "libretro/core_index_cache.h"
 #include "libretro/core_primitive_ranges.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/cvar.h"
@@ -153,6 +152,8 @@ class PrimitiveProcessor {
     // only valid for index_buffer_type kHostConverted, kHostBuiltinForAuto and
     // kHostBuiltinForDMA.
     size_t host_index_buffer_handle;
+    // For a converted one, behind the handle.
+    uint64_t host_index_buffer_offset;
     bool IsTessellated() const {
       return Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
     }
@@ -316,11 +317,11 @@ class PrimitiveProcessor {
   // Requests a buffer to write the new transformed indices to. The lifetime of
   // the returned buffer must be that of the current frame. Returns the mapping
   // of the buffer to write to, or nullptr in case of failure, in addition to,
-  // if successful, a handle that can be used by the backend's command processor
-  // to access the backend-specific data for binding the buffer.
+  // if successful, what the backend's command processor binds the buffer by.
   virtual void* RequestHostConvertedIndexBufferForCurrentFrame(
       xenos::IndexFormat format, uint32_t index_count, bool coalign_for_simd,
-      uint32_t coalignment_original_address, size_t& backend_handle_out) = 0;
+      uint32_t coalignment_original_address, size_t& backend_handle_out,
+      uint64_t& backend_offset_out) = 0;
 
  private:
 #if XE_GPU_PRIMITIVE_PROCESSOR_SIMD_SIZE
@@ -754,16 +755,6 @@ class PrimitiveProcessor {
 
   // Caching for reuse of converted indices within a frame.
 
-  // 256 KB as the largest possible guest index buffer - 0xFFFF 32-bit indices -
-  // is slightly smaller than 256 KB, thus cache entries need store links within
-  // at most 2 buckets.
-  static constexpr uint32_t kCacheBucketSizeBytesLog2 = 18;
-  static constexpr uint32_t kCacheBucketSizeBytes =
-      uint32_t(1) << kCacheBucketSizeBytesLog2;
-  static constexpr uint32_t kCacheBucketCount =
-      xe::align(SharedMemory::kBufferSize, kCacheBucketSizeBytes) /
-      kCacheBucketSizeBytes;
-
   union CacheKey {
     uint64_t key;
     struct {
@@ -793,15 +784,6 @@ class PrimitiveProcessor {
       this->conversion_guest_primitive_type = conversion_guest_primitive_type;
     }
 
-    struct Hasher {
-      size_t operator()(const CacheKey& key) const {
-        return std::hash<uint64_t>{}(key.key);
-      }
-    };
-    bool operator==(const CacheKey& other_key) const {
-      return key == other_key.key;
-    }
-
     uint32_t GetSizeBytes() const {
       return count * (format == xenos::IndexFormat::kInt16 ? sizeof(uint16_t)
                                                            : sizeof(uint32_t));
@@ -819,33 +801,11 @@ class PrimitiveProcessor {
     xenos::Endian host_shader_index_endian;
     bool host_primitive_reset_enabled;
     size_t host_index_buffer_handle;
+    uint64_t host_index_buffer_offset;
   };
-
-  struct CacheEntry {
-    static_assert(
-        UINT16_MAX * sizeof(uint32_t) <=
-            (size_t(1) << kCacheBucketSizeBytesLog2),
-        "Assuming that primitive processor cache entries need to store to the "
-        "previous and to the next entries only within up to 2 buckets, so the "
-        "size of the cache buckets must be not smaller than the maximum guest "
-        "index buffer size");
-    union {
-      size_t free_next;
-      size_t buckets_prev[2];
-    };
-    size_t buckets_next[2];
-    CacheKey key;
-    CachedResult result;
-    static uint32_t GetBucketCount(CacheKey key) {
-      uint32_t count =
-          ((key.base + (key.GetSizeBytes() - 1)) >> kCacheBucketSizeBytesLog2) -
-          (key.base >> kCacheBucketSizeBytesLog2) + 1;
-      assert_true(count <= 2,
-                  "Cache entries only store list links within two buckets");
-      return count;
-    }
-    uint32_t GetBucketCount() const { return GetBucketCount(key); }
-  };
+  static_assert(sizeof(CachedResult) == XE_INDEX_CACHE_RESULT);
+  static_assert(XE_INDEX_CACHE_STRETCHES << XE_INDEX_CACHE_STRETCH_LOG2 ==
+                SharedMemory::kBufferSize);
 
   // A cache transaction performs a few operations in a RAII-like way (so
   // processing may return an error for any reason, and won't have to clean up
@@ -899,51 +859,11 @@ class PrimitiveProcessor {
     ResultType result_type_ = ResultType::kNewUnset;
   };
 
-  std::deque<CacheEntry> cache_entry_pool_;
-
   void* memory_invalidation_callback_handle_ = nullptr;
 
   xe::global_critical_region global_critical_region_;
-  // Modified by both the processor and the invalidation callback.
-  std::unordered_map<CacheKey, size_t, CacheKey::Hasher> cache_map_;
-  // The conversion is performed while the lock is released since it may take a
-  // long time.
-  // If during the conversion the region currently being converted is
-  // invalidated, the current entry will not be added to the cache.
-  // Modified by the processor, read by the invalidation callback.
-  uint32_t cache_currently_processing_base_ = 0;
-  // 0 if not in a cache transaction that hasn't found an existing entry
-  // currently, or if the range was invalidated during the transaction.
-  uint32_t cache_currently_processing_size_bytes_ = 0;
-  // Modified by both the processor and the invalidation callback.
-  size_t cache_bucket_free_first_entry_ = SIZE_MAX;
-  // Modified by both the processor and the invalidation callback.
-  uint64_t cache_buckets_non_empty_l1_[(kCacheBucketCount + 63) / 64] = {};
-  // For even faster handling of memory invalidation - whether any bit is set in
-  // each cache_buckets_non_empty_l1_.
-  // Modified by both the processor and the invalidation callback.
-  uint64_t cache_buckets_non_empty_l2_[(kCacheBucketCount + (64 * 64 - 1)) /
-                                       (64 * 64)] = {};
-  // Must be called in a global critical region.
-  void UpdateCacheBucketsNonEmptyL2(
-      uint32_t bucket_index_div_64,
-      [[maybe_unused]] const global_unique_lock_type& global_lock) {
-    uint64_t& cache_buckets_non_empty_l2_ref =
-        cache_buckets_non_empty_l2_[bucket_index_div_64 >> 6];
-    uint64_t cache_buckets_non_empty_l2_bit = uint64_t(1)
-                                              << (bucket_index_div_64 & 63);
-    if (cache_buckets_non_empty_l1_[bucket_index_div_64]) {
-      cache_buckets_non_empty_l2_ref |= cache_buckets_non_empty_l2_bit;
-    } else {
-      cache_buckets_non_empty_l2_ref &= ~cache_buckets_non_empty_l2_bit;
-    }
-  }
-  // cache_buckets_non_empty_l1_ (along with cache_buckets_non_empty_l2_, which
-  // must be kept in sync) used for indication whether each entry is non-empty,
-  // for faster clearing (there's no special index here for an empty entry).
-  // Huge, so it's the last in the class.
-  // Modified by both the processor and the invalidation callback.
-  size_t cache_bucket_first_entries_[kCacheBucketCount];
+  // Used by both the processor and the invalidation callback, within it.
+  xe_index_cache index_cache_ = {};
   static std::pair<uint32_t, uint32_t> MemoryInvalidationCallbackThunk(
       void* context_ptr, uint32_t physical_address_start, uint32_t length,
       bool exact_range);

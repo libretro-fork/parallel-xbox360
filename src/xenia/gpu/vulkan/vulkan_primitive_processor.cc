@@ -51,7 +51,6 @@ void VulkanPrimitiveProcessor::Shutdown(bool from_destructor) {
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
 
-  frame_index_buffers_.clear();
   frame_index_buffer_pool_.reset();
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
                                          builtin_index_buffer_upload_);
@@ -127,7 +126,6 @@ void VulkanPrimitiveProcessor::EndSubmission() {
 void VulkanPrimitiveProcessor::EndFrame() {
   SCOPE_profile_cpu_f("gpu");
   ClearPerFrameCache();
-  frame_index_buffers_.clear();
 }
 
 bool VulkanPrimitiveProcessor::InitializeBuiltinIndexBuffer(
@@ -216,7 +214,8 @@ bool VulkanPrimitiveProcessor::InitializeBuiltinIndexBuffer(
 
 void* VulkanPrimitiveProcessor::RequestHostConvertedIndexBufferForCurrentFrame(
     xenos::IndexFormat format, uint32_t index_count, bool coalign_for_simd,
-    uint32_t coalignment_original_address, size_t& backend_handle_out) {
+    uint32_t coalignment_original_address, size_t& backend_handle_out,
+    uint64_t& backend_offset_out) {
   SCOPE_profile_cpu_f("gpu");
   size_t index_size = format == xenos::IndexFormat::kInt16 ? sizeof(uint16_t)
                                                            : sizeof(uint32_t);
@@ -236,8 +235,8 @@ void* VulkanPrimitiveProcessor::RequestHostConvertedIndexBufferForCurrentFrame(
     mapping += coalignment_offset;
     offset = VkDeviceSize(offset + coalignment_offset);
   }
-  backend_handle_out = frame_index_buffers_.size();
-  frame_index_buffers_.emplace_back(buffer, offset);
+  backend_handle_out = size_t(buffer);
+  backend_offset_out = offset;
   return mapping;
 }
 

@@ -48,19 +48,14 @@ class VulkanPrimitiveProcessor final : public PrimitiveProcessor {
         builtin_index_buffer_,
         VkDeviceSize(GetBuiltinIndexBufferOffsetBytes(handle)));
   }
-  std::pair<VkBuffer, VkDeviceSize> GetConvertedIndexBuffer(
-      size_t handle) const {
-    return frame_index_buffers_[handle];
-  }
-
  protected:
   bool InitializeBuiltinIndexBuffer(
       size_t size_bytes, const xe_primitive_builtin_layout& layout) override;
 
   void* RequestHostConvertedIndexBufferForCurrentFrame(
       xenos::IndexFormat format, uint32_t index_count, bool coalign_for_simd,
-      uint32_t coalignment_original_address,
-      size_t& backend_handle_out) override;
+      uint32_t coalignment_original_address, size_t& backend_handle_out,
+      uint64_t& backend_offset_out) override;
 
  private:
   VulkanCommandProcessor& command_processor_;
@@ -78,8 +73,6 @@ class VulkanPrimitiveProcessor final : public PrimitiveProcessor {
   uint64_t builtin_index_buffer_upload_submission_ = UINT64_MAX;
 
   std::unique_ptr<ui::vulkan::VulkanUploadBufferPool> frame_index_buffer_pool_;
-  // Indexed by the backend handles.
-  std::deque<std::pair<VkBuffer, VkDeviceSize>> frame_index_buffers_;
 };
 
 }  // namespace vulkan

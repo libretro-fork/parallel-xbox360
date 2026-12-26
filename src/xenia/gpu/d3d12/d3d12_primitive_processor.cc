@@ -37,7 +37,6 @@ bool D3D12PrimitiveProcessor::Initialize() {
 }
 
 void D3D12PrimitiveProcessor::Shutdown(bool from_destructor) {
-  frame_index_buffers_.clear();
   frame_index_buffer_pool_.reset();
   builtin_index_buffer_upload_.Reset();
   builtin_index_buffer_gpu_address_ = 0;
@@ -79,7 +78,6 @@ void D3D12PrimitiveProcessor::BeginFrame() {
 
 void D3D12PrimitiveProcessor::EndFrame() {
   ClearPerFrameCache();
-  frame_index_buffers_.clear();
 }
 
 bool D3D12PrimitiveProcessor::InitializeBuiltinIndexBuffer(
@@ -145,7 +143,8 @@ bool D3D12PrimitiveProcessor::InitializeBuiltinIndexBuffer(
 
 void* D3D12PrimitiveProcessor::RequestHostConvertedIndexBufferForCurrentFrame(
     xenos::IndexFormat format, uint32_t index_count, bool coalign_for_simd,
-    uint32_t coalignment_original_address, size_t& backend_handle_out) {
+    uint32_t coalignment_original_address, size_t& backend_handle_out,
+    uint64_t& backend_offset_out) {
   size_t index_size = format == xenos::IndexFormat::kInt16 ? sizeof(uint16_t)
                                                            : sizeof(uint32_t);
   D3D12_GPU_VIRTUAL_ADDRESS gpu_address;
@@ -163,8 +162,9 @@ void* D3D12PrimitiveProcessor::RequestHostConvertedIndexBufferForCurrentFrame(
     mapping += coalignment_offset;
     gpu_address = D3D12_GPU_VIRTUAL_ADDRESS(gpu_address + coalignment_offset);
   }
-  backend_handle_out = frame_index_buffers_.size();
-  frame_index_buffers_.push_back(gpu_address);
+  // The address is all there is to know.
+  backend_handle_out = size_t(gpu_address);
+  backend_offset_out = 0;
   return mapping;
 }
 

@@ -15,7 +15,6 @@
 #include <climits>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -23,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "libretro/core_submitted.h"
 #include "libretro/core_sampler_scratch.h"
 #include "libretro/core_ready_cache.h"
 #include "libretro/core_descriptor_scratch.h"
@@ -558,7 +558,7 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // Drains the queued copies if the draw's predicate is among them.
   VkBuffer BindVIZPredicate(VkDeviceSize& offset_out);
   void ShutdownVIZQueryResources() {
-    viz_pending_copies_.clear();
+    viz_pending_copy_count_ = 0;
     const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
     const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
     const VkDevice device = vulkan_device->device();
@@ -630,8 +630,6 @@ class VulkanCommandProcessor final : public CommandProcessor {
   VkPipelineStageFlags guest_shader_pipeline_stages_ = 0;
   VkShaderStageFlags guest_shader_vertex_stages_ = 0;
 
-  std::vector<VkSemaphore> semaphores_free_;
-
   uint32_t active_query_index_ = UINT32_MAX;
   uint32_t active_query_generation_ = 0;
   bool active_query_is_fsi_ = false;
@@ -649,10 +647,11 @@ class VulkanCommandProcessor final : public CommandProcessor {
   bool submission_open_ = false;
   // In case vkQueueSubmit fails after something like a successful
   // vkQueueBindSparse, to wait correctly on the next attempt.
-  std::vector<VkSemaphore> current_submission_wait_semaphores_;
-  std::vector<VkPipelineStageFlags> current_submission_wait_stage_masks_;
-  std::deque<std::pair<uint64_t, VkSemaphore>>
-      submissions_in_flight_semaphores_;
+  // Only one: binds after it wait for it themselves.
+  VkSemaphore submission_wait_semaphore_ = VK_NULL_HANDLE;
+  VkPipelineStageFlags submission_wait_stages_ = 0;
+  // With their last submission. The front one is used again once that is done.
+  xe_submitted_queue semaphores_submitted_ = {};
 
   static constexpr uint32_t kMaxFramesInFlight = 3;
   bool frame_open_ = false;
@@ -688,15 +687,20 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // Submission indices of frames that have already been submitted.
   uint64_t closed_frame_submissions_[kMaxFramesInFlight] = {};
 
-  // <Submission where last used, resource>, sorted by the submission number.
-  std::deque<std::pair<uint64_t, VkDeviceMemory>> destroy_memory_;
-  std::deque<std::pair<uint64_t, VkBuffer>> destroy_buffers_;
-  std::deque<std::pair<uint64_t, VkImage>> destroy_images_;
-  std::deque<std::pair<uint64_t, VkImageView>> destroy_image_views_;
-  std::deque<std::pair<uint64_t, VkFramebuffer>> destroy_framebuffers_;
+  // What is destroyed once the GPU is done with it, `extra` being which.
+  enum class Discarded : uint64_t { kBuffer, kImageView, kImage, kMemory };
+  xe_submitted_queue discarded_ = {};
+  // It has to be destroyed in the order of the calls: a view, its image, the
+  // memory of that. Null handles are left out.
+  void DestroyWhenCompleted(uint64_t submission, Discarded what,
+                            uint64_t handle);
+  void DestroyDiscarded(uint64_t completed_submission);
 
-  std::vector<CommandBuffer> command_buffers_writable_;
-  std::deque<std::pair<uint64_t, CommandBuffer>> command_buffers_submitted_;
+  // For the submission that is open, null until it needs it.
+  CommandBuffer command_buffer_next_ = {};
+  // <Pool, buffer>. The front one is used again once its submission is done.
+  xe_submitted_queue command_buffers_submitted_ = {};
+  void DestroyCommandBuffers();
   DeferredCommandBuffer deferred_command_buffer_;
 
   // Final API records borrow nonmoving C89 bind pages through QueueBindSparse.
@@ -761,7 +765,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
     uint32_t query_index;
     bool fsi;
   };
-  std::vector<PendingVIZCopy> viz_pending_copies_;
+  // At most one for each query.
+  PendingVIZCopy viz_pending_copies_[XE_VIZ_QUERIES];
+  uint32_t viz_pending_copy_count_ = 0;
 
   std::unique_ptr<VulkanPipelineCache> pipeline_cache_;
 

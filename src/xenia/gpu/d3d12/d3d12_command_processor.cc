@@ -362,15 +362,36 @@ ID3D12Resource* D3D12CommandProcessor::RequestScratchGPUBuffer(
     return nullptr;
   }
   buffer->SetName(L"Scratch GPU Buffer");
-  if (scratch_buffer_ != nullptr) {
-    resources_for_deletion_.emplace_back(GetCurrentSubmission(),
-                                         scratch_buffer_);
-  }
+  ReleaseWhenCompleted(GetCurrentSubmission(), scratch_buffer_);
   scratch_buffer_ = buffer;
   scratch_buffer_size_ = size;
   scratch_buffer_state_ = state;
   scratch_buffer_used_ = true;
   return scratch_buffer_;
+}
+
+void D3D12CommandProcessor::ReleaseWhenCompleted(uint64_t submission,
+                                                 ID3D12Resource* resource) {
+  if (resource && !xe_submitted_put(&discarded_, submission,
+                                    uint64_t(uintptr_t(resource)), 0)) {
+    // It is lost, but nothing the GPU still uses is released.
+    XELOGE("No memory to release a Direct3D 12 resource later");
+  }
+}
+
+void D3D12CommandProcessor::ReleaseDiscarded(uint64_t completed_submission) {
+  xe_submitted entry;
+  while (xe_submitted_take(&discarded_, completed_submission, &entry)) {
+    reinterpret_cast<ID3D12Resource*>(uintptr_t(entry.handle))->Release();
+  }
+}
+
+void D3D12CommandProcessor::ReleaseOverflowedSamplerHeaps() {
+  xe_submitted entry;
+  while (xe_submitted_take(&sampler_bindless_heaps_overflowed_, UINT64_MAX,
+                           &entry)) {
+    reinterpret_cast<ID3D12DescriptorHeap*>(uintptr_t(entry.handle))->Release();
+  }
 }
 
 void D3D12CommandProcessor::ReleaseScratchGPUBuffer(
@@ -674,7 +695,7 @@ bool D3D12CommandProcessor::SetupContext() {
         xe_d3d12_heap_cpu(sampler_bindless_heap_current_);
     sampler_bindless_heap_gpu_start_ =
         xe_d3d12_heap_gpu(sampler_bindless_heap_current_);
-    sampler_bindless_heap_allocated_ = 0;
+    xe_sampler_table_clear(&sampler_bindless_table_);
   } else {
     view_bindful_heap_pool_ =
         std::make_unique<ui::d3d12::D3D12DescriptorHeapPool>(
@@ -1403,11 +1424,8 @@ void D3D12CommandProcessor::ShutdownContext() {
   // Before the deletion list is drained, staging buffers are freed through it.
   ClearReadbackStagingBuffers();
 
-  for (const std::pair<uint64_t, ID3D12Resource*>& resource_for_deletion :
-       resources_for_deletion_) {
-    resource_for_deletion.second->Release();
-  }
-  resources_for_deletion_.clear();
+  ReleaseDiscarded(UINT64_MAX);
+  xe_submitted_free(&discarded_);
 
   fxaa_source_texture_submission_ = 0;
   fxaa_source_texture_.Reset();
@@ -1447,13 +1465,9 @@ void D3D12CommandProcessor::ShutdownContext() {
   root_signatures_bindful_.clear();
 
   if (bindless_resources_used_) {
-    texture_cache_bindless_sampler_map_.clear();
-    for (const auto& sampler_bindless_heap_overflowed :
-         sampler_bindless_heaps_overflowed_) {
-      sampler_bindless_heap_overflowed.first->Release();
-    }
-    sampler_bindless_heaps_overflowed_.clear();
-    sampler_bindless_heap_allocated_ = 0;
+    xe_sampler_table_clear(&sampler_bindless_table_);
+    ReleaseOverflowedSamplerHeaps();
+    xe_submitted_free(&sampler_bindless_heaps_overflowed_);
     ui::d3d12::util::ReleaseAndNull(sampler_bindless_heap_current_);
     xe_descriptor_index_batch_clear(&view_bindless_pending_);
     xe_descriptor_indices_destroy(&view_bindless_indices_);
@@ -2021,10 +2035,8 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
             if (fxaa_source_texture_desc.Width != swap_texture_desc.Width ||
                 fxaa_source_texture_desc.Height != swap_texture_desc.Height) {
               if (GetCompletedSubmission() < fxaa_source_texture_submission_) {
-                fxaa_source_texture_->AddRef();
-                resources_for_deletion_.emplace_back(
-                    fxaa_source_texture_submission_,
-                    fxaa_source_texture_.Get());
+                ReleaseWhenCompleted(fxaa_source_texture_submission_,
+                                     fxaa_source_texture_.Detach());
               }
               fxaa_source_texture_.Reset();
               fxaa_source_texture_submission_ = 0;
@@ -2415,8 +2427,7 @@ void D3D12CommandProcessor::DestroyReadbackStagingBuffer(
     buffer.mapped = nullptr;
   }
   // Deferred, a submitted copy may still be writing it.
-  resources_for_deletion_.emplace_back(GetCurrentSubmission(),
-                                       buffer.resource.Detach());
+  ReleaseWhenCompleted(GetCurrentSubmission(), buffer.resource.Detach());
 }
 
 bool D3D12CommandProcessor::FaultCopyResolveToGuestRam(
@@ -2563,7 +2574,7 @@ bool D3D12CommandProcessor::EnsureResolveFaultReadback(uint32_t size) {
   return true;
 }
 
-// Directly rather than through resources_for_deletion_, which is the GPU
+// Directly rather than through ReleaseWhenCompleted, which is the GPU
 // thread's, as no copy into it is in flight.
 void D3D12CommandProcessor::ReleaseResolveFaultReadback() {
   if (resolve_fault_readback_.resource && resolve_fault_readback_.mapped) {
@@ -3283,8 +3294,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       } break;
       case PrimitiveProcessor::ProcessedIndexBufferType::kHostConverted:
         index_buffer_view.BufferLocation =
-            primitive_processor_->GetConvertedIndexBufferGpuAddress(
-                primitive_processing_result.host_index_buffer_handle);
+            primitive_processing_result.host_index_buffer_handle;
         break;
       case PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForAuto:
       case PrimitiveProcessor::ProcessedIndexBufferType::kHostBuiltinForDMA:
@@ -3693,13 +3703,7 @@ void D3D12CommandProcessor::CheckSubmissionCompletion(
   }
 
   // Delete transient resources marked for deletion.
-  while (!resources_for_deletion_.empty()) {
-    if (resources_for_deletion_.front().first > completed_submission) {
-      break;
-    }
-    resources_for_deletion_.front().second->Release();
-    resources_for_deletion_.pop_front();
-  }
+  ReleaseDiscarded(completed_submission);
 
   shared_memory_->CompletedSubmissionUpdated();
 
@@ -3976,13 +3980,8 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
       scratch_buffer_size_ = 0;
 
       if (bindless_resources_used_) {
-        texture_cache_bindless_sampler_map_.clear();
-        for (const auto& sampler_bindless_heap_overflowed :
-             sampler_bindless_heaps_overflowed_) {
-          sampler_bindless_heap_overflowed.first->Release();
-        }
-        sampler_bindless_heaps_overflowed_.clear();
-        sampler_bindless_heap_allocated_ = 0;
+        xe_sampler_table_clear(&sampler_bindless_table_);
+        ReleaseOverflowedSamplerHeaps();
       } else {
         sampler_bindful_heap_pool_->ClearCache();
         view_bindful_heap_pool_->ClearCache();
@@ -4784,18 +4783,19 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
 
 uint32_t D3D12CommandProcessor::GetOrCreateNativeBindlessSamplerIndex(
     D3D12TextureCache::SamplerParameters parameters) {
-  auto it = texture_cache_bindless_sampler_map_.find(parameters.value);
-  if (it != texture_cache_bindless_sampler_map_.end()) {
-    return it->second;
+  uint32_t sampler_index =
+      xe_sampler_find(&sampler_bindless_table_, parameters.value);
+  if (sampler_index != XE_SAMPLER_NONE) {
+    return sampler_index;
   }
-  if (sampler_bindless_heap_allocated_ >= kSamplerHeapSize) {
+  if (sampler_bindless_table_.count >= kSamplerHeapSize) {
     return UINT32_MAX;
   }
-  uint32_t sampler_index = sampler_bindless_heap_allocated_++;
+  sampler_index =
+      xe_sampler_add(&sampler_bindless_table_, parameters.value, 0, 0);
   texture_cache_->WriteSampler(
       parameters, GetD3D12Provider().OffsetSamplerDescriptor(
                       sampler_bindless_heap_cpu_start_, sampler_index));
-  texture_cache_bindless_sampler_map_.emplace(parameters.value, sampler_index);
   return sampler_index;
 }
 
@@ -4803,11 +4803,14 @@ bool D3D12CommandProcessor::SwitchToNewBindlessSamplerHeap() {
   // Reuse the oldest retired heap once the GPU is done with it, otherwise
   // create a new one. Retire the current heap until its submission completes.
   ID3D12DescriptorHeap* sampler_heap_new;
-  if (!sampler_bindless_heaps_overflowed_.empty() &&
-      sampler_bindless_heaps_overflowed_.front().second <=
-          GetCompletedSubmission()) {
-    sampler_heap_new = sampler_bindless_heaps_overflowed_.front().first;
-    sampler_bindless_heaps_overflowed_.pop_front();
+  xe_submitted entry;
+  if (!xe_submitted_reserve(&sampler_bindless_heaps_overflowed_, 1)) {
+    return false;
+  }
+  if (xe_submitted_take(&sampler_bindless_heaps_overflowed_,
+                        GetCompletedSubmission(), &entry)) {
+    sampler_heap_new =
+        reinterpret_cast<ID3D12DescriptorHeap*>(uintptr_t(entry.handle));
   } else {
     D3D12_DESCRIPTOR_HEAP_DESC sampler_heap_new_desc;
     sampler_heap_new_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
@@ -4822,16 +4825,15 @@ bool D3D12CommandProcessor::SwitchToNewBindlessSamplerHeap() {
       return false;
     }
   }
-  sampler_bindless_heaps_overflowed_.push_back(
-      std::make_pair(sampler_bindless_heap_current_, GetCurrentSubmission()));
+  xe_submitted_put(&sampler_bindless_heaps_overflowed_, GetCurrentSubmission(),
+                   uint64_t(uintptr_t(sampler_bindless_heap_current_)), 0);
   sampler_bindless_heap_current_ = sampler_heap_new;
   sampler_bindless_heap_cpu_start_ =
       xe_d3d12_heap_cpu(sampler_bindless_heap_current_);
   sampler_bindless_heap_gpu_start_ =
       xe_d3d12_heap_gpu(sampler_bindless_heap_current_);
-  sampler_bindless_heap_allocated_ = 0;
   // The heap only holds texture cache samplers, so invalidate all of them.
-  texture_cache_bindless_sampler_map_.clear();
+  xe_sampler_table_clear(&sampler_bindless_table_);
   deferred_command_list_.SetDescriptorHeaps(view_bindless_heap_,
                                             sampler_bindless_heap_current_);
   return true;
