@@ -392,12 +392,14 @@ int xenos_shader_container(const xenos_shader_t *shader,
       xc_put(&out, shader->literal_count * 16);
       xc_put(&out, (uint32_t)shader->code_words * 4);
       /* The highest register used, in the stage's own field. A vertex
-       * shader: whether its position waits for fetches, and its
+       * shader: whether its position waits for fetches, whether it
+       * says how large a point is, and its
        * interpolators less one. A pixel shader: twice its colours,
        * and one more with a depth */
       if (shader->is_vertex)
          xc_put(&out, (shader->register_count - 1)
                | (shader->position_after_fetch ? 0x10000u : 0)
+               | (shader->writes_point_size ? 0x2000000u : 0)
                | ((uint32_t)(count ? count - 1 : 0) << 20));
       else
       {

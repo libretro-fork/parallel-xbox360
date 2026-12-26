@@ -116,6 +116,8 @@ int main(int argc, char **argv)
                shader.inputs[i].slot_register);
    if (shader.writes_position)
       printf("output position\n");
+   if (shader.writes_point_size)
+      printf("output point size\n");
    for (i = 0; i < shader.output_count; i++)
       printf("output %s%u: interpolator %u\n",
             usage_name(shader.outputs[i].usage),

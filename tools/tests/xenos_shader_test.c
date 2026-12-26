@@ -49,10 +49,12 @@ typedef struct machine
    float constants[256][4];
    float outputs[16][4];     /* o# or oT#, then oD# at 8 */
    float position[4];
+   float fog[4], point[4];    /* oFog and oPts: x alone counts */
    float colors[4][4];
    float depth[4];            /* oDepth: x alone counts */
    unsigned output_masks[16];
    unsigned position_mask;
+   unsigned fog_mask, point_mask;
    unsigned color_masks[4];
    unsigned depth_mask;
    uint32_t ints[16];         /* turns, start and step, a byte each */
@@ -143,8 +145,9 @@ static float *machine_register(machine_t *m, int vertex, unsigned major,
       case T_MISC:
          return index ? m->face : m->pixel;
       case T_RASTOUT:
-         *mask = &m->position_mask;
-         return m->position;
+         *mask = index == 0 ? &m->position_mask : index == 1 ? &m->fog_mask
+            : &m->point_mask;
+         return index == 0 ? m->position : index == 1 ? m->fog : m->point;
       case T_ATTROUT:
          *mask = &m->output_masks[8 + index];
          return m->outputs[8 + index];
@@ -759,10 +762,18 @@ static float *machine_slot(machine_t *m, const uint32_t *tokens, int output,
    size_t at      = 1;
    int vertex     = (tokens[0] >> 16) == 0xFFFE;
    unsigned major = (tokens[0] >> 8) & 0xFF;
+   float *value;
    if (output && major < 3)
    {
       if (usage == XENOS_SHADER_USAGE_POSITION)
          return machine_register(m, vertex, major, T_RASTOUT, 0, mask);
+      if (usage == XENOS_SHADER_USAGE_FOG || usage == XENOS_SHADER_USAGE_PSIZE)
+      {
+         value  = machine_register(m, vertex, major, T_RASTOUT,
+               usage == XENOS_SHADER_USAGE_FOG ? 1 : 2, mask);
+         **mask &= 1;
+         return value;
+      }
       return machine_register(m, vertex, major,
             usage == XENOS_SHADER_USAGE_COLOR ? T_ATTROUT : T_OUTPUT,
             usage_index, mask);
@@ -905,7 +916,7 @@ static unsigned code_highest(const parsed_t *c)
                      && (c->code[(address + j) * 3] & 0x8000))
                {
                   unsigned to = c->code[(address + j) * 3] & 63;
-                  CHECK(to == 62 ? position_seen : to > 15 || params_seen);
+                  CHECK(to == 62 || to == 63 ? position_seen : to > 15 || params_seen);
                }
             }
             if (run && address < first)
@@ -1164,6 +1175,7 @@ static int container_rebuilt(const unsigned char *bytes, size_t size,
    if (c.vertex)
    {
       shader.writes_position      = 1;
+      shader.writes_point_size    = (c.control >> 25) & 1;
       shader.position_after_fetch = (unsigned)c.position_reads;
       shader.input_count          = c.element_count;
       shader.output_count    = c.interpolator_count;
@@ -1395,6 +1407,10 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
       CHECK(shader.writes_position == (value && *mask));
       if (value)
          compare(name, 62, value, exports[62], *mask, export_masks[62]);
+      value = machine_slot(m, tokens, 1, XENOS_SHADER_USAGE_PSIZE, 0, &mask);
+      compare(name, 63, value ? value : m->point, exports[63],
+            value ? *mask & 1 : 0, export_masks[63]);
+      CHECK(((c.control >> 25) & 1) == (unsigned)(value && (*mask & 1)));
       for (i = 0; i < c.interpolator_count; i++)
       {
          const parsed_slot_t *slot = &c.interpolators[i];
@@ -1559,6 +1575,7 @@ static void random_program(int vertex, unsigned major, unsigned length,
    unsigned depth = 0;
    int predicates = rng() % 3 == 0;
    unsigned kills = 0;
+   unsigned singles = vertex && rng() % 3 == 0 ? 1 + rng() % 3 : 0;
    size_t start;
    program_length = 0;
    emit((vertex ? 0xFFFE0000u : 0xFFFF0000u) | (major << 8));
@@ -1599,6 +1616,15 @@ static void random_program(int vertex, unsigned major, unsigned length,
          /* o0 the position, then texcoord 1 to 3 */
          emit(0x80000000u | (i ? 5 : 0) | (i << 16));
          emit(dst(T_OUTPUT, i, 0xF, 0));
+      }
+   /* Now and then a point's size (1) and a fog (2), one number each */
+   for (i = 1; i < 3 && vertex && major >= 3; i++)
+      if (singles & i)
+      {
+         op(OP_DCL, 2);
+         emit(0x80000000u | (i == 1 ? XENOS_SHADER_USAGE_PSIZE
+                  : XENOS_SHADER_USAGE_FOG));
+         emit(dst(T_OUTPUT, 3 + i, 1, 0));
       }
    for (i = 0; i < 3; i++)
    {
@@ -1927,6 +1953,25 @@ static void random_program(int vertex, unsigned major, unsigned length,
          rest[i] = vertex && major >= 3 && i == 2 ? 3 : 15;
       for (turn = 0; turn < 3; turn++)
       {
+         for (i = 1; i < 3 && turn < 2; i++)
+            if ((singles & i) && (turn || (rng() & 1)))
+            {
+               op(rng() & 1 ? OP_MOV : OP_ADD, 0);
+               if ((program[program_length - 1] & 0xFFFF) == OP_ADD)
+               {
+                  program[program_length - 1] |= 3u << 24;
+                  emit(major < 3 ? dst(T_RASTOUT, i == 1 ? 2 : 1, 0xF, 0)
+                        : dst(T_OUTPUT, 3 + i, 1, 0));
+                  emit(any_source(temps));
+               }
+               else
+               {
+                  program[program_length - 1] |= 2u << 24;
+                  emit(major < 3 ? dst(T_RASTOUT, i == 1 ? 2 : 1, 0xF, 0)
+                        : dst(T_OUTPUT, 3 + i, 1, 0));
+               }
+               emit(src(T_TEMP, rng() % temps, (rng() & 3) * 0x55, 0));
+            }
          if (turn == depth_turn)
          {
             op(rng() & 1 ? OP_MOV : OP_RCP, 2);
@@ -3143,6 +3188,20 @@ static const uint32_t console_pixel_table[25] =
    0xAB00302E
 };
 
+/* A vertex shader that says how large its point is */
+static const uint32_t sdk_sprite[] =
+{
+   0x102a1101, 0x00000084, 0x00000054, 0x00000000, 0x00000024, 0x00000000,
+   0x00000058, 0x00000000, 0x00000000, 0x00000030, 0x0000001c, 0x00000023,
+   0xfffe0300, 0x00000000, 0x00000000, 0x00000000, 0x0000001c, 0x76735f33,
+   0x5f300032, 0x2e302e32, 0x31323536, 0x2e3000ab, 0x00000000, 0x00000054,
+   0x02010000, 0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000001,
+   0x00000000, 0x00000290, 0x00000003, 0x10011003, 0x00001200, 0xc2000000,
+   0x00002004, 0x00001200, 0xc4000000, 0x00000003, 0x00002200, 0x00000000,
+   0x05f80000, 0x00000688, 0x00000000, 0x1410803f, 0x0000006c, 0xe2000000,
+   0xc80f803e, 0x00000000, 0xe2000000, 0x00000000, 0x00000000, 0x00000000,
+};
+
 static void console_programs(void)
 {
    static unsigned char bytes[sizeof(console_vertex)];
@@ -3214,6 +3273,14 @@ static void console_programs(void)
       big_bytes[4 * i + 3] = (unsigned char)sdk_pixel[i];
    }
    CHECK(container_rebuilt(big_bytes, sizeof(sdk_pixel), 1, "SDK pixel"));
+   for (i = 0; i < sizeof(sdk_sprite) / 4; i++)
+   {
+      big_bytes[4 * i]     = (unsigned char)(sdk_sprite[i] >> 24);
+      big_bytes[4 * i + 1] = (unsigned char)(sdk_sprite[i] >> 16);
+      big_bytes[4 * i + 2] = (unsigned char)(sdk_sprite[i] >> 8);
+      big_bytes[4 * i + 3] = (unsigned char)sdk_sprite[i];
+   }
+   CHECK(container_rebuilt(big_bytes, sizeof(sdk_sprite), 1, "SDK sprite"));
 }
 
 /* A float constant's register and count by its name, in a constant

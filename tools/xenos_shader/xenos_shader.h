@@ -19,8 +19,10 @@ extern "C" {
 enum xenos_shader_usage
 {
    XENOS_SHADER_USAGE_POSITION = 0,
+   XENOS_SHADER_USAGE_PSIZE    = 4,
    XENOS_SHADER_USAGE_TEXCOORD = 5,
-   XENOS_SHADER_USAGE_COLOR    = 10
+   XENOS_SHADER_USAGE_COLOR    = 10,
+   XENOS_SHADER_USAGE_FOG      = 11
 };
 
 /* A vertex input or an interpolator. */
@@ -79,6 +81,7 @@ typedef struct xenos_shader
    unsigned sampler_mask;     /* texture fetch constants read */
    unsigned color_mask;       /* a pixel shader's colours written */
    unsigned writes_position;
+   unsigned writes_point_size;
    unsigned writes_depth;
    /* A vertex shader whose position is exported after vertex fetches */
    unsigned position_after_fetch;

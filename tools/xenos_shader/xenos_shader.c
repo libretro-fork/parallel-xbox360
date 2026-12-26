@@ -76,6 +76,7 @@ enum
 };
 
 #define XS_EXPORT_POSITION 62
+#define XS_EXPORT_POINT_SIZE 63      /* its first component */
 #define XS_EXPORT_DEPTH    61
 #define XS_NO_REGISTER     0xFF
 #define XS_MAX_REGISTERS   64
@@ -217,6 +218,7 @@ typedef struct xs_context
    unsigned char texture_map[8];
    unsigned char output_map[16];
    unsigned char attr_map[2];
+   unsigned char fog_map;    /* oFog's interpolator */
    unsigned char texcrd_map[8];
    int failed;
 } xs_context_t;
@@ -360,7 +362,9 @@ static void xs_alu(xs_context_t *ctx, unsigned vector, unsigned scalar,
    }
    if (target->is_export)
    {
+      /* A point's size goes with the position */
       unsigned needs = target->index == XS_EXPORT_POSITION
+            || target->index == XS_EXPORT_POINT_SIZE
          ? XS_ALLOC_POSITION : XS_ALLOC_PARAMS;
       made->alloc    = (unsigned char)(needs & ~ctx->allocated);
       ctx->allocated |= needs;
@@ -593,6 +597,13 @@ static xs_target_t xs_destination(xs_context_t *ctx, uint32_t token)
       case XS_D3D9_RASTOUT:
          if (index == 0)
             found = XS_EXPORT_POSITION;
+         else if (index == 1)
+            found = ctx->fog_map;
+         else if (index == 2)
+            found = XS_EXPORT_POINT_SIZE;
+         /* oFog and oPts are one number each */
+         if (index)
+            target.mask &= 1;
          break;
       case XS_D3D9_ATTROUT:
          if (index < 2)
@@ -628,6 +639,13 @@ static xs_target_t xs_destination(xs_context_t *ctx, uint32_t token)
             (type << 16) | index);
    if (found == XS_EXPORT_POSITION)
       ctx->shader->writes_position = 1;
+   if (found == XS_EXPORT_POINT_SIZE)
+   {
+      ctx->shader->writes_point_size = 1;
+      target.mask                   &= 1;
+      if (!target.mask)
+         xs_fail(ctx, "a point's size without its first component", token);
+   }
    target.is_export = 1;
    target.index     = (unsigned char)found;
    return target;
@@ -933,6 +951,8 @@ static void xs_declare(xs_context_t *ctx, uint32_t usage_token,
             break;
          if (usage == XENOS_SHADER_USAGE_POSITION && usage_index == 0)
             ctx->output_map[index] = XS_EXPORT_POSITION;
+         else if (usage == XENOS_SHADER_USAGE_PSIZE && usage_index == 0)
+            ctx->output_map[index] = XS_EXPORT_POINT_SIZE;
          else if (shader->output_count < XENOS_SHADER_MAX_SLOTS)
          {
             slot                   = &shader->outputs[shader->output_count];
@@ -977,6 +997,7 @@ static void xs_implicit_outputs(xs_context_t *ctx, const uint32_t *tokens,
 {
    size_t at              = 1;
    unsigned written[2]    = { 0, 0 };
+   int fog                = 0;
    unsigned char masks[2][8];
    unsigned kind, index;
    xenos_shader_t *shader = ctx->shader;
@@ -1009,6 +1030,8 @@ static void xs_implicit_outputs(xs_context_t *ctx, const uint32_t *tokens,
             written[1]              |= 1u << (dest & 0x7FF);
             masks[1][dest & 0x7FF]  |= (unsigned char)((dest >> 16) & 0xF);
          }
+         else if (type == XS_D3D9_RASTOUT && (dest & 0x7FF) == 1)
+            fog = 1;
       }
       at += 1 + length;
    }
@@ -1028,6 +1051,17 @@ static void xs_implicit_outputs(xs_context_t *ctx, const uint32_t *tokens,
             else
                ctx->texcrd_map[index] = slot->slot_register;
          }
+   if (fog)
+   {
+      /* The console has no fog of its own: an interpolator that a pixel
+       * shader reads or does not */
+      xenos_shader_slot_t *slot = &shader->outputs[shader->output_count];
+      slot->usage         = XENOS_SHADER_USAGE_FOG;
+      slot->usage_index   = 0;
+      slot->mask          = 1;
+      slot->slot_register = (unsigned char)shader->output_count++;
+      ctx->fog_map        = slot->slot_register;
+   }
 }
 
 /* Whether the loop whose instructions start at @at is broken out of */
@@ -3754,6 +3788,7 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
    memset(ctx.texture_map, XS_NO_REGISTER, sizeof(ctx.texture_map));
    memset(ctx.output_map, XS_NO_REGISTER, sizeof(ctx.output_map));
    memset(ctx.attr_map, XS_NO_REGISTER, sizeof(ctx.attr_map));
+   ctx.fog_map = XS_NO_REGISTER;
    memset(ctx.texcrd_map, XS_NO_REGISTER, sizeof(ctx.texcrd_map));
    memset(ctx.int_constant, XS_NO_REGISTER, sizeof(ctx.int_constant));
    ctx.shader = shader;

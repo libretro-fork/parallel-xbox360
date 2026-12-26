@@ -49,6 +49,9 @@ defines.
   jump waits for fetches before it by an instruction that does nothing
   else, as the console compiler has it.
 - `oDepth`, its first component alone, as the console compiler writes it.
+- A point's size (`oPts`, `dcl_psize`), and fog (`oFog`, `dcl_fog`) as the
+  console compiler has it: an interpolator like any other. The console
+  blends no fog of its own, so a pixel shader has to read it.
 - `texkill`, as one comparison of the register with its own negative that
   writes nothing.
 - `vPos`, in the register after the interpolators; and `vFace`, which is
@@ -67,8 +70,7 @@ defines.
 
 Refused by name, never approximated: a branch on a bool the program
 defines (`defb`), a `loop` past 255 turns, `aL` read inside a `rep` in its
-loop or for anything but a float constant, fog and point size outputs,
-subroutines.
+loop or for anything but a float constant, subroutines.
 
 `vFace` and cube fetches need numbers the program does not have. They go
 in the last float constant the program does not read, which the container
@@ -121,9 +123,10 @@ Two sources of shaders the console's own compiler built:
 `test --containers <files>` takes each apart and describes its microcode
 over again with this tool's writer; the description, the definitions and
 the microcode have to come out byte for byte. What is let pass there is
-only the older compiler's mark on the last vertex element. Four of them are
+only the older compiler's mark on the last vertex element. Five of them are
 in the test as fixtures with nothing let pass: the RetroArch libxenon pair,
-and two of RetroArch's programs as the SDK's `fxc` builds them.
+two of RetroArch's programs as the SDK's `fxc` builds them, and one that
+writes a point's size.
 
 `test --pair <pc.cso> <console shader>` runs a shader the console compiler
 built in the interpreter, with the constants the PC bytecode's table names
