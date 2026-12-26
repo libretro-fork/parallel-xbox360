@@ -37,7 +37,7 @@ enum
    XS_D3D9_TEXKILL = 65,
    XS_D3D9_ELSE = 42, XS_D3D9_ENDIF = 43, XS_D3D9_MOVA = 46,
    XS_D3D9_DEFB = 47, XS_D3D9_DEFI = 48,
-   XS_D3D9_TEX = 66,
+   XS_D3D9_TEX = 66, XS_D3D9_TEXLDL = 95,
    XS_D3D9_DEF = 81,
    XS_D3D9_CMP = 88,
    XS_D3D9_DP2ADD = 90, XS_D3D9_DSX = 91, XS_D3D9_DSY = 92,
@@ -59,11 +59,11 @@ enum
    XS_V_ADD = 0, XS_V_MUL = 1, XS_V_MAX = 2, XS_V_MIN = 3, XS_V_SEQ = 4,
    XS_V_SGT = 5, XS_V_SGE = 6, XS_V_SNE = 7, XS_V_FRC = 8, XS_V_MAD = 11,
    XS_V_CNDGE = 13, XS_V_DP4 = 15, XS_V_DP3 = 16, XS_V_DP2ADD = 17,
-   XS_V_KILL_GT = 25, XS_V_MAXA = 29
+   XS_V_CUBE = 18, XS_V_KILL_GT = 25, XS_V_MAXA = 29
 };
 enum
 {
-   XS_S_MAX = 5, XS_S_FRC = 11,
+   XS_S_MAX = 5, XS_S_SGE = 9, XS_S_FRC = 11, XS_S_RCPC = 17,
    XS_S_SEQ = 7, XS_S_SETP_NE = 28, XS_S_EXP = 14, XS_S_LOG = 16, XS_S_RCP = 19, XS_S_RSQ = 22,
    XS_S_SIN = 48, XS_S_COS = 49, XS_S_RETAIN_PREV = 50
 };
@@ -78,6 +78,18 @@ enum
 /* Fetch operations: a texture's texels, a register's screen gradients */
 #define XS_FETCH_TEXTURE   1
 #define XS_FETCH_GRADIENTS 18
+#define XS_FETCH_SET_LOD   24
+
+/* How a texture is fetched */
+#define XS_TEXTURE_PLAIN     0
+#define XS_TEXTURE_PROJECTED 1
+#define XS_TEXTURE_BIASED    2
+#define XS_TEXTURE_LOD       3
+
+/* D3DSAMPLER_TEXTURE_TYPE */
+#define XS_SAMPLER_2D     2
+#define XS_SAMPLER_CUBE   3
+#define XS_SAMPLER_VOLUME 4
 /* Operands copied out of constants, then a result */
 #define XS_SCRATCH_COUNT   4
 
@@ -166,6 +178,12 @@ typedef struct xs_context
    unsigned char branches[32]; /* each open one: whether on a bool */
    unsigned branch_depth;
    unsigned pixel_position;  /* its register, or XS_NO_REGISTER */
+   unsigned face;            /* vFace's register, or XS_NO_REGISTER */
+   unsigned made_constant;   /* a float constant of the tool's own */
+   unsigned char wants_face;
+   unsigned char wants_cube;
+   unsigned char sampler_kind[32];
+   uint32_t constants_named[8]; /* a bit for each the program reads */
    unsigned real;            /* instructions that are not markers */
    unsigned char temp_map[32];
    unsigned char input_map[16];
@@ -442,9 +460,17 @@ static xs_operand_t xs_source(xs_context_t *ctx,
       case XS_D3D9_MISC:
          /* vPos: the register has it under a sign that says something
           * else, so it is read by its absolute value */
-         if (index || ctx->pixel_position == XS_NO_REGISTER
+         if (index == 1 && ctx->face != XS_NO_REGISTER)
+         {
+            /* vFace: one above or below zero, worked out once */
+            operand.index = (unsigned char)ctx->face;
+            for (i = 0; i < 4; i++)
+               operand.swizzle[i] = 0;
+         }
+         else if (index || ctx->pixel_position == XS_NO_REGISTER
                || modifier == 11 || modifier == 12)
-            xs_fail(ctx, "only vPos, as it is, is translated", index);
+            xs_fail(ctx, "only vPos, as it is, and vFace are translated",
+                  index);
          else
          {
             operand.index    = (unsigned char)ctx->pixel_position;
@@ -603,10 +629,25 @@ static void xs_fetch(xs_context_t *ctx, unsigned operation, unsigned into,
    made->words[2]         = 0x4000;
 }
 
+/* The tool's own constant, one component of it in every place */
+static xs_operand_t xs_made_constant(const xs_context_t *ctx,
+      unsigned component)
+{
+   unsigned i;
+   xs_operand_t operand;
+   memset(&operand, 0, sizeof(operand));
+   operand.is_constant = 1;
+   operand.index       = (unsigned char)ctx->made_constant;
+   for (i = 0; i < 4; i++)
+      operand.swizzle[i] = (unsigned char)component;
+   return operand;
+}
+
 static void xs_texture_fetch(xs_context_t *ctx, const xs_target_t *target,
-      const xs_operand_t *coordinates, unsigned sampler)
+      const xs_operand_t *coordinates, unsigned sampler, unsigned how)
 {
    xs_operand_t source;
+   unsigned i, kind;
    int direct          = !target->is_export && target->mask == 0xF
       && !target->saturate;
    unsigned into       = direct ? target->index : ctx->scratch + 3;
@@ -615,9 +656,97 @@ static void xs_texture_fetch(xs_context_t *ctx, const xs_target_t *target,
       xs_fail(ctx, "sampler out of range", sampler);
       return;
    }
+   if (ctx->shader->is_vertex)
+   {
+      xs_fail(ctx, "a vertex shader's texture fetch is not translated",
+            sampler);
+      return;
+   }
+   kind   = ctx->sampler_kind[sampler] ? ctx->sampler_kind[sampler]
+      : XS_SAMPLER_2D;
    source = xs_fetch_source(ctx, coordinates);
+   if (how == XS_TEXTURE_BIASED || how == XS_TEXTURE_LOD)
+   {
+      /* The level, or what is added to the one worked out, is set
+       * from the fourth coordinate before the fetch that uses it; and
+       * after another fetch that has to have happened first */
+      int waits = ctx->count && ctx->list[ctx->count - 1].is_fetch;
+      xs_fetch(ctx, XS_FETCH_SET_LOD, 0, &source, source.swizzle[3], 1, 0);
+      if (!ctx->failed)
+      {
+         xs_instruction_t *made = &ctx->list[ctx->count - 1];
+         made->words[0] = (made->words[0] & 0x3FFFFFFFu) | (2u << 30);
+         made->words[1] = 0x0F1FFFFFu;
+         made->words[2] = 0;
+         made->serialize = (unsigned char)waits;
+      }
+   }
+   if (how == XS_TEXTURE_PROJECTED)
+   {
+      /* Each coordinate over the fourth */
+      xs_target_t one      = xs_register_target(ctx->scratch + 1, 1);
+      xs_target_t over     = xs_register_target(ctx->scratch + 2, 7);
+      xs_operand_t fourth  = xs_replicated(&source, 3);
+      xs_operand_t inverse = xs_temporary(ctx->scratch + 1);
+      inverse              = xs_replicated(&inverse, 0);
+      xs_scalar(ctx, XS_S_RCP, &one, &fourth);
+      xs_vector(ctx, XS_V_MUL, &over, &inverse, &source, NULL);
+      source               = xs_temporary(ctx->scratch + 2);
+   }
+   if (kind == XS_SAMPLER_CUBE)
+   {
+      /* The console fetches a cube by a face and where on it: the cube
+       * operation gives t, s, twice the major axis and the face, and
+       * s and t over that plus one and a half are what the fetch
+       * takes, as the console compiler writes it */
+      xs_target_t faces    = xs_register_target(ctx->scratch + 1, 0xF);
+      xs_target_t face     = xs_register_target(ctx->scratch + 2, 4);
+      xs_target_t inverse  = xs_register_target(ctx->scratch + 2, 1);
+      xs_target_t place    = xs_register_target(ctx->scratch + 2, 3);
+      xs_operand_t first   = source;
+      xs_operand_t second  = source;
+      xs_operand_t made    = xs_temporary(ctx->scratch + 1);
+      xs_operand_t of      = xs_temporary(ctx->scratch + 2);
+      xs_operand_t part, half;
+      static const unsigned char zzxy[4] = { 2, 2, 0, 1 };
+      static const unsigned char yxzz[4] = { 1, 0, 2, 2 };
+      for (i = 0; i < 4; i++)
+      {
+         first.swizzle[i]  = source.swizzle[zzxy[i]];
+         second.swizzle[i] = source.swizzle[yxzz[i]];
+      }
+      xs_vector(ctx, XS_V_CUBE, &faces, &first, &second, NULL);
+      part                 = xs_replicated(&made, 3);
+      xs_vector(ctx, XS_V_MAX, &face, &part, &part, NULL);
+      part                 = xs_replicated(&made, 2);
+      part.absolute        = 1;
+      xs_scalar(ctx, XS_S_RCP, &inverse, &part);
+      part                 = made;
+      part.swizzle[0]      = 1;
+      part.swizzle[1]      = 0;
+      part.swizzle[2]      = 0;
+      part.swizzle[3]      = 0;
+      of                   = xs_replicated(&of, 0);
+      half                 = xs_made_constant(ctx, 2);
+      xs_vector(ctx, XS_V_MAD, &place, &part, &of, &half);
+      source               = xs_temporary(ctx->scratch + 2);
+   }
    xs_fetch(ctx, XS_FETCH_TEXTURE, into, &source, source.swizzle[0],
          source.swizzle[1], sampler);
+   if (!ctx->failed)
+   {
+      /* A third coordinate where the texture has one; which of the
+       * levels: the one worked out, the one set, or both */
+      uint32_t *words = ctx->list[ctx->count - 1].words;
+      if (kind != XS_SAMPLER_2D)
+         words[0] = (words[0] & 0x3FFFFFFFu)
+            | ((uint32_t)source.swizzle[2] << 30);
+      words[1]    = (words[1] & 0x0FFFFFFFu)
+         | (how == XS_TEXTURE_LOD ? 0x20000000u
+          : how == XS_TEXTURE_BIASED ? 0x30000000u : 0x10000000u);
+      words[2]    = kind == XS_SAMPLER_CUBE ? 0xC000
+         : kind == XS_SAMPLER_VOLUME ? 0x8000 : 0x4000;
+   }
    ctx->shader->sampler_mask |= 1u << sampler;
    if (!direct)
    {
@@ -625,9 +754,6 @@ static void xs_texture_fetch(xs_context_t *ctx, const xs_target_t *target,
       xs_vector(ctx, XS_V_MAX, target, &fetched, &fetched, NULL);
    }
 }
-
-/* dsx and dsy: the texture unit gives a pair of components' gradients
- * at a time, across in x and z and down in y and w. */
 static void xs_gradients(xs_context_t *ctx, const xs_target_t *target,
       const xs_operand_t *of, int down)
 {
@@ -734,13 +860,26 @@ static void xs_declare(xs_context_t *ctx, uint32_t usage_token,
          }
          break;
       case XS_D3D9_MISC:
-         if (index == 0 && !shader->is_vertex)
+         /* vFace is the sign of what vPos is in */
+         if (index <= 1 && !shader->is_vertex)
             shader->reads_pixel_position = 1;
+         if (index == 1 && !shader->is_vertex)
+            ctx->wants_face = 1;
          break;
       case XS_D3D9_SAMPLER:
-         if (((usage_token >> 27) & 0xF) != 2)
-            xs_fail(ctx, "only 2D samplers are translated", index);
+      {
+         unsigned kind = (usage_token >> 27) & 0xF;
+         if (     kind != XS_SAMPLER_2D && kind != XS_SAMPLER_CUBE
+               && kind != XS_SAMPLER_VOLUME)
+            xs_fail(ctx, "sampler of a kind that is not translated", kind);
+         else if (index < 32)
+         {
+            ctx->sampler_kind[index] = (unsigned char)kind;
+            if (kind == XS_SAMPLER_CUBE)
+               ctx->wants_cube = 1;
+         }
          break;
+      }
       default:
          break;
    }
@@ -853,6 +992,9 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
             literal->constant_register =
                (unsigned short)(tokens[at + 1] & 0x7FF);
             memcpy(literal->value, &tokens[at + 2], sizeof(literal->value));
+            if (literal->constant_register < 256)
+               ctx->constants_named[literal->constant_register >> 5]
+                  |= (uint32_t)1 << (literal->constant_register & 31);
          }
       }
       else if (opcode == XS_D3D9_DEFB && length == 2)
@@ -894,6 +1036,9 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
                | ((parameter >> 8) & 0x18);
             if (type == XS_D3D9_TEMP && (parameter & 0x7FF) < 32)
                temps |= 1u << (parameter & 0x7FF);
+            if (type == XS_D3D9_CONST && (parameter & 0x7FF) < 256)
+               ctx->constants_named[(parameter & 0x7FF) >> 5]
+                  |= (uint32_t)1 << (parameter & 31);
          }
       }
       at += 1 + length;
@@ -906,6 +1051,31 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
       /* After the interpolators, where the console compiler has it */
       ctx->pixel_position             = next_register++;
       shader->pixel_position_register = ctx->pixel_position;
+   }
+   ctx->face          = XS_NO_REGISTER;
+   ctx->made_constant = XS_NO_REGISTER;
+   if (ctx->wants_face)
+      ctx->face = next_register++;
+   if (!shader->is_vertex && (ctx->wants_face || ctx->wants_cube))
+   {
+      /* What those are worked out with, in the last float constant the
+       * program does not read: where the console compiler has its own */
+      static const float values[4] = { -1.0f, 2.0f, 1.5f, 0.0f };
+      unsigned index = 256;
+      while (index && (ctx->constants_named[(index - 1) >> 5]
+               & ((uint32_t)1 << ((index - 1) & 31))))
+         index--;
+      if (!index || shader->literal_count >= XENOS_SHADER_MAX_LITERALS)
+         xs_fail(ctx, "no float constant is left for the tool's own",
+               shader->literal_count);
+      else
+      {
+         xenos_shader_literal_t *literal =
+            &shader->literals[shader->literal_count++];
+         ctx->made_constant         = index - 1;
+         literal->constant_register = (unsigned short)(index - 1);
+         memcpy(literal->value, values, sizeof(literal->value));
+      }
    }
    if (shader->is_vertex && ctx->major < 3)
       xs_implicit_outputs(ctx, tokens, token_count);
@@ -1156,6 +1326,22 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
       size_t token_count)
 {
    size_t at = 1;
+   if (ctx->face != XS_NO_REGISTER && !ctx->failed)
+   {
+      /* The register vPos arrives in has the facing as its first
+       * component's sign, of a zero too: so its inverse is taken, then
+       * one where that is not below zero, then twice that less one. As
+       * the console compiler writes it */
+      xs_target_t into   = xs_register_target(ctx->face, 1);
+      xs_operand_t given = xs_temporary(ctx->pixel_position);
+      xs_operand_t made  = xs_temporary(ctx->face);
+      xs_operand_t twice = xs_made_constant(ctx, 1);
+      xs_operand_t less  = xs_made_constant(ctx, 0);
+      made               = xs_replicated(&made, 0);
+      xs_scalar(ctx, XS_S_RCPC, &into, &given);
+      xs_scalar(ctx, XS_S_SGE, &into, &made);
+      xs_vector(ctx, XS_V_MAD, &into, &made, &twice, &less);
+   }
    while (at < token_count && !ctx->failed)
    {
       xs_target_t target, part, result;
@@ -1273,6 +1459,7 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
          case XS_D3D9_LRP: case XS_D3D9_FRC: case XS_D3D9_POW:
          case XS_D3D9_ABS: case XS_D3D9_NRM: case XS_D3D9_SINCOS:
          case XS_D3D9_TEX: case XS_D3D9_CMP: case XS_D3D9_DP2ADD:
+         case XS_D3D9_TEXLDL:
          case XS_D3D9_DSX: case XS_D3D9_DSY:
             break;
          default:
@@ -1440,14 +1627,19 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             xs_gradients(ctx, &target, &a, opcode == XS_D3D9_DSY);
             break;
          case XS_D3D9_TEX:
-            if (parameters != 3 || ((token >> 16) & 0xFF))
+         case XS_D3D9_TEXLDL:
+            /* texld, and with its controls texldp and texldb */
+            if (parameters != 3 || ((token >> 16) & 0xFF) > 2
+                  || (opcode == XS_D3D9_TEXLDL && ((token >> 16) & 0xFF)))
             {
-               xs_fail(ctx, "only a plain texld is translated",
+               xs_fail(ctx, "a texture fetch of a kind not translated",
                      (token >> 16) & 0xFF);
                break;
             }
             a = xs_source(ctx, &q[1], 0);
-            xs_texture_fetch(ctx, &target, &a, q[2].token & 0x7FF);
+            xs_texture_fetch(ctx, &target, &a, q[2].token & 0x7FF,
+                  opcode == XS_D3D9_TEXLDL ? XS_TEXTURE_LOD
+                  : (token >> 16) & 0xFF);
             break;
          default:
             xs_fail(ctx, "instruction is not translated", opcode);

@@ -27,7 +27,7 @@ enum
    OP_LRP = 18, OP_FRC = 19, OP_DCL = 31, OP_POW = 32, OP_ABS = 35,
    OP_NRM = 36, OP_SINCOS = 37, OP_REP = 38, OP_ENDREP = 39, OP_IF = 40,
    OP_TEXKILL = 65, OP_IFC = 41,
-   OP_ELSE = 42, OP_ENDIF = 43, OP_MOVA = 46, OP_DEFI = 48, OP_TEX = 66,
+   OP_ELSE = 42, OP_ENDIF = 43, OP_MOVA = 46, OP_DEFI = 48, OP_TEX = 66, OP_TEXLDL = 95,
    OP_DEF = 81, OP_CMP = 88, OP_DP2ADD = 90, OP_DSX = 91, OP_DSY = 92
 };
 enum
@@ -55,6 +55,7 @@ typedef struct machine
    int address[4];
    unsigned bools;            /* a bit each */
    float pixel[4];            /* vPos */
+   float face[4];             /* vFace */
 } machine_t;
 
 typedef struct parameter
@@ -133,7 +134,7 @@ static float *machine_register(machine_t *m, int vertex, unsigned major,
       case T_TEXTURE:
          return m->textures[index];
       case T_MISC:
-         return m->pixel;
+         return index ? m->face : m->pixel;
       case T_RASTOUT:
          *mask = &m->position_mask;
          return m->position;
@@ -311,7 +312,7 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
       }
       if (count >= 2)
          machine_read(m, vertex, major, &q[1], a);
-      if (count >= 3 && opcode != OP_TEX)
+      if (count >= 3 && opcode != OP_TEX && opcode != OP_TEXLDL)
          machine_read(m, vertex, major, &q[2], b);
       if (count >= 4)
          machine_read(m, vertex, major, &q[3], c);
@@ -354,7 +355,9 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
             case OP_SINCOS:
                r[i] = i ? (float)sin(a[0]) : (float)cos(a[0]);
                break;
-            case OP_TEX: case OP_DSX: case OP_DSY: r[i] = 0.0f; break;
+            case OP_TEX: case OP_TEXLDL: case OP_DSX: case OP_DSY:
+               r[i] = 0.0f;
+               break;
             case OP_CMP: r[i] = a[i] >= 0.0f ? b[i] : c[i]; break;
             case OP_DP2ADD: r[i] = a[0] * b[0] + a[1] * b[1] + c[0]; break;
             default: CHECK(0);
@@ -500,6 +503,8 @@ static uint32_t big(const unsigned char *at)
 /* What the control flow last looked at makes of each instruction: 1
  * arithmetic, 2 a fetch */
 static unsigned char kinds[4096];
+/* And whether it waits for the fetches before it */
+static unsigned char waits[4096];
 
 /* Whether it fetched a vertex before allocating its position */
 static int position_fetched;
@@ -555,6 +560,8 @@ static unsigned code_highest(const parsed_t *c)
                CHECK(address + j < count);
                kinds[address + j] =
                   (unsigned char)(((low >> (16 + 2 * j)) & 1) ? 2 : 1);
+               waits[address + j] =
+                  (unsigned char)((low >> (17 + 2 * j)) & 1);
                if (     kinds[address + j] == 2
                      && !(c->code[(address + j) * 3] & 0x1F))
                   fetched = 1;
@@ -972,6 +979,13 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
    {
       CHECK((c.sampling & 2) && ((c.sampling >> 8) & 0xFF) <= c.highest);
       memcpy(registers[(c.sampling >> 8) & 0xFF], m.pixel, 16);
+      /* The facing is the sign of the first, of a zero too */
+      m.face[0] = m.face[1] = m.face[2] = m.face[3] =
+         rng() & 1 ? 1.0f : -1.0f;
+      if (rng() % 4 == 0)
+         m.pixel[0] = 0.0f;
+      registers[(c.sampling >> 8) & 0xFF][0] =
+         m.face[0] > 0.0f ? m.pixel[0] : -m.pixel[0];
    }
    /* Each input where the container says it is read from. A vertex
     * shader's fetches are filled in for a vertex of four floats an
@@ -1083,6 +1097,9 @@ static uint32_t exact_source(int vertex, unsigned major, int safe,
    /* The pixel's position, which a pixel shader is given */
    if (!vertex && !safe && rng() % 8 == 0)
       return src(T_MISC, 0, swizzle, modifier);
+   /* And which way its triangle faces */
+   if (!vertex && major >= 3 && rng() % 12 == 0)
+      return src(T_MISC, 1, swizzle, 0);
    /* The zeros and ones a comparison turns on */
    if (!safe && rng() % 6 == 0)
       return src(T_CONST, 242, swizzle, modifier);
@@ -1139,6 +1156,12 @@ static void random_program(int vertex, unsigned major, unsigned length,
       op(OP_DCL, 2);
       emit(0x80000000u);
       emit(dst(T_MISC, 0, 0xF, 0));                /* vPos */
+      if (major >= 3)
+      {
+         op(OP_DCL, 2);
+         emit(0x80000000u);
+         emit(dst(T_MISC, 1, 0xF, 0));             /* vFace */
+      }
    }
    if (vertex && major >= 3)
       for (i = 0; i < 4; i++)
@@ -1540,6 +1563,151 @@ static void export_program(void)
    free(container);
    xenos_shader_free(&shader);
    run_both(program, program_length, "exports");
+}
+
+/* Each kind of texture fetch, as the console compiler writes it: the
+ * words here are its own for the same source but for the registers. A
+ * level or a bias is set from the fourth coordinate by a fetch of its
+ * own, which waits when it comes right after another fetch; a
+ * projected one divides first; a cube is fetched by its face. */
+static void fetch_kinds_program(void)
+{
+   static const uint32_t wanted[][3] = {
+      { 0x9C080018u, 0x0F1FFFFFu, 0x00000000u },  /* setTexLOD r0.w */
+      { 0x10081001u, 0x3F1FF688u, 0x00004000u },  /* biased */
+      { 0x9C080018u, 0x0F1FFFFFu, 0x00000000u },  /* and again, waiting */
+      { 0x10082001u, 0x2F1FF688u, 0x00004000u },  /* at that level */
+      { 0x90183001u, 0x1F1FF688u, 0x00008000u }   /* a volume, by xyz */
+   };
+   static parsed_t c;
+   xenos_shader_t shader;
+   unsigned char *container;
+   size_t container_bytes;
+   char error[128];
+   unsigned i, at = 0, cubes = 0, fetched = 0;
+   program_length = 0;
+   emit(0xFFFF0300);
+   op(OP_DCL, 2); emit(0x80000000u | 5); emit(dst(T_INPUT, 0, 0xF, 0));
+   op(OP_DCL, 2); emit(0x90000000u); emit(dst(T_SAMPLER, 0, 0xF, 0));
+   op(OP_DCL, 2); emit(0xA0000000u); emit(dst(T_SAMPLER, 1, 0xF, 0));
+   op(OP_DCL, 2); emit(0x98000000u); emit(dst(T_SAMPLER, 2, 0xF, 0));
+   emit(OP_TEX | (3u << 24) | (2u << 16));        /* texldb */
+   emit(dst(T_TEMP, 0, 0xF, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   emit(src(T_SAMPLER, 0, XYZW, 0));
+   op(OP_TEXLDL, 3);
+   emit(dst(T_TEMP, 1, 0xF, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   emit(src(T_SAMPLER, 0, XYZW, 0));
+   op(OP_TEX, 3);                                 /* a volume */
+   emit(dst(T_TEMP, 2, 0xF, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   emit(src(T_SAMPLER, 1, XYZW, 0));
+   emit(OP_TEX | (3u << 24) | (1u << 16));        /* texldp */
+   emit(dst(T_TEMP, 3, 0xF, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   emit(src(T_SAMPLER, 0, XYZW, 0));
+   op(OP_TEX, 3);                                 /* a cube */
+   emit(dst(T_TEMP, 4, 0xF, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   emit(src(T_SAMPLER, 2, XYZW, 0));
+   op(OP_ADD, 3);
+   emit(dst(T_TEMP, 0, 0xF, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   emit(src(T_TEMP, 1, XYZW, 0));
+   op(OP_ADD, 3);
+   emit(dst(T_TEMP, 0, 0xF, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   emit(src(T_TEMP, 2, XYZW, 0));
+   op(OP_ADD, 3);
+   emit(dst(T_TEMP, 0, 0xF, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   emit(src(T_TEMP, 3, XYZW, 0));
+   op(OP_ADD, 3);
+   emit(dst(T_COLOROUT, 0, 0xF, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   emit(src(T_TEMP, 4, XYZW, 0));
+   emit(0x0000FFFF);
+   CHECK(xenos_shader_from_d3d9(program, program_length, &shader));
+   CHECK(shader.sampler_mask == 7);
+   CHECK(xenos_shader_container(&shader, program, program_length,
+            &container, &container_bytes, error));
+   parse_container(container, container_bytes, &c);
+   /* One float constant of the tool's own, the last, with the one and
+    * a half a cube's place on its face is moved by */
+   CHECK(c.literal_count == 1 && c.literal_registers[0] == 255);
+   CHECK(c.literals[0][2] == 1.5f);
+   for (i = 0; i < c.code_words / 3; i++)
+   {
+      const uint32_t *w = &c.code[i * 3];
+      if (kinds[i] == 2)
+      {
+         /* In the order they were written, the first five as wanted;
+          * and of them only the second level set waits */
+         if (at < 5)
+         {
+            CHECK(w[0] == wanted[at][0] && w[1] == wanted[at][1]
+                  && w[2] == wanted[at][2]);
+            CHECK(waits[i] == (at == 2));
+         }
+         else if (at == 5)
+         {
+            /* The projected one, from where the quotient is: one
+             * over the fourth coordinate, then the others by it */
+            CHECK((w[0] >> 26) == 0x04 && w[1] == 0x1F1FF688u
+                  && w[2] == 0x4000 && ((w[0] >> 5) & 63) > 0);
+            CHECK(i >= 2 && kinds[i - 1] == 1 && kinds[i - 2] == 1);
+            CHECK((w[-6] >> 26) == 19 && w[-5] == 0x001B1B1Bu);
+            CHECK(((w[-1] >> 24) & 31) == 1 && w[-2] == 0x006C006Cu);
+            CHECK(((w[-3] >> 16) & 15) == 7);
+         }
+         else
+            /* The cube, by xyz of where its face and place are */
+            CHECK((w[0] >> 26) == 0x24 && w[1] == 0x1F1FF688u
+                  && w[2] == 0xC000 && ((w[0] >> 20) & 31) == 2);
+         at++;
+         fetched = i;
+         continue;
+      }
+      if (kinds[i] != 1)
+         continue;
+      if (((w[2] >> 24) & 31) == 18)
+      {
+         /* cube = r.zzxy, r.yxzz: both of the input's register */
+         CHECK((w[2] >> 30) == 3 && ((w[0] >> 16) & 15) == 15);
+         CHECK(((w[2] >> 16) & 0xFF) == ((w[2] >> 8) & 0xFF));
+         CHECK(((w[1] >> 16) & 0xFF) == 0xA6 && ((w[1] >> 8) & 0xFF) == 0xCD);
+         /* Then the face kept beside one over twice the major axis,
+          * taken without its sign; and s and t by that plus the tool's
+          * constant: the console compiler's own words */
+         CHECK(i + 2 < c.code_words / 3);
+         CHECK((w[3] >> 26) == 19 && ((w[3] >> 16) & 0xFF) == 0x14);
+         CHECK(w[4] == 0x001B1BC6u && (w[5] & 0x80));
+         CHECK((w[5] >> 24) == 0xE2 && ((w[5] >> 16) & 0xFF) == (w[5] & 0x7F));
+         CHECK(((w[8] >> 24) & 31) == 11 && ((w[6] >> 16) & 0xFF) == 3);
+         CHECK((w[7] >> 8) == 0x006D6Cu && (w[8] >> 29) == 6);
+         CHECK((w[8] & 0xFF) == 0xFF && (w[7] & 0xFF) == 0xC6);
+         cubes++;
+      }
+   }
+   CHECK(at == 7 && cubes == 1 && fetched);
+   free(c.code);
+   free(container);
+   xenos_shader_free(&shader);
+   run_both(program, program_length, "fetch kinds");
+   /* In a vertex shader none is translated */
+   program_length = 0;
+   emit(0xFFFE0300);
+   op(OP_DCL, 2); emit(0x80000000u); emit(dst(T_INPUT, 0, 0xF, 0));
+   op(OP_DCL, 2); emit(0x80000000u); emit(dst(T_OUTPUT, 0, 0xF, 0));
+   op(OP_DCL, 2); emit(0x90000000u); emit(dst(T_SAMPLER, 0, 0xF, 0));
+   op(OP_TEXLDL, 3);
+   emit(dst(T_OUTPUT, 0, 0xF, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   emit(src(T_SAMPLER, 0, XYZW, 0));
+   emit(0x0000FFFF);
+   CHECK(!xenos_shader_from_d3d9(program, program_length, &shader));
+   CHECK(!shader.code && strstr(shader.error, "vertex shader"));
 }
 
 /* A branch on a bool right after a vertex shader's fetches, and a
@@ -2009,11 +2177,25 @@ static void pair_program(const uint32_t *tokens, size_t count,
    else
       for (i = 0; i < c.interpolator_count; i++)
       {
+         /* One the console's has and the PC's dropped is not read */
          value = machine_slot(&m, tokens, 0, c.interpolators[i].usage,
                c.interpolators[i].index, &mask);
-         CHECK(value);
-         memcpy(registers[c.interpolators[i].reg], value, 16);
+         if (value)
+            memcpy(registers[c.interpolators[i].reg], value, 16);
       }
+   if (!c.vertex && ((c.control >> 18) & 1))
+   {
+      /* The pixel's position, and the facing as its sign */
+      float facing = rng() & 1 ? 1.0f : -1.0f;
+      for (j = 0; j < 4; j++)
+      {
+         m.pixel[j] = rng_float(0.5f, 700.0f);
+         m.face[j]  = facing;
+      }
+      memcpy(registers[(c.sampling >> 8) & 0xFF], m.pixel, 16);
+      if (m.face[0] < 0.0f)
+         registers[(c.sampling >> 8) & 0xFF][0] = -m.pixel[0];
+   }
    CHECK(xenos_shader_bridge_run(c.code, c.code_words, c.vertex,
             &constants[0][0], &registers[0][0], vertex_floats,
             c.element_count * 4, &exports[0][0], export_masks, c.loops,
@@ -2156,6 +2338,7 @@ int main(int argc, char **argv)
    console_programs();
    export_program();
    branch_and_kill_programs();
+   fetch_kinds_program();
    sincos_program();
    loop_program();
    refused_program();

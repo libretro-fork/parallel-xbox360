@@ -23,7 +23,6 @@ defines.
 - Arithmetic: `mov add sub mad mul rcp rsq dp3 dp4 min max slt sge exp log
   lrp frc pow abs nrm sincos cmp dp2add`, with saturation, negation and
   absolute values.
-- `texld` from a 2D sampler.
 - `ifc`, `else`, `endif`, nested up to eight deep. There is no jump: each
   level of nesting keeps whether it runs in a register, and its
   instructions are predicated on that.
@@ -39,15 +38,25 @@ defines.
   else, as the console compiler has it.
 - `texkill`, as one comparison of the register with its own negative that
   writes nothing.
-- `vPos`, in the register after the interpolators.
+- `vPos`, in the register after the interpolators; and `vFace`, which is
+  the sign of that register's first component, made one above or below
+  zero once at the start.
+- In a pixel shader `texld`, `texldp`, `texldb` and `texldl`, of 2D, cube
+  and volume samplers. A bias or a level is set from the fourth coordinate
+  by a fetch of its own before the one that uses it; a projected fetch
+  divides first; a cube is fetched by its face and the place on it, which
+  the console's cube operation gives.
 - `mova` and float constants read by `a0` in a vertex shader.
 - `dsx`, `dsy`, through the texture unit's gradient fetch.
 
 Refused by name, never approximated: a branch on a bool the program
 defines (`defb`), a loop whose count the program sets at run time, `loop`
-and `aL` addressing, `break`, `texldl`/`texldb`/`texldp`/`texldd`, cube
-and volume samplers, `vFace`, fog and point size outputs, predicated
-instructions, subroutines.
+and `aL` addressing, `break`, `texldd`, any texture fetch in a vertex
+shader, fog and point size outputs, predicated instructions, subroutines.
+
+`vFace` and cube fetches need numbers the program does not have. They go
+in the last float constant the program does not read, which the container
+defines like any the program does itself.
 
 ## The container
 
