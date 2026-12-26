@@ -487,6 +487,10 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
     }
   };
 
+  // A draw needs it: if it is from the storage and still in line behind all the
+  // others there, asks for it once more, ahead of them.
+  void PromotePipeline(Pipeline* pipeline);
+
   // Generate deferred native stages on the calling creation/processor thread.
   void EnsurePipelineShadersTranslated(
       Pipeline* pipeline);

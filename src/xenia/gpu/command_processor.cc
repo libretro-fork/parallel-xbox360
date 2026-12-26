@@ -906,7 +906,6 @@ void CommandProcessor::OpenQuerySegment(bool can_close_submission) {
     return;
   }
 
-  EnsureQueryResources();
   if (!IsQueryPoolReady()) {
     if (viz) {
       xe_viz_lost(&viz_, segment.viz);

@@ -11,7 +11,6 @@
 #define XENIA_GPU_VULKAN_VULKAN_QUERY_POOL_H_
 
 #include <cstdint>
-#include <vector>
 
 #include "xenia/gpu/command_processor.h"
 #include "xenia/ui/vulkan/vulkan_api.h"
@@ -42,59 +41,42 @@ class DeferredCommandBuffer;
 // coherent memory.
 class VulkanQueryPool {
  public:
+  // Which are in use, to be copied, and on their way.
+  xe_query_slots slots = {};
+
   VulkanQueryPool() = default;
   VulkanQueryPool(const VulkanQueryPool&) = delete;
   VulkanQueryPool& operator=(const VulkanQueryPool&) = delete;
   ~VulkanQueryPool() { Shutdown(); }
 
   bool EnsureInitialized(const ui::vulkan::VulkanDevice* vulkan_device,
-                         uint32_t requested_capacity, bool can_recreate,
-                         bool initialize_counter = false);
+                         bool initialize_counter);
   void Shutdown();
 
   bool fbo_initialized() const {
     return query_pool_ != VK_NULL_HANDLE &&
-           readback_buffer_ != VK_NULL_HANDLE && readback_mapping_ != nullptr &&
-           capacity_ != 0;
+           readback_buffer_ != VK_NULL_HANDLE && readback_mapping_ != nullptr;
   }
 
   bool counter_initialized() const {
     return counter_buffer_ != VK_NULL_HANDLE &&
            counter_memory_ != VK_NULL_HANDLE &&
            counter_readback_buffer_ != VK_NULL_HANDLE &&
-           counter_readback_mapping_ != nullptr && capacity_ != 0;
+           counter_readback_mapping_ != nullptr;
   }
-
-  uint32_t capacity() const { return capacity_; }
 
   VkQueryPool query_pool() const { return query_pool_; }
 
-  bool has_pending_resolve_batch() const {
-    return !resolve_batch_indices_.empty() ||
-           !counter_resolve_batch_indices_.empty();
-  }
-
   VkBuffer counter_buffer() const { return counter_buffer_; }
 
-  bool has_free_indices() const {
-    return !free_indices_.empty() || !counter_dirty_indices_.empty();
-  }
-
-  bool AcquireQueryIndex(uint32_t& query_index, uint32_t& query_generation);
-  void ReleaseQueryIndex(uint32_t query_index, uint32_t query_generation);
-  bool GenerationMatches(uint32_t query_index, uint32_t query_generation) const;
+  // Makes it ready for its next use. False if this one is over already.
+  bool ReleaseQueryIndex(uint32_t query_index, uint32_t query_generation);
 
   // ZPD needs precise sample counts, VIZ just needs a binary result.
   void BeginQuery(DeferredCommandBuffer& deferred_command_buffer,
                   uint32_t query_index, bool precise) const;
   void EndQuery(DeferredCommandBuffer& deferred_command_buffer,
                 uint32_t query_index) const;
-  void QueueQueryResolve(uint32_t query_index, bool counter = false);
-  bool has_dirty_counters() const { return !counter_dirty_indices_.empty(); }
-  bool IsCounterDirty(uint32_t query_index) const {
-    return query_index < counter_dirty_.size() &&
-           counter_dirty_[query_index] != 0;
-  }
   // Clears one acquired slot. Must be recorded outside a render pass.
   void ClearCounter(DeferredCommandBuffer& deferred_command_buffer,
                     uint32_t query_index);
@@ -126,24 +108,8 @@ class VulkanQueryPool {
   VkDeviceMemory counter_readback_memory_ = VK_NULL_HANDLE;
   uint32_t* counter_readback_mapping_ = nullptr;
   bool counter_readback_is_coherent_ = true;
-  // Slots that still hold counts from a previous occupant. Free dirty slots
-  // are listed here rather than in free_indices_.
-  std::vector<uint8_t> counter_dirty_;
-  std::vector<uint32_t> counter_dirty_indices_;
 
-  uint32_t capacity_ = 0;
-  std::vector<uint32_t> free_indices_;
-
-  // Bumped on each acquire so stale copies from recycled slots get dropped.
-  std::vector<uint32_t> index_generations_;
-
-  std::vector<uint32_t> resolve_batch_indices_;
-  std::vector<uint32_t> counter_resolve_batch_indices_;
-  // Reusable scratch for coalesced contiguous ranges during flush.
-  std::vector<ResolveRange> resolve_batch_ranges_;
-  // Reusable scratch for counter resolve barriers and copy regions.
-  std::vector<VkBufferMemoryBarrier> counter_resolve_barrier_scratch_;
-  std::vector<VkBufferCopy> counter_resolve_copy_scratch_;
+  bool tried_ = false;
 };
 
 }  // namespace vulkan

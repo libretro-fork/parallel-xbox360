@@ -153,7 +153,10 @@ bool PipelineCache::Initialize() {
       [](void* opaque, Pipeline* const& pipeline, ID3D12PipelineState* state) {
         static_cast<PipelineCache*>(opaque)->StoreCreatedPipeline(pipeline, state);
       },
-      {});
+      {},
+      [](void*, Pipeline* const& pipeline) -> bool {
+        return xe_pipeline_claim(&pipeline->publication);
+      });
   size_t creation_thread_count;
   creation_thread_count =
       std::max(logical_processor_count * 3 / 4, uint32_t(1));
@@ -357,9 +360,10 @@ void PipelineCache::InitializeShaderStorage(
       if (creation_queue_.has_threads()) {
         // Creation thread builds the Native DXIL off the main thread (the
         // deferred block in EnsurePipelineShadersTranslated), then the PSO.
-        // Nothing is drawing these yet, so they publish as they are built.
-        xe_pipeline_flag_store(&new_pipeline->publication, XE_PIPELINE_PENDING, true);
-        creation_queue_.Push(new_pipeline);
+        // Nothing is drawing these yet, so they publish as they are built, and
+        // come after all that something does draw.
+        xe_pipeline_queue(&new_pipeline->publication, true);
+        creation_queue_.PushWarmup(new_pipeline);
       } else {
         // No creation threads: build the DXIL + create the PSO here.
         if (BuildNativePipelineDxil(
@@ -438,6 +442,13 @@ void PipelineCache::ProcessDeferredDestructions() {
 }
 
 bool PipelineCache::IsCreatingPipelines() { return creation_queue_.IsBusy(); }
+
+void PipelineCache::PromotePipeline(Pipeline* pipeline) {
+  if (xe_pipeline_promote(&pipeline->publication) &&
+      !creation_queue_.TryPush(pipeline)) {
+    xe_pipeline_promote_failed(&pipeline->publication);
+  }
+}
 
 void PipelineCache::AwaitPipelineCompletion() {
   creation_queue_.AwaitCompletion();
@@ -1083,6 +1094,7 @@ bool PipelineCache::ConfigurePipeline(
   if (current_pipeline_ != nullptr &&
       current_pipeline_->description.description == description &&
       !current_pipeline_->wants_rebuild()) {
+    PromotePipeline(current_pipeline_);
     *pipeline_handle_out = current_pipeline_;
     *root_signature_out = current_pipeline_->description.root_signature;
     return true;
@@ -1101,6 +1113,7 @@ bool PipelineCache::ConfigurePipeline(
         rebuild_pipeline = found_pipeline;
         break;
       }
+      PromotePipeline(found_pipeline);
       current_pipeline_ = found_pipeline;
       *pipeline_handle_out = found_pipeline;
       *root_signature_out = found_pipeline->description.root_signature;
@@ -1169,7 +1182,7 @@ bool PipelineCache::ConfigurePipeline(
             pixel_shader ? pixel_shader->shader().ucode_data_hash() : 0);
       }
     }
-    xe_pipeline_flag_store(&new_pipeline->publication, XE_PIPELINE_PENDING, true);
+    xe_pipeline_queue(&new_pipeline->publication, false);
     creation_queue_.Push(new_pipeline);
   } else {
     // Sync mode or no creation threads: create synchronously.

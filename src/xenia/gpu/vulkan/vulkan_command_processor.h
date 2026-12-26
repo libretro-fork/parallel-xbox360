@@ -530,9 +530,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // outside a pass, the segment waits for the next. FSI queries clear a
   // dedicated counter with vkCmdFillBuffer, so they may need to open before a
   // pass begins or split an active pass around the clear.
-  void EnsureQueryResources() override;
-  void ShutdownQueryResources() override {
-    query_resolves_in_flight_.clear();
+  void CreateQueryResources();
+  void ShutdownQueryResources() {
     active_query_index_ = UINT32_MAX;
     active_query_generation_ = 0;
     active_query_is_fsi_ = false;
@@ -633,23 +632,12 @@ class VulkanCommandProcessor final : public CommandProcessor {
 
   std::vector<VkSemaphore> semaphores_free_;
 
-  struct PendingQueryResolve {
-    uint64_t submission = 0;
-    uint32_t query_index = UINT32_MAX;
-    uint32_t query_generation = 0;
-    uint32_t scale_area = 1;
-    bool fsi = false;
-    bool hybrid = false;
-    uint64_t report_handle = 0;
-    xe_viz_handle viz = {};
-  };
   uint32_t active_query_index_ = UINT32_MAX;
   uint32_t active_query_generation_ = 0;
   bool active_query_is_fsi_ = false;
   bool zpd_fsi_path_ = false;
   bool zpd_hybrid_supported_ = false;
   bool zpd_counter_index_force_update_ = true;
-  std::deque<PendingQueryResolve> query_resolves_in_flight_;
   // Fallback buffer for ZPD counter descriptor binding 1.
   VkBuffer zpd_counter_sink_buffer_ = VK_NULL_HANDLE;
   VkDeviceMemory zpd_counter_sink_buffer_memory_ = VK_NULL_HANDLE;

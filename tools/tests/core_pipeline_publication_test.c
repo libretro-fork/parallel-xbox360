@@ -62,6 +62,25 @@ static void retry_test(void) {
   }
   sthread_join(thread);concurrent_phase=0;retro_eventcount_free(&changed);
 }
+static void requests(void) {
+  xe_pipeline_publication p;xe_pipeline_publication_init(&p);
+  CHECK(!xe_pipeline_promote(&p) && !xe_pipeline_claim(&p));
+  /* What a draw asked for: no second request. */
+  xe_pipeline_queue(&p,0);CHECK(xe_pipeline_is_pending(&p) && !xe_pipeline_promote(&p));
+  CHECK(xe_pipeline_claim(&p) && !xe_pipeline_claim(&p) && xe_pipeline_is_pending(&p));
+  /* Ahead of time: one more, or again if there was no room for it. */
+  xe_pipeline_publication_init(&p);xe_pipeline_queue(&p,1);
+  CHECK(xe_pipeline_promote(&p) && !xe_pipeline_promote(&p));
+  xe_pipeline_promote_failed(&p);CHECK(xe_pipeline_promote(&p));
+  CHECK(xe_pipeline_claim(&p) && !xe_pipeline_claim(&p));
+  /* Begun meanwhile: nothing is left to ask for. */
+  xe_pipeline_promote_failed(&p);CHECK(!xe_pipeline_promote(&p));
+  xe_pipeline_publish_failure(&p);CHECK(!xe_pipeline_is_pending(&p));
+  /* A retry is a request of its own; one left of the first may serve it. */
+  xe_pipeline_queue(&p,0);CHECK(xe_pipeline_claim(&p) && !xe_pipeline_claim(&p));
+  xe_pipeline_publication_init(&p);xe_pipeline_queue(&p,1);
+  CHECK(xe_pipeline_claim(&p) && !xe_pipeline_promote(&p));
+}
 static void transitions(void) {
   xe_pipeline_publication p,copy;xe_pipeline_draw draw,saved;unsigned mask,bit;
   for(mask=0;mask<16;++mask) {
@@ -141,7 +160,7 @@ static void native_tests(void) {
 }
 #endif
 int main(void) {
-  transitions();retry_test();independent_flags();
+  requests();transitions();retry_test();independent_flags();
 #ifdef XE_PIPELINE_NATIVE_TEST
   native_tests();
 #endif

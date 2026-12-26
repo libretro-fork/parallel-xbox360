@@ -9,7 +9,6 @@
 
 #include "xenia/gpu/d3d12/d3d12_query_pool.h"
 
-#include <algorithm>
 
 #include "xenia/base/logging.h"
 #include "xenia/gpu/d3d12/deferred_command_list.h"
@@ -21,31 +20,21 @@ namespace gpu {
 namespace d3d12 {
 
 bool D3D12QueryPool::EnsureInitialized(const ui::d3d12::D3D12Provider& provider,
-                                       uint32_t requested_capacity,
-                                       bool can_recreate,
                                        bool initialize_counter) {
-  if (rtv_initialized() && (!initialize_counter || counter_initialized()) &&
-      (capacity_ == requested_capacity || !can_recreate)) {
-    return true;
+  if (tried_) {
+    return rtv_initialized();
   }
-
-  if (rtv_initialized() && capacity_ != requested_capacity) {
-    if (!can_recreate) {
-      requested_capacity = capacity_;
-    } else {
-      // Can't recreate while resolves are in-flight, that would destroy the
-      // backing resources under pending resolve or copy work.
-      assert_true(!has_pending_resolve_batch());
-      Shutdown();
-    }
-  }
+  // Once, with the context: a title that draws waits for no memory. Counters
+  // are cleared as they are taken, so none is ever stale.
+  tried_ = true;
+  xe_query_slots_reset(&slots, false);
 
   ID3D12Device* device = provider.GetDevice();
 
   if (!rtv_initialized()) {
     D3D12_QUERY_HEAP_DESC heap_desc = {};
     heap_desc.Type = D3D12_QUERY_HEAP_TYPE_OCCLUSION;
-    heap_desc.Count = requested_capacity;
+    heap_desc.Count = XE_QUERY_SLOTS;
     heap_desc.NodeMask = 0;
 
     if (FAILED(
@@ -57,9 +46,9 @@ bool D3D12QueryPool::EnsureInitialized(const ui::d3d12::D3D12Provider& provider,
     }
 
     D3D12_RESOURCE_DESC buffer_desc;
-    ui::d3d12::util::FillBufferResourceDesc(
-        buffer_desc, sizeof(uint64_t) * requested_capacity,
-        D3D12_RESOURCE_FLAG_NONE);
+    ui::d3d12::util::FillBufferResourceDesc(buffer_desc,
+                                            sizeof(uint64_t) * XE_QUERY_SLOTS,
+                                            D3D12_RESOURCE_FLAG_NONE);
 
     if (FAILED(device->CreateCommittedResource(
             &ui::d3d12::util::kHeapPropertiesReadback,
@@ -76,7 +65,7 @@ bool D3D12QueryPool::EnsureInitialized(const ui::d3d12::D3D12Provider& provider,
 
     D3D12_RANGE read_range = {};
     read_range.Begin = 0;
-    read_range.End = sizeof(uint64_t) * requested_capacity;
+    read_range.End = sizeof(uint64_t) * XE_QUERY_SLOTS;
 
     void* mapping = nullptr;
     if (FAILED(readback_buffer_->Map(0, &read_range, &mapping))) {
@@ -88,36 +77,15 @@ bool D3D12QueryPool::EnsureInitialized(const ui::d3d12::D3D12Provider& provider,
     }
 
     readback_mapping_ = reinterpret_cast<uint64_t*>(mapping);
-    capacity_ = requested_capacity;
-
-    resolve_batch_indices_.clear();
-    counter_resolve_batch_indices_.clear();
-    resolve_batch_ranges_.clear();
-
-    free_indices_.clear();
-    free_indices_.reserve(requested_capacity);
-    for (uint32_t i = requested_capacity; i > 0; --i) {
-      free_indices_.push_back(i - 1);
-    }
-    index_generations_.assign(requested_capacity, 0);
   }
 
   if (!initialize_counter || counter_initialized()) {
     return true;
   }
 
-  if (counter_readback_mapping_ && counter_readback_buffer_) {
-    D3D12_RANGE written_range = {0, 0};
-    counter_readback_buffer_->Unmap(0, &written_range);
-  }
-  counter_readback_mapping_ = nullptr;
-  counter_readback_buffer_.Reset();
-  counter_buffer_.Reset();
-  counter_resolve_batch_indices_.clear();
-
   D3D12_RESOURCE_DESC counter_buffer_desc;
   ui::d3d12::util::FillBufferResourceDesc(
-      counter_buffer_desc, XE_ZPD_SLOT_BYTES * requested_capacity,
+      counter_buffer_desc, XE_ZPD_SLOT_BYTES * XE_QUERY_SLOTS,
       D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   if (FAILED(device->CreateCommittedResource(
           &ui::d3d12::util::kHeapPropertiesDefault,
@@ -134,9 +102,9 @@ bool D3D12QueryPool::EnsureInitialized(const ui::d3d12::D3D12Provider& provider,
   counter_buffer_state_submission_ = UINT64_MAX;
 
   D3D12_RESOURCE_DESC readback_buffer_desc;
-  ui::d3d12::util::FillBufferResourceDesc(
-      readback_buffer_desc, XE_ZPD_SLOT_BYTES * requested_capacity,
-      D3D12_RESOURCE_FLAG_NONE);
+  ui::d3d12::util::FillBufferResourceDesc(readback_buffer_desc,
+                                          XE_ZPD_SLOT_BYTES * XE_QUERY_SLOTS,
+                                          D3D12_RESOURCE_FLAG_NONE);
   if (FAILED(device->CreateCommittedResource(
           &ui::d3d12::util::kHeapPropertiesReadback,
           provider.GetHeapFlagCreateNotZeroed(), &readback_buffer_desc,
@@ -152,7 +120,7 @@ bool D3D12QueryPool::EnsureInitialized(const ui::d3d12::D3D12Provider& provider,
 
   D3D12_RANGE read_range = {};
   read_range.Begin = 0;
-  read_range.End = XE_ZPD_SLOT_BYTES * requested_capacity;
+  read_range.End = XE_ZPD_SLOT_BYTES * XE_QUERY_SLOTS;
 
   void* mapping = nullptr;
   if (FAILED(counter_readback_buffer_->Map(0, &read_range, &mapping))) {
@@ -169,13 +137,10 @@ bool D3D12QueryPool::EnsureInitialized(const ui::d3d12::D3D12Provider& provider,
 }
 
 void D3D12QueryPool::Shutdown() {
-  resolve_batch_indices_.clear();
-  resolve_batch_ranges_.clear();
-  counter_resolve_batch_indices_.clear();
-  free_indices_.clear();
-  index_generations_.clear();
-
-  capacity_ = 0;
+  slots.count = 0;
+  xe_query_clear(&slots.copy_host);
+  xe_query_clear(&slots.copy_counter);
+  tried_ = false;
 
   if (readback_mapping_ && readback_buffer_) {
     // CPU never writes to this READBACK buffer - empty written range.
@@ -199,64 +164,18 @@ void D3D12QueryPool::Shutdown() {
   counter_buffer_state_submission_ = UINT64_MAX;
 }
 
-bool D3D12QueryPool::AcquireQueryIndex(uint32_t& query_index,
-                                       uint32_t& query_generation) {
-  if (free_indices_.empty()) {
-    query_index = UINT32_MAX;
-    query_generation = 0;
-    return false;
-  }
-
-  query_index = free_indices_.back();
-  free_indices_.pop_back();
-
-  assert_true(query_index < index_generations_.size());
-  // Bump the generation. Any in-flight readbacks for the slot's previous
-  // occupants are ignored.
-  query_generation = ++index_generations_[query_index];
-  return true;
-}
-
-void D3D12QueryPool::ReleaseQueryIndex(uint32_t query_index,
-                                       uint32_t query_generation) {
-  if (!GenerationMatches(query_index, query_generation)) {
-    XELOGW("D3D12QueryPool: stale release index={} gen={}", query_index,
-           query_generation);
-    return;
-  }
-
-  // Bump generation so a second release with the same generation is rejected.
-  ++index_generations_[query_index];
-  free_indices_.push_back(query_index);
-}
-
-bool D3D12QueryPool::GenerationMatches(uint32_t query_index,
-                                       uint32_t query_generation) const {
-  return query_index < index_generations_.size() &&
-         index_generations_[query_index] == query_generation;
-}
-
 void D3D12QueryPool::BeginQuery(DeferredCommandList& deferred_command_list,
                                 uint32_t query_index) const {
-  assert_true(query_heap_ && query_index < capacity_);
+  assert_true(query_heap_ && query_index < XE_QUERY_SLOTS);
   deferred_command_list.D3DBeginQuery(query_heap_.Get(),
                                       D3D12_QUERY_TYPE_OCCLUSION, query_index);
 }
 
 void D3D12QueryPool::EndQuery(DeferredCommandList& deferred_command_list,
                               uint32_t query_index) const {
-  assert_true(query_heap_ && query_index < capacity_);
+  assert_true(query_heap_ && query_index < XE_QUERY_SLOTS);
   deferred_command_list.D3DEndQuery(query_heap_.Get(),
                                     D3D12_QUERY_TYPE_OCCLUSION, query_index);
-}
-
-void D3D12QueryPool::QueueQueryResolve(uint32_t query_index, bool counter) {
-  assert_true(query_index < capacity_);
-  if (counter) {
-    counter_resolve_batch_indices_.push_back(query_index);
-    return;
-  }
-  resolve_batch_indices_.push_back(query_index);
 }
 
 void D3D12QueryPool::TransitionCounterBuffer(
@@ -283,7 +202,7 @@ void D3D12QueryPool::TransitionCounterBuffer(
 
 void D3D12QueryPool::ClearCounter(DeferredCommandList& deferred_command_list,
                                   uint64_t submission, uint32_t query_index) {
-  assert_true(counter_initialized() && query_index < capacity_);
+  assert_true(counter_initialized() && query_index < XE_QUERY_SLOTS);
   // WriteBufferImmediate writes as a copy, so the buffer must be in COPY_DEST.
   // The transition also orders this reset after any atomic adds from the
   // previous query that owned the same slot.
@@ -308,49 +227,24 @@ void D3D12QueryPool::ClearCounter(DeferredCommandList& deferred_command_list,
 void D3D12QueryPool::FlushResolveBatch(
     DeferredCommandList& deferred_command_list, uint64_t submission,
     bool submission_open) {
-  if (!submission_open || (resolve_batch_indices_.empty() &&
-                           counter_resolve_batch_indices_.empty())) {
+  if (!submission_open ||
+      (!slots.copy_host.count && !slots.copy_counter.count)) {
     return;
   }
+  xe_query_run run = {0, 0};
 
-  // Sorts indices, coalesces contiguous runs into resolve_batch_ranges_, and
-  // clears the index list.
-  auto build_ranges = [this](std::vector<uint32_t>& indices) {
-    std::ranges::sort(indices);
-    resolve_batch_ranges_.clear();
-    uint32_t range_start = 0;
-    uint32_t range_count = 0;
-    for (uint32_t index : indices) {
-      if (range_count == 0) {
-        range_start = index;
-        range_count = 1;
-        continue;
-      }
-      if (index == range_start + range_count) {
-        ++range_count;
-        continue;
-      }
-      resolve_batch_ranges_.push_back({range_start, range_count});
-      range_start = index;
-      range_count = 1;
-    }
-    if (range_count != 0) {
-      resolve_batch_ranges_.push_back({range_start, range_count});
-    }
-    indices.clear();
-  };
-
-  if (!resolve_batch_indices_.empty()) {
+  if (slots.copy_host.count) {
     assert_true(rtv_initialized());
-    build_ranges(resolve_batch_indices_);
-    for (const ResolveRange& range : resolve_batch_ranges_) {
+    while (
+        xe_query_next(&slots.copy_host, nullptr, run.start + run.count, &run)) {
       deferred_command_list.D3DResolveQueryData(
-          query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, range.start,
-          range.count, readback_buffer_.Get(), range.start * sizeof(uint64_t));
+          query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, run.start, run.count,
+          readback_buffer_.Get(), run.start * sizeof(uint64_t));
     }
+    xe_query_clear(&slots.copy_host);
   }
 
-  if (counter_resolve_batch_indices_.empty()) {
+  if (!slots.copy_counter.count) {
     return;
   }
 
@@ -363,14 +257,15 @@ void D3D12QueryPool::FlushResolveBatch(
   TransitionCounterBuffer(deferred_command_list, submission,
                           D3D12_RESOURCE_STATE_COPY_SOURCE);
 
-  build_ranges(counter_resolve_batch_indices_);
-  for (const ResolveRange& range : resolve_batch_ranges_) {
-    uint64_t offset = static_cast<uint64_t>(range.start) * XE_ZPD_SLOT_BYTES;
-    uint64_t size = static_cast<uint64_t>(range.count) * XE_ZPD_SLOT_BYTES;
-    deferred_command_list.D3DCopyBufferRegion(counter_readback_buffer_.Get(),
-                                              offset, counter_buffer_.Get(),
-                                              offset, size);
+  run.start = run.count = 0;
+  while (xe_query_next(&slots.copy_counter, nullptr, run.start + run.count,
+                       &run)) {
+    const uint64_t offset = uint64_t(run.start) * XE_ZPD_SLOT_BYTES;
+    deferred_command_list.D3DCopyBufferRegion(
+        counter_readback_buffer_.Get(), offset, counter_buffer_.Get(), offset,
+        uint64_t(run.count) * XE_ZPD_SLOT_BYTES);
   }
+  xe_query_clear(&slots.copy_counter);
 
   TransitionCounterBuffer(deferred_command_list, submission,
                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -379,7 +274,7 @@ void D3D12QueryPool::FlushResolveBatch(
 xe_zpd_counts D3D12QueryPool::GetQueryReadbackValue(uint32_t query_index,
                                                     bool counter,
                                                     bool hybrid) const {
-  assert_true(query_index < capacity_ && readback_mapping_);
+  assert_true(query_index < XE_QUERY_SLOTS && readback_mapping_);
   const uint32_t* counter_slot =
       counter_readback_mapping_
           ? counter_readback_mapping_ + query_index * XE_ZPD_SLOT_WORDS

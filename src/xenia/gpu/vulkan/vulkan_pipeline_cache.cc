@@ -362,6 +362,10 @@ bool VulkanPipelineCache::Initialize() {
       [](void* opaque) {
         return new CreationContext{static_cast<VulkanPipelineCache*>(opaque)->guest_shader_cache_
             .CreateWorkerTranslator()};
+      },
+      [](void*, const PipelineCreationArguments& creation_arguments) -> bool {
+        return xe_pipeline_claim(
+            &creation_arguments.pipeline->second.publication);
       });
   size_t creation_thread_count;
   creation_thread_count =
@@ -621,15 +625,24 @@ bool VulkanPipelineCache::ConfigurePipeline(
           zpd_total, viz_survey, description)) {
     return false;
   }
+  // One from the storage that is still in line behind all the others there is
+  // asked for once more, ahead of them.
+  bool promote = false;
   if (last_pipeline_ && last_pipeline_->first == description) {
-    *pipeline_out = &last_pipeline_->second;
-    return true;
+    promote = xe_pipeline_promote(&last_pipeline_->second.publication);
+    if (!promote) {
+      *pipeline_out = &last_pipeline_->second;
+      return true;
+    }
   }
   auto it = pipelines_.find(description);
   if (it != pipelines_.end()) {
     last_pipeline_ = &*it;
-    *pipeline_out = &it->second;
-    return true;
+    promote = promote || xe_pipeline_promote(&it->second.publication);
+    if (!promote) {
+      *pipeline_out = &it->second;
+      return true;
+    }
   }
 
   // Create the pipeline if not the latest and not already existing. For an
@@ -665,9 +678,11 @@ bool VulkanPipelineCache::ConfigurePipeline(
   }
 
   auto& pipeline_pair =
-      *pipelines_.emplace(description, Pipeline(pipeline_layout)).first;
+      promote ? *it
+              : *pipelines_.emplace(description, Pipeline(pipeline_layout))
+                     .first;
 
-  if (storage_writer_.is_active()) {
+  if (storage_writer_.is_active() && !promote) {
     VulkanShader& vs = static_cast<VulkanShader&>(vertex_shader->shader());
     if (vs.try_set_ucode_storage_index(storage_writer_.storage_index())) {
       storage_writer_.QueueShaderWrite(&vs);
@@ -707,6 +722,24 @@ bool VulkanPipelineCache::ConfigurePipeline(
           static_cast<uint32_t>(description.tessellation_patch));
       return false;
     }
+  }
+
+  if (promote) {
+    PipelineCreationArguments creation_arguments;
+    creation_arguments.pipeline = &pipeline_pair;
+    creation_arguments.vertex_shader = vertex_shader;
+    creation_arguments.pixel_shader = pixel_shader;
+    creation_arguments.geometry_shader = geometry_shader;
+    creation_arguments.tessellation_vertex_shader = tessellation_vertex_shader;
+    creation_arguments.tessellation_control_shader =
+        tessellation_control_shader;
+    creation_arguments.render_pass = render_pass;
+    creation_arguments.render_pass_key = render_pass_key;
+    if (!creation_queue_.TryPush(creation_arguments)) {
+      xe_pipeline_promote_failed(&pipeline_pair.second.publication);
+    }
+    *pipeline_out = &pipeline_pair.second;
+    return true;
   }
 
   // Pipeline hot-swap: When async mode is enabled, we have creation threads and
@@ -790,7 +823,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
         tessellation_control_shader;
     creation_arguments.render_pass = render_pass;
     creation_arguments.render_pass_key = render_pass_key;
-    xe_pipeline_flag_store(&pipeline_pair.second.publication, XE_PIPELINE_PENDING, true);
+    xe_pipeline_queue(&pipeline_pair.second.publication, false);
     creation_queue_.Push(creation_arguments);
   } else {
     // Sync mode (no creation threads / async off / no pixel shader): translate
@@ -2515,10 +2548,11 @@ void VulkanPipelineCache::InitializeShaderStorage(
       creation_arguments.render_pass = render_pass;
       creation_arguments.render_pass_key = pipeline_description.render_pass_key;
       if (creation_queue_.has_threads()) {
-        // Nothing is drawing these yet, so they publish as they are built.
-        xe_pipeline_flag_store(&creation_arguments.pipeline->second.publication,
-            XE_PIPELINE_PENDING, true);
-        creation_queue_.Push(creation_arguments);
+        // Nothing is drawing these yet, so they publish as they are built, and
+        // come after all that something does draw.
+        xe_pipeline_queue(&creation_arguments.pipeline->second.publication,
+                          true);
+        creation_queue_.PushWarmup(creation_arguments);
       } else {
         // No creation threads - create synchronously.
         EnsurePipelineCreated(creation_arguments);

@@ -1370,7 +1370,7 @@ bool D3D12CommandProcessor::SetupContext() {
 
   // Initialize the occlusion query pool and resources.
   host_query_pool_ = std::make_unique<D3D12QueryPool>();
-  EnsureQueryResources();
+  CreateQueryResources();
   CreateVIZPredicateBuffer();
 
   retro_atomic_store_relaxed_int(&pix_capture_requested_, 0);
@@ -4837,18 +4837,9 @@ bool D3D12CommandProcessor::SwitchToNewBindlessSamplerHeap() {
   return true;
 }
 
-void D3D12CommandProcessor::EnsureQueryResources() {
+void D3D12CommandProcessor::CreateQueryResources() {
   // Also when reports are faked: VIZ surveys may be switched on later, and
   // nothing is made while a title draws.
-  if (!host_query_pool_) {
-    return;
-  }
-
-  bool can_recreate = !zpd_.current.handle && !active_segment_.segment_active &&
-                      active_query_index_ == UINT32_MAX &&
-                      !active_query_is_rov_ &&
-                      !host_query_pool_->has_pending_resolve_batch() &&
-                      query_resolves_in_flight_.empty();
   bool rov_path = render_target_cache_ &&
                   render_target_cache_->GetPath() ==
                       RenderTargetCache::Path::kPixelShaderInterlock;
@@ -4861,11 +4852,10 @@ void D3D12CommandProcessor::EnsureQueryResources() {
   ID3D12Resource* counter_buffer = nullptr;
   uint32_t counter_capacity = 0;
   if (host_query_pool_->EnsureInitialized(GetD3D12Provider(),
-                                          kQueryPoolCapacity, can_recreate,
                                           can_initialize_counter) &&
       host_query_pool_->counter_initialized()) {
     counter_buffer = host_query_pool_->counter_buffer();
-    counter_capacity = host_query_pool_->capacity();
+    counter_capacity = XE_QUERY_SLOTS;
   }
   if (bindless_resources_used_) {
     WriteZPDCounterRawUAVDescriptor(GetD3D12Provider().OffsetViewDescriptor(
@@ -4909,11 +4899,11 @@ bool D3D12CommandProcessor::CanOpenQuery() const { return submission_open_; }
 CommandProcessor::QueryOpenResult D3D12CommandProcessor::OpenQuery(
     bool can_close_submission) {
   bool use_rov_path = zpd_rov_path_ && host_query_pool_->counter_initialized();
-  bool is_pool_exhausted = !host_query_pool_->has_free_indices();
+  bool is_pool_exhausted = !host_query_pool_->slots.unused.count;
 
   if (is_pool_exhausted) {
     PumpQueryResolves();
-    is_pool_exhausted = !host_query_pool_->has_free_indices();
+    is_pool_exhausted = !host_query_pool_->slots.unused.count;
   }
 
   if (is_pool_exhausted) {
@@ -4925,8 +4915,8 @@ CommandProcessor::QueryOpenResult D3D12CommandProcessor::OpenQuery(
     // hand a slot back. If it's still in the open submission, close that when
     // allowed and let the next draw retry.
     uint64_t wait_for = 0;
-    if (!query_resolves_in_flight_.empty()) {
-      wait_for = query_resolves_in_flight_.front().submission;
+    if (host_query_pool_->slots.count) {
+      wait_for = xe_query_oldest(&host_query_pool_->slots)->submission;
     }
 
     uint64_t completed_submission = GetCompletedSubmission();
@@ -4942,7 +4932,7 @@ CommandProcessor::QueryOpenResult D3D12CommandProcessor::OpenQuery(
 
       completion_timeline_->AwaitSubmissionAndUpdateCompleted(wait_for);
       PumpQueryResolves();
-      is_pool_exhausted = !host_query_pool_->has_free_indices();
+      is_pool_exhausted = !host_query_pool_->slots.unused.count;
     }
   }
 
@@ -4950,8 +4940,9 @@ CommandProcessor::QueryOpenResult D3D12CommandProcessor::OpenQuery(
     return QueryOpenResult::kDeferred;
   }
 
-  if (!host_query_pool_->AcquireQueryIndex(active_query_index_,
-                                           active_query_generation_)) {
+  active_query_index_ = xe_query_acquire(&host_query_pool_->slots,
+                                         &active_query_generation_);
+  if (active_query_index_ == XE_QUERY_NONE) {
     return QueryOpenResult::kFailed;
   }
 
@@ -4981,12 +4972,12 @@ bool D3D12CommandProcessor::CloseQuery(uint64_t report_handle,
                                        const xe_viz_handle& viz,
                                        uint64_t& out_submission) {
   if (active_query_is_rov_) {
-    host_query_pool_->QueueQueryResolve(active_query_index_, true);
+    xe_query_put(&host_query_pool_->slots.copy_counter, active_query_index_);
   } else {
     host_query_pool_->EndQuery(deferred_command_list_, active_query_index_);
-    host_query_pool_->QueueQueryResolve(active_query_index_, false);
+    xe_query_put(&host_query_pool_->slots.copy_host, active_query_index_);
     if (active_segment_.hybrid) {
-      host_query_pool_->QueueQueryResolve(active_query_index_, true);
+      xe_query_put(&host_query_pool_->slots.copy_counter, active_query_index_);
     }
   }
 
@@ -5028,16 +5019,16 @@ bool D3D12CommandProcessor::CloseQuery(uint64_t report_handle,
     }
   }
 
-  PendingQueryResolve resolve;
+  xe_query_answer resolve;
   resolve.submission = GetCurrentSubmission();
-  resolve.query_index = active_query_index_;
-  resolve.query_generation = active_query_generation_;
+  resolve.slot = active_query_index_;
+  resolve.use = active_query_generation_;
   resolve.scale_area = GetZPDScaleArea();
-  resolve.rov = active_query_is_rov_;
+  resolve.counter = active_query_is_rov_;
   resolve.hybrid = active_segment_.hybrid;
-  resolve.report_handle = report_handle;
+  resolve.report = report_handle;
   resolve.viz = viz;
-  query_resolves_in_flight_.push_back(resolve);
+  xe_query_expect(&host_query_pool_->slots, &resolve);
 
   out_submission = resolve.submission;
 
@@ -5048,25 +5039,21 @@ bool D3D12CommandProcessor::CloseQuery(uint64_t report_handle,
 }
 
 void D3D12CommandProcessor::PumpQueryResolves() {
-  if (!host_query_pool_ || query_resolves_in_flight_.empty()) {
+  if (!host_query_pool_ || !host_query_pool_->slots.count) {
     return;
   }
 
   uint64_t completed = GetCompletedSubmission();
-  while (!query_resolves_in_flight_.empty() &&
-         query_resolves_in_flight_.front().submission <= completed) {
-    PendingQueryResolve resolve = query_resolves_in_flight_.front();
-    query_resolves_in_flight_.pop_front();
-
-    if (!host_query_pool_->GenerationMatches(resolve.query_index,
-                                             resolve.query_generation)) {
+  xe_query_answer resolve;
+  while (xe_query_arrived(&host_query_pool_->slots, completed, &resolve)) {
+    if (!xe_query_is(&host_query_pool_->slots, resolve.slot, resolve.use)) {
       continue;
     }
     const xe_zpd_counts raw_counts = host_query_pool_->GetQueryReadbackValue(
-        resolve.query_index, resolve.rov, resolve.hybrid);
-    host_query_pool_->ReleaseQueryIndex(resolve.query_index,
-                                        resolve.query_generation);
-    OnQueryResolved(resolve.report_handle, resolve.viz, raw_counts,
+        resolve.slot, resolve.counter, resolve.hybrid);
+    xe_query_release(&host_query_pool_->slots, resolve.slot, resolve.use,
+                     false);
+    OnQueryResolved(resolve.report, resolve.viz, raw_counts,
                     resolve.scale_area);
   }
 }
@@ -5166,7 +5153,7 @@ void D3D12CommandProcessor::WriteZPDCounterRawUAVDescriptor(
   if (host_query_pool_ && host_query_pool_->counter_initialized()) {
     ui::d3d12::util::CreateBufferRawUAV(
         device, handle, host_query_pool_->counter_buffer(),
-        XE_ZPD_SLOT_BYTES * host_query_pool_->capacity());
+        XE_ZPD_SLOT_BYTES * XE_QUERY_SLOTS);
     return;
   }
 

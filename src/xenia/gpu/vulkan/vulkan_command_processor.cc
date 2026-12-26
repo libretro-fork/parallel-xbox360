@@ -568,7 +568,7 @@ bool VulkanCommandProcessor::SetupContext() {
   zpd_draw_resolution_scale_y_ = draw_resolution_scale_y;
 
   const VkDeviceSize zpd_counter_sink_range =
-      XE_ZPD_SLOT_BYTES * kQueryPoolCapacity;
+      XE_ZPD_SLOT_BYTES * XE_QUERY_SLOTS;
   if (zpd_counter_binding_used &&
       !ui::vulkan::util::CreateDedicatedAllocationBuffer(
           vulkan_device, zpd_counter_sink_range,
@@ -1440,7 +1440,7 @@ bool VulkanCommandProcessor::SetupContext() {
 
   // Initialize the occlusion query pool and resources.
   host_query_pool_ = std::make_unique<VulkanQueryPool>();
-  EnsureQueryResources();
+  CreateQueryResources();
   CreateVIZPredicateBuffer();
 #if XE_OPTION_PROFILING
   CreateGpuTimeQueryPool();
@@ -2839,7 +2839,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
 
   // Clear released ZPD counter slots while no pass is open, so a hybrid query
   // opening inside this pass finds a clean slot without breaking it.
-  if (host_query_pool_ && host_query_pool_->has_dirty_counters()) {
+  if (host_query_pool_ && host_query_pool_->slots.unused_stale) {
     host_query_pool_->FlushCounterClears(deferred_command_buffer_);
   }
 
@@ -4701,32 +4701,20 @@ bool VulkanCommandProcessor::IssueCopy() {
   return true;
 }
 
-void VulkanCommandProcessor::EnsureQueryResources() {
+void VulkanCommandProcessor::CreateQueryResources() {
   // Also when reports are faked: VIZ surveys may be switched on later, and
   // nothing is made while a title draws.
-  if (!host_query_pool_) {
-    return;
-  }
-
-  bool can_recreate = !zpd_.current.handle && !active_segment_.segment_active &&
-                      active_query_index_ == UINT32_MAX &&
-                      !active_query_is_fsi_ &&
-                      !host_query_pool_->has_pending_resolve_batch() &&
-                      query_resolves_in_flight_.empty();
-
   bool fsi_path = render_target_cache_ &&
                   render_target_cache_->GetPath() ==
                       RenderTargetCache::Path::kPixelShaderInterlock;
   zpd_fsi_path_ = fsi_path;
 
   // Hybrid queries need the counter too.
-  if (host_query_pool_->EnsureInitialized(GetVulkanDevice(), kQueryPoolCapacity,
-                                          can_recreate,
+  if (host_query_pool_->EnsureInitialized(GetVulkanDevice(),
                                           fsi_path || zpd_hybrid_supported_) &&
       host_query_pool_->counter_initialized()) {
     VkBuffer counter_buffer = host_query_pool_->counter_buffer();
-    VkDeviceSize counter_range =
-        XE_ZPD_SLOT_BYTES * host_query_pool_->capacity();
+    VkDeviceSize counter_range = XE_ZPD_SLOT_BYTES * XE_QUERY_SLOTS;
     if (zpd_counter_descriptor_buffer_ != counter_buffer ||
         zpd_counter_descriptor_range_ != counter_range) {
       VkDescriptorBufferInfo counter_descriptor_buffer_info;
@@ -4783,7 +4771,7 @@ bool VulkanCommandProcessor::IsQueryPoolReady() const {
   if (!zpd_fsi_path_) {
     return true;
   }
-  VkDeviceSize counter_range = XE_ZPD_SLOT_BYTES * host_query_pool_->capacity();
+  VkDeviceSize counter_range = XE_ZPD_SLOT_BYTES * XE_QUERY_SLOTS;
   return host_query_pool_->counter_initialized() &&
          zpd_counter_descriptor_buffer_ == host_query_pool_->counter_buffer() &&
          zpd_counter_descriptor_range_ == counter_range;
@@ -4816,11 +4804,11 @@ CommandProcessor::QueryOpenResult VulkanCommandProcessor::OpenQuery(
   // reentering the render pass, and try again.
   bool retried_after_submission_flip = false;
   while (true) {
-    bool is_pool_exhausted = !host_query_pool_->has_free_indices();
+    bool is_pool_exhausted = !host_query_pool_->slots.unused.count;
 
     if (is_pool_exhausted) {
       PumpQueryResolves();
-      is_pool_exhausted = !host_query_pool_->has_free_indices();
+      is_pool_exhausted = !host_query_pool_->slots.unused.count;
     }
 
     if (is_pool_exhausted && zpd_mode_ != ZPDMode::kStrict) {
@@ -4828,8 +4816,8 @@ CommandProcessor::QueryOpenResult VulkanCommandProcessor::OpenQuery(
     }
 
     uint64_t wait_for = 0;
-    if (is_pool_exhausted && !query_resolves_in_flight_.empty()) {
-      wait_for = query_resolves_in_flight_.front().submission;
+    if (is_pool_exhausted && host_query_pool_->slots.count) {
+      wait_for = xe_query_oldest(&host_query_pool_->slots)->submission;
     }
 
     if (wait_for == 0) {
@@ -4882,8 +4870,9 @@ CommandProcessor::QueryOpenResult VulkanCommandProcessor::OpenQuery(
     return QueryOpenResult::kDeferred;
   }
 
-  if (!host_query_pool_->AcquireQueryIndex(active_query_index_,
-                                           active_query_generation_)) {
+  active_query_index_ = xe_query_acquire(&host_query_pool_->slots,
+                                         &active_query_generation_);
+  if (active_query_index_ == XE_QUERY_NONE) {
     return QueryOpenResult::kFailed;
   }
 
@@ -4898,7 +4887,7 @@ CommandProcessor::QueryOpenResult VulkanCommandProcessor::OpenQuery(
   // Clear the slot here if it's still dirty so a recycled index never inherits
   // old counts.
   if (active_query_is_fsi_) {
-    if (host_query_pool_->IsCounterDirty(active_query_index_)) {
+    if (xe_query_has(&host_query_pool_->slots.stale, active_query_index_)) {
       if (in_render_pass_) {
         VkRenderPass saved_render_pass = current_render_pass_;
         const VulkanRenderTargetCache::Framebuffer* saved_framebuffer =
@@ -4920,7 +4909,7 @@ CommandProcessor::QueryOpenResult VulkanCommandProcessor::OpenQuery(
   if (active_segment_.hybrid) {
     // Dirty slots are cleared in bulk before the next render pass begins, so
     // wait for that rather than splitting this one.
-    if (host_query_pool_->IsCounterDirty(active_query_index_)) {
+    if (xe_query_has(&host_query_pool_->slots.stale, active_query_index_)) {
       host_query_pool_->ReleaseQueryIndex(active_query_index_,
                                           active_query_generation_);
       active_query_index_ = UINT32_MAX;
@@ -4945,12 +4934,12 @@ bool VulkanCommandProcessor::CloseQuery(uint64_t report_handle,
   }
 
   if (active_query_is_fsi_) {
-    host_query_pool_->QueueQueryResolve(active_query_index_, true);
+    xe_query_put(&host_query_pool_->slots.copy_counter, active_query_index_);
   } else {
     host_query_pool_->EndQuery(deferred_command_buffer_, active_query_index_);
-    host_query_pool_->QueueQueryResolve(active_query_index_, false);
+    xe_query_put(&host_query_pool_->slots.copy_host, active_query_index_);
     if (active_segment_.hybrid) {
-      host_query_pool_->QueueQueryResolve(active_query_index_, true);
+      xe_query_put(&host_query_pool_->slots.copy_counter, active_query_index_);
     }
   }
 
@@ -4975,16 +4964,16 @@ bool VulkanCommandProcessor::CloseQuery(uint64_t report_handle,
     }
   }
 
-  PendingQueryResolve resolve;
+  xe_query_answer resolve;
   resolve.submission = GetCurrentSubmission();
-  resolve.query_index = active_query_index_;
-  resolve.query_generation = active_query_generation_;
+  resolve.slot = active_query_index_;
+  resolve.use = active_query_generation_;
   resolve.scale_area = GetZPDScaleArea();
-  resolve.fsi = active_query_is_fsi_;
+  resolve.counter = active_query_is_fsi_;
   resolve.hybrid = active_segment_.hybrid;
-  resolve.report_handle = report_handle;
+  resolve.report = report_handle;
   resolve.viz = viz;
-  query_resolves_in_flight_.push_back(resolve);
+  xe_query_expect(&host_query_pool_->slots, &resolve);
 
   out_submission = resolve.submission;
 
@@ -4998,32 +4987,27 @@ bool VulkanCommandProcessor::CloseQuery(uint64_t report_handle,
 }
 
 void VulkanCommandProcessor::PumpQueryResolves() {
-  if (!host_query_pool_ || query_resolves_in_flight_.empty()) {
+  if (!host_query_pool_ || !host_query_pool_->slots.count) {
     return;
   }
 
   uint64_t completed = GetCompletedSubmission();
-  if (query_resolves_in_flight_.front().submission > completed) {
+  if (xe_query_oldest(&host_query_pool_->slots)->submission > completed) {
     return;
   }
 
   // Invalidate CPU cache before reading results on non-coherent memory.
   host_query_pool_->InvalidateReadback();
 
-  while (!query_resolves_in_flight_.empty() &&
-         query_resolves_in_flight_.front().submission <= completed) {
-    PendingQueryResolve resolve = query_resolves_in_flight_.front();
-    query_resolves_in_flight_.pop_front();
-
-    if (!host_query_pool_->GenerationMatches(resolve.query_index,
-                                             resolve.query_generation)) {
+  xe_query_answer resolve;
+  while (xe_query_arrived(&host_query_pool_->slots, completed, &resolve)) {
+    if (!xe_query_is(&host_query_pool_->slots, resolve.slot, resolve.use)) {
       continue;
     }
     const xe_zpd_counts raw_counts = host_query_pool_->GetQueryReadbackValue(
-        resolve.query_index, resolve.fsi, resolve.hybrid);
-    host_query_pool_->ReleaseQueryIndex(resolve.query_index,
-                                        resolve.query_generation);
-    OnQueryResolved(resolve.report_handle, resolve.viz, raw_counts,
+        resolve.slot, resolve.counter, resolve.hybrid);
+    host_query_pool_->ReleaseQueryIndex(resolve.slot, resolve.use);
+    OnQueryResolved(resolve.report, resolve.viz, raw_counts,
                     resolve.scale_area);
   }
 }

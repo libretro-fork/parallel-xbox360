@@ -425,7 +425,8 @@ that answers when it is told to: what is drawn, left out or left to the GPU,
 the option switched in the middle of a query, and what the Direct3D library
 makes of two reports. `core_viz_test.c` and `core_zpd_test.c` cover
 `core_viz.h` and `core_zpd.h` by themselves, answers in any order, late, lost
-or for an earlier use of a query among them.
+or for an earlier use of a query among them. `core_query_slots_test.c`
+holds `core_query_slots.h` against a plain list of the host's queries.
 
 `run_guest_xam_tests.sh` and `.cmd` do the same for XAM and for the thread and wait
 exports: streams and datagrams on the loopback, waits, tasks, threads that cannot be

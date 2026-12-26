@@ -589,9 +589,8 @@ class D3D12CommandProcessor final : public CommandProcessor {
   // BeginQuery/EndQuery must be in the same command list, segments split at
   // EndSubmission, resume at BeginSubmission. Coalesced ResolveQueryData and
   // counter copies are emitted at submit.
-  void EnsureQueryResources() override;
-  void ShutdownQueryResources() override {
-    query_resolves_in_flight_.clear();
+  void CreateQueryResources();
+  void ShutdownQueryResources() {
     active_query_index_ = UINT32_MAX;
     active_query_generation_ = 0;
     active_query_is_rov_ = false;
@@ -632,22 +631,11 @@ class D3D12CommandProcessor final : public CommandProcessor {
 
   bool cache_clear_requested_ = false;
 
-  struct PendingQueryResolve {
-    uint64_t submission = 0;
-    uint32_t query_index = UINT32_MAX;
-    uint32_t query_generation = 0;
-    uint32_t scale_area = 1;
-    bool rov = false;
-    bool hybrid = false;
-    uint64_t report_handle = 0;
-    xe_viz_handle viz = {};
-  };
   uint32_t active_query_index_ = UINT32_MAX;
   uint32_t active_query_generation_ = 0;
   bool active_query_is_rov_ = false;
   bool zpd_rov_path_ = false;
   bool zpd_hybrid_supported_ = false;
-  std::deque<PendingQueryResolve> query_resolves_in_flight_;
 
   std::unique_ptr<ui::d3d12::D3D12GPUCompletionTimeline> completion_timeline_;
   bool submission_open_ = false;

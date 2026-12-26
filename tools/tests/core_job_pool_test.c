@@ -177,8 +177,119 @@ static int dependency_test(void)
    puts("PASS: 128 target publications return with three unrelated jobs still held, including failed creation");
    return 1;
 }
+/* A lower pool: its jobs come last, and all of them come. */
+struct lower_state {
+   xe_job_pool *pool, *lower;
+   unsigned order[64], count;
+   xe_pipeline_publication pipelines[JOBS];
+   retro_atomic_int_t made[JOBS], idle, discarded;
+};
+struct lower_job { unsigned id; };
+static void lower_do(struct lower_state *state, xe_job_pool *pool, void *payload, uint64_t lease)
+{
+   const unsigned id = ((struct lower_job *)payload)->id;
+   if (state->count < 64) state->order[state->count++] = id;
+   CHECK(xe_job_pool_finish(pool, lease));
+}
+static void lower_run_first(void *opaque, void *payload, void *context, uint64_t lease)
+{ (void)context; lower_do((struct lower_state *)opaque, ((struct lower_state *)opaque)->pool, payload, lease); }
+static void lower_run_last(void *opaque, void *payload, void *context, uint64_t lease)
+{ (void)context; lower_do((struct lower_state *)opaque, ((struct lower_state *)opaque)->lower, payload, lease); }
+static void lower_make(struct lower_state *state, xe_job_pool *pool, void *payload, uint64_t lease)
+{
+   const unsigned id = ((struct lower_job *)payload)->id;
+   xe_pipeline_publication *pipeline = &state->pipelines[id];
+   if (xe_pipeline_claim(pipeline)) {
+      retro_atomic_fetch_add_int(&state->made[id], 1);
+      xe_pipeline_handle_store(pipeline, id + 1);
+      xe_pipeline_flag_store(pipeline, XE_PIPELINE_PENDING, 0);
+   }
+   CHECK(xe_job_pool_finish(pool, lease));
+}
+static void lower_make_first(void *opaque, void *payload, void *context, uint64_t lease)
+{ (void)context; lower_make((struct lower_state *)opaque, ((struct lower_state *)opaque)->pool, payload, lease); }
+static void lower_make_last(void *opaque, void *payload, void *context, uint64_t lease)
+{ (void)context; lower_make((struct lower_state *)opaque, ((struct lower_state *)opaque)->lower, payload, lease); }
+static void lower_discard(void *opaque, void *payload)
+{ (void)payload; retro_atomic_fetch_add_int(&((struct lower_state *)opaque)->discarded, 1); }
+static void lower_idle(void *opaque)
+{ retro_atomic_fetch_add_int(&((struct lower_state *)opaque)->idle, 1); }
+static void lower_submit(xe_job_pool *pool, unsigned id)
+{
+   struct lower_job *job = (struct lower_job *)xe_job_pool_begin(pool);
+   CHECK(job);
+   job->id = id;
+   xe_job_pool_commit(pool);
+}
+static void lower_test(struct lower_state *state)
+{
+   static const unsigned expected[] = {100, 101, 0, 102, 1, 2};
+   unsigned round, i, twice = 0;
+   memset(state, 0, sizeof(*state));
+   state->pool = xe_job_pool_new(16, sizeof(struct lower_job), "Upper", lower_run_first, lower_discard, NULL, NULL, NULL, state);
+   state->lower = xe_job_pool_new(16, sizeof(struct lower_job), "Lower", lower_run_last, lower_discard, NULL, NULL, NULL, state);
+   CHECK(state->pool && state->lower);
+   xe_job_pool_set_lower(state->pool, state->lower);
+   for (i = 0; i < 3; ++i) lower_submit(state->lower, i);
+   CHECK(xe_job_pool_busy(state->pool) && xe_job_pool_busy(state->lower));
+   CHECK(!xe_job_pool_run_one(state->pool, NULL));
+   lower_submit(state->pool, 100); lower_submit(state->pool, 101);
+   for (i = 0; i < 3; ++i) CHECK(xe_job_pool_run_next(state->pool, NULL));
+   lower_submit(state->pool, 102);
+   while (xe_job_pool_run_next(state->pool, NULL)) {}
+   CHECK(state->count == 6 && !memcmp(state->order, expected, sizeof(expected)));
+   CHECK(!xe_job_pool_busy(state->pool));
+   lower_submit(state->lower, 0); lower_submit(state->pool, 1);
+   xe_job_pool_clear(state->pool);
+   CHECK(retro_atomic_load_acquire_int(&state->discarded) == 2 && !xe_job_pool_busy(state->pool));
+   xe_job_pool_free(state->pool); xe_job_pool_free(state->lower);
+   /* Pipelines asked for ahead of time, and some of them again by a draw while
+    * they wait: each is made once. The draw can wait for its own. */
+   for (round = 0; round < 6; ++round) {
+      memset(state, 0, sizeof(*state));
+      state->pool = xe_job_pool_new(64, sizeof(struct lower_job), "Upper", lower_make_first, lower_discard, NULL, NULL, lower_idle, state);
+      state->lower = xe_job_pool_new(1024, sizeof(struct lower_job), "Lower", lower_make_last, lower_discard, NULL, NULL, NULL, state);
+      CHECK(state->pool && state->lower);
+      xe_job_pool_set_lower(state->pool, state->lower);
+      CHECK(xe_job_pool_set_threads(state->pool, 1 + round));
+      xe_job_pool_arm_idle(state->pool, 1);
+      for (i = 0; i < JOBS; ++i) {
+         xe_pipeline_publication_init(&state->pipelines[i]);
+         xe_pipeline_queue(&state->pipelines[i], 1);
+         lower_submit(state->lower, i);
+         if (i % 7 == 0) {
+            unsigned draw = i - i / 7 % 512;
+            if (draw > i) draw = i;
+            if (xe_pipeline_promote(&state->pipelines[draw])) {
+               lower_submit(state->pool, draw); ++twice;
+               CHECK(!xe_pipeline_promote(&state->pipelines[draw]));
+               if (i % 3 == 0) {
+                  xe_job_pool_await_pending(state->pool, xe_pipeline_is_pending, &state->pipelines[draw]);
+                  CHECK(xe_pipeline_handle_load(&state->pipelines[draw]) == draw + 1);
+               }
+            }
+         }
+         if (i % 911 == 0) {
+            xe_job_pool_await(state->pool);
+            CHECK(retro_atomic_load_acquire_int(&state->made[i]) == 1);
+            xe_job_pool_arm_idle(state->pool, 1);
+         }
+      }
+      xe_job_pool_await(state->pool);
+      for (i = 0; i < JOBS; ++i) {
+         CHECK(retro_atomic_load_acquire_int(&state->made[i]) == 1);
+         CHECK(!xe_pipeline_flags_load(&state->pipelines[i]));
+      }
+      CHECK(xe_job_pool_set_threads(state->pool, 0));
+      CHECK(retro_atomic_load_acquire_int(&state->idle) > 0);
+      xe_job_pool_free(state->pool); xe_job_pool_free(state->lower);
+   }
+   CHECK(twice > 100);
+   puts("PASS: a lower pool's jobs come last, and a job in both is done once");
+}
 int main(void)
 {
+   struct lower_state *lower;
    struct state *state = (struct state *)calloc(1, sizeof(*state));
    xe_job_pool *pool;
    unsigned round, i;
@@ -231,6 +342,10 @@ int main(void)
    }
    held_test();
    CHECK(dependency_test());
+   lower = (struct lower_state *)calloc(1, sizeof(*lower));
+   CHECK(lower);
+   lower_test(lower);
+   free(lower);
    free(state);
    puts("PASS: bounded SPMC jobs, exact-once ownership, context lifetime, growth/shrink, caller drain, idle waits and cancellation");
    return 0;

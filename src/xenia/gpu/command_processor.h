@@ -25,6 +25,7 @@
 #include "libretro/core_gpu_tasks.h"
 #include "libretro/core_pause_gate.h"
 #include "libretro/core_pm4.h"
+#include "libretro/core_query_slots.h"
 #include "libretro/core_viz.h"
 #include "libretro/core_zpd.h"
 #include "xenia/base/math.h"
@@ -60,15 +61,6 @@ enum class ZPDMode {
 // Whether fences and coherency requests wait for memory export from these
 // shader stages.
 bool IsMemexportAwaited(bool used_vertex, bool used_pixel);
-
-// Shared pool capacity for D3D12 and Vulkan.
-constexpr uint32_t kQueryPoolCapacity = 8192;
-
-// Contiguous range of query indices for batched resolve/copy operations.
-struct ResolveRange {
-  uint32_t start;
-  uint32_t count;
-};
 
 // Clock backstop for strict retire, triggered on the first failed guest wait.
 constexpr uint64_t kStrictZPDRetireDeadlineMs = 2;
@@ -347,9 +339,6 @@ class CommandProcessor {
       return segment_pending_begin || (segment_active && report);
     }
   };
-
-  virtual void EnsureQueryResources() {}
-  virtual void ShutdownQueryResources() {}
 
   virtual bool IsQueryPoolReady() const { return false; }
   virtual bool CanOpenQuery() const { return true; }

@@ -29,19 +29,21 @@ class PipelineCreationQueue {
   using Creator = THandle (*)(void*, const TRequest&, TThreadContext*);
   using Store = void (*)(void*, const TRequest&, THandle);
   using ContextFactory = TThreadContext* (*)(void*);
+  // Whether the request is still to be carried out, asked once, just before.
+  using Claim = bool (*)(void*, const TRequest&);
 
   PipelineCreationQueue() { xe_completion_init(&completion_); }
   ~PipelineCreationQueue() {
     ReleasePending();
-    xe_job_pool_free(pool_);
+    FreePools();
   }
   // The owner is borrowed until workers join; no callback owns a capture.
   void Initialize(const char* thread_name, void* opaque, Creator creator,
-                  Store store, ContextFactory context_factory) {
+                  Store store, ContextFactory context_factory,
+                  Claim claim = nullptr) {
     // Reinitialization follows Shutdown; release the previous cold owners.
     ReleasePending();
-    xe_job_pool_free(pool_);
-    pool_ = nullptr;
+    FreePools();
     xe_completion_cancel(&completion_);
     static_assert(alignof(Request) <= alignof(std::max_align_t));
     static_assert(std::is_nothrow_move_constructible<TRequest>::value);
@@ -50,9 +52,13 @@ class PipelineCreationQueue {
     creator_ = creator;
     store_ = store;
     context_factory_ = context_factory;
-    pool_ = xe_job_pool_new(4096, sizeof(Request), thread_name, &Run, &Discard,
-        &NewContext, &FreeContext, &Idle, this);
-    if (!pool_) throw std::bad_alloc();
+    claim_ = claim;
+    pool_ = xe_job_pool_new(4096, sizeof(Request), thread_name, &Run<false>,
+        &Discard, &NewContext, &FreeContext, &Idle, this);
+    warmup_pool_ = xe_job_pool_new(4096, sizeof(Request), thread_name,
+        &Run<true>, &Discard, nullptr, nullptr, nullptr, this);
+    if (!pool_ || !warmup_pool_) throw std::bad_alloc();
+    xe_job_pool_set_lower(pool_, warmup_pool_);
   }
 
   // Join creators before the backend destroys entries. Every completed handle
@@ -70,8 +76,12 @@ class PipelineCreationQueue {
     if (!pool_ && !count) return;
     if (!xe_job_pool_set_threads(pool_, count)) throw std::bad_alloc();
   }
-  void Push(const TRequest& request) { PushRequest(request); }
-  void Push(TRequest&& request) { PushRequest(std::move(request)); }
+  void Push(const TRequest& request) { PushRequest(pool_, request); }
+  void Push(TRequest&& request) { PushRequest(pool_, std::move(request)); }
+  // For later: taken only when nothing else is asked for.
+  void PushWarmup(const TRequest& request) {
+    PushRequest(warmup_pool_, request);
+  }
   // Optional specialization only: no workers/full storage returns false before
   // constructing or moving a request. Callers must retain a ready correct path.
   bool TryPush(const TRequest& request) { return TryPushRequest(request); }
@@ -95,7 +105,7 @@ class PipelineCreationQueue {
     return xe_completion_pending(&completion_,ticket)!=0;
   }
   void DrainOnCallingThread(TThreadContext* context) {
-    while (xe_job_pool_run_one(pool_, context)) {}
+    while (xe_job_pool_run_next(pool_, context)) {}
   }
 
  private:
@@ -117,12 +127,12 @@ class PipelineCreationQueue {
     return true;
   }
   template <typename U>
-  void PushRequest(U&& request) {
+  void PushRequest(xe_job_pool* pool, U&& request) {
     // The GPU thread (or paused initialization) is the sole producer. Wait for
     // reusable storage without holding any lock a compilation worker needs.
-    void* slot = xe_job_pool_begin(pool_);
+    void* slot = xe_job_pool_begin(pool);
     new (slot) Request(std::forward<U>(request));
-    xe_job_pool_commit(pool_);
+    xe_job_pool_commit(pool);
   }
   void ReleasePending() {
     if (!pool_) return;
@@ -130,17 +140,28 @@ class PipelineCreationQueue {
     xe_completion_cancel(&completion_);
     xe_job_pool_arm_idle(pool_, 0);
   }
+  void FreePools() {
+    xe_job_pool_free(pool_);
+    xe_job_pool_free(warmup_pool_);
+    pool_ = nullptr;
+    warmup_pool_ = nullptr;
+  }
+  template <bool warmup>
   static void Run(void* opaque, void* payload, void* context, uint64_t lease) {
     auto* self = static_cast<PipelineCreationQueue*>(opaque);
     auto* job = static_cast<Request*>(payload);
-    THandle handle = self->creator_(self->opaque_, job->request,
-                                  static_cast<TThreadContext*>(context));
+    const bool claimed =
+        !self->claim_ || self->claim_(self->opaque_, job->request);
     // Each entry publishes independently. Store borrows the original request;
     // the slot is released only after store and destruction have both finished.
     // No access to job is allowed after finish makes this slot reusable.
-    self->store_(self->opaque_, job->request, handle);
+    if (claimed) {
+      THandle handle = self->creator_(self->opaque_, job->request,
+                                      static_cast<TThreadContext*>(context));
+      self->store_(self->opaque_, job->request, handle);
+    }
     job->~Request();
-    xe_job_pool_finish(self->pool_, lease);
+    xe_job_pool_finish(warmup ? self->warmup_pool_ : self->pool_, lease);
   }
   static void Discard(void*, void* payload) {
     static_cast<Request*>(payload)->~Request();
@@ -168,8 +189,10 @@ class PipelineCreationQueue {
   Creator creator_ = nullptr;
   Store store_ = nullptr;
   ContextFactory context_factory_ = nullptr;
+  Claim claim_ = nullptr;
   xe_completion completion_;
   xe_job_pool* pool_ = nullptr;
+  xe_job_pool* warmup_pool_ = nullptr;
 };
 
 }  // namespace gpu

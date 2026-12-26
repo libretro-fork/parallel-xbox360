@@ -7,7 +7,10 @@
 #include <retro_inline.h>
 enum {
   XE_PIPELINE_PLACEHOLDER=1, XE_PIPELINE_INTERPRETER=2,
-  XE_PIPELINE_FAILED=4, XE_PIPELINE_PENDING=8
+  XE_PIPELINE_FAILED=4, XE_PIPELINE_PENDING=8,
+  /* Asked for and not begun; and that only ahead of time, with nothing that
+   * draws it so far. */
+  XE_PIPELINE_QUEUED=16, XE_PIPELINE_WARMUP=32
 };
 typedef struct xe_pipeline_publication {
   retro_atomic_64_t handle, placeholder;
@@ -40,6 +43,32 @@ static INLINE int xe_pipeline_is_pending(const void *state) {
 static INLINE void xe_pipeline_flag_store(xe_pipeline_publication *p,unsigned bit,int value) {
   if(value) retro_atomic_fetch_or_int(&p->flags,(int)bit);
   else retro_atomic_fetch_and_int(&p->flags,~(int)bit);
+}
+/* Before its request goes to the creators. */
+static INLINE void xe_pipeline_queue(xe_pipeline_publication *p,int warmup) {
+  retro_atomic_fetch_or_int(&p->flags,XE_PIPELINE_PENDING|XE_PIPELINE_QUEUED|
+      (warmup ? XE_PIPELINE_WARMUP : 0));
+}
+/* A creator's, with a request: whether it is to make the pipeline. There may
+ * be two requests for one, and the second finds it taken. */
+static INLINE int xe_pipeline_claim(xe_pipeline_publication *p) {
+  return (retro_atomic_fetch_and_int(&p->flags,
+      ~(XE_PIPELINE_QUEUED|XE_PIPELINE_WARMUP)) & XE_PIPELINE_QUEUED)!=0;
+}
+/* A draw's: whether to ask again, ahead of those nobody draws. True once,
+ * unless it is given back with xe_pipeline_promote_failed. */
+static INLINE int xe_pipeline_promote(xe_pipeline_publication *p) {
+  return xe_pipeline_flag_load(p,XE_PIPELINE_WARMUP) &&
+    (retro_atomic_fetch_and_int(&p->flags,~XE_PIPELINE_WARMUP) & XE_PIPELINE_WARMUP);
+}
+/* No room for the request. Only while it is not begun, else it would never
+ * be taken back. */
+static INLINE void xe_pipeline_promote_failed(xe_pipeline_publication *p) {
+  int old;
+  do {
+    old=retro_atomic_load_acquire_int(&p->flags);
+    if(!(old & XE_PIPELINE_QUEUED)) return;
+  } while(!retro_atomic_cas_int(&p->flags,old,old|XE_PIPELINE_WARMUP));
 }
 static INLINE void xe_pipeline_handle_store(xe_pipeline_publication *p,uint64_t handle) {
   retro_atomic_store_release_64(&p->handle,(int64_t)handle);

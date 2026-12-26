@@ -33,6 +33,7 @@ struct xe_job_pool {
    xe_job_context_free context_free;
    xe_job_idle idle;
    void *opaque;
+   xe_job_pool *lower, *upper;
    xe_job_worker **workers;
    size_t count, worker_capacity;
    char name[64];
@@ -53,7 +54,12 @@ struct xe_job_pool {
    unsigned char notification_pad[128];
    retro_eventcount_t space, idle_event, startup;
 };
-static int xe_job_ready(xe_job_pool *pool)
+/* The one with the workers, whose count of jobs is that of both. */
+static xe_job_pool *xe_job_owner(xe_job_pool *pool)
+{
+   return pool->upper ? pool->upper : pool;
+}
+static int xe_job_ready_in(xe_job_pool *pool)
 {
    uint64_t tail, sequence;
    for (;;) {
@@ -65,6 +71,11 @@ static int xe_job_ready(xe_job_pool *pool)
        * one inspected the slot, not an empty queue. Retry its current tail. */
       if ((int64_t)(sequence - tail - 1) < 0) return 0;
    }
+}
+
+static int xe_job_ready(xe_job_pool *pool)
+{
+   return xe_job_ready_in(pool) || (pool->lower && xe_job_ready_in(pool->lower));
 }
 
 /* Keep the busy-pool submit path as small as the former conditional signal. */
@@ -95,6 +106,7 @@ void xe_job_wake_one(xe_job_pool *pool)
 void xe_job_pool_notify(xe_job_pool *pool)
 {
    if (!pool) return;
+   pool = xe_job_owner(pool);
    /* Pair publication with the registered-waiter recheck. Configuration and
     * notify share the existing sole producer/control owner of the array. */
    retro_atomic_thread_fence_seq_cst();
@@ -125,6 +137,11 @@ int xe_job_pool_run_one(xe_job_pool *pool, void *context)
    /* The callback owns the lease; it may have released/reused the slot already. */
    return 1;
 }
+int xe_job_pool_run_next(xe_job_pool *pool, void *context)
+{
+   return xe_job_pool_run_one(pool, context) ||
+         (pool && pool->lower && xe_job_pool_run_one(pool->lower, context));
+}
 int xe_job_pool_finish(xe_job_pool *pool, uint64_t position)
 {
    size_t slot;
@@ -137,6 +154,11 @@ int xe_job_pool_finish(xe_job_pool *pool, uint64_t position)
    retro_atomic_store_release_64(&pool->sequences[slot],
          (int64_t)(position + pool->capacity));
    retro_eventcount_notify(&pool->space);
+   if (pool->upper) {
+      /* Who waits for one job waits there, whichever pool it is in. */
+      pool = pool->upper;
+      retro_eventcount_notify(&pool->space);
+   }
    before = retro_atomic_fetch_add_int(&pool->outstanding, -1);
    if (before == 1) {
       retro_eventcount_notify(&pool->idle_event);
@@ -160,7 +182,7 @@ static void xe_job_worker_run(void *opaque)
    retro_eventcount_notify(&pool->startup);
    for (;;) {
       if (worker->index >= (size_t)retro_atomic_load_acquire_int(&pool->stop_from)) break;
-      if (xe_job_pool_run_one(pool, context)) continue;
+      if (xe_job_pool_run_next(pool, context)) continue;
       /* Account before exposing the registration: a notifier may claim the
        * flag immediately. Its decrement must never precede this increment. */
       retro_atomic_fetch_add_int(&pool->parked_count, 1);
@@ -235,6 +257,12 @@ xe_job_pool *xe_job_pool_new(size_t capacity, size_t payload_size,
    if (name_size) memcpy(pool->name, name, name_size);
    pool->name[name_size] = 0;
    return pool;
+}
+void xe_job_pool_set_lower(xe_job_pool *pool, xe_job_pool *lower)
+{
+   if (!pool || !lower || pool == lower) return;
+   pool->lower = lower;
+   lower->upper = pool;
 }
 int xe_job_pool_set_threads(xe_job_pool *pool, size_t count)
 {
@@ -317,14 +345,14 @@ void xe_job_pool_commit(xe_job_pool *pool)
    size_t slot;
    if (!pool) return;
    slot = (size_t)pool->head & (pool->capacity - 1);
-   retro_atomic_fetch_add_int(&pool->outstanding, 1);
+   retro_atomic_fetch_add_int(&xe_job_owner(pool)->outstanding, 1);
    retro_atomic_store_release_64(&pool->sequences[slot], (int64_t)(pool->head + 1));
    ++pool->head;
    xe_job_pool_notify(pool);
 }
 int xe_job_pool_busy(xe_job_pool *pool)
 {
-   return pool && retro_atomic_load_acquire_int(&pool->outstanding) != 0;
+   return pool && retro_atomic_load_acquire_int(&xe_job_owner(pool)->outstanding) != 0;
 }
 void xe_job_pool_arm_idle(xe_job_pool *pool, int armed)
 {
@@ -358,6 +386,7 @@ void xe_job_pool_clear(xe_job_pool *pool)
    uint64_t position;
    size_t slot, i;
    if (!pool) return;
+   if (pool->lower) xe_job_pool_clear(pool->lower);
    position = (uint64_t)retro_atomic_load_relaxed_64(&pool->tail);
    while (position != pool->head) {
       slot = (size_t)position & (pool->capacity - 1);
@@ -377,6 +406,7 @@ void xe_job_pool_free(xe_job_pool *pool)
    if (!pool) return;
    xe_job_pool_set_threads(pool, 0);
    xe_job_pool_clear(pool);
+   if (pool->lower) pool->lower->upper = NULL;
    free(pool->workers);
    retro_eventcount_free(&pool->space); retro_eventcount_free(&pool->idle_event);
    retro_eventcount_free(&pool->startup);
