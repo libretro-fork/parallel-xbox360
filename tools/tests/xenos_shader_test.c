@@ -27,7 +27,8 @@ enum
    OP_LRP = 18, OP_FRC = 19, OP_DCL = 31, OP_POW = 32, OP_ABS = 35,
    OP_NRM = 36, OP_SINCOS = 37, OP_REP = 38, OP_ENDREP = 39, OP_IF = 40,
    OP_LOOP = 27, OP_ENDLOOP = 29, OP_BREAK = 44, OP_BREAKC = 45,
-   OP_SETP = 94, OP_BREAKP = 96,
+   OP_SETP = 94, OP_BREAKP = 96, OP_DEFB = 47,
+   OP_CALL = 25, OP_CALLNZ = 26, OP_RET = 28, OP_LABEL = 30,
    OP_TEXLDD = 93, OP_TEXKILL = 65, OP_IFC = 41,
    OP_ELSE = 42, OP_ENDIF = 43, OP_MOVA = 46, OP_DEFI = 48, OP_TEX = 66, OP_TEXLDL = 95,
    OP_DEF = 81, OP_CMP = 88, OP_DP2ADD = 90, OP_DSX = 91, OP_DSY = 92
@@ -36,7 +37,7 @@ enum
 {
    T_TEMP = 0, T_INPUT, T_CONST, T_TEXTURE, T_RASTOUT, T_ATTROUT, T_OUTPUT,
    T_CONSTINT, T_COLOROUT = 8, T_DEPTHOUT, T_SAMPLER = 10, T_CONSTBOOL = 14, T_LOOPCOUNT = 15,
-   T_MISC = 17, T_PREDICATE = 19,
+   T_MISC = 17, T_LABEL = 18, T_PREDICATE = 19,
    T_ADDRESS = 3              /* a0, where a vertex shader has no t# */
 };
 
@@ -217,6 +218,17 @@ static int machine_predicate(const machine_t *m, uint32_t token,
    return ((token >> 24) & 15) == 13 ? !set : set;
 }
 
+/* What an if or a call asks: a bool, or a component of p0 */
+static int machine_asks(const machine_t *m, uint32_t token)
+{
+   int set;
+   if ((((token >> 28) & 7) | ((token >> 8) & 0x18)) == T_PREDICATE)
+      return machine_predicate(m, token, 0);
+   CHECK((((token >> 28) & 7) | ((token >> 8) & 0x18)) == T_CONSTBOOL);
+   set = (m->bools >> (token & 15)) & 1;
+   return ((token >> 24) & 15) == 13 ? !set : set;
+}
+
 /* From inside an if or a rep at @at, to after what closes it: an
  * else (when @to_else) or endif, or an endrep. */
 static size_t machine_skip(const uint32_t *tokens, size_t at,
@@ -328,8 +340,6 @@ static void machine_fetch(unsigned kind, unsigned how, const float *at,
             * down[i == 3 || (i == 2 && kind == 2) ? 0 : i];
 }
 
-/* The program as Direct3D 9 defines it, but for its textures
- * (machine_fetch); a derivative is what it was taken of. */
 /* A number for each copy of a program whose results are a last bit off
  * here and there; 0 for the program as it is */
 static uint32_t nudge;
@@ -349,6 +359,8 @@ static float nudged(float value)
    return bits.f;
 }
 
+/* The program as Direct3D 9 defines it, but for its textures
+ * (machine_fetch); a derivative is what it was taken of. */
 static void machine_run(machine_t *m, const uint32_t *tokens)
 {
    size_t at      = 1;
@@ -359,6 +371,8 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
    int loop_step[4], loop_outer[4], loop_counts[4];
    unsigned long_ints = 0;
    unsigned loops = 0;
+   size_t returns[8];
+   unsigned calls = 0;
    for (;;)
    {
       float a[4], b[4], c[4], r[4], fetched[4];
@@ -384,6 +398,12 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
       if (opcode == OP_DEF)
       {
          memcpy(m->constants[p[0] & 0x7FF], &p[1], 16);
+         continue;
+      }
+      if (opcode == OP_DEFB)
+      {
+         m->bools = (m->bools & ~(1u << (p[0] & 15)))
+            | (p[1] ? 1u << (p[0] & 15) : 0);
          continue;
       }
       if (opcode == OP_DEFI)
@@ -419,11 +439,34 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
             at = machine_skip(tokens, at, OP_IFC, OP_ENDIF, 1);
          continue;
       }
+      if (opcode == OP_RET)
+      {
+         if (!calls)
+            break;
+         at = returns[--calls];
+         continue;
+      }
+      if (opcode == OP_CALL || opcode == OP_CALLNZ)
+      {
+         size_t label = 1;
+         if (opcode == OP_CALLNZ && !machine_asks(m, q[1].token))
+            continue;
+         while (     (tokens[label] & 0xFFFF) != OP_LABEL
+               || (tokens[label + 1] & 0x7FF) != (q[0].token & 0x7FF))
+         {
+            CHECK((tokens[label] & 0xFFFF) != 0xFFFF);
+            label += 1 + ((tokens[label] & 0xFFFF) == 0xFFFE
+                  ? (tokens[label] >> 16) & 0x7FFF
+                  : (tokens[label] >> 24) & 15);
+         }
+         CHECK(calls < 8);
+         returns[calls++] = at;
+         at               = label + 2;
+         continue;
+      }
       if (opcode == OP_IF)
       {
-         if ((((q[0].token >> 28) & 7) | ((q[0].token >> 8) & 0x18))
-               == T_PREDICATE ? !machine_predicate(m, q[0].token, 0)
-               : !(m->bools & (1u << (q[0].token & 15))))
+         if (!machine_asks(m, q[0].token))
             at = machine_skip(tokens, at, OP_IFC, OP_ENDIF, 1);
          continue;
       }
@@ -1516,12 +1559,13 @@ static void close_block(unsigned kind)
    op(kind == 3 ? OP_ENDREP : kind == 6 ? OP_ENDLOOP : OP_ENDIF, 0);
 }
 
-/* A random program of @length instructions, with branches and loops
- * around some of them when @flow, and in a vertex shader constants read
- * by the address register. What decides between two answers
- * (comparisons, fractions, a branch) or can leave the range of a float
- * (divisions, logarithms, powers) reads inputs and constants alone, so
- * that both sides start from the same bits. */
+/* A bool, or its opposite: four the program is given, and b4 and b5
+ * that it defines as set and as not */
+static uint32_t any_bool(void)
+{
+   return src(T_CONSTBOOL, rng() % 6, XYZW, rng() & 1 ? 13 : 0);
+}
+
 /* p0, or not p0, by any of its components: by one, for a branch */
 static uint32_t any_predicate(int replicate)
 {
@@ -1547,7 +1591,7 @@ static void predicate_last(size_t start)
       return;
    opcode = program[start] & 0xFFFF;
    if (     ((program[start] >> 24) & 15) != program_length - start - 1
-         || (opcode >= OP_LOOP && opcode <= OP_ENDLOOP)
+         || (opcode >= OP_CALL && opcode <= OP_LABEL)
          || (opcode >= OP_REP && opcode <= OP_BREAKC)
          || opcode == OP_SETP || opcode == OP_BREAKP)
       return;
@@ -1558,6 +1602,12 @@ static void predicate_last(size_t start)
    program[start]    += (1u << 28) | (1u << 24);
 }
 
+/* A random program of @length instructions, with branches and loops
+ * around some of them when @flow, and in a vertex shader constants read
+ * by the address register. What decides between two answers
+ * (comparisons, fractions, a branch) or can leave the range of a float
+ * (divisions, logarithms, powers) reads inputs and constants alone, so
+ * that both sides start from the same bits. */
 static void random_program(int vertex, unsigned major, unsigned length,
       int flow)
 {
@@ -1574,6 +1624,7 @@ static void random_program(int vertex, unsigned major, unsigned length,
    unsigned open[3];
    unsigned depth = 0;
    int predicates = rng() % 3 == 0;
+   int called     = 0;
    unsigned kills = 0;
    unsigned singles = vertex && rng() % 3 == 0 ? 1 + rng() % 3 : 0;
    size_t start;
@@ -1664,6 +1715,12 @@ static void random_program(int vertex, unsigned major, unsigned length,
       emit(i ? 0xFFFFFFFFu : 2);
       emit(0);
    }
+   for (i = 4; i < 6; i++)
+   {
+      op(OP_DEFB, 2);
+      emit(dst(T_CONSTBOOL, i, 0xF, 0));
+      emit(i == 4);
+   }
    /* Every temporary starts from something */
    for (i = 0; i < temps; i++)
    {
@@ -1708,7 +1765,7 @@ static void random_program(int vertex, unsigned major, unsigned length,
          else if (kind == 1)
          {
             op(OP_IF, 1);
-            emit(src(T_CONSTBOOL, rng() % 4, XYZW, 0));
+            emit(any_bool());
             open[depth++] = 4;
          }
          else
@@ -1781,6 +1838,24 @@ static void random_program(int vertex, unsigned major, unsigned length,
             kills++;
             continue;
          }
+      }
+      if (flow && turn == 9)
+      {
+         /* One of the subroutines, or where something is so */
+         unsigned label = rng() % 3;
+         if (rng() & 1)
+         {
+            op(OP_CALL, 1);
+            emit(src(T_LABEL, label, XYZW, 0));
+         }
+         else
+         {
+            op(OP_CALLNZ, 2);
+            emit(src(T_LABEL, label, XYZW, 0));
+            emit(predicates && (rng() & 1) ? any_predicate(1) : any_bool());
+         }
+         called = 1;
+         continue;
       }
       if (predicates && turn == 7 && (rng() & 1))
       {
@@ -2016,6 +2091,52 @@ static void random_program(int vertex, unsigned major, unsigned length,
                      mask, saturate));
             emit(src(T_TEMP, rng() % temps, XYZW, 0));
          }
+      }
+   }
+   if (called)
+   {
+      /* A few instructions each, the first calling the second in a
+       * branch, and the third with a branch and a loop around it */
+      unsigned label;
+      op(OP_RET, 0);
+      for (label = 0; label < 3; label++)
+      {
+         op(OP_LABEL, 1);
+         emit(src(T_LABEL, label, XYZW, 0));
+         if (label == 2)
+         {
+            op(OP_IF, 1);
+            emit(any_bool());
+         }
+         for (i = 1 + rng() % 3; i; i--)
+         {
+            start = program_length;
+            op(rng() & 1 ? OP_MAX : OP_ADD, 3);
+            emit(dst(T_TEMP, rng() % temps, 1 + rng() % 15, 0));
+            emit(any_source(temps));
+            emit(any_source(temps));
+            if (predicates && rng() % 3 == 0)
+               predicate_last(start);
+         }
+         if (label == 0)
+         {
+            op(OP_CALLNZ, 2);
+            emit(src(T_LABEL, 1, XYZW, 0));
+            emit(any_bool());
+         }
+         if (label == 2)
+         {
+            op(OP_ELSE, 0);
+            op(OP_REP, 1);
+            emit(src(T_CONSTINT, 0, XYZW, 0));
+            op(OP_ADD, 3);
+            emit(dst(T_TEMP, rng() % temps, 1 + rng() % 15, 0));
+            emit(any_source(temps));
+            emit(any_source(temps));
+            op(OP_ENDREP, 0);
+            op(OP_ENDIF, 0);
+         }
+         op(OP_RET, 0);
       }
    }
    emit(0x0000FFFF);
@@ -3067,11 +3188,21 @@ static void refused_program(void)
    CHECK(!xenos_shader_from_d3d9(program, program_length, &shader));
    CHECK(!shader.code && strstr(shader.error, "outside a loop"));
    program_length = 1;
-   op(25, 1);                                   /* call */
-   emit(src(T_CONST, 0, XYZW, 0));
+   op(OP_CALL, 1);                              /* of nothing */
+   emit(src(T_LABEL, 3, XYZW, 0));
    emit(0x0000FFFF);
    CHECK(!xenos_shader_from_d3d9(program, program_length, &shader));
-   CHECK(!shader.code && strstr(shader.error, "not translated"));
+   CHECK(!shader.code && strstr(shader.error, "there is none of"));
+   program_length--;
+   op(OP_RET, 0);
+   op(OP_LABEL, 1);                             /* of itself */
+   emit(src(T_LABEL, 3, XYZW, 0));
+   op(OP_CALL, 1);
+   emit(src(T_LABEL, 3, XYZW, 0));
+   op(OP_RET, 0);
+   emit(0x0000FFFF);
+   CHECK(!xenos_shader_from_d3d9(program, program_length, &shader));
+   CHECK(!shader.code && strstr(shader.error, "nested too deep"));
    program_length = 1;
    op(OP_IF, 1);                                /* p0 that no setp sets */
    emit(src(T_PREDICATE, 0, 0, 0));

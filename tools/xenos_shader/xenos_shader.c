@@ -41,6 +41,8 @@ enum
    XS_D3D9_TEXLDD = 93, XS_D3D9_LOOP = 27, XS_D3D9_ENDLOOP = 29,
    XS_D3D9_BREAK = 44, XS_D3D9_BREAKC = 45,
    XS_D3D9_SETP = 94, XS_D3D9_BREAKP = 96,
+   XS_D3D9_CALL = 25, XS_D3D9_CALLNZ = 26, XS_D3D9_RET = 28,
+   XS_D3D9_LABEL = 30,
    XS_D3D9_DEF = 81,
    XS_D3D9_CMP = 88,
    XS_D3D9_DP2ADD = 90, XS_D3D9_DSX = 91, XS_D3D9_DSY = 92,
@@ -53,7 +55,7 @@ enum
    XS_D3D9_TEMP = 0, XS_D3D9_INPUT, XS_D3D9_CONST, XS_D3D9_TEXTURE,
    XS_D3D9_RASTOUT, XS_D3D9_ATTROUT, XS_D3D9_OUTPUT, XS_D3D9_CONSTINT,
    XS_D3D9_CONSTBOOL = 14, XS_D3D9_LOOPCOUNT = 15, XS_D3D9_MISC = 17,
-   XS_D3D9_PREDICATE = 19,
+   XS_D3D9_LABELS = 18, XS_D3D9_PREDICATE = 19,
    XS_D3D9_COLOROUT = 8, XS_D3D9_DEPTHOUT = 9, XS_D3D9_SAMPLER = 10
 };
 
@@ -83,6 +85,8 @@ enum
 #define XS_MAX_INSTRUCTIONS 4000
 #define XS_MAX_DEPTH       8
 #define XS_MAX_LOOPS       4
+#define XS_MAX_CALLS       4          /* one in another */
+#define XS_MAX_TOKENS      (1u << 20)  /* with every call written out */
 /* texldd's five and a predicate */
 #define XS_MAX_PARAMETERS  6
 /* Fetch operations: a texture's texels, a register's screen gradients */
@@ -175,6 +179,7 @@ typedef struct xs_instruction
    unsigned char barrier;      /* stays where it is, and others by it */
    unsigned char serialize;    /* waits for the fetches before it */
    unsigned char breaks;       /* XS_LOOP_END: where the predicate is not */
+   unsigned char if_not;       /* XS_IF_START: where its bool is not set */
 } xs_instruction_t;
 
 typedef struct xs_context
@@ -202,7 +207,6 @@ typedef struct xs_context
    unsigned char int_defined[16];
    uint32_t ints_given;       /* a bit for each the program is given */
    unsigned char int_constant[16]; /* the console's, or XS_NO_REGISTER */
-   unsigned char bool_defined[16];
    unsigned char branches[32]; /* each open one: whether on a bool */
    unsigned branch_depth;
    unsigned pixel_position;  /* its register, or XS_NO_REGISTER */
@@ -1185,11 +1189,6 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
                   |= (uint32_t)1 << (literal->constant_register & 31);
          }
       }
-      else if (opcode == XS_D3D9_DEFB && length == 2)
-      {
-         if ((tokens[at + 1] & 0x7FF) < 16)
-            ctx->bool_defined[tokens[at + 1] & 0x7FF] = 1;
-      }
       else if (opcode == XS_D3D9_DEFI && length == 5)
       {
          unsigned index = tokens[at + 1] & 0x7FF;
@@ -1471,6 +1470,17 @@ static void xs_bool_branch(xs_context_t *ctx, unsigned marker,
 {
    xs_instruction_t *made;
    unsigned constant = 0;
+   int if_not        = 0;
+   if (marker == XS_IF_START)
+   {
+      unsigned modifier = (token >> 24) & 0xF;
+      if_not            = modifier == 13;
+      if (modifier && !if_not)
+      {
+         xs_fail(ctx, "source modifier is not translated", modifier);
+         return;
+      }
+   }
    if (marker == XS_IF_START)
    {
       unsigned type  = ((token >> 28) & 7) | ((token >> 8) & 0x18);
@@ -1480,11 +1490,6 @@ static void xs_bool_branch(xs_context_t *ctx, unsigned marker,
          xs_fail(ctx, "a branch on what is no bool constant", type);
          return;
       }
-      if (ctx->bool_defined[index])
-      {
-         xs_fail(ctx, "a branch on a bool the program defines", index);
-         return;
-      }
       /* A pixel shader's bools follow a vertex shader's 128 */
       constant = index + (ctx->shader->is_vertex ? 0 : 128);
       ctx->shader->bools_used |= 1u << (3 - constant / 64);
@@ -1492,6 +1497,7 @@ static void xs_bool_branch(xs_context_t *ctx, unsigned marker,
    made           = xs_append(ctx);
    made->marker   = (unsigned char)marker;
    made->constant = (unsigned char)constant;
+   made->if_not   = (unsigned char)if_not;
    ctx->real--;
    ctx->address_component = 4;
 }
@@ -3709,7 +3715,9 @@ static unsigned xs_schedule(xs_context_t *ctx, uint32_t *code,
          /* Past what follows where the bool is not set */
          if (code)
             xs_control(code, made, 0,
-                  0xB000 | ((unsigned)ctx->list[at].constant << 2));
+                  0xB000 | ((unsigned)ctx->list[at].constant << 2)
+                  /* Taken where the bool is that */
+                  | (ctx->list[at].if_not ? 0x400u : 0));
          jumps[open++] = made++;
          at++;
          continue;
@@ -3776,9 +3784,225 @@ static unsigned xs_schedule(xs_context_t *ctx, uint32_t *code,
    return made;
 }
 
+/* A program with its subroutines written out where they are called, and
+ * of a branch on a bool that it defines itself the side that runs. */
+typedef struct xs_flat
+{
+   xs_context_t *ctx;
+   const uint32_t *from;
+   size_t count;
+   uint32_t *to;              /* or NULL, to count */
+   size_t made;
+   unsigned bools_known;      /* a bit for each it defines, */
+   unsigned bools_set;        /* and for each of those that is set */
+} xs_flat_t;
+
+static void xs_flat_put(xs_flat_t *flat, uint32_t token)
+{
+   if (flat->made >= XS_MAX_TOKENS)
+      xs_fail(flat->ctx, "subroutines called too often", XS_MAX_TOKENS);
+   else
+   {
+      if (flat->to)
+         flat->to[flat->made] = token;
+      flat->made++;
+   }
+}
+
+/* Whether the bool @token names is one the program defines, and into
+ * @runs what a branch on it does then */
+static int xs_flat_known(const xs_flat_t *flat, uint32_t token, int *runs)
+{
+   unsigned type = ((token >> 28) & 7) | ((token >> 8) & 0x18);
+   unsigned bit  = 1u << (token & 15);
+   if (     type != XS_D3D9_CONSTBOOL || (token & 0x7FF) > 15
+         || !(flat->bools_known & bit))
+      return 0;
+   *runs = (flat->bools_set & bit) != 0;
+   if (((token >> 24) & 0xF) == 13)
+      *runs = !*runs;
+   return 1;
+}
+
+/* From @at to the end of the program or of the subroutine it is in */
+static void xs_flat_run(xs_flat_t *flat, size_t at, unsigned calls)
+{
+   xs_context_t *ctx = flat->ctx;
+   unsigned char known[64];   /* each open if: whether it was decided */
+   unsigned open     = 0;
+   unsigned dropping = 0;     /* the open ifs from the first left out in */
+   while (at < flat->count && !ctx->failed)
+   {
+      uint32_t token  = flat->from[at];
+      unsigned opcode = token & 0xFFFF;
+      size_t words    = opcode == XS_D3D9_COMMENT ? (token >> 16) & 0x7FFF
+         : (token >> 24) & 0xF;
+      const uint32_t *p = &flat->from[at + 1];
+      size_t i;
+      int runs          = 0;
+      if (     opcode == XS_D3D9_END || opcode == XS_D3D9_RET
+            || opcode == XS_D3D9_LABEL)
+      {
+         if (open)
+            xs_fail(ctx, "a branch or loop is left open", open);
+         return;
+      }
+      if (at + words >= flat->count)
+         break;
+      at += 1 + words;
+      if (opcode == XS_D3D9_IF || opcode == XS_D3D9_IFC)
+      {
+         if (open == sizeof(known))
+         {
+            xs_fail(ctx, "branches nested too deep", open);
+            return;
+         }
+         known[open++] = 0;
+         if (!dropping && opcode == XS_D3D9_IF && words == 1
+               && xs_flat_known(flat, p[0], &runs))
+         {
+            known[open - 1] = 1;
+            if (!runs)
+               dropping     = open;
+            continue;
+         }
+      }
+      else if ((opcode == XS_D3D9_ELSE || opcode == XS_D3D9_ENDIF) && open)
+      {
+         int decided = known[open - 1];
+         int here    = dropping == open;
+         if (opcode == XS_D3D9_ENDIF)
+            open--;
+         /* (none is decided inside of what is left out) */
+         if (decided)
+         {
+            /* The other side, or what comes after both */
+            dropping = opcode == XS_D3D9_ELSE && !here ? open : 0;
+            continue;
+         }
+      }
+      if (dropping)
+         continue;
+      if (opcode == XS_D3D9_CALL || opcode == XS_D3D9_CALLNZ)
+      {
+         size_t label = 1;
+         int asks     = opcode == XS_D3D9_CALLNZ;
+         if (words != (asks ? 2u : 1u)
+               || (((p[0] >> 28) & 7) | ((p[0] >> 8) & 0x18))
+                  != XS_D3D9_LABELS)
+         {
+            xs_fail(ctx, "a call that names no label", opcode);
+            return;
+         }
+         if (calls == XS_MAX_CALLS)
+         {
+            xs_fail(ctx, "subroutines nested too deep", calls);
+            return;
+         }
+         if (asks && xs_flat_known(flat, p[1], &runs))
+         {
+            if (!runs)
+               continue;
+            asks = 0;
+         }
+         while (label < flat->count)
+         {
+            uint32_t found = flat->from[label];
+            if ((found & 0xFFFF) == XS_D3D9_END)
+               label = flat->count;
+            else if ((found & 0xFFFF) == XS_D3D9_LABEL
+                  && label + 1 < flat->count
+                  && (flat->from[label + 1] & 0x7FF) == (p[0] & 0x7FF))
+               break;
+            else
+               label += 1 + ((found & 0xFFFF) == XS_D3D9_COMMENT
+                     ? (found >> 16) & 0x7FFF : (found >> 24) & 0xF);
+         }
+         if (label >= flat->count)
+         {
+            xs_fail(ctx, "a call of a label there is none of", p[0] & 0x7FF);
+            return;
+         }
+         if (asks)
+         {
+            xs_flat_put(flat, XS_D3D9_IF | (1u << 24));
+            xs_flat_put(flat, p[1]);
+         }
+         xs_flat_run(flat, label + 2, calls + 1);
+         if (asks)
+            xs_flat_put(flat, XS_D3D9_ENDIF);
+         continue;
+      }
+      xs_flat_put(flat, token);
+      for (i = 0; i < words; i++)
+         xs_flat_put(flat, p[i]);
+   }
+}
+
+/* @tokens without calls and decided branches, or NULL where they have
+ * none. To be freed. */
+static uint32_t *xs_flatten(xs_context_t *ctx, const uint32_t *tokens,
+      size_t token_count, size_t *made)
+{
+   xs_flat_t flat;
+   size_t at = 1;
+   int needed = 0;
+   memset(&flat, 0, sizeof(flat));
+   flat.ctx   = ctx;
+   flat.from  = tokens;
+   flat.count = token_count;
+   while (at < token_count && (tokens[at] & 0xFFFF) != XS_D3D9_END)
+   {
+      unsigned opcode = tokens[at] & 0xFFFF;
+      if (opcode == XS_D3D9_COMMENT)
+      {
+         at += 1 + ((tokens[at] >> 16) & 0x7FFF);
+         continue;
+      }
+      if (opcode == XS_D3D9_DEFB && at + 2 < token_count)
+      {
+         unsigned bit = 1u << (tokens[at + 1] & 15);
+         flat.bools_known |= bit;
+         if (tokens[at + 2])
+            flat.bools_set |= bit;
+         needed = 1;
+      }
+      if (     opcode == XS_D3D9_CALL || opcode == XS_D3D9_CALLNZ
+            || opcode == XS_D3D9_RET  || opcode == XS_D3D9_LABEL)
+         needed = 1;
+      at += 1 + ((tokens[at] >> 24) & 0xF);
+   }
+   if (!needed)
+      return NULL;
+   /* Once to count and once to write */
+   for (;;)
+   {
+      flat.made = 0;
+      xs_flat_put(&flat, tokens[0]);
+      xs_flat_run(&flat, 1, 0);
+      xs_flat_put(&flat, XS_D3D9_END);
+      if (ctx->failed)
+      {
+         free(flat.to);
+         return NULL;
+      }
+      if (flat.to)
+         break;
+      flat.to = (uint32_t*)malloc(flat.made * sizeof(uint32_t));
+      if (!flat.to)
+      {
+         xs_fail(ctx, "out of memory", (unsigned)flat.made);
+         return NULL;
+      }
+   }
+   *made = flat.made;
+   return flat.to;
+}
+
 int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
       xenos_shader_t *shader)
 {
+   uint32_t *flat = NULL;
    xs_context_t ctx;
    unsigned i, j, control, slots, exports, real;
    memset(shader, 0, sizeof(*shader));
@@ -3805,12 +4029,16 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
          xs_fail(&ctx, "only shader models 2 and 3 are translated",
                ctx.major);
    }
+   if (!ctx.failed && (flat = xs_flatten(&ctx, tokens, token_count,
+               &token_count)))
+      tokens = flat;
    if (!ctx.failed)
       xs_survey(&ctx, tokens, token_count);
    if (!ctx.failed && shader->is_vertex)
       xs_vertex_fetches(&ctx);
    if (!ctx.failed)
       xs_translate(&ctx, tokens, token_count);
+   free(flat);
    if (!ctx.failed && !ctx.real)
       xs_fail(&ctx, "the program does nothing", 0);
    if (!ctx.failed)

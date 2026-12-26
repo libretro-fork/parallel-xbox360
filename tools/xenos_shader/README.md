@@ -42,9 +42,12 @@ defines.
   it where `p0` is set, component for component. An output, which can't be
   read back, is written under the console's own predicate instead, and so is
   a pixel killed.
-- `if b0`, `else`, `endif` on a bool constant the program does not define
-  itself, as jumps on the console's own bool constants: over what follows
-  where the bool is not set, and from the end of that over the `else`. A
+- `call`, `callnz` and what they call, written out where they are called,
+  up to four one in another.
+- `if b0` and `if !b0`, `else`, `endif` on a bool constant: of one that the
+  program defines itself (`defb`) the side that runs, and of others as jumps
+  on the console's own bool constants: over what follows where the bool is
+  not as asked, and from the end of that over the `else`. A
   vertex shader's bools are the first 128, a pixel shader's the next. The
   jump waits for fetches before it by an instruction that does nothing
   else, as the console compiler has it.
@@ -68,9 +71,8 @@ defines.
 - `mova` and float constants read by `a0` in a vertex shader.
 - `dsx`, `dsy`, through the texture unit's gradient fetch.
 
-Refused by name, never approximated: a branch on a bool the program
-defines (`defb`), a `loop` past 255 turns, `aL` read inside a `rep` in its
-loop or for anything but a float constant, subroutines.
+Refused by name, never approximated: a `loop` past 255 turns, and `aL` read
+inside a `rep` in its loop or for anything but a float constant.
 
 `vFace` and cube fetches need numbers the program does not have. They go
 in the last float constant the program does not read, which the container
