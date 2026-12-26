@@ -72,7 +72,7 @@ static unsigned parameters_of(unsigned major, const uint32_t *p,
 {
    unsigned used  = 0;
    unsigned count = 0;
-   while (used < length && count < 4)
+   while (used < length && count < 5)
    {
       made[count].token        = p[used++];
       made[count].relative     = 0;
@@ -229,9 +229,87 @@ static size_t machine_skip(const uint32_t *tokens, size_t at,
    }
 }
 
-/* The program as Direct3D 9 defines it; a texture and a derivative
- * read as zero, which is what the interpreter on the other side gives
- * a fetch. */
+/* The kind of a sampler, by its declaration: 2, a cube 3, a volume 4 */
+static unsigned machine_sampler(const uint32_t *tokens, unsigned index)
+{
+   size_t at = 1;
+   while ((tokens[at] & 0xFFFF) != 0xFFFF)
+   {
+      uint32_t token = tokens[at];
+      if ((token & 0xFFFF) == 0xFFFE)
+      {
+         at += 1 + ((token >> 16) & 0x7FFF);
+         continue;
+      }
+      if (     (token & 0xFFFF) == OP_DCL
+            && (tokens[at + 2] & 0x70001800u) == ((uint32_t)(T_SAMPLER & 7)
+               << 28 | (uint32_t)(T_SAMPLER >> 3) << 11)
+            && (tokens[at + 2] & 0x7FF) == index)
+         return (tokens[at + 1] >> 27) & 15;
+      at += 1 + ((token >> 24) & 0xF);
+   }
+   return 2;
+}
+
+/* There are no textures here, and the interpreter on the other side has
+ * none: a fetch gives what it was asked instead, on both sides
+ * (fetches_as_sums). Its coordinates, the first again in the fourth
+ * place and in the third where there are but two; with a level or a bias
+ * that added to each; and with gradients the one times the other. A
+ * cube's are the place on its face and which that is. */
+static void machine_fetch(unsigned kind, unsigned how, const float *at,
+      const float *across, const float *down, float *to)
+{
+   float x = at[0], y = at[1], z = at[2];
+   unsigned i;
+   if (how == 1)
+   {
+      x /= at[3];
+      y /= at[3];
+      z /= at[3];
+   }
+   to[0] = x;
+   to[1] = y;
+   to[2] = kind == 2 ? x : z;
+   if (kind == 3)
+   {
+      float ax = (float)fabs(x), ay = (float)fabs(y), az = (float)fabs(z);
+      float s, t, major;
+      if (az >= ax && az >= ay)
+      {
+         s     = z < 0.0f ? -x : x;
+         t     = -y;
+         major = az;
+         to[2] = z < 0.0f ? 5.0f : 4.0f;
+      }
+      else if (ay >= ax)
+      {
+         s     = x;
+         t     = y < 0.0f ? -z : z;
+         major = ay;
+         to[2] = y < 0.0f ? 3.0f : 2.0f;
+      }
+      else
+      {
+         s     = x < 0.0f ? z : -z;
+         t     = -y;
+         major = ax;
+         to[2] = x < 0.0f ? 1.0f : 0.0f;
+      }
+      to[0] = s / (2.0f * major) + 1.5f;
+      to[1] = t / (2.0f * major) + 1.5f;
+   }
+   to[3] = to[0];
+   for (i = 0; i < 4; i++)
+      if (how == 2 || how == 3)
+         to[i] += at[3];
+      else if (how == 4)
+         to[i] += across[i == 3 || (i == 2 && kind == 2) ? 0 : i]
+            * down[i == 3 || (i == 2 && kind == 2) ? 0 : i];
+}
+
+/* The program as Direct3D 9 defines it, but for its textures
+ * (machine_fetch); a derivative is what it was taken of. */
 static void machine_run(machine_t *m, const uint32_t *tokens)
 {
    size_t at      = 1;
@@ -244,10 +322,10 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
    unsigned loops = 0;
    for (;;)
    {
-      float a[4], b[4], c[4], r[4];
+      float a[4], b[4], c[4], r[4], fetched[4];
       unsigned i, *mask, count;
       float *to;
-      parameter_t q[4];
+      parameter_t q[5];
       uint32_t token   = tokens[at];
       unsigned opcode  = token & 0xFFFF;
       unsigned length  = (token >> 24) & 0xF;
@@ -372,6 +450,19 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
                m->address[i] = (int)floor(a[i] + 0.5);
          continue;
       }
+      if (opcode == OP_TEX || opcode == OP_TEXLDL || opcode == OP_TEXLDD)
+      {
+         float across[4], down[4];
+         if (opcode == OP_TEXLDD)
+         {
+            CHECK(count == 5);
+            machine_read(m, vertex, major, &q[3], across);
+            machine_read(m, vertex, major, &q[4], down);
+         }
+         machine_fetch(machine_sampler(tokens, q[2].token & 15),
+               opcode == OP_TEXLDL ? 3 : opcode == OP_TEXLDD ? 4
+               : (token >> 16) & 3, a, across, down, fetched);
+      }
       p = &q[0].token;
       for (i = 0; i < 4; i++)
          switch (opcode)
@@ -404,9 +495,10 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
             case OP_SINCOS:
                r[i] = i ? (float)sin(a[0]) : (float)cos(a[0]);
                break;
-            case OP_TEX: case OP_TEXLDL: case OP_TEXLDD: case OP_DSX: case OP_DSY:
-               r[i] = 0.0f;
+            case OP_TEX: case OP_TEXLDL: case OP_TEXLDD:
+               r[i] = fetched[i];
                break;
+            case OP_DSX: case OP_DSY: r[i] = a[i]; break;
             case OP_CMP: r[i] = a[i] >= 0.0f ? b[i] : c[i]; break;
             case OP_DP2ADD: r[i] = a[0] * b[0] + a[1] * b[1] + c[0]; break;
             default: CHECK(0);
@@ -422,6 +514,81 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
             to[i] = value;
             *mask |= 1u << i;
          }
+   }
+}
+
+/* The console's texture fetches as arithmetic, which the interpreter
+ * runs: the level in a register no program has and the gradients in two
+ * more, and a fetch by them the sum machine_fetch makes. A fetch from
+ * the wrong register then gives the wrong value. */
+static void fetches_as_sums(uint32_t *code, size_t words)
+{
+   size_t i = 0;
+   size_t first = words / 3;
+   for (i = 0; i / 2 < first; i++)
+   {
+      uint32_t *pair = &code[(i / 2) * 3];
+      uint32_t low   = (i & 1) ? (pair[1] >> 16) | (pair[2] << 16) : pair[0];
+      unsigned what  = (i & 1) ? pair[2] >> 28 : (pair[1] >> 12) & 15;
+      unsigned run   = (low >> 12) & 7;
+      unsigned j;
+      if (!((what >= 1 && what <= 6) || what == 13 || what == 14))
+         continue;
+      if (run && (low & 0xFFF) < first)
+         first = low & 0xFFF;
+      for (j = 0; j < run; j++)
+      {
+         uint32_t *w     = &code[((low & 0xFFF) + j) * 3];
+         uint32_t from   = (w[0] >> 5) & 63;
+         uint32_t to     = (w[0] >> 12) & 63;
+         uint32_t if_set = w[1] >> 31 ? (uint32_t)3 << 27 : 0;
+         unsigned op     = w[0] & 31;
+         unsigned x = (w[0] >> 26) & 3, y = (w[0] >> 28) & 3, z = w[0] >> 30;
+         int level       = ((w[1] >> 28) & 7) >= 2;
+         int gradients   = w[2] & 1;
+         int flat        = ((w[2] >> 14) & 3) == 1;
+         uint32_t swizzle, bit = (uint32_t)1 << (16 + 2 * j);
+         /* A fetch of a vertex, which it can do itself */
+         if (!(low & bit) || !op)
+            continue;
+         CHECK(op == 1 || op == 18 || (op >= 24 && op <= 26));
+         if (i & 1)
+            pair[1] &= ~(bit << 16), pair[2] &= ~(bit >> 16);
+         else
+            pair[0] &= ~bit;
+         if (op == 18)
+         {
+            /* Across and down of the first, then of the second */
+            z = y;
+            y = x;
+         }
+         /* Two have no third, whatever is said there */
+         if (op == 1 && flat)
+            z = x;
+         swizzle = x | (((y - 1) & 3) << 2) | (((z - 2) & 3) << 4)
+            | ((((op == 18 ? z : x) - 3) & 3) << 6);
+         /* The greater of the operand and itself, all four */
+         w[1] = (swizzle << 16) | (swizzle << 8) | if_set;
+         w[2] = ((uint32_t)2 << 24) | (from << 16) | (from << 8)
+            | 0xC0000000u;
+         if (op >= 24)
+            to = 63 - (op - 24);
+         else if (op == 1 && level)
+         {
+            /* add: with the first component of r63 */
+            w[1] = (swizzle << 16) | (0x6Cu << 8) | if_set;
+            w[2] = (from << 16) | (63u << 8) | 0xC0000000u;
+         }
+         else if (op == 1 && gradients)
+         {
+            /* mad: r62 by r61 and the operand */
+            uint32_t each = flat ? 0x60 : 0x40;
+            w[1] = (each << 16) | (each << 8) | swizzle | if_set;
+            w[2] = ((uint32_t)11 << 24) | (62u << 16) | (61u << 8) | from
+               | 0xE0000000u;
+         }
+         w[0] = to | (0xFu << 16) | ((uint32_t)50 << 26);
+      }
    }
 }
 
@@ -1075,6 +1242,7 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
          CHECK(value);
          memcpy(registers[c.interpolators[i].reg], value, 16);
       }
+   fetches_as_sums(c.code, c.code_words);
    CHECK(xenos_shader_bridge_run(c.code, c.code_words, c.vertex,
             &constants[0][0], &registers[0][0], vertex_floats,
             c.element_count * 4, &exports[0][0], export_masks, c.loops,
@@ -1210,6 +1378,18 @@ static void random_program(int vertex, unsigned major, unsigned length,
    unsigned depth = 0;
    program_length = 0;
    emit((vertex ? 0xFFFE0000u : 0xFFFF0000u) | (major << 8));
+   if (vertex)
+   {
+      /* A table with the array that is addressed relatively, c98 on */
+      static const uint32_t table[] = {
+         0xFFFEu | (21u << 16), 0x42415443u,
+         28, 68, 0xFFFE0300u, 1, 28, 0, 72,
+         64, 2 | (98u << 16), 66, 48, 0,
+         1 | (3u << 16), 1 | (4u << 16), 66, 0,
+         0x00616161u, 0x00616161u, 0x335F7376u, 0x0000305Fu };
+      for (i = 0; i < sizeof(table) / sizeof(table[0]); i++)
+         emit(table[i]);
+   }
    for (i = 0; i < 4; i++)
    {
       op(OP_DCL, 2);
@@ -1236,6 +1416,12 @@ static void random_program(int vertex, unsigned major, unsigned length,
          emit(0x80000000u | (i ? 5 : 0) | (i << 16));
          emit(dst(T_OUTPUT, i, 0xF, 0));
       }
+   for (i = 0; i < 3; i++)
+   {
+      op(OP_DCL, 2);
+      emit(0x80000000u | (uint32_t)(i == 0 ? 2 : i == 1 ? 3 : 4) << 27);
+      emit(dst(T_SAMPLER, i, 0xF, 0));
+   }
    /* Constants of its own: two of any value, c242 of the values
     * comparisons turn on, and c243 of addresses: 0, 1, 3 and -1 once
     * rounded */
@@ -1403,6 +1589,36 @@ static void random_program(int vertex, unsigned major, unsigned length,
             if (odd == 3 && j == 0)
                source = any_source(temps);
             emit(source);
+         }
+         continue;
+      }
+      if (turn == 6)
+      {
+         /* A texture, or a derivative. A cube's face is decided and a
+          * cube and a projected one divide: those from what both sides
+          * have the same bits of, and none of it zero */
+         unsigned kind = rng() % 3;          /* 2D, cube, volume */
+         unsigned how  = vertex ? 3 : rng() % (major >= 3 ? 6 : 3);
+         int certain   = kind == 1 || how == 1;
+         if (how == 5)
+         {
+            op(rng() & 1 ? OP_DSX : OP_DSY, 2);
+            emit(target);
+            emit(any_source(temps));
+            continue;
+         }
+         if (how < 3)
+            emit(OP_TEX | (3u << 24) | (how << 16));
+         else
+            op(how == 3 ? OP_TEXLDL : OP_TEXLDD, how == 3 ? 3 : 5);
+         emit(target);
+         emit(certain ? exact_source(vertex, major, 1, 0)
+               : any_source(temps));
+         emit(src(T_SAMPLER, kind, XYZW, 0));
+         if (how == 4)
+         {
+            emit(any_source(temps));
+            emit(any_source(temps));
          }
          continue;
       }
@@ -1664,6 +1880,14 @@ static void export_program(void)
    run_both(program, program_length, "exports");
 }
 
+/* The same but for the registers: which those are shows in what comes
+ * out (fetches_as_sums) */
+static int same_fetch(const uint32_t *words, const uint32_t *wanted)
+{
+   return !((words[0] ^ wanted[0]) & 0xFFFC081Fu)
+      && words[1] == wanted[1] && words[2] == wanted[2];
+}
+
 /* The program's texture fetches in order, and a bit of @waiting for
  * each that waits; and what it computes */
 static void check_fetches(const char *name, const uint32_t (*wanted)[3],
@@ -1683,7 +1907,7 @@ static void check_fetches(const char *name, const uint32_t (*wanted)[3],
       if (kinds[i] == 2 && (c.code[i * 3] & 31))
       {
          CHECK(at < count);
-         CHECK(!memcmp(&c.code[i * 3], wanted[at], 12));
+         CHECK(same_fetch(&c.code[i * 3], wanted[at]));
          CHECK(waits[i] == ((waiting >> at) & 1));
          at++;
       }
@@ -1788,20 +2012,14 @@ static void fetch_kinds_program(void)
           * and of them only the second level set waits */
          if (at < 5)
          {
-            CHECK(w[0] == wanted[at][0] && w[1] == wanted[at][1]
-                  && w[2] == wanted[at][2]);
+            CHECK(same_fetch(w, wanted[at]));
             CHECK(waits[i] == (at == 2));
          }
          else if (at == 5)
          {
-            /* The projected one, from where the quotient is: one
-             * over the fourth coordinate, then the others by it */
+            /* The projected one, of the quotient: x, y and x */
             CHECK((w[0] >> 26) == 0x04 && w[1] == 0x1F1FF688u
-                  && w[2] == 0x4000 && ((w[0] >> 5) & 63) > 0);
-            CHECK(i >= 2 && kinds[i - 1] == 1 && kinds[i - 2] == 1);
-            CHECK((w[-6] >> 26) == 19 && w[-5] == 0x001B1B1Bu);
-            CHECK(((w[-1] >> 24) & 31) == 1 && w[-2] == 0x006C006Cu);
-            CHECK(((w[-3] >> 16) & 15) == 7);
+                  && w[2] == 0x4000);
          }
          else
             /* The cube, by xyz of where its face and place are */
@@ -1919,6 +2137,167 @@ static void fetch_kinds_program(void)
    program[i]      = OP_TEX | (3u << 24);
    CHECK(!xenos_shader_from_d3d9(program, program_length, &shader));
    CHECK(!shader.code && strstr(shader.error, "vertex shader"));
+}
+
+/* A derivative of a register into that register: it is made in two
+ * halves, and the first is not to write what the second reads. */
+static void overlapping_gradient_program(void)
+{
+   program_length = 0;
+   emit(0xFFFF0300);
+   op(OP_DCL, 2); emit(0x80000000u | 5); emit(dst(T_INPUT, 0, 0xF, 0));
+   op(OP_MUL, 3);
+   emit(dst(T_TEMP, 0, 0xF, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   emit(src(T_CONST, 0, XYZW, 0));
+   op(OP_DSY, 2);
+   emit(dst(T_TEMP, 0, 0xF, 0));
+   emit(src(T_TEMP, 0, SWZ(2, 3, 0, 1), 0));
+   op(OP_MOV, 2);
+   emit(dst(T_COLOROUT, 0, 0xF, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   emit(0x0000FFFF);
+   run_both(program, program_length, "derivative of itself");
+}
+
+static unsigned made_of(unsigned *registers)
+{
+   xenos_shader_t shader;
+   unsigned i, count = 0;
+   CHECK(xenos_shader_from_d3d9(program, program_length, &shader));
+   *registers = shader.register_count;
+   /* What the execs run */
+   for (i = 0; ; i++)
+   {
+      const uint32_t *pair = &shader.code[(i / 2) * 3];
+      uint32_t low  = (i & 1) ? (pair[1] >> 16) | (pair[2] << 16) : pair[0];
+      unsigned what = (i & 1) ? pair[2] >> 28 : (pair[1] >> 12) & 15;
+      CHECK((i / 2) * 3 + 2 < shader.code_words);
+      if (what == 1 || what == 2)
+         count += (low >> 12) & 7;
+      if (what == 2)
+         break;
+   }
+   xenos_shader_free(&shader);
+   run_both(program, program_length, "made short");
+   return count;
+}
+
+/* What a program's instructions and registers come to: copies are not
+ * made, what nothing reads is not worked out, a result goes out without
+ * a register between, and a register is used again. */
+static void short_programs(void)
+{
+   unsigned registers, i;
+   /* Copies of an input and a constant, one read turned round and
+    * negated; and something nothing reads */
+   program_length = 0;
+   emit(0xFFFF0300);
+   op(OP_DCL, 2); emit(0x80000000u | 5); emit(dst(T_INPUT, 0, 0xF, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_TEMP, 0, 0xF, 0));
+   emit(src(T_INPUT, 0, SWZ(3, 2, 1, 0), 1));
+   op(OP_MOV, 2);
+   emit(dst(T_TEMP, 1, 0xF, 0));
+   emit(src(T_CONST, 3, XYZW, 0));
+   op(OP_MUL, 3);
+   emit(dst(T_TEMP, 2, 0xF, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   op(OP_MAD, 4);
+   emit(dst(T_TEMP, 3, 0xF, 0));
+   emit(src(T_TEMP, 0, SWZ(1, 0, 3, 2), 1));
+   emit(src(T_TEMP, 1, SWZ(2, 2, 0, 1), 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_COLOROUT, 0, 0xF, 0));
+   emit(src(T_TEMP, 3, XYZW, 0));
+   emit(0x0000FFFF);
+   CHECK(made_of(&registers) == 1 && registers == 1);
+   /* The copy is of what was there before it changed */
+   program_length = 0;
+   emit(0xFFFF0300);
+   op(OP_DCL, 2); emit(0x80000000u | 5); emit(dst(T_INPUT, 0, 0xF, 0));
+   op(OP_ADD, 3);
+   emit(dst(T_TEMP, 0, 0xF, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   emit(src(T_CONST, 0, XYZW, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_TEMP, 1, 0xF, 0));
+   emit(src(T_TEMP, 0, SWZ(1, 2, 3, 0), 0));
+   op(OP_ADD, 3);
+   emit(dst(T_TEMP, 0, 0x2, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   emit(src(T_CONST, 1, XYZW, 0));
+   op(OP_ADD, 3);
+   emit(dst(T_COLOROUT, 0, 0xF, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   emit(src(T_TEMP, 1, XYZW, 0));
+   emit(0x0000FFFF);
+   CHECK(made_of(&registers) == 4 && registers <= 3);
+   /* Eight registers one after another, never two at once */
+   program_length = 0;
+   emit(0xFFFF0300);
+   op(OP_DCL, 2); emit(0x80000000u | 5); emit(dst(T_INPUT, 0, 0xF, 0));
+   for (i = 0; i < 8; i++)
+   {
+      op(OP_MUL, 3);
+      emit(dst(T_TEMP, i, 0xF, 0));
+      emit(i ? src(T_TEMP, i - 1, XYZW, 0) : src(T_INPUT, 0, XYZW, 0));
+      emit(src(T_INPUT, 0, XYZW, 0));
+   }
+   op(OP_MOV, 2);
+   emit(dst(T_COLOROUT, 0, 0xF, 0));
+   emit(src(T_TEMP, 7, XYZW, 0));
+   emit(0x0000FFFF);
+   CHECK(made_of(&registers) == 8 && registers == 2);
+   /* A copy made in a branch, read after it in the one around it and
+    * after both: only where the branch ran is it that. And what goes
+    * out is clamped where the copy out of the program was */
+   program_length = 0;
+   emit(0xFFFF0300);
+   op(OP_DCL, 2); emit(0x80000000u | 5); emit(dst(T_INPUT, 0, 0xF, 0));
+   op(OP_DCL, 2); emit(0x80010005u); emit(dst(T_INPUT, 1, 0xF, 0));
+   op(OP_MUL, 3);
+   emit(dst(T_TEMP, 1, 0xF, 0));
+   emit(src(T_INPUT, 1, XYZW, 0));
+   emit(src(T_CONST, 0, XYZW, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_TEMP, 2, 0xF, 0));
+   emit(src(T_TEMP, 1, XYZW, 0));
+   emit(OP_IFC | (2u << 24) | (1u << 16));
+   emit(src(T_INPUT, 0, 0, 0));
+   emit(src(T_CONST, 1, 0, 0));
+   emit(OP_IFC | (2u << 24) | (1u << 16));
+   emit(src(T_INPUT, 0, 0x55, 0));
+   emit(src(T_CONST, 1, 0x55, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_TEMP, 1, 0xF, 0));
+   emit(src(T_CONST, 2, XYZW, 0));
+   op(OP_ENDIF, 0);
+   op(OP_ADD, 3);
+   emit(dst(T_TEMP, 2, 0xF, 0));
+   emit(src(T_TEMP, 1, XYZW, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   op(OP_ENDIF, 0);
+   emit(OP_IFC | (2u << 24) | (1u << 16));
+   emit(src(T_INPUT, 1, 0, 0));
+   emit(src(T_CONST, 1, 0xAA, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_TEMP, 1, 0xF, 0));
+   emit(src(T_CONST, 4, XYZW, 0));
+   op(OP_ENDIF, 0);
+   op(OP_ADD, 3);
+   emit(dst(T_TEMP, 2, 0xF, 0));
+   emit(src(T_TEMP, 2, XYZW, 0));
+   emit(src(T_TEMP, 1, XYZW, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_COLOROUT, 0, 0xF, 1));
+   emit(src(T_TEMP, 2, XYZW, 0));
+   emit(0x0000FFFF);
+   for (i = 0; i < 24; i++)
+      run_both(program, program_length, "copies in branches");
+   CHECK(made_of(&registers) >= 6);
 }
 
 /* A branch on a bool right after a vertex shader's fetches, and a
@@ -2540,12 +2919,9 @@ static void console_programs(void)
             &container, &container_bytes, error));
    CHECK(container_bytes >= 36 + 104 + 40);
    CHECK(!memcmp(container + 36, bytes + 36, 104));
-   /* And its description, but for the registers: the fetch here goes
-    * into one of its own */
+   /* And its description, word for word */
    CHECK(big(container + 24) == 0x8C);
-   for (i = 0; i < 40; i += 4)
-      CHECK(big(container + 0x8C + i) == (i == 8 ? 0x10000200u
-               : big(bytes + 0x8C + i)));
+   CHECK(!memcmp(container + 0x8C, bytes + 0x8C, 40));
    free(container);
    xenos_shader_free(&shader);
    for (i = 0; i < sizeof(console_vertex) / 4; i++)
@@ -2702,6 +3078,7 @@ static void pair_program(const uint32_t *tokens, size_t count,
       if (m.face[0] < 0.0f)
          registers[(c.sampling >> 8) & 0xFF][0] = -m.pixel[0];
    }
+   fetches_as_sums(c.code, c.code_words);
    CHECK(xenos_shader_bridge_run(c.code, c.code_words, c.vertex,
             &constants[0][0], &registers[0][0], vertex_floats,
             c.element_count * 4, &exports[0][0], export_masks, c.loops,
@@ -2794,9 +3171,19 @@ static void file_program(const char *path)
          differences);
 }
 
+static unsigned random_programs = 4000;
+
 int main(int argc, char **argv)
 {
    unsigned i;
+   /* --random <programs> [seed]: more of them, or others */
+   if (argc >= 3 && !strcmp(argv[1], "--random"))
+   {
+      random_programs = (unsigned)strtoul(argv[2], NULL, 0);
+      if (argc > 3)
+         rng_state    = (uint32_t)strtoul(argv[3], NULL, 0) | 1;
+      argc            = 1;
+   }
    if (argc == 4 && !strcmp(argv[1], "--pair"))
    {
       static uint32_t tokens[16384];
@@ -2831,7 +3218,7 @@ int main(int argc, char **argv)
          file_program(argv[i]);
       return 0;
    }
-   for (i = 0; i < 800; i++)
+   for (i = 0; i < random_programs; i++)
    {
       int vertex     = (int)(i & 1);
       unsigned major = 2 + ((i >> 1) & 1);
@@ -2841,6 +3228,8 @@ int main(int argc, char **argv)
    }
    texture_program();
    gradient_program();
+   overlapping_gradient_program();
+   short_programs();
    console_programs();
    export_program();
    branch_and_kill_programs();

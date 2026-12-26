@@ -64,11 +64,10 @@ compiler built are fixtures the container writer has to reproduce byte for
 byte; `test --containers <files>` checks more of them, and `test --pair
 <pc.cso> <console shader>` runs one against the Direct3D 9 meaning of the
 same source. `tools/xenos_shader/README.md` has what is covered and what is
-not. Texture and gradient fetches read as zero on both sides, so only their
-encoding is checked, each kind (biased, at a level, by gradients, projected,
-cube, volume, in a vertex shader) against the words the console compiler has
-for it; a pixel kill discards nothing in either, so its encoding is checked
-the same way. There is no Windows runner yet.
+not. The interpreter has no textures: each fetch is made into arithmetic on
+what it is asked, on both sides, and its encoding is checked against the
+words the console compiler has for it. A pixel kill discards nothing in
+either, so its encoding alone is checked. There is no Windows runner yet.
 
 ## Segment page lists
 

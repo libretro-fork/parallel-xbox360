@@ -648,15 +648,7 @@ static void xs_fetch(xs_context_t *ctx, unsigned operation, unsigned into,
       const xs_operand_t *source, unsigned x, unsigned y, unsigned sampler)
 {
    xs_instruction_t *made = xs_append(ctx);
-   unsigned i;
    made->is_fetch         = 1;
-   /* One whose coordinates are what a fetch right before it brings
-    * waits for that */
-   for (i = ctx->count - 1; !ctx->failed && i && ctx->list[i - 1].is_fetch
-         && !ctx->list[i].serialize; i--)
-      if (     (ctx->list[i - 1].words[1] & 0xFFF) != 0xFFF
-            && ((ctx->list[i - 1].words[0] >> 12) & 63) == source->index)
-         made->serialize  = 1;
    xs_touch(ctx, source->index);
    xs_touch(ctx, into);
    made->words[0]         = operation
@@ -685,11 +677,9 @@ static xs_operand_t xs_made_constant(const xs_context_t *ctx,
 }
 
 /* What the next texture fetch goes by besides its coordinates: a level
- * or a gradient. Right after another fetch, that has to have happened
- * first. */
+ * or a gradient. */
 static void xs_fetch_setting(xs_context_t *ctx, unsigned operation,
-      const xs_operand_t *source, unsigned x, unsigned y, unsigned z,
-      int waits)
+      const xs_operand_t *source, unsigned x, unsigned y, unsigned z)
 {
    xs_fetch(ctx, operation, 0, source, x, y, 0);
    if (!ctx->failed)
@@ -698,7 +688,6 @@ static void xs_fetch_setting(xs_context_t *ctx, unsigned operation,
       made->words[0]  = (made->words[0] & 0x3FFFFFFFu) | ((uint32_t)z << 30);
       made->words[1]  = 0x0F1FFFFFu;
       made->words[2]  = 0;
-      made->serialize = (unsigned char)waits;
    }
 }
 
@@ -782,26 +771,23 @@ static void xs_texture_fetch(xs_context_t *ctx, const xs_target_t *target,
       /* The level, or what is added to the one worked out: the fourth
        * coordinate */
       xs_fetch_setting(ctx, XS_FETCH_SET_LOD, &given, given.swizzle[3],
-            1, 2, ctx->count && ctx->list[ctx->count - 1].is_fetch);
+            1, 2);
    else if (how == XS_TEXTURE_GRADIENTS)
    {
       /* Both, across and then down, right before the fetch. What has to
        * be copied for it goes where the coordinates are not */
-      int waits;
       xs_operand_t across = xs_source(ctx, &gradients[0], 1);
       xs_operand_t down   = xs_source(ctx, &gradients[1],
             kind == XS_SAMPLER_CUBE ? 0 : 2);
       across              = xs_fetch_source(ctx, &across, 1);
       down                = xs_fetch_source(ctx, &down,
             kind == XS_SAMPLER_CUBE ? 0 : 2);
-      waits               = ctx->count
-         && ctx->list[ctx->count - 1].is_fetch;
       xs_fetch_setting(ctx, XS_FETCH_SET_ACROSS, &across,
             across.swizzle[0], across.swizzle[1],
-            across.swizzle[kind == XS_SAMPLER_2D ? 0 : 2], waits);
+            across.swizzle[kind == XS_SAMPLER_2D ? 0 : 2]);
       xs_fetch_setting(ctx, XS_FETCH_SET_DOWN, &down,
             down.swizzle[0], down.swizzle[1],
-            down.swizzle[kind == XS_SAMPLER_2D ? 0 : 2], 0);
+            down.swizzle[kind == XS_SAMPLER_2D ? 0 : 2]);
    }
    /* A vertex shader's samplers follow a pixel shader's 16 */
    xs_fetch(ctx, XS_FETCH_TEXTURE, into, &source, source.swizzle[0],
@@ -834,6 +820,15 @@ static void xs_gradients(xs_context_t *ctx, const xs_target_t *target,
 {
    unsigned pair, i;
    xs_operand_t source = xs_fetch_source(ctx, of, 0);
+   /* In two halves: the first does not write what the second reads */
+   if (     !target->is_export && target->index == source.index
+         && (target->mask & 3) && (target->mask & 12))
+   {
+      xs_operand_t all = xs_temporary(source.index);
+      xs_target_t copy = xs_register_target(ctx->scratch, 0xF);
+      xs_vector(ctx, XS_V_MAX, &copy, &all, &all, NULL);
+      source.index     = (unsigned char)ctx->scratch;
+   }
    for (pair = 0; pair < 2; pair++)
    {
       xs_target_t part     = *target;
@@ -1373,20 +1368,6 @@ static void xs_branch(xs_context_t *ctx, unsigned opcode,
       xs_set_predicate(ctx, ctx->levels + ctx->depth - 1);
 }
 
-/* A wait for what was fetched, before the control flow goes elsewhere:
- * an instruction that does nothing else, as the console compiler has
- * it */
-static void xs_wait(xs_context_t *ctx)
-{
-   if (ctx->count && ctx->list[ctx->count - 1].is_fetch)
-   {
-      xs_instruction_t *made = xs_append(ctx);
-      made->serialize        = 1;
-      made->barrier          = 1;
-      made->predicated       = 0;
-   }
-}
-
 /* if on a bool constant, its else and endif: jumps in the control
  * flow, which the scheduler writes from these markers. */
 static void xs_bool_branch(xs_context_t *ctx, unsigned marker,
@@ -1411,7 +1392,6 @@ static void xs_bool_branch(xs_context_t *ctx, unsigned marker,
       /* A pixel shader's bools follow a vertex shader's 128 */
       constant = index + (ctx->shader->is_vertex ? 0 : 128);
       ctx->shader->bools_used |= 1u << (3 - constant / 64);
-      xs_wait(ctx);
    }
    made           = xs_append(ctx);
    made->marker   = (unsigned char)marker;
@@ -1496,8 +1476,6 @@ static void xs_repeat(xs_context_t *ctx, const uint32_t *tokens,
       }
       else
          loop->left     = ctx->int_turns[index];
-      if (loop->is_real)
-         xs_wait(ctx);
       if (xs_loop_breaks(tokens, token_count, *at))
       {
          xs_target_t level;
@@ -1516,10 +1494,13 @@ static void xs_repeat(xs_context_t *ctx, const uint32_t *tokens,
          }
          else
          {
-            /* A one out of whatever is there: whether it differs from
-             * itself, which is zero or one, and that against itself */
-            from = xs_temporary(ctx->levels);
+            /* A one out of whatever is there: whether a constant
+             * differs from itself, which is zero or one, and that
+             * against itself */
+            memset(&from, 0, sizeof(from));
+            from.is_constant = 1;
             xs_vector(ctx, XS_V_SNE, &level, &from, &from, NULL);
+            from = xs_temporary(ctx->levels);
             xs_vector(ctx, XS_V_SEQ, &level, &from, &from, NULL);
          }
          loop->breaks = 1;
@@ -1550,7 +1531,6 @@ static void xs_repeat(xs_context_t *ctx, const uint32_t *tokens,
    loop = &ctx->loops[ctx->loop_depth - 1];
    if (loop->is_real)
    {
-      xs_wait(ctx);
       made                   = xs_append(ctx);
       made->marker           = XS_LOOP_END;
       made->constant         = loop->constant;
@@ -1986,15 +1966,6 @@ static void xs_control(uint32_t *code, unsigned index, uint32_t low,
  * of each. An exported register counts as one past the temporaries. */
 #define XS_SET_EXPORT 64
 
-static unsigned xs_swizzle_mask(uint32_t swizzle)
-{
-   unsigned i;
-   unsigned mask = 0;
-   for (i = 0; i < 4; i++)
-      mask |= 1u << ((((swizzle >> (2 * i)) & 3) + i) & 3);
-   return mask;
-}
-
 static int xs_three_operands(unsigned vector)
 {
    return vector == XS_V_MAD || vector == XS_V_CNDGE
@@ -2008,46 +1979,68 @@ static int xs_componentwise(unsigned vector)
    return vector <= 14;
 }
 
+/* A vector operation that does something besides what it writes: sets
+ * the predicate, kills or gives a0 */
+static int xs_vector_acts(unsigned vector)
+{
+   return vector >= 20 && vector != 28;
+}
+
+/* The places of the swizzle of operand @which that the instruction goes
+ * by, a bit each */
+static unsigned xs_places(const xs_instruction_t *instruction,
+      unsigned which)
+{
+   const uint32_t *w = instruction->words;
+   unsigned places   = 0;
+   unsigned vector   = (w[2] >> 24) & 31;
+   unsigned written  = (w[0] >> 16) & 15;
+   int three         = xs_three_operands(vector);
+   if ((which < 2 || three) && (written || xs_vector_acts(vector)))
+   {
+      if (xs_componentwise(vector))
+         places = written;
+      else if (vector == XS_V_DP3)
+         places = 7;
+      else if (vector == XS_V_DP2ADD)
+         places = which == 2 ? 1 : 3;
+      else
+         places = 15;
+   }
+   /* A scalar operation's two: the fourth place and the first */
+   if (which == 2 && (w[0] >> 26) != XS_S_RETAIN_PREV && !three)
+      places |= 9;
+   return places;
+}
+
 static unsigned xs_reads(const xs_instruction_t *instruction,
       unsigned char *registers, unsigned char *masks)
 {
    const uint32_t *w = instruction->words;
    unsigned i, j;
    unsigned count    = 0;
-   unsigned vector   = (w[2] >> 24) & 31;
-   unsigned written  = (w[0] >> 16) & 15;
-   int scalar        = (w[0] >> 26) != XS_S_RETAIN_PREV;
    if (instruction->marker)
       return 0;
    if (instruction->is_fetch)
    {
-      if (instruction->is_vertex_fetch)
-         return 0;
       registers[0] = (unsigned char)((w[0] >> 5) & 63);
-      masks[0]     = 0xF;
+      masks[0]     = (unsigned char)(1u << ((w[0] >> 26) & 3));
+      /* A vertex's index is one component; coordinates are three */
+      if (!instruction->is_vertex_fetch)
+         masks[0] |= (unsigned char)((1u << ((w[0] >> 28) & 3))
+               | (1u << (w[0] >> 30)));
       return 1;
    }
    for (i = 0; i < 3; i++)
    {
       uint32_t swizzle = (w[1] >> (16 - 8 * i)) & 0xFF;
+      unsigned places  = xs_places(instruction, i);
       unsigned mask    = 0;
-      /* The third is the scalar operation's, or a third operand */
-      int of_vector    = i < 2 || xs_three_operands(vector);
       if (!((w[2] >> (31 - i)) & 1))
          continue;
-      if (of_vector && written)
-      {
-         if (!xs_componentwise(vector))
-            mask = xs_swizzle_mask(swizzle);
-         else
-            for (j = 0; j < 4; j++)
-               if (written & (1u << j))
-                  mask |= 1u << ((((swizzle >> (2 * j)) & 3) + j) & 3);
-      }
-      /* A scalar operation's two: the fourth place and the first */
-      if (i == 2 && scalar && !xs_three_operands(vector))
-         mask |= (1u << ((((swizzle >> 6) & 3) + 3) & 3))
-            | (1u << (swizzle & 3));
+      for (j = 0; j < 4; j++)
+         if (places & (1u << j))
+            mask |= 1u << ((((swizzle >> (2 * j)) & 3) + j) & 3);
       if (!mask)
          continue;
       registers[count] = (unsigned char)((w[2] >> (16 - 8 * i)) & 63);
@@ -2067,6 +2060,9 @@ static unsigned xs_writes(const xs_instruction_t *instruction,
       return 0;
    if (instruction->is_fetch)
    {
+      /* A level or a gradient goes to the texture unit alone */
+      if ((w[1] & 0xFFF) == 0xFFF)
+         return 0;
       registers[0] = (unsigned char)((w[0] >> 12) & 63);
       masks[0]     = 0xF;
       return 1;
@@ -2150,6 +2146,700 @@ static int xs_vector_only(const xs_instruction_t *instruction)
       && !xs_three_operands((w[2] >> 24) & 31);
 }
 
+/* Takes out what a pass is done with: an instruction no other is like */
+#define XS_GONE(instruction) ((instruction)->words[0] == 0xFFFFFFFFu \
+      && !(instruction)->marker)
+
+static void xs_close_up(xs_context_t *ctx)
+{
+   unsigned i;
+   unsigned kept = 0;
+   for (i = 0; i < ctx->count; i++)
+   {
+      if (XS_GONE(&ctx->list[i]))
+      {
+         /* An alloc it asked for is still made where it stood */
+         if (ctx->list[i].alloc && i + 1 < ctx->count)
+            ctx->list[i + 1].alloc |= ctx->list[i].alloc;
+         ctx->real--;
+         continue;
+      }
+      ctx->list[kept++] = ctx->list[i];
+   }
+   ctx->count = kept;
+}
+
+/* Where a component of a register came from, while it is still there */
+typedef struct xs_copy
+{
+   unsigned char known;
+   unsigned char is_constant;
+   unsigned char index;
+   unsigned char component;
+   unsigned char negate;
+   unsigned char predicated;
+} xs_copy_t;
+
+static void xs_copies_forget(xs_copy_t (*copies)[4], unsigned index,
+      unsigned mask)
+{
+   unsigned i, j;
+   for (j = 0; j < 4; j++)
+      if (mask & (1u << j))
+         copies[index][j].known = 0;
+   for (i = 0; i < XS_MAX_REGISTERS; i++)
+      for (j = 0; j < 4; j++)
+         if (     copies[i][j].known && !copies[i][j].is_constant
+               && copies[i][j].index == index
+               && (mask & (1u << copies[i][j].component)))
+            copies[i][j].known = 0;
+}
+
+/* Operand @which of the instruction from where what it reads came from,
+ * if all of it is from the one register or constant */
+static void xs_copy_into(xs_instruction_t *instruction, unsigned which,
+      xs_copy_t (*copies)[4])
+{
+   uint32_t *w       = instruction->words;
+   unsigned shift    = 16 - 8 * which;
+   unsigned index    = (w[2] >> shift) & 0xFF;
+   uint32_t swizzle  = (w[1] >> shift) & 0xFF;
+   uint32_t made     = 0;
+   unsigned places   = xs_places(instruction, which);
+   const xs_copy_t *first = NULL;
+   unsigned j;
+   if (!((w[2] >> (31 - which)) & 1) || !places)
+      return;
+   for (j = 0; j < 4; j++)
+   {
+      const xs_copy_t *from;
+      if (!(places & (1u << j)))
+         continue;
+      from = &copies[index & 63][(((swizzle >> (2 * j)) & 3) + j) & 3];
+      if (!from->known || (from->predicated && !instruction->predicated))
+         return;
+      if (first && (from->is_constant != first->is_constant
+               || from->index != first->index
+               || from->negate != first->negate))
+         return;
+      if (!first)
+         first = from;
+      made |= (uint32_t)((from->component - j) & 3) << (2 * j);
+   }
+   /* One bit has every constant of an instruction read by its absolute
+    * value, and another by a0 or aL */
+   if (first->is_constant && ((index & 0x80) || ((w[0] >> 7) & 1)
+            || (w[1] >> 29)))
+      return;
+   if (first->negate && !(index & 0x80))
+      w[1] ^= (uint32_t)1 << (26 - which);
+   w[1] = (w[1] & ~((uint32_t)0xFF << shift)) | (made << shift);
+   w[2] = (w[2] & ~((uint32_t)0xFF << shift))
+      | ((uint32_t)(first->index | (index & 0x80)) << shift);
+   if (first->is_constant)
+      w[2] &= ~((uint32_t)1 << (31 - which));
+}
+
+/* A copy's readers take what was copied from where it came: Direct3D 9
+ * lets an instruction read one constant and few of its inputs, so its
+ * programs are full of them. Between two places the control flow goes
+ * to or from alone. */
+static void xs_forward(xs_context_t *ctx)
+{
+   static const xs_copy_t nothing = { 0, 0, 0, 0, 0, 0 };
+   xs_copy_t copies[XS_MAX_REGISTERS][4];
+   unsigned i, j, k;
+   for (i = 0; i < XS_MAX_REGISTERS; i++)
+      for (j = 0; j < 4; j++)
+         copies[i][j] = nothing;
+   for (i = 0; i < ctx->count; i++)
+   {
+      xs_instruction_t *instruction = &ctx->list[i];
+      uint32_t *w                   = instruction->words;
+      unsigned char registers[2], masks[2];
+      unsigned count, vector, scalar, written;
+      int whole;
+      if (instruction->marker)
+      {
+         for (j = 0; j < XS_MAX_REGISTERS; j++)
+            for (k = 0; k < 4; k++)
+               copies[j][k].known = 0;
+         continue;
+      }
+      if (instruction->is_fetch && !instruction->is_vertex_fetch)
+      {
+         /* A register's three components, as they are */
+         unsigned index         = (w[0] >> 5) & 63;
+         const xs_copy_t *first = &copies[index][(w[0] >> 26) & 3];
+         uint32_t made          = 0;
+         for (j = 0; j < 3; j++)
+         {
+            const xs_copy_t *from =
+               &copies[index][(w[0] >> (26 + 2 * j)) & 3];
+            if (     !from->known || from->is_constant || from->negate
+                  || from->index != first->index
+                  || (from->predicated && !instruction->predicated))
+               break;
+            made |= (uint32_t)from->component << (26 + 2 * j);
+         }
+         if (j == 3)
+            w[0] = (w[0] & 0x03FFF81Fu) | made
+               | ((uint32_t)first->index << 5);
+      }
+      else if (!instruction->is_fetch)
+         for (j = 0; j < 3; j++)
+            xs_copy_into(instruction, j, copies);
+      if (instruction->sets_predicate)
+         for (j = 0; j < XS_MAX_REGISTERS; j++)
+            for (k = 0; k < 4; k++)
+               if (copies[j][k].predicated)
+                  copies[j][k].known = 0;
+      count = xs_writes(instruction, registers, masks);
+      for (j = 0; j < count; j++)
+         if (registers[j] < XS_SET_EXPORT)
+            xs_copies_forget(copies, registers[j], masks[j]);
+      /* A copy itself: the greater of a thing and itself, into a
+       * register that is not where it is from */
+      vector  = (w[2] >> 24) & 31;
+      scalar  = w[0] >> 26;
+      written = (w[0] >> 16) & 15;
+      whole   = written && scalar == XS_S_RETAIN_PREV;
+      if (     instruction->is_fetch || instruction->barrier
+            || ((w[0] >> 15) & 1) || ((w[0] >> 24) & 3) || (w[1] >> 29)
+            || ((w[0] >> 7) & 1) || vector != XS_V_MAX
+            || !(whole || (!written && scalar == XS_S_MAX)))
+         continue;
+      {
+         unsigned which   = whole ? 0 : 2;
+         unsigned shift   = 16 - 8 * which;
+         uint32_t swizzle = (w[1] >> shift) & 0xFF;
+         unsigned index   = (w[2] >> shift) & 0xFF;
+         int constant     = !((w[2] >> (31 - which)) & 1);
+         unsigned to      = whole ? w[0] & 63 : (w[0] >> 8) & 63;
+         if (!whole)
+            written       = (w[0] >> 20) & 15;
+         if (!constant && ((index & 0x80) || index == to))
+            continue;
+         if (whole && (((w[2] >> 16) ^ (w[2] >> 8)) & 0xFF))
+            continue;
+         if (whole && ((((w[2] >> 31) ^ (w[2] >> 30)) & 1)
+                  || (((w[1] >> 26) ^ (w[1] >> 25)) & 1)))
+            continue;
+         for (j = 0; j < 4; j++)
+         {
+            unsigned place   = whole ? j : 3;
+            unsigned from    = (((swizzle >> (2 * place)) & 3) + place) & 3;
+            unsigned other   = whole
+               ? (((w[1] >> (8 + 2 * j)) & 3) + j) & 3 : swizzle & 3;
+            if (!(written & (1u << j)) || from != other)
+               continue;
+            copies[to][j].known       = 1;
+            copies[to][j].is_constant = (unsigned char)constant;
+            copies[to][j].index       = (unsigned char)index;
+            copies[to][j].component   = (unsigned char)from;
+            copies[to][j].negate      =
+               (unsigned char)((w[1] >> (26 - which)) & 1);
+            copies[to][j].predicated  = instruction->predicated;
+         }
+      }
+   }
+}
+
+/* The components of the registers that something will still read, four
+ * bits a register */
+typedef struct xs_live
+{
+   uint32_t bits[XS_MAX_REGISTERS / 8];
+} xs_live_t;
+
+static unsigned xs_live_mask(const xs_live_t *live, unsigned index)
+{
+   return (live->bits[index >> 3] >> (4 * (index & 7))) & 15;
+}
+
+static void xs_live_join(xs_live_t *live, const xs_live_t *other)
+{
+   unsigned i;
+   for (i = 0; i < XS_MAX_REGISTERS / 8; i++)
+      live->bits[i] |= other->bits[i];
+}
+
+/* What is live before an instruction, from what is after it */
+static void xs_live_before(const xs_instruction_t *instruction,
+      xs_live_t *live)
+{
+   unsigned char registers[3], masks[3];
+   unsigned i;
+   unsigned count = xs_writes(instruction, registers, masks);
+   /* One that may not run leaves what was there */
+   for (i = 0; i < count && !instruction->predicated; i++)
+      if (registers[i] < XS_SET_EXPORT)
+         live->bits[registers[i] >> 3] &=
+            ~((uint32_t)masks[i] << (4 * (registers[i] & 7)));
+   count = xs_reads(instruction, registers, masks);
+   for (i = 0; i < count; i++)
+      live->bits[registers[i] >> 3] |=
+         (uint32_t)masks[i] << (4 * (registers[i] & 7));
+}
+
+/* @after gets what is live after each instruction and marker; the return
+ * value is what is before the first. NULL if there is no memory. A loop's
+ * end goes on to what follows and to its first turn again, which is
+ * found out by going over it all until nothing is added. */
+static xs_live_t *xs_liveness(xs_context_t *ctx, xs_live_t *entry)
+{
+   xs_live_t *after = (xs_live_t*)calloc(ctx->count + 1, sizeof(*after));
+   /* What is live at the first of each loop's turns, by its start */
+   xs_live_t *heads = (xs_live_t*)calloc(ctx->count + 1, sizeof(*heads));
+   int changed      = 1;
+   if (!after || !heads)
+   {
+      free(after);
+      free(heads);
+      xs_fail(ctx, "out of memory", ctx->count);
+      return NULL;
+   }
+   while (changed)
+   {
+      xs_live_t live;
+      xs_live_t ends[XS_MAX_LOOPS + 32], elses[XS_MAX_LOOPS + 32];
+      unsigned starts[XS_MAX_LOOPS + 32];
+      unsigned open = 0;
+      unsigned i    = ctx->count;
+      changed       = 0;
+      memset(&live, 0, sizeof(live));
+      while (i--)
+      {
+         const xs_instruction_t *instruction = &ctx->list[i];
+         if (     instruction->marker == XS_LOOP_END
+               || instruction->marker == XS_IF_END)
+         {
+            unsigned nested = 1;
+            unsigned start  = i;
+            while (nested)
+            {
+               unsigned marker = ctx->list[--start].marker;
+               if (marker == XS_LOOP_END || marker == XS_IF_END)
+                  nested++;
+               else if (marker == XS_LOOP_START || marker == XS_IF_START)
+                  nested--;
+            }
+            ends[open]     = live;
+            elses[open]    = live;
+            starts[open++] = start;
+            if (instruction->marker == XS_LOOP_END)
+               xs_live_join(&live, &heads[start]);
+            after[i]       = live;
+            continue;
+         }
+         after[i] = live;
+         if (instruction->marker == XS_IF_ELSE)
+         {
+            /* The end of the one side goes past the other */
+            elses[open - 1] = live;
+            live            = ends[open - 1];
+         }
+         else if (instruction->marker == XS_IF_START)
+            xs_live_join(&live, &elses[--open]);
+         else if (instruction->marker == XS_LOOP_START)
+         {
+            open--;
+            if (memcmp(&heads[starts[open]], &live, sizeof(live)))
+            {
+               xs_live_join(&heads[starts[open]], &live);
+               changed = 1;
+            }
+            /* And past it, where it has no turns */
+            xs_live_join(&live, &ends[open]);
+         }
+         else
+            xs_live_before(instruction, &live);
+      }
+      *entry = live;
+   }
+   free(heads);
+   return after;
+}
+
+/* What nothing reads is not written, and what writes nothing goes */
+static void xs_trim(xs_context_t *ctx)
+{
+   int changed = 1;
+   while (changed && !ctx->failed)
+   {
+      unsigned i;
+      xs_live_t entry;
+      xs_live_t *after = xs_liveness(ctx, &entry);
+      changed          = 0;
+      if (!after)
+         return;
+      for (i = 0; i < ctx->count; i++)
+      {
+         xs_instruction_t *instruction = &ctx->list[i];
+         uint32_t *w                   = instruction->words;
+         unsigned vector, scalar;
+         if (     instruction->marker || instruction->is_fetch
+               || instruction->serialize || ((w[0] >> 15) & 1))
+            continue;
+         vector = ((w[0] >> 16) & 15) & ~xs_live_mask(&after[i], w[0] & 63);
+         scalar = ((w[0] >> 20) & 15)
+            & ~xs_live_mask(&after[i], (w[0] >> 8) & 63);
+         if (!vector && !scalar)
+            continue;
+         w[0]   &= ~((uint32_t)vector << 16) & ~((uint32_t)scalar << 20);
+         changed = 1;
+         if (     !((w[0] >> 16) & 0xFF) && !instruction->sets_predicate
+               && !xs_vector_acts((w[2] >> 24) & 31))
+            w[0] = 0xFFFFFFFFu;
+      }
+      free(after);
+      xs_close_up(ctx);
+   }
+}
+
+/* What is worked out into a register only to be copied out of the
+ * program is written there at once: the instructions back to the first
+ * that wrote it, if between them nothing else read or wrote it and
+ * nothing else went out. */
+static void xs_write_out(xs_context_t *ctx)
+{
+   unsigned i, k;
+   xs_live_t entry;
+   xs_live_t *after = xs_liveness(ctx, &entry);
+   if (!after)
+      return;
+   for (i = 0; i < ctx->count; i++)
+   {
+      xs_instruction_t *out = &ctx->list[i];
+      const uint32_t *w     = out->words;
+      unsigned mask         = (w[0] >> 16) & 15;
+      unsigned index        = (w[2] >> 16) & 0xFF;
+      unsigned missing      = mask;
+      unsigned first        = i;
+      if (     XS_GONE(out) || out->marker || out->is_fetch
+            || !((w[0] >> 15) & 1) || !mask || ((w[0] >> 20) & 15)
+            || (w[0] >> 26) != XS_S_RETAIN_PREV
+            || ((w[2] >> 24) & 31) != XS_V_MAX || (w[2] >> 30) != 3
+            || ((w[1] >> 25) & 3) || index > 63
+            || ((w[2] >> 8) & 0xFF) != index
+            || (xs_live_mask(&after[i], index) & mask))
+         continue;
+      for (k = 0; k < 4; k++)
+         if ((mask & (1u << k)) && (((w[1] >> (16 + 2 * k)) & 3)
+                  || ((w[1] >> (8 + 2 * k)) & 3)))
+            break;
+      if (k < 4)
+         continue;
+      for (k = i; k-- && missing;)
+      {
+         const xs_instruction_t *from = &ctx->list[k];
+         unsigned char registers[3], masks[3];
+         unsigned count, j, writes = 0;
+         if (XS_GONE(from))
+            continue;
+         if (     from->marker || from->sets_predicate || from->barrier
+               || from->alloc || (!from->is_fetch
+                  && ((from->words[0] >> 15) & 1))
+               || from->predicated != out->predicated)
+            break;
+         /* What it reads of that it makes itself is read before */
+         count = xs_writes(from, registers, masks);
+         for (j = 0; j < count; j++)
+            if (registers[j] == index)
+               writes |= masks[j];
+         if (writes)
+         {
+            if (     from->is_fetch || (writes & ~missing) || count != 1
+                  || xs_vector_acts((from->words[2] >> 24) & 31)
+                  || (((from->words[0] >> 24) & 3)
+                     && !((w[0] >> 24) & 3)
+                     && ((from->words[0] >> 24) & 3) != 3))
+               break;
+            missing &= ~writes;
+            first    = k;
+         }
+         count = xs_reads(from, registers, masks);
+         for (j = 0; j < count; j++)
+            if (registers[j] == index && (masks[j] & mask))
+               break;
+         if (j < count && !(!missing && first == k
+                  && !(masks[j] & mask & ~writes)))
+            break;
+      }
+      if (missing)
+         continue;
+      for (k = first; k < i; k++)
+      {
+         xs_instruction_t *from = &ctx->list[k];
+         unsigned char registers[2], masks[2];
+         if (     XS_GONE(from)
+               || xs_writes(from, registers, masks) != 1
+               || registers[0] != index || !(masks[0] & mask))
+            continue;
+         from->words[0]    = (from->words[0] & ~(uint32_t)0x00003F3F)
+            | (w[0] & 0x3F) | ((w[0] & 0x3F) << 8) | 0x8000
+            | (w[0] & 0x03000000u);
+         from->interpolator = out->interpolator;
+      }
+      ctx->list[first].alloc |= out->alloc;
+      out->alloc    = 0;
+      out->words[0] = 0xFFFFFFFFu;
+   }
+   free(after);
+   xs_close_up(ctx);
+}
+
+/* The registers given out anew. What is held from one place the control
+ * flow goes to or from to another keeps one for as long as it is held;
+ * what is made and used up between two of them gets the lowest that is
+ * free meanwhile. A console's program runs on as many vertices or pixels
+ * at once as their registers have room for. What arrives in a register
+ * stays in it. A moment is the start, or after an instruction. */
+static unsigned xs_give(uint32_t (*taken)[2], unsigned from, unsigned to)
+{
+   unsigned index, i;
+   for (index = 0; index < XS_MAX_REGISTERS; index++)
+   {
+      uint32_t bit = (uint32_t)1 << (index & 31);
+      for (i = from; i <= to && !(taken[i][index >> 5] & bit); i++)
+         ;
+      if (i <= to)
+         continue;
+      for (i = from; i <= to; i++)
+         taken[i][index >> 5] |= bit;
+      return index;
+   }
+   return XS_NO_REGISTER;
+}
+
+/* @from of @was is @to in what is made of it */
+static void xs_rename(const xs_instruction_t *was,
+      xs_instruction_t *instruction, unsigned from, unsigned to,
+      int reads, int writes)
+{
+   const uint32_t *v = was->words;
+   uint32_t *w       = instruction->words;
+   unsigned i;
+   if (was->marker)
+      return;
+   if (was->is_fetch)
+   {
+      if (reads && ((v[0] >> 5) & 63) == from)
+         w[0] = (w[0] & ~((uint32_t)63 << 5)) | ((uint32_t)to << 5);
+      if (writes && ((v[0] >> 12) & 63) == from && (v[1] & 0xFFF) != 0xFFF)
+         w[0] = (w[0] & ~((uint32_t)63 << 12)) | ((uint32_t)to << 12);
+      return;
+   }
+   for (i = 0; reads && i < 3; i++)
+      if (     ((v[2] >> (31 - i)) & 1) && xs_places(was, i)
+            && ((v[2] >> (16 - 8 * i)) & 63) == from)
+         w[2] = (w[2] & ~((uint32_t)63 << (16 - 8 * i)))
+            | ((uint32_t)to << (16 - 8 * i));
+   if (!writes || ((v[0] >> 15) & 1))
+      return;
+   if (((v[0] >> 16) & 15) && (v[0] & 63) == from)
+      w[0] = (w[0] & ~(uint32_t)63) | to;
+   if (((v[0] >> 20) & 15) && ((v[0] >> 8) & 63) == from)
+      w[0] = (w[0] & ~((uint32_t)63 << 8)) | ((uint32_t)to << 8);
+}
+
+static int xs_wrote(const xs_instruction_t *instruction, unsigned index)
+{
+   unsigned char registers[2], masks[2];
+   unsigned count = xs_writes(instruction, registers, masks);
+   while (count)
+      if (registers[--count] == index)
+         return 1;
+   return 0;
+}
+
+static void xs_registers(xs_context_t *ctx)
+{
+   unsigned i, j, k, r;
+   unsigned given = ctx->shader->is_vertex ? 1 : ctx->shader->input_count;
+   xs_live_t entry;
+   xs_live_t *after    = xs_liveness(ctx, &entry);
+   uint32_t (*taken)[2] = (uint32_t (*)[2])calloc(ctx->count + 2,
+         sizeof(*taken));
+   /* The first and last instruction each register is another one for,
+    * and which: worked out before anything is changed */
+   unsigned char *written = (unsigned char*)malloc(ctx->count + 1);
+   xs_instruction_t *made = (xs_instruction_t*)malloc(
+         (ctx->count + 1) * sizeof(*made));
+   unsigned highest       = 0;
+   if (!after || !taken || !written || !made)
+   {
+      if (after)
+         xs_fail(ctx, "out of memory", ctx->count);
+      free(after);
+      free(taken);
+      free(written);
+      free(made);
+      return;
+   }
+   if (!ctx->shader->is_vertex && ctx->shader->reads_pixel_position)
+      given = ctx->shader->pixel_position_register + 1;
+   /* What nothing goes by names the first register */
+   for (i = 0; i < ctx->count; i++)
+   {
+      uint32_t *w = ctx->list[i].words;
+      if (ctx->list[i].marker || ctx->list[i].is_fetch)
+         continue;
+      for (j = 0; j < 3; j++)
+         if (((w[2] >> (31 - j)) & 1) && !xs_places(&ctx->list[i], j))
+         {
+            w[1] &= ~((uint32_t)0xFF << (16 - 8 * j))
+               & ~((uint32_t)1 << (26 - j));
+            w[2] &= ~((uint32_t)0xFF << (16 - 8 * j));
+         }
+      if ((w[0] >> 15) & 1)
+         continue;
+      if (!((w[0] >> 16) & 15))
+         w[0] &= ~(uint32_t)63;
+      if (!((w[0] >> 20) & 15))
+         w[0] &= ~(uint32_t)(63 << 8);
+   }
+   memcpy(made, ctx->list, ctx->count * sizeof(*made));
+   /* All that arrives is there at the start */
+   for (r = 0; r < given; r++)
+      taken[0][r >> 5] |= (uint32_t)1 << (r & 31);
+   /* Twice over: what is held across the control flow, then the rest */
+   for (k = 0; k < 2; k++)
+      for (r = 0; r < XS_MAX_REGISTERS; r++)
+      {
+         /* The moments it is held, but for those of its own spans */
+         unsigned index = XS_NO_REGISTER;
+         int held       = xs_live_mask(&entry, r) != 0;
+         int any        = held;
+         memset(written, 0, ctx->count + 1);
+         for (i = 0; i < ctx->count; i++)
+         {
+            const xs_instruction_t *instruction = &ctx->list[i];
+            unsigned char registers[2], masks[2];
+            unsigned count = xs_writes(instruction, registers, masks);
+            unsigned end;
+            for (j = 0; j < count && registers[j] != r; j++)
+               ;
+            if (j == count || (i && xs_live_mask(&after[i - 1], r))
+                  || (!i && held))
+            {
+               if (xs_live_mask(&after[i], r) || j < count)
+               {
+                  written[i] = 1;      /* held across, or for longer */
+                  any        = 1;
+               }
+               continue;
+            }
+            /* New here: until when, and does the control flow go
+             * anywhere before */
+            for (end = i; end < ctx->count && !ctx->list[end].marker
+                  && xs_live_mask(&after[end], r); end++)
+               ;
+            if (end < ctx->count && !ctx->list[end].marker)
+            {
+               if (k)
+               {
+                  unsigned to = xs_give(taken, i + 1,
+                        end > i && !xs_wrote(&ctx->list[end], r)
+                        ? end : end + 1);
+                  if (to == XS_NO_REGISTER)
+                     goto full;
+                  for (j = i; j <= end; j++)
+                     xs_rename(&ctx->list[j], &made[j], r, to,
+                           j > i, 1);
+                  if (to > highest)
+                     highest = to;
+               }
+               /* The last to read it may write it anew: the same span */
+               i = end;
+               continue;
+            }
+            written[i] = 1;
+            any        = 1;
+         }
+         if (k || !any)
+            continue;
+         /* One register for all of those moments */
+         for (index = r < given && held ? r : 0;
+               index < XS_MAX_REGISTERS; index++)
+         {
+            uint32_t bit = (uint32_t)1 << (index & 31);
+            if (r < given && held)
+               break;
+            if (held && index < given)
+               continue;
+            for (i = 0; i < ctx->count && !(written[i]
+                     && (taken[i + 1][index >> 5] & bit)); i++)
+               ;
+            if (i == ctx->count)
+               break;
+         }
+         if (index == XS_MAX_REGISTERS)
+            goto full;
+         for (i = 0; i < ctx->count; i++)
+            if (written[i])
+               taken[i + 1][index >> 5] |= (uint32_t)1 << (index & 31);
+         if (held)
+            taken[0][index >> 5] |= (uint32_t)1 << (index & 31);
+         for (i = 0; i < ctx->count; i++)
+         {
+            int was = i ? written[i - 1] : held;
+            xs_rename(&ctx->list[i], &made[i], r, index, was, written[i]);
+         }
+         if (index > highest)
+            highest = index;
+      }
+   memcpy(ctx->list, made, ctx->count * sizeof(*made));
+   ctx->highest = highest;
+   if (given && given - 1 > ctx->highest)
+      ctx->highest = given - 1;
+full:
+   free(after);
+   free(taken);
+   free(written);
+   free(made);
+}
+
+/* What has to wait for fetches: one whose coordinates are what one right
+ * before it brings; a level or a gradient for the next, right after
+ * another fetch; and the control flow going elsewhere, which an
+ * instruction that does nothing else waits for, as the console compiler
+ * has it. */
+static void xs_waits(xs_context_t *ctx)
+{
+   unsigned i, j;
+   ctx->predicating = 0;
+   for (i = 1; i < ctx->count && !ctx->failed; i++)
+   {
+      xs_instruction_t *instruction = &ctx->list[i];
+      if (!ctx->list[i - 1].is_fetch)
+         continue;
+      if (instruction->marker)
+      {
+         xs_instruction_t waiting = *xs_append(ctx);
+         if (ctx->failed)
+            return;
+         waiting.serialize = 1;
+         waiting.barrier   = 1;
+         memmove(&ctx->list[i + 1], &ctx->list[i],
+               (ctx->count - 1 - i) * sizeof(waiting));
+         ctx->list[i]      = waiting;
+         continue;
+      }
+      if (!instruction->is_fetch)
+         continue;
+      if (     (instruction->words[1] & 0xFFF) == 0xFFF
+            && (ctx->list[i - 1].words[1] & 0xFFF) != 0xFFF)
+         instruction->serialize = 1;
+      for (j = i; j && ctx->list[j - 1].is_fetch
+            && !ctx->list[j].serialize; j--)
+         if (     (ctx->list[j - 1].words[1] & 0xFFF) != 0xFFF
+               && ((ctx->list[j - 1].words[0] >> 12) & 63)
+               == ((instruction->words[0] >> 5) & 63))
+            instruction->serialize = 1;
+   }
+}
+
 /* Bytecode for a PC has an operation on two components in two
  * instructions where its swizzles could not say it in one (shader
  * model 2 allows few). Two instructions up to eight apart that do the
@@ -2157,7 +2847,7 @@ static int xs_vector_only(const xs_instruction_t *instruction)
  * registers, become one where nothing is in the way of it. */
 static void xs_widen(xs_context_t *ctx)
 {
-   unsigned i, j, k, kept;
+   unsigned j, k;
    for (j = 1; j < ctx->count; j++)
    {
       xs_instruction_t *later = &ctx->list[j];
@@ -2211,17 +2901,7 @@ static void xs_widen(xs_context_t *ctx)
             break;
       }
    }
-   kept = 0;
-   for (i = 0; i < ctx->count; i++)
-   {
-      if (ctx->list[i].words[0] == 0xFFFFFFFFu && !ctx->list[i].marker)
-      {
-         ctx->real--;
-         continue;
-      }
-      ctx->list[kept++] = ctx->list[i];
-   }
-   ctx->count = kept;
+   xs_close_up(ctx);
 }
 
 /* A Xenos instruction is a vector operation and a scalar one at once,
@@ -2232,7 +2912,7 @@ static void xs_widen(xs_context_t *ctx)
  * between them is in the way. */
 static void xs_pair(xs_context_t *ctx)
 {
-   unsigned i, j, kept;
+   unsigned j;
    for (j = 0; j < ctx->count; j++)
    {
       xs_instruction_t *scalar = &ctx->list[j];
@@ -2294,17 +2974,7 @@ static void xs_pair(xs_context_t *ctx)
          }
       }
    }
-   kept = 0;
-   for (i = 0; i < ctx->count; i++)
-   {
-      if (ctx->list[i].words[0] == 0xFFFFFFFFu && !ctx->list[i].marker)
-      {
-         ctx->real--;
-         continue;
-      }
-      ctx->list[kept++] = ctx->list[i];
-   }
-   ctx->count = kept;
+   xs_close_up(ctx);
 }
 
 /* More bits into a control flow instruction already written */
@@ -2520,8 +3190,13 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
       xs_fail(&ctx, "the program does nothing", 0);
    if (!ctx.failed)
    {
+      xs_forward(&ctx);
+      xs_trim(&ctx);
+      xs_write_out(&ctx);
       xs_widen(&ctx);
       xs_pair(&ctx);
+      xs_registers(&ctx);
+      xs_waits(&ctx);
       xs_hoist_allocs(&ctx);
    }
    if (!ctx.failed)
