@@ -27,6 +27,7 @@ enum
    OP_LRP = 18, OP_FRC = 19, OP_DCL = 31, OP_POW = 32, OP_ABS = 35,
    OP_NRM = 36, OP_SINCOS = 37, OP_REP = 38, OP_ENDREP = 39, OP_IF = 40,
    OP_LOOP = 27, OP_ENDLOOP = 29, OP_BREAK = 44, OP_BREAKC = 45,
+   OP_SETP = 94, OP_BREAKP = 96,
    OP_TEXLDD = 93, OP_TEXKILL = 65, OP_IFC = 41,
    OP_ELSE = 42, OP_ENDIF = 43, OP_MOVA = 46, OP_DEFI = 48, OP_TEX = 66, OP_TEXLDL = 95,
    OP_DEF = 81, OP_CMP = 88, OP_DP2ADD = 90, OP_DSX = 91, OP_DSY = 92
@@ -35,7 +36,7 @@ enum
 {
    T_TEMP = 0, T_INPUT, T_CONST, T_TEXTURE, T_RASTOUT, T_ATTROUT, T_OUTPUT,
    T_CONSTINT, T_COLOROUT = 8, T_DEPTHOUT, T_SAMPLER = 10, T_CONSTBOOL = 14, T_LOOPCOUNT = 15,
-   T_MISC = 17,
+   T_MISC = 17, T_PREDICATE = 19,
    T_ADDRESS = 3              /* a0, where a vertex shader has no t# */
 };
 
@@ -58,6 +59,8 @@ typedef struct machine
    int counter;               /* aL */
    int address[4];
    unsigned bools;            /* a bit each */
+   int predicate[4];          /* p0 */
+   int killed;
    float pixel[4];            /* vPos */
    float face[4];             /* vFace */
 } machine_t;
@@ -200,6 +203,15 @@ static int machine_compares(unsigned how, float a, float b)
       default: break;
    }
    return a <= b;
+}
+
+/* @component of p0 as @token has it, with its swizzle and its not */
+static int machine_predicate(const machine_t *m, uint32_t token,
+      unsigned component)
+{
+   int set = m->predicate[(token >> (16 + 2 * component)) & 3];
+   CHECK((((token >> 28) & 7) | ((token >> 8) & 0x18)) == T_PREDICATE);
+   return ((token >> 24) & 15) == 13 ? !set : set;
 }
 
 /* From inside an if or a rep at @at, to after what closes it: an
@@ -350,6 +362,8 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
       unsigned i, *mask, count;
       float *to;
       parameter_t q[5];
+      uint32_t by      = 0;
+      uint32_t shorter[8];
       uint32_t token   = tokens[at];
       unsigned opcode  = token & 0xFFFF;
       unsigned length  = (token >> 24) & 0xF;
@@ -378,6 +392,16 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
             long_ints |= 1u << (p[0] & 15);
          continue;
       }
+      if (token & (1u << 28))
+      {
+         /* Predicated: by what follows the destination */
+         CHECK(length >= 2 && length <= 8 && !(p[0] & (1u << 13)));
+         by         = p[1];
+         shorter[0] = p[0];
+         memcpy(&shorter[1], &p[2], (length - 2) * 4);
+         p          = shorter;
+         length--;
+      }
       count = parameters_of(major, p, length, q);
       memset(a, 0, sizeof(a));
       memset(b, 0, sizeof(b));
@@ -394,12 +418,23 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
       }
       if (opcode == OP_IF)
       {
-         if (!(m->bools & (1u << (q[0].token & 15))))
+         if ((((q[0].token >> 28) & 7) | ((q[0].token >> 8) & 0x18))
+               == T_PREDICATE ? !machine_predicate(m, q[0].token, 0)
+               : !(m->bools & (1u << (q[0].token & 15))))
             at = machine_skip(tokens, at, OP_IFC, OP_ENDIF, 1);
          continue;
       }
       if (opcode == OP_TEXKILL)
+      {
+         parameter_t of = q[0];
+         of.token       = (of.token & 0xF000FFFFu) | ((uint32_t)XYZW << 16);
+         machine_read(m, vertex, major, &of, a);
+         for (i = 0; i < 4; i++)
+            if (     (q[0].token & (0x10000u << i)) && a[i] < 0.0f
+                  && (!by || machine_predicate(m, by, i)))
+               m->killed = 1;
          continue;
+      }
       if (opcode == OP_ELSE)
       {
          at = machine_skip(tokens, at, OP_IFC, OP_ENDIF, 0);
@@ -443,9 +478,21 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
             m->counter = loop_outer[--loops];
          continue;
       }
-      if (opcode == OP_BREAK || opcode == OP_BREAKC)
+      if (opcode == OP_SETP)
+      {
+         machine_read(m, vertex, major, &q[1], a);
+         machine_read(m, vertex, major, &q[2], b);
+         for (i = 0; i < 4; i++)
+            if (q[0].token & (0x10000u << i))
+               m->predicate[i] = machine_compares((token >> 16) & 7, a[i],
+                     b[i]);
+         continue;
+      }
+      if (opcode == OP_BREAK || opcode == OP_BREAKC || opcode == OP_BREAKP)
       {
          int leaves = 1;
+         if (opcode == OP_BREAKP)
+            leaves = machine_predicate(m, q[0].token, 0);
          if (opcode == OP_BREAKC)
          {
             machine_read(m, vertex, major, &q[0], a);
@@ -470,7 +517,8 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
       if (opcode == OP_MOVA)
       {
          for (i = 0; i < 4; i++)
-            if (q[0].token & (0x10000u << i))
+            if (     (q[0].token & (0x10000u << i))
+                  && (!by || machine_predicate(m, by, i)))
                m->address[i] = (int)floor(a[i] + 0.5);
          continue;
       }
@@ -530,7 +578,8 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
       to = machine_register(m, vertex, major,
             ((p[0] >> 28) & 7) | ((p[0] >> 8) & 0x18), p[0] & 0x7FF, &mask);
       for (i = 0; i < 4; i++)
-         if (p[0] & (0x10000u << i))
+         if (     (p[0] & (0x10000u << i))
+               && (!by || machine_predicate(m, by, i)))
          {
             float value = r[i];
             if (p[0] & (1u << 20))
@@ -614,6 +663,28 @@ static void fetches_as_sums(uint32_t *code, size_t words)
          w[0] = to | (0xFu << 16) | ((uint32_t)50 << 26);
       }
    }
+}
+
+/* The interpreter does nothing where a pixel is discarded: each of the
+ * program's kills writes what it compared to a register of its own
+ * instead, from r40 on. How many there are. */
+static unsigned kills_as_writes(uint32_t *code, const unsigned char *kind,
+      size_t instructions)
+{
+   unsigned kills = 0;
+   size_t i;
+   for (i = 0; i < instructions; i++)
+   {
+      uint32_t *w = &code[i * 3];
+      if (kind[i] != 1 || ((w[2] >> 24) & 31) != 25)
+         continue;
+      CHECK(kills < 16 && !((w[0] >> 16) & 0xF));
+      /* Set where greater, all four components */
+      w[0] = (w[0] & ~(uint32_t)0x0000003F) | (40 + kills++)
+         | ((uint32_t)0xF << 16);
+      w[2] = (w[2] & ~((uint32_t)31 << 24)) | ((uint32_t)5 << 24);
+   }
+   return kills;
 }
 
 static unsigned compared, programs;
@@ -1290,6 +1361,11 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
          CHECK(value);
          memcpy(registers[c.interpolators[i].reg], value, 16);
       }
+   {
+      unsigned kills = kills_as_writes(c.code, kinds, c.code_words / 3);
+      CHECK(!kills == !shader.kills);
+      CHECK(!kills || shader.register_count <= 40);
+   }
    fetches_as_sums(c.code, c.code_words);
    CHECK(xenos_shader_bridge_run(c.code, c.code_words, c.vertex,
             &constants[0][0], &registers[0][0], vertex_floats,
@@ -1304,6 +1380,14 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
       }
    nudge = 0;
    machine_run(m, tokens);
+   if (shader.kills && !lenient)
+   {
+      int killed = 0;
+      for (i = 40; i < 56; i++)
+         for (j = 0; j < 4; j++)
+            killed |= registers[i][j] != 0.0f;
+      CHECK(killed == m->killed);
+   }
    if (c.vertex)
    {
       value = machine_slot(m, tokens, 1, XENOS_SHADER_USAGE_POSITION, 0,
@@ -1422,6 +1506,42 @@ static void close_block(unsigned kind)
  * (comparisons, fractions, a branch) or can leave the range of a float
  * (divisions, logarithms, powers) reads inputs and constants alone, so
  * that both sides start from the same bits. */
+/* p0, or not p0, by any of its components: by one, for a branch */
+static uint32_t any_predicate(int replicate)
+{
+   return src(T_PREDICATE, 0, replicate ? (rng() & 3) * 0x55
+         : rng() & 1 ? XYZW : rng() & 0xFF, rng() & 1 ? 13 : 0);
+}
+
+static void set_predicate(int vertex, unsigned major, unsigned mask)
+{
+   emit(OP_SETP | (3u << 24) | ((uint32_t)(1 + rng() % 6) << 16));
+   emit(dst(T_PREDICATE, 0, mask, 0));
+   emit(exact_source(vertex, major, 0, 0));
+   emit(exact_source(vertex, major, 0, 0));
+}
+
+/* The one instruction from @start on predicated, if there is one with
+ * something to write */
+static void predicate_last(size_t start)
+{
+   size_t i;
+   unsigned opcode;
+   if (start >= program_length)
+      return;
+   opcode = program[start] & 0xFFFF;
+   if (     ((program[start] >> 24) & 15) != program_length - start - 1
+         || (opcode >= OP_LOOP && opcode <= OP_ENDLOOP)
+         || (opcode >= OP_REP && opcode <= OP_BREAKC)
+         || opcode == OP_SETP || opcode == OP_BREAKP)
+      return;
+   emit(0);
+   for (i = program_length - 1; i > start + 2; i--)
+      program[i] = program[i - 1];
+   program[start + 2] = any_predicate(0);
+   program[start]    += (1u << 28) | (1u << 24);
+}
+
 static void random_program(int vertex, unsigned major, unsigned length,
       int flow)
 {
@@ -1437,6 +1557,9 @@ static void random_program(int vertex, unsigned major, unsigned length,
     * 6 a loop */
    unsigned open[3];
    unsigned depth = 0;
+   int predicates = rng() % 3 == 0;
+   unsigned kills = 0;
+   size_t start;
    program_length = 0;
    emit((vertex ? 0xFFFE0000u : 0xFFFF0000u) | (major << 8));
    if (vertex)
@@ -1528,16 +1651,28 @@ static void random_program(int vertex, unsigned major, unsigned length,
       emit(dst(T_ADDRESS, 0, 0xF, 0));
       emit(src(T_CONST, 243, XYZW, 0));
    }
+   if (predicates)
+      set_predicate(vertex, major, 15);
+   start = program_length;
    for (i = 0; i < length; i++)
    {
       unsigned mask     = 1 + rng() % 15;
       unsigned saturate = rng() % 5 == 0;
       uint32_t target   = dst(T_TEMP, rng() % temps, mask, saturate);
       unsigned turn     = rng() % 12;
+      if (predicates && rng() % 3 == 0)
+         predicate_last(start);
+      start             = program_length;
       if (flow && turn == 0 && depth < 3)
       {
-         unsigned kind = rng() % 3;
-         if (kind == 0)
+         unsigned kind = rng() % (predicates ? 4 : 3);
+         if (kind == 3)
+         {
+            op(OP_IF, 1);
+            emit(any_predicate(1));
+            open[depth++] = 1;
+         }
+         else if (kind == 0)
          {
             emit(OP_IFC | (2u << 24) | ((uint32_t)(1 + rng() % 6) << 16));
             emit(exact_source(vertex, major, 0, 1));
@@ -1581,6 +1716,11 @@ static void random_program(int vertex, unsigned major, unsigned length,
          {
             if (rng() % 4 == 0)
                op(OP_BREAK, 0);
+            else if (predicates && (rng() & 1))
+            {
+               op(OP_BREAKP, 1);
+               emit(any_predicate(1));
+            }
             else
             {
                emit(OP_BREAKC | (2u << 24)
@@ -1600,6 +1740,26 @@ static void random_program(int vertex, unsigned major, unsigned length,
             emit(any_source(temps));
             continue;
          }
+      }
+      if (!vertex && turn == 8 && rng() % 3 == 0)
+      {
+         /* A kill, of what both sides have the same bits of; not in a
+          * loop, where the test would see its last turn alone */
+         unsigned within = depth;
+         while (within && open[within - 1] != 3 && open[within - 1] != 6)
+            within--;
+         if (!within && kills < 8)
+         {
+            op(OP_TEXKILL, 1);
+            emit(dst(T_INPUT, rng() & 3, mask, 0));
+            kills++;
+            continue;
+         }
+      }
+      if (predicates && turn == 7 && (rng() & 1))
+      {
+         set_predicate(vertex, major, mask);
+         continue;
       }
       if (turn == 3 || turn == 4)
       {
@@ -1772,6 +1932,21 @@ static void random_program(int vertex, unsigned major, unsigned length,
             op(rng() & 1 ? OP_MOV : OP_RCP, 2);
             emit(dst(T_DEPTHOUT, 0, 0xF, 0));
             emit(src(T_TEMP, rng() % temps, (rng() & 3) * 0x55, 0));
+         }
+         /* Over what they have, where p0 is set */
+         for (i = 0; i < outputs && turn == 2 && predicates; i++)
+         {
+            unsigned type = vertex ? types[major >= 3][i] : T_COLOROUT;
+            unsigned mask = (vertex && major >= 3 && i == 2 ? 3 : 15)
+               & (1 + rng() % 15);
+            if (!mask || (rng() & 1))
+               continue;
+            start = program_length;
+            op(OP_MOV, 2);
+            emit(dst(type, type == T_ATTROUT || type == T_RASTOUT ? 0 : i,
+                     mask, type == T_ATTROUT || rng() % 8 == 0));
+            emit(src(T_TEMP, rng() % temps, XYZW, 0));
+            predicate_last(start);
          }
          for (i = 0; i < outputs && turn < 2; i++)
          {
@@ -2847,11 +3022,18 @@ static void refused_program(void)
    CHECK(!xenos_shader_from_d3d9(program, program_length, &shader));
    CHECK(!shader.code && strstr(shader.error, "outside a loop"));
    program_length = 1;
-   op(96, 1);                                   /* breakp */
+   op(25, 1);                                   /* call */
    emit(src(T_CONST, 0, XYZW, 0));
    emit(0x0000FFFF);
    CHECK(!xenos_shader_from_d3d9(program, program_length, &shader));
    CHECK(!shader.code && strstr(shader.error, "not translated"));
+   program_length = 1;
+   op(OP_IF, 1);                                /* p0 that no setp sets */
+   emit(src(T_PREDICATE, 0, 0, 0));
+   op(OP_ENDIF, 0);
+   emit(0x0000FFFF);
+   CHECK(!xenos_shader_from_d3d9(program, program_length, &shader));
+   CHECK(!shader.code && strstr(shader.error, "not p0"));
    /* aL inside a rep in its loop: the console's is the rep's */
    program_length = 0;
    emit(0xFFFE0300);

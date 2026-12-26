@@ -40,6 +40,7 @@ enum
    XS_D3D9_TEX = 66, XS_D3D9_TEXLDL = 95,
    XS_D3D9_TEXLDD = 93, XS_D3D9_LOOP = 27, XS_D3D9_ENDLOOP = 29,
    XS_D3D9_BREAK = 44, XS_D3D9_BREAKC = 45,
+   XS_D3D9_SETP = 94, XS_D3D9_BREAKP = 96,
    XS_D3D9_DEF = 81,
    XS_D3D9_CMP = 88,
    XS_D3D9_DP2ADD = 90, XS_D3D9_DSX = 91, XS_D3D9_DSY = 92,
@@ -52,6 +53,7 @@ enum
    XS_D3D9_TEMP = 0, XS_D3D9_INPUT, XS_D3D9_CONST, XS_D3D9_TEXTURE,
    XS_D3D9_RASTOUT, XS_D3D9_ATTROUT, XS_D3D9_OUTPUT, XS_D3D9_CONSTINT,
    XS_D3D9_CONSTBOOL = 14, XS_D3D9_LOOPCOUNT = 15, XS_D3D9_MISC = 17,
+   XS_D3D9_PREDICATE = 19,
    XS_D3D9_COLOROUT = 8, XS_D3D9_DEPTHOUT = 9, XS_D3D9_SAMPLER = 10
 };
 
@@ -60,7 +62,7 @@ enum
 {
    XS_V_ADD = 0, XS_V_MUL = 1, XS_V_MAX = 2, XS_V_MIN = 3, XS_V_SEQ = 4,
    XS_V_SGT = 5, XS_V_SGE = 6, XS_V_SNE = 7, XS_V_FRC = 8, XS_V_MAD = 11,
-   XS_V_CNDGE = 13, XS_V_DP4 = 15, XS_V_DP3 = 16, XS_V_DP2ADD = 17,
+   XS_V_CNDEQ = 12, XS_V_CNDGE = 13, XS_V_DP4 = 15, XS_V_DP3 = 16, XS_V_DP2ADD = 17,
    XS_V_CUBE = 18, XS_V_KILL_GT = 25, XS_V_MAXA = 29
 };
 enum
@@ -80,7 +82,8 @@ enum
 #define XS_MAX_INSTRUCTIONS 4000
 #define XS_MAX_DEPTH       8
 #define XS_MAX_LOOPS       4
-#define XS_MAX_PARAMETERS  5
+/* texldd's five and a predicate */
+#define XS_MAX_PARAMETERS  6
 /* Fetch operations: a texture's texels, a register's screen gradients */
 #define XS_FETCH_TEXTURE   1
 #define XS_FETCH_GRADIENTS 18
@@ -188,6 +191,9 @@ typedef struct xs_context
    unsigned predicating;
    unsigned address_copy;    /* what mova was given */
    unsigned address_component; /* of it in a0, or 4 */
+   unsigned predicate;       /* p0, ones and zeros, or XS_NO_REGISTER */
+   unsigned predicate_held;  /* what a predicated instruction made, and
+                              * after it whether an output is written */
    unsigned loop_depth;
    xs_loop_t loops[XS_MAX_LOOPS];
    uint32_t ints[16];         /* turns, start and step, as the console's */
@@ -1025,6 +1031,12 @@ static void xs_implicit_outputs(xs_context_t *ctx, const uint32_t *tokens,
 }
 
 /* Whether the loop whose instructions start at @at is broken out of */
+/* A parameter that is p0 */
+static int xs_is_predicate(uint32_t token)
+{
+   return (((token >> 28) & 7) | ((token >> 8) & 0x18)) == XS_D3D9_PREDICATE;
+}
+
 static int xs_loop_breaks(const uint32_t *tokens, size_t token_count,
       size_t at)
 {
@@ -1045,7 +1057,8 @@ static int xs_loop_breaks(const uint32_t *tokens, size_t token_count,
             break;
       }
       else if (!nested
-            && (opcode == XS_D3D9_BREAK || opcode == XS_D3D9_BREAKC))
+            && (   opcode == XS_D3D9_BREAK || opcode == XS_D3D9_BREAKC
+                || opcode == XS_D3D9_BREAKP))
          return 1;
       at += 1 + ((tokens[at] >> 24) & 0xF);
    }
@@ -1094,6 +1107,7 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
    int addresses          = 0;
    int relative           = 0;
    int tabled             = 0;
+   int predicates         = 0;
    xenos_shader_t *shader = ctx->shader;
    /* A vertex shader starts with its vertex's index in r0.x */
    unsigned next_register = shader->is_vertex ? 1 : 0;
@@ -1162,8 +1176,9 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
          if (     opcode == XS_D3D9_IFC || opcode == XS_D3D9_IF
                || opcode == XS_D3D9_REP || opcode == XS_D3D9_LOOP)
          {
-            int levels = opcode == XS_D3D9_IFC || (opcode != XS_D3D9_IF
-                  && xs_loop_breaks(tokens, token_count, at + 1 + length));
+            int levels = opcode == XS_D3D9_IFC || (opcode == XS_D3D9_IF
+                  ? length && xs_is_predicate(tokens[at + 1])
+                  : xs_loop_breaks(tokens, token_count, at + 1 + length));
             if (open < sizeof(kinds))
                kinds[open] = (unsigned char)levels;
             open++;
@@ -1183,6 +1198,8 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
          }
          else if (opcode == XS_D3D9_MOVA)
             addresses = 1;
+         else if (opcode == XS_D3D9_SETP)
+            predicates = 1;
          for (i = 1; i <= length; i++)
          {
             uint32_t parameter = tokens[at + i];
@@ -1258,6 +1275,13 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
    ctx->address_component = 4;
    if (addresses)
       ctx->address_copy   = next_register++;
+   ctx->predicate         = XS_NO_REGISTER;
+   if (predicates)
+   {
+      ctx->predicate      = next_register;
+      ctx->predicate_held = next_register + 1;
+      next_register      += 3;
+   }
    ctx->levels            = next_register;
    next_register         += deepest;
    ctx->scratch           = next_register;
@@ -1299,6 +1323,36 @@ static void xs_set_predicate(xs_context_t *ctx, unsigned index)
    ctx->predicating    = 1;
    /* What a0 was given under another predicate may not have happened */
    ctx->address_component = 4;
+}
+
+/* What follows runs where p0's @component is set, or @is_not, and the
+ * branches it is in run too; and after it by those alone again */
+static void xs_predicate_enter(xs_context_t *ctx, unsigned component,
+      int is_not)
+{
+   xs_target_t gate  = xs_register_target(ctx->predicate_held + 1, 1);
+   xs_operand_t open = xs_temporary(ctx->predicate_held + 1);
+   xs_operand_t set  = xs_temporary(ctx->predicate);
+   xs_operand_t one  = xs_replicated(&set, component);
+   ctx->predicating  = 0;
+   if (is_not)
+      xs_scalar(ctx, XS_S_SEQ, &gate, &one);
+   else
+      xs_vector(ctx, XS_V_MAX, &gate, &one, &one, NULL);
+   if (ctx->depth)
+   {
+      xs_operand_t runs = xs_temporary(ctx->levels + ctx->depth - 1);
+      xs_vector(ctx, XS_V_MUL, &gate, &open, &runs, NULL);
+   }
+   xs_set_predicate(ctx, ctx->predicate_held + 1);
+}
+
+static void xs_predicate_leave(xs_context_t *ctx)
+{
+   ctx->predicating       = 0;
+   ctx->address_component = 4;
+   if (ctx->depth)
+      xs_set_predicate(ctx, ctx->levels + ctx->depth - 1);
 }
 
 /* One in @target where @a compares with @b as a branch's token has it,
@@ -1595,6 +1649,73 @@ static void xs_break(xs_context_t *ctx, unsigned comparison,
    xs_set_predicate(ctx, ctx->levels + ctx->depth - 1);
 }
 
+/* p0 as @token has it in an if or a break: @a and @b, that compare as
+ * what is returned where it is set (or, with a not, where it is not) */
+static unsigned xs_predicate_compares(xs_context_t *ctx, uint32_t token,
+      xs_operand_t *a, xs_operand_t *b)
+{
+   int is_not = ((token >> 24) & 0xF) == 13;
+   unsigned i;
+   if (     ctx->predicate == XS_NO_REGISTER || !xs_is_predicate(token)
+         || (((token >> 24) & 0xF) && !is_not))
+   {
+      xs_fail(ctx, "a predicate that is not p0", token);
+      return 1;
+   }
+   *a = xs_temporary(ctx->predicate);
+   for (i = 0; i < 4; i++)
+      a->swizzle[i] = (unsigned char)((token >> 16) & 3);
+   *b = *a;
+   /* One is above minus one, and zero is not above its negative but is
+    * no less than it */
+   if (is_not)
+      a->negate = 1;
+   else
+      b->negate = 1;
+   return is_not ? 3 : 1;
+}
+
+/* A predicated instruction has made @target of what p0 is, by @token,
+ * in the register for that: into @into, a component where p0's is set. */
+static void xs_predicated_merge(xs_context_t *ctx, const xs_target_t *into,
+      uint32_t token)
+{
+   unsigned i;
+   int is_not        = ((token >> 24) & 0xF) == 13;
+   xs_operand_t made = xs_temporary(ctx->predicate_held);
+   xs_operand_t set  = xs_temporary(ctx->predicate);
+   for (i = 0; i < 4; i++)
+      set.swizzle[i] = (unsigned char)((token >> (16 + 2 * i)) & 3);
+   if (!into->is_export)
+   {
+      xs_operand_t kept = xs_temporary(into->index);
+      xs_target_t plain = *into;
+      plain.saturate    = 0;
+      if (is_not)
+         xs_vector(ctx, XS_V_CNDEQ, &plain, &set, &made, &kept);
+      else
+         xs_vector(ctx, XS_V_CNDEQ, &plain, &set, &kept, &made);
+      return;
+   }
+   /* An output can't be read back: what goes by the same component of p0
+    * is written under the console's own predicate */
+   for (i = 0; i < 4; i++)
+   {
+      unsigned j;
+      xs_target_t part = *into;
+      part.saturate    = 0;
+      part.mask        = 0;
+      for (j = 0; j < 4; j++)
+         if (     (into->mask & (1u << j)) && set.swizzle[j] == i)
+            part.mask |= (unsigned char)(1u << j);
+      if (!part.mask)
+         continue;
+      xs_predicate_enter(ctx, i, is_not);
+      xs_vector(ctx, XS_V_MAX, &part, &made, &made, NULL);
+      xs_predicate_leave(ctx);
+   }
+}
+
 static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
       size_t token_count)
 {
@@ -1617,13 +1738,14 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
    }
    while (at < token_count && !ctx->failed)
    {
-      xs_target_t target, part, result;
+      xs_target_t target, part, result, into;
       xs_operand_t a, b, c, held;
       xs_parameter_t q[XS_MAX_PARAMETERS];
       unsigned parameters;
       uint32_t token   = tokens[at];
       unsigned opcode  = token & 0xFFFF;
       unsigned length  = (token >> 24) & 0xF;
+      uint32_t by      = 0;   /* p0, where it is predicated on that */
       if (opcode == XS_D3D9_END)
          break;
       if (opcode == XS_D3D9_COMMENT)
@@ -1639,8 +1761,20 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
          continue;
       if (token & (1u << 28))
       {
-         xs_fail(ctx, "predicated instructions are not translated", opcode);
-         break;
+         /* It comes after the destination */
+         unsigned i;
+         unsigned modifier = parameters > 1 ? (q[1].token >> 24) & 0xF : 0;
+         if (     parameters < 2 || !xs_is_predicate(q[1].token)
+               || ctx->predicate == XS_NO_REGISTER
+               || (modifier && modifier != 13))
+         {
+            xs_fail(ctx, "a predicate that is not p0", opcode);
+            break;
+         }
+         by = q[1].token;
+         parameters--;
+         for (i = 1; i < parameters; i++)
+            q[i] = q[i + 1];
       }
       /* What has no destination */
       switch (opcode)
@@ -1653,8 +1787,16 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
                xs_fail(ctx, "truncated instruction", opcode);
             else if (opcode == XS_D3D9_IF)
             {
-               ctx->branches[ctx->branch_depth++] = 1;
-               xs_bool_branch(ctx, XS_IF_START, q[0].token);
+               int is_bool = !xs_is_predicate(q[0].token);
+               ctx->branches[ctx->branch_depth++] = (unsigned char)is_bool;
+               if (is_bool)
+                  xs_bool_branch(ctx, XS_IF_START, q[0].token);
+               else
+               {
+                  unsigned how = xs_predicate_compares(ctx, q[0].token, &a,
+                        &b);
+                  xs_branch(ctx, XS_D3D9_IFC, how, &a, &b);
+               }
             }
             else
             {
@@ -1695,14 +1837,37 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
                for (i = 0; i < 4; i++)
                   if (!(mask & (1u << i)))
                      a.swizzle[i] = a.swizzle[first];
-               b                 = a;
-               b.negate         ^= 1;
-               /* No register is written: the console compiler names
-                * the first, and so no more are counted for it */
-               target            = xs_register_target(0, 0);
-               xs_vector(ctx, XS_V_KILL_GT, &target, &b, &a, NULL);
-               if (!ctx->failed)
-                  ctx->list[ctx->count - 1].barrier = 1;
+               /* Predicated, once for each component of p0 it goes by */
+               for (i = 0; i < 4 && !(!by && i); i++)
+               {
+                  xs_operand_t less;
+                  unsigned j, taken = 4;
+                  b = a;
+                  if (by)
+                  {
+                     for (j = 0; j < 4; j++)
+                        if (     (mask & (1u << j))
+                              && ((by >> (16 + 2 * j)) & 3) == i)
+                           taken = j;
+                     if (taken == 4)
+                        continue;
+                     for (j = 0; j < 4; j++)
+                        if (     !(mask & (1u << j))
+                              || ((by >> (16 + 2 * j)) & 3) != i)
+                           b.swizzle[j] = a.swizzle[taken];
+                     xs_predicate_enter(ctx, i, ((by >> 24) & 0xF) == 13);
+                  }
+                  less         = b;
+                  less.negate ^= 1;
+                  /* No register is written: the console compiler names
+                   * the first, and so no more are counted for it */
+                  target       = xs_register_target(0, 0);
+                  xs_vector(ctx, XS_V_KILL_GT, &target, &less, &b, NULL);
+                  if (!ctx->failed)
+                     ctx->list[ctx->count - 1].barrier = 1;
+                  if (by)
+                     xs_predicate_leave(ctx);
+               }
                ctx->shader->kills = 1;
             }
             continue;
@@ -1720,6 +1885,38 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
          case XS_D3D9_BREAK:
             xs_break(ctx, 0, NULL, NULL);
             continue;
+         case XS_D3D9_BREAKP:
+            if (parameters != 1)
+               xs_fail(ctx, "truncated instruction", opcode);
+            else
+            {
+               unsigned how = xs_predicate_compares(ctx, q[0].token, &a, &b);
+               xs_break(ctx, how, &a, &b);
+            }
+            continue;
+         case XS_D3D9_SETP:
+         {
+            static const unsigned char operation[7] = { 0, XS_V_SGT,
+               XS_V_SEQ, XS_V_SGE, XS_V_SGT, XS_V_SNE, XS_V_SGE };
+            unsigned how = (token >> 16) & 7;
+            if (parameters != 3 || by || !xs_is_predicate(q[0].token))
+               xs_fail(ctx, "truncated instruction", opcode);
+            else if (how < 1 || how > 6)
+               xs_fail(ctx, "comparison is not translated", how);
+            else
+            {
+               a      = xs_source(ctx, &q[1], 0);
+               b      = xs_source(ctx, &q[2], 1);
+               target = xs_register_target(ctx->predicate,
+                     (q[0].token >> 16) & 0xF);
+               /* Less-than and less-or-equal turned round */
+               if (how == 4 || how == 6)
+                  xs_vector(ctx, operation[how], &target, &b, &a, NULL);
+               else
+                  xs_vector(ctx, operation[how], &target, &a, &b, NULL);
+            }
+            continue;
+         }
          case XS_D3D9_BREAKC:
             if (parameters != 2)
             {
@@ -1740,7 +1937,12 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
                a      = xs_source(ctx, &q[1], 0);
                target = xs_register_target(ctx->address_copy,
                      (q[0].token >> 16) & 0xF);
-               xs_vector(ctx, XS_V_MAX, &target, &a, &a, NULL);
+               part   = target;
+               if (by)
+                  part.index = (unsigned char)ctx->predicate_held;
+               xs_vector(ctx, XS_V_MAX, &part, &a, &a, NULL);
+               if (by)
+                  xs_predicated_merge(ctx, &target, by);
                ctx->address_component = 4;
             }
             continue;
@@ -1771,6 +1973,12 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
       if (ctx->failed)
          break;
       target = xs_destination(ctx, q[0].token);
+      into   = target;
+      if (by)
+      {
+         target.is_export = 0;
+         target.index     = (unsigned char)ctx->predicate_held;
+      }
       held   = xs_temporary(ctx->scratch + 3);
       result = xs_register_target(ctx->scratch + 3, 0xF);
       switch (opcode)
@@ -1947,6 +2155,8 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
          default:
             xs_fail(ctx, "instruction is not translated", opcode);
       }
+      if (by)
+         xs_predicated_merge(ctx, &into, by);
    }
    if (!ctx->failed && (ctx->depth || ctx->loop_depth || ctx->branch_depth))
       xs_fail(ctx, "a branch or loop is left open", ctx->depth);

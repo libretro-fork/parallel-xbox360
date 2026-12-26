@@ -36,6 +36,12 @@ defines.
 - `break` and `break_lt` and the like. The loop's turns get a level of
   their own, as a branch does, which the break clears: the rest of the turn
   does nothing and the console's loop ends on its predicate.
+- `setp`, instructions predicated on `p0`, `if p0` and `breakp`, with any
+  swizzle and with a not. `p0` is a register of ones and zeros: what a
+  predicated instruction makes is made beside its destination and goes into
+  it where `p0` is set, component for component. An output, which can't be
+  read back, is written under the console's own predicate instead, and so is
+  a pixel killed.
 - `if b0`, `else`, `endif` on a bool constant the program does not define
   itself, as jumps on the console's own bool constants: over what follows
   where the bool is not set, and from the end of that over the `else`. A
@@ -62,7 +68,7 @@ defines.
 Refused by name, never approximated: a branch on a bool the program
 defines (`defb`), a `loop` past 255 turns, `aL` read inside a `rep` in its
 loop or for anything but a float constant, fog and point size outputs,
-predicated instructions and `breakp`, subroutines.
+subroutines.
 
 `vFace` and cube fetches need numbers the program does not have. They go
 in the last float constant the program does not read, which the container
@@ -194,7 +200,8 @@ branches and loops, through both it and a Direct3D 9 evaluator in the
 test, from the same inputs. Each program goes through its container: the
 test reads the microcode, the vertex elements, the interpolators and the
 defined constants back out of it, and fills in the vertex fetches the way
-Direct3D does. The interpreter has no textures: the test makes each texture
+Direct3D does. The interpreter discards no pixel: the test has each kill write what it
+compared to a register, and looks there. It has no textures: the test makes each texture
 fetch into arithmetic on what it is asked (its coordinates, level and
 gradients) and has its evaluator give the same, so that a fetch from the
 wrong register shows. `--random <programs> [seed]` runs more programs, or
