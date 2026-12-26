@@ -9,9 +9,12 @@
  * constant the container defines; past 255 turns, which one constant
  * cannot count, its instructions are written out that many times.
  *
- * Not translated, and refused by name: a branch on a bool constant, a
- * loop whose count is not a literal, loop-counter addressing, pixel
- * kills, texture fetches with a bias, a level or gradients. */
+ * A branch on a bool constant is a jump in the control flow, over what
+ * it does not run; a branch on a comparison is predicated instructions.
+ *
+ * Not translated, and refused by name: a loop whose count is not a
+ * literal, loop-counter addressing, a bool the program defines itself,
+ * vFace, texture fetches with a bias, a level or gradients. */
 /* The gradient fetch is the console compiler's too: ddx and ddy built
  * with it were looked at. */
 #include "xenos_shader.h"
@@ -30,7 +33,8 @@ enum
    XS_D3D9_LRP = 18, XS_D3D9_FRC = 19,
    XS_D3D9_DCL = 31, XS_D3D9_POW = 32,
    XS_D3D9_ABS = 35, XS_D3D9_NRM = 36, XS_D3D9_SINCOS = 37,
-   XS_D3D9_REP = 38, XS_D3D9_ENDREP = 39, XS_D3D9_IFC = 41,
+   XS_D3D9_REP = 38, XS_D3D9_ENDREP = 39, XS_D3D9_IF = 40, XS_D3D9_IFC = 41,
+   XS_D3D9_TEXKILL = 65,
    XS_D3D9_ELSE = 42, XS_D3D9_ENDIF = 43, XS_D3D9_MOVA = 46,
    XS_D3D9_DEFB = 47, XS_D3D9_DEFI = 48,
    XS_D3D9_TEX = 66,
@@ -45,6 +49,7 @@ enum
 {
    XS_D3D9_TEMP = 0, XS_D3D9_INPUT, XS_D3D9_CONST, XS_D3D9_TEXTURE,
    XS_D3D9_RASTOUT, XS_D3D9_ATTROUT, XS_D3D9_OUTPUT, XS_D3D9_CONSTINT,
+   XS_D3D9_CONSTBOOL = 14, XS_D3D9_MISC = 17,
    XS_D3D9_COLOROUT = 8, XS_D3D9_DEPTHOUT = 9, XS_D3D9_SAMPLER = 10
 };
 
@@ -54,7 +59,7 @@ enum
    XS_V_ADD = 0, XS_V_MUL = 1, XS_V_MAX = 2, XS_V_MIN = 3, XS_V_SEQ = 4,
    XS_V_SGT = 5, XS_V_SGE = 6, XS_V_SNE = 7, XS_V_FRC = 8, XS_V_MAD = 11,
    XS_V_CNDGE = 13, XS_V_DP4 = 15, XS_V_DP3 = 16, XS_V_DP2ADD = 17,
-   XS_V_MAXA = 29
+   XS_V_KILL_GT = 25, XS_V_MAXA = 29
 };
 enum
 {
@@ -108,6 +113,11 @@ typedef struct xs_loop
 /* What stands in the list of instructions for a loop's two ends */
 #define XS_LOOP_START 1
 #define XS_LOOP_END   2
+/* And for a branch on a bool: the jump past what it does not run, the
+ * jump from the end of that over its else, and where they land */
+#define XS_IF_START   3
+#define XS_IF_ELSE    4
+#define XS_IF_END     5
 
 typedef struct xs_target
 {
@@ -126,8 +136,10 @@ typedef struct xs_instruction
    unsigned char predicated;
    unsigned char sets_predicate;
    unsigned char interpolator; /* exported to, or XS_NO_REGISTER */
-   unsigned char marker;       /* XS_LOOP_*: no instruction at all */
-   unsigned char constant;     /* its loop's int constant */
+   unsigned char marker;       /* XS_LOOP_*, XS_IF_*: no instruction */
+   unsigned char constant;     /* its loop's int, its branch's bool */
+   unsigned char barrier;      /* stays where it is, and others by it */
+   unsigned char serialize;    /* waits for the fetches before it */
 } xs_instruction_t;
 
 typedef struct xs_context
@@ -150,6 +162,10 @@ typedef struct xs_context
    uint32_t ints[16];
    unsigned char int_defined[16];
    unsigned char int_constant[16]; /* the console's, or XS_NO_REGISTER */
+   unsigned char bool_defined[16];
+   unsigned char branches[32]; /* each open one: whether on a bool */
+   unsigned branch_depth;
+   unsigned pixel_position;  /* its register, or XS_NO_REGISTER */
    unsigned real;            /* instructions that are not markers */
    unsigned char temp_map[32];
    unsigned char input_map[16];
@@ -422,6 +438,18 @@ static xs_operand_t xs_source(xs_context_t *ctx,
                   index);
          else
             operand.index = ctx->texture_map[index];
+         break;
+      case XS_D3D9_MISC:
+         /* vPos: the register has it under a sign that says something
+          * else, so it is read by its absolute value */
+         if (index || ctx->pixel_position == XS_NO_REGISTER
+               || modifier == 11 || modifier == 12)
+            xs_fail(ctx, "only vPos, as it is, is translated", index);
+         else
+         {
+            operand.index    = (unsigned char)ctx->pixel_position;
+            operand.absolute = 1;
+         }
          break;
       case XS_D3D9_CONST:
          if (index > 255)
@@ -705,6 +733,10 @@ static void xs_declare(xs_context_t *ctx, uint32_t usage_token,
             ctx->output_map[index] = slot->slot_register;
          }
          break;
+      case XS_D3D9_MISC:
+         if (index == 0 && !shader->is_vertex)
+            shader->reads_pixel_position = 1;
+         break;
       case XS_D3D9_SAMPLER:
          if (((usage_token >> 27) & 0xF) != 2)
             xs_fail(ctx, "only 2D samplers are translated", index);
@@ -784,6 +816,8 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
    unsigned temps         = 0;
    unsigned depth         = 0;
    unsigned deepest       = 0;
+   unsigned open          = 0;
+   unsigned char kinds[32];
    int addresses          = 0;
    xenos_shader_t *shader = ctx->shader;
    /* A vertex shader starts with its vertex's index in r0.x */
@@ -821,6 +855,11 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
             memcpy(literal->value, &tokens[at + 2], sizeof(literal->value));
          }
       }
+      else if (opcode == XS_D3D9_DEFB && length == 2)
+      {
+         if ((tokens[at + 1] & 0x7FF) < 16)
+            ctx->bool_defined[tokens[at + 1] & 0x7FF] = 1;
+      }
       else if (opcode == XS_D3D9_DEFI && length == 5)
       {
          unsigned index = tokens[at + 1] & 0x7FF;
@@ -832,10 +871,20 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
       }
       else if (opcode != XS_D3D9_DEFI && opcode != XS_D3D9_DEFB)
       {
-         if (opcode == XS_D3D9_IFC && ++depth > deepest)
-            deepest = depth;
-         else if (opcode == XS_D3D9_ENDIF && depth)
-            depth--;
+         /* A register for each depth of comparisons alone */
+         if (opcode == XS_D3D9_IFC || opcode == XS_D3D9_IF)
+         {
+            if (open < sizeof(kinds))
+               kinds[open] = opcode == XS_D3D9_IF;
+            open++;
+            if (opcode == XS_D3D9_IFC && ++depth > deepest)
+               deepest = depth;
+         }
+         else if (opcode == XS_D3D9_ENDIF && open)
+         {
+            if (--open < sizeof(kinds) && !kinds[open] && depth)
+               depth--;
+         }
          else if (opcode == XS_D3D9_MOVA)
             addresses = 1;
          for (i = 1; i <= length; i++)
@@ -851,6 +900,13 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
    }
    if (deepest > XS_MAX_DEPTH)
       xs_fail(ctx, "branches nested too deep", deepest);
+   ctx->pixel_position = XS_NO_REGISTER;
+   if (shader->reads_pixel_position)
+   {
+      /* After the interpolators, where the console compiler has it */
+      ctx->pixel_position             = next_register++;
+      shader->pixel_position_register = ctx->pixel_position;
+   }
    if (shader->is_vertex && ctx->major < 3)
       xs_implicit_outputs(ctx, tokens, token_count);
    /* The position's fetch first, where the console compiler has it */
@@ -980,6 +1036,47 @@ static void xs_branch(xs_context_t *ctx, unsigned opcode,
       xs_set_predicate(ctx, ctx->levels + ctx->depth - 1);
 }
 
+/* if on a bool constant, its else and endif: jumps in the control
+ * flow, which the scheduler writes from these markers. */
+static void xs_bool_branch(xs_context_t *ctx, unsigned marker,
+      uint32_t token)
+{
+   xs_instruction_t *made;
+   unsigned constant = 0;
+   if (marker == XS_IF_START)
+   {
+      unsigned type  = ((token >> 28) & 7) | ((token >> 8) & 0x18);
+      unsigned index = token & 0x7FF;
+      if (type != XS_D3D9_CONSTBOOL || index >= 16)
+      {
+         xs_fail(ctx, "a branch on what is no bool constant", type);
+         return;
+      }
+      if (ctx->bool_defined[index])
+      {
+         xs_fail(ctx, "a branch on a bool the program defines", index);
+         return;
+      }
+      /* A pixel shader's bools follow a vertex shader's 128 */
+      constant = index + (ctx->shader->is_vertex ? 0 : 128);
+      ctx->shader->bools_used |= 1u << (3 - constant / 64);
+      /* What was fetched is waited for before a jump, as the console
+       * compiler has it: by an instruction that does nothing else */
+      if (ctx->count && ctx->list[ctx->count - 1].is_fetch)
+      {
+         made            = xs_append(ctx);
+         made->serialize = 1;
+         made->barrier   = 1;
+         made->predicated = 0;
+      }
+   }
+   made           = xs_append(ctx);
+   made->marker   = (unsigned char)marker;
+   made->constant = (unsigned char)constant;
+   ctx->real--;
+   ctx->address_component = 4;
+}
+
 /* rep and endrep with a literal count: the instructions between are
  * translated that many times over. */
 static void xs_repeat(xs_context_t *ctx, size_t *at, unsigned opcode,
@@ -1089,11 +1186,20 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
       /* What has no destination */
       switch (opcode)
       {
+         case XS_D3D9_IF:
          case XS_D3D9_IFC:
-            if (parameters != 2)
+            if (ctx->branch_depth == sizeof(ctx->branches))
+               xs_fail(ctx, "branches nested too deep", ctx->branch_depth);
+            else if (parameters != (opcode == XS_D3D9_IF ? 1u : 2u))
                xs_fail(ctx, "truncated instruction", opcode);
+            else if (opcode == XS_D3D9_IF)
+            {
+               ctx->branches[ctx->branch_depth++] = 1;
+               xs_bool_branch(ctx, XS_IF_START, q[0].token);
+            }
             else
             {
+               ctx->branches[ctx->branch_depth++] = 0;
                a = xs_source(ctx, &q[0], 0);
                b = xs_source(ctx, &q[1], 1);
                xs_branch(ctx, opcode, (token >> 16) & 7, &a, &b);
@@ -1101,7 +1207,45 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             continue;
          case XS_D3D9_ELSE:
          case XS_D3D9_ENDIF:
-            xs_branch(ctx, opcode, 0, NULL, NULL);
+            if (!ctx->branch_depth)
+               xs_fail(ctx, "else or endif without an if", opcode);
+            else if (ctx->branches[ctx->branch_depth - 1])
+               xs_bool_branch(ctx, opcode == XS_D3D9_ELSE ? XS_IF_ELSE
+                     : XS_IF_END, 0);
+            else
+               xs_branch(ctx, opcode, 0, NULL, NULL);
+            if (opcode == XS_D3D9_ENDIF && ctx->branch_depth)
+               ctx->branch_depth--;
+            continue;
+         case XS_D3D9_TEXKILL:
+            if (parameters != 1 || ctx->shader->is_vertex)
+               xs_fail(ctx, "a pixel kill out of place", opcode);
+            else
+            {
+               /* Discarded where a component its mask names is below
+                * zero: where its negative is the greater. The others
+                * are one of those over again */
+               xs_parameter_t of = q[0];
+               unsigned mask     = (of.token >> 16) & 0xF;
+               unsigned first    = 0;
+               unsigned i;
+               of.token          = (of.token & 0xF000FFFFu) | (0xE4u << 16);
+               a                 = xs_source(ctx, &of, 0);
+               while (first < 3 && !(mask & (1u << first)))
+                  first++;
+               for (i = 0; i < 4; i++)
+                  if (!(mask & (1u << i)))
+                     a.swizzle[i] = a.swizzle[first];
+               b                 = a;
+               b.negate         ^= 1;
+               /* No register is written: the console compiler names
+                * the first, and so no more are counted for it */
+               target            = xs_register_target(0, 0);
+               xs_vector(ctx, XS_V_KILL_GT, &target, &b, &a, NULL);
+               if (!ctx->failed)
+                  ctx->list[ctx->count - 1].barrier = 1;
+               ctx->shader->kills = 1;
+            }
             continue;
          case XS_D3D9_REP:
          case XS_D3D9_ENDREP:
@@ -1309,7 +1453,7 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             xs_fail(ctx, "instruction is not translated", opcode);
       }
    }
-   if (!ctx->failed && (ctx->depth || ctx->loop_depth))
+   if (!ctx->failed && (ctx->depth || ctx->loop_depth || ctx->branch_depth))
       xs_fail(ctx, "a branch or loop is left open", ctx->depth);
 }
 
@@ -1478,7 +1622,7 @@ static int xs_movable(const xs_instruction_t *instruction)
 {
    const uint32_t *w = instruction->words;
    return !instruction->marker && !instruction->is_fetch
-      && !instruction->sets_predicate
+      && !instruction->sets_predicate && !instruction->barrier
       && ((w[2] >> 24) & 31) != XS_V_MAXA
       && !((w[1] >> 29) & 7) && !((w[0] >> 7) & 1);
 }
@@ -1529,7 +1673,7 @@ static void xs_widen(xs_context_t *ctx)
          if (earlier->words[0] == 0xFFFFFFFFu && !earlier->marker)
             continue;
          if (     earlier->marker || earlier->sets_predicate
-               || earlier->is_fetch
+               || earlier->barrier || earlier->is_fetch
                || earlier->predicated != later->predicated)
             break;
          mask_later   = (later->words[0] >> 16) & 15;
@@ -1602,6 +1746,7 @@ static void xs_pair(xs_context_t *ctx)
             if (other->words[0] == 0xFFFFFFFFu && !other->marker)
                continue;
             if (     other->marker || other->sets_predicate
+                  || other->barrier
                   || other->predicated != scalar->predicated)
                break;
             if (     xs_vector_only(other)
@@ -1668,8 +1813,9 @@ static void xs_control_or(uint32_t *code, unsigned index, uint32_t low)
       pair[0] |= low;
 }
 
-/* An alloc inside a loop would be made on every turn: it is made
- * before the outermost loop it is in. */
+/* An alloc inside a loop would be made on every turn, and one inside
+ * a branch not at all where the branch is not taken: it is made before
+ * the outermost loop or branch it is in. */
 static void xs_hoist_allocs(xs_context_t *ctx)
 {
    unsigned i;
@@ -1678,12 +1824,14 @@ static void xs_hoist_allocs(xs_context_t *ctx)
    for (i = 0; i < ctx->count; i++)
    {
       xs_instruction_t *instruction = &ctx->list[i];
-      if (instruction->marker == XS_LOOP_START)
+      if (     instruction->marker == XS_LOOP_START
+            || instruction->marker == XS_IF_START)
       {
          if (!depth++)
             outer = i;
       }
-      else if (instruction->marker == XS_LOOP_END)
+      else if (   instruction->marker == XS_LOOP_END
+               || instruction->marker == XS_IF_END)
          depth--;
       else if (depth && instruction->alloc)
       {
@@ -1707,6 +1855,8 @@ static unsigned xs_schedule(xs_context_t *ctx, uint32_t *code,
    unsigned real  = 0;
    unsigned depth = 0;
    unsigned starts[XS_MAX_LOOPS];
+   unsigned jumps[32];        /* each open branch's jump still to aim */
+   unsigned open  = 0;
    int ended      = 0;
    while (at < ctx->count)
    {
@@ -1751,6 +1901,37 @@ static unsigned xs_schedule(xs_context_t *ctx, uint32_t *code,
          at++;
          continue;
       }
+      if (ctx->list[at].marker == XS_IF_START)
+      {
+         /* Past what follows where the bool is not set */
+         if (code)
+            xs_control(code, made, 0,
+                  0xB000 | ((unsigned)ctx->list[at].constant << 2));
+         jumps[open++] = made++;
+         at++;
+         continue;
+      }
+      if (ctx->list[at].marker == XS_IF_ELSE)
+      {
+         /* From the end of that over the else, which the first jump
+          * lands on */
+         if (code)
+         {
+            xs_control(code, made, 0x2000, 0xB000);
+            xs_control_or(code, jumps[open - 1], made + 1);
+         }
+         jumps[open - 1] = made++;
+         at++;
+         continue;
+      }
+      if (ctx->list[at].marker == XS_IF_END)
+      {
+         if (code)
+            xs_control_or(code, jumps[open - 1], made);
+         open--;
+         at++;
+         continue;
+      }
       while (count < 6 && at + count < ctx->count)
       {
          const xs_instruction_t *instruction = &ctx->list[at + count];
@@ -1759,8 +1940,11 @@ static unsigned xs_schedule(xs_context_t *ctx, uint32_t *code,
          if (count && (   instruction->alloc
                        || instruction[-1].sets_predicate
                        || (instruction[-1].is_fetch
-                           && !instruction->is_fetch)))
+                           && !instruction->is_fetch
+                           && !instruction->serialize)))
             break;
+         if (instruction->serialize)
+            sequence |= (uint32_t)2 << (2 * count);
          if (instruction->is_fetch)
             sequence |= (uint32_t)1 << (2 * count);
          if (instruction->is_vertex_fetch)

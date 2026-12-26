@@ -36,7 +36,8 @@ extern "C" int xenos_shader_bridge_run(const uint32_t* code, size_t words,
                                        unsigned vertex_float_count,
                                        float* exports,
                                        unsigned* export_masks,
-                                       const uint32_t* loops) {
+                                       const uint32_t* loops,
+                                       const uint32_t* bools) {
   static xe::gpu::RegisterFile register_file;
   static uint32_t memory_words[1024];
   // Past where a null address would read.
@@ -56,6 +57,11 @@ extern "C" int xenos_shader_bridge_run(const uint32_t* code, size_t words,
   if (loops) {
     std::memcpy(&register_file[XE_GPU_REG_SHADER_CONSTANT_LOOP_00], loops,
                 32 * sizeof(uint32_t));
+  }
+  // The 256 bool constants, 32 a word from the lowest bit.
+  if (bools) {
+    std::memcpy(&register_file[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], bools,
+                8 * sizeof(uint32_t));
   }
   std::memset(memory_words, 0, sizeof(memory_words));
   if (vertex_float_count) {

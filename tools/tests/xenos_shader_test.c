@@ -14,7 +14,7 @@
 int xenos_shader_bridge_run(const uint32_t *code, size_t words, int vertex,
       const float *constants, float *registers, const float *vertex_floats,
       unsigned vertex_float_count, float *exports, unsigned *export_masks,
-      const uint32_t *loops);
+      const uint32_t *loops, const uint32_t *bools);
 
 #define CHECK(x) do { if (!(x)) { \
    fprintf(stderr, "xenos shader line %u\n", (unsigned)__LINE__); \
@@ -25,14 +25,16 @@ enum
    OP_MOV = 1, OP_ADD, OP_SUB, OP_MAD, OP_MUL, OP_RCP, OP_RSQ, OP_DP3,
    OP_DP4, OP_MIN, OP_MAX, OP_SLT, OP_SGE, OP_EXP, OP_LOG,
    OP_LRP = 18, OP_FRC = 19, OP_DCL = 31, OP_POW = 32, OP_ABS = 35,
-   OP_NRM = 36, OP_SINCOS = 37, OP_REP = 38, OP_ENDREP = 39, OP_IFC = 41,
+   OP_NRM = 36, OP_SINCOS = 37, OP_REP = 38, OP_ENDREP = 39, OP_IF = 40,
+   OP_TEXKILL = 65, OP_IFC = 41,
    OP_ELSE = 42, OP_ENDIF = 43, OP_MOVA = 46, OP_DEFI = 48, OP_TEX = 66,
    OP_DEF = 81, OP_CMP = 88, OP_DP2ADD = 90, OP_DSX = 91, OP_DSY = 92
 };
 enum
 {
    T_TEMP = 0, T_INPUT, T_CONST, T_TEXTURE, T_RASTOUT, T_ATTROUT, T_OUTPUT,
-   T_CONSTINT, T_COLOROUT = 8, T_SAMPLER = 10,
+   T_CONSTINT, T_COLOROUT = 8, T_SAMPLER = 10, T_CONSTBOOL = 14,
+   T_MISC = 17,
    T_ADDRESS = 3              /* a0, where a vertex shader has no t# */
 };
 
@@ -51,6 +53,8 @@ typedef struct machine
    unsigned color_masks[4];
    uint32_t ints[16];
    int address[4];
+   unsigned bools;            /* a bit each */
+   float pixel[4];            /* vPos */
 } machine_t;
 
 typedef struct parameter
@@ -128,6 +132,8 @@ static float *machine_register(machine_t *m, int vertex, unsigned major,
          return m->constants[index];
       case T_TEXTURE:
          return m->textures[index];
+      case T_MISC:
+         return m->pixel;
       case T_RASTOUT:
          *mask = &m->position_mask;
          return m->position;
@@ -190,7 +196,7 @@ static size_t machine_skip(const uint32_t *tokens, size_t at,
          continue;
       }
       at += 1 + ((token >> 24) & 0xF);
-      if (opcode == opens)
+      if (opcode == opens || (opens == OP_IFC && opcode == OP_IF))
          nested++;
       else if (opcode == closes)
       {
@@ -266,6 +272,14 @@ static void machine_run(machine_t *m, const uint32_t *tokens)
             at = machine_skip(tokens, at, OP_IFC, OP_ENDIF, 1);
          continue;
       }
+      if (opcode == OP_IF)
+      {
+         if (!(m->bools & (1u << (q[0].token & 15))))
+            at = machine_skip(tokens, at, OP_IFC, OP_ENDIF, 1);
+         continue;
+      }
+      if (opcode == OP_TEXKILL)
+         continue;
       if (opcode == OP_ELSE)
       {
          at = machine_skip(tokens, at, OP_IFC, OP_ENDIF, 0);
@@ -473,6 +487,8 @@ typedef struct parsed
    uint32_t loops[32];
    uint32_t loops_defined;    /* a bit for each of them the container has */
    uint32_t loops_used;       /* and for each its control flow names */
+   unsigned bools_used;       /* a bit for every 64 bools it names */
+   uint32_t control, sampling;
 } parsed_t;
 
 static uint32_t big(const unsigned char *at)
@@ -489,6 +505,8 @@ static unsigned char kinds[4096];
 static int position_fetched;
 /* The int constants its loops count by */
 static uint32_t loops_named;
+/* The bool constants its control flow reads, a bit for every 64 */
+static unsigned bools_named;
 
 /* The highest register the microcode itself reads or writes */
 static unsigned code_highest(const parsed_t *c)
@@ -503,6 +521,7 @@ static unsigned code_highest(const parsed_t *c)
    int params_seen  = 0;
    position_fetched = 0;
    loops_named      = 0;
+   bools_named      = 0;
    memset(kinds, 0, sizeof(kinds));
    CHECK(count && count <= sizeof(kinds));
    while (at < first && at < count)
@@ -515,6 +534,10 @@ static unsigned code_highest(const parsed_t *c)
          unsigned what = high >> 12;
          if (what == 7)
             loops_named |= (uint32_t)1 << ((low >> 16) & 31);
+         /* A jump or an exec on a bool */
+         if (     what == 3 || what == 4
+               || (what == 11 && !(low & 0x6000)))
+            bools_named |= 1u << (3 - ((high >> 2) & 0xFF) / 64);
          if (what == 12 && ((high >> 9) & 3) == 2)
             params_seen = 1;
          /* The position's alloc: whether a vertex was fetched before */
@@ -732,6 +755,15 @@ static void parse_container(const unsigned char *bytes, size_t size,
    }
    c->highest        = code_highest(c);
    c->loops_used     = loops_named;
+   c->bools_used     = bools_named;
+   c->control        = big(d + 8);
+   c->sampling       = big(d + 12);
+   /* A register the pixel's position is given in is one more that
+    * is used, read or not */
+   if (!c->vertex && ((c->control >> 18) & 1)
+         && ((c->sampling >> 8) & 0xFF) > (uint32_t)c->highest)
+      c->highest = (int)((c->sampling >> 8) & 0xFF);
+   CHECK((big(d + 16) >> 16) == c->bools_used);
    /* The description's word for them: a bit for every two, the last
     * two in the lowest */
    {
@@ -773,6 +805,7 @@ static int container_rebuilt(const unsigned char *bytes, size_t size,
    shader.export_addresses = addresses;
    shader.literal_count    = c.literal_count;
    shader.loops_used       = c.loops_used;
+   shader.bools_used       = c.bools_used;
    for (i = 0; i < 32; i++)
       if (c.loops_defined & ((uint32_t)1 << i))
       {
@@ -807,6 +840,9 @@ static int container_rebuilt(const unsigned char *bytes, size_t size,
       shader.input_count  = c.interpolator_count;
       shader.color_mask   = c.outputs & 0xF;
       shader.writes_depth = (c.outputs >> 4) & 1;
+      shader.kills        = (c.outputs >> 5) & 1;
+      shader.reads_pixel_position    = (c.control >> 18) & 1;
+      shader.pixel_position_register = (c.sampling >> 8) & 0xFF;
    }
    for (i = 0; i < c.interpolator_count; i++)
    {
@@ -849,11 +885,6 @@ static int container_rebuilt(const unsigned char *bytes, size_t size,
    {
       uint32_t mine   = big(made + again.description_at + i);
       uint32_t theirs = big(bytes + c.description_at + i);
-      /* The bool constants used; a pixel shader that kills */
-      if (!strict && i == 16)
-         theirs &= 0xFFFF;
-      if (!strict && !c.vertex && i == 28)
-         theirs &= ~(uint32_t)0x20;
       /* An older compiler's mark on the last vertex element */
       if (     !strict && c.vertex && c.element_count > 1
             && i == 40 + 4 * (c.element_count - 1)
@@ -883,6 +914,7 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
    static float registers[64][4], constants[256][4], exports[64][4];
    static float vertex_floats[64];
    static unsigned export_masks[64];
+   uint32_t bools[8];
    xenos_shader_t shader;
    unsigned char *container;
    size_t container_bytes;
@@ -928,6 +960,19 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
          if (i < 8)
             m.textures[i][j] = rng_float(-2.0f, 2.0f);
       }
+   /* The bools, where each stage's are; and the pixel's position in
+    * the register the container says it arrives in */
+   m.bools = rng() & 0xFFFF;
+   memset(bools, 0, sizeof(bools));
+   bools[c.vertex ? 0 : 4] = m.bools;
+   for (j = 0; j < 4; j++)
+      m.pixel[j] = rng_float(0.5f, 700.0f);
+   CHECK(((c.control >> 18) & 1) == shader.reads_pixel_position);
+   if (!c.vertex && ((c.control >> 18) & 1))
+   {
+      CHECK((c.sampling & 2) && ((c.sampling >> 8) & 0xFF) <= c.highest);
+      memcpy(registers[(c.sampling >> 8) & 0xFF], m.pixel, 16);
+   }
    /* Each input where the container says it is read from. A vertex
     * shader's fetches are filled in for a vertex of four floats an
     * element, the way Direct3D fills them in for a declaration. */
@@ -959,7 +1004,8 @@ static void run_both(const uint32_t *tokens, size_t count, const char *name)
       }
    CHECK(xenos_shader_bridge_run(c.code, c.code_words, c.vertex,
             &constants[0][0], &registers[0][0], vertex_floats,
-            c.element_count * 4, &exports[0][0], export_masks, c.loops));
+            c.element_count * 4, &exports[0][0], export_masks, c.loops,
+            bools));
    machine_run(&m, tokens);
    if (c.vertex)
    {
@@ -1033,8 +1079,10 @@ static uint32_t exact_source(int vertex, unsigned major, int safe,
 {
    unsigned swizzle  = replicate ? (rng() & 3) * 0x55 : rng() & 0xFF;
    unsigned modifier = rng() % 4 == 0 ? 1 : 0;
-   (void)vertex;
    (void)major;
+   /* The pixel's position, which a pixel shader is given */
+   if (!vertex && !safe && rng() % 8 == 0)
+      return src(T_MISC, 0, swizzle, modifier);
    /* The zeros and ones a comparison turns on */
    if (!safe && rng() % 6 == 0)
       return src(T_CONST, 242, swizzle, modifier);
@@ -1075,7 +1123,8 @@ static void random_program(int vertex, unsigned major, unsigned length,
       OP_POW, OP_NRM };
    const unsigned temps = 6;
    unsigned i;
-   unsigned open[3];          /* 1 an if, 2 its else, 3 a rep */
+   /* 1 an if, 2 its else, 3 a rep, 4 an if on a bool, 5 its else */
+   unsigned open[3];
    unsigned depth = 0;
    program_length = 0;
    emit((vertex ? 0xFFFE0000u : 0xFFFF0000u) | (major << 8));
@@ -1084,6 +1133,12 @@ static void random_program(int vertex, unsigned major, unsigned length,
       op(OP_DCL, 2);
       emit(0x80000000u | 5 | (i << 16));        /* texcoord i */
       emit(dst(T_INPUT, i, 0xF, 0));
+   }
+   if (!vertex)
+   {
+      op(OP_DCL, 2);
+      emit(0x80000000u);
+      emit(dst(T_MISC, 0, 0xF, 0));                /* vPos */
    }
    if (vertex && major >= 3)
       for (i = 0; i < 4; i++)
@@ -1146,12 +1201,19 @@ static void random_program(int vertex, unsigned major, unsigned length,
       unsigned turn     = rng() % 12;
       if (flow && turn == 0 && depth < 3)
       {
-         if (rng() & 1)
+         unsigned kind = rng() % 3;
+         if (kind == 0)
          {
             emit(OP_IFC | (2u << 24) | ((uint32_t)(1 + rng() % 6) << 16));
             emit(exact_source(vertex, major, 0, 1));
             emit(exact_source(vertex, major, 0, 1));
             open[depth++] = 1;
+         }
+         else if (kind == 1)
+         {
+            op(OP_IF, 1);
+            emit(src(T_CONSTBOOL, rng() % 4, XYZW, 0));
+            open[depth++] = 4;
          }
          else
          {
@@ -1162,10 +1224,10 @@ static void random_program(int vertex, unsigned major, unsigned length,
       }
       else if (flow && turn == 1 && depth)
       {
-         if (open[depth - 1] == 1 && (rng() & 1))
+         if ((open[depth - 1] == 1 || open[depth - 1] == 4) && (rng() & 1))
          {
             op(OP_ELSE, 0);
-            open[depth - 1] = 2;
+            open[depth - 1]++;
          }
          else
             op(open[--depth] == 3 ? OP_ENDREP : OP_ENDIF, 0);
@@ -1480,6 +1542,89 @@ static void export_program(void)
    run_both(program, program_length, "exports");
 }
 
+/* A branch on a bool right after a vertex shader's fetches, and a
+ * pixel kill: the jump waits for the fetches by an instruction of its
+ * own that does nothing, lands past the else or on it, and the kill is
+ * a comparison of a register with its own negative that writes
+ * nothing. */
+static void branch_and_kill_programs(void)
+{
+   static parsed_t c;
+   xenos_shader_t shader;
+   unsigned char *container;
+   size_t container_bytes;
+   char error[128];
+   unsigned i, kills = 0;
+   program_length = 0;
+   emit(0xFFFE0300);
+   op(OP_DCL, 2); emit(0x80000000u); emit(dst(T_INPUT, 0, 0xF, 0));
+   op(OP_DCL, 2); emit(0x80000000u); emit(dst(T_OUTPUT, 0, 0xF, 0));
+   op(OP_IF, 1);
+   emit(src(T_CONSTBOOL, 3, XYZW, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_OUTPUT, 0, 0xF, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   op(OP_ELSE, 0);
+   op(OP_MOV, 2);
+   emit(dst(T_OUTPUT, 0, 0xF, 0));
+   emit(src(T_CONST, 7, XYZW, 0));
+   op(OP_ENDIF, 0);
+   emit(0x0000FFFF);
+   CHECK(xenos_shader_from_d3d9(program, program_length, &shader));
+   CHECK(shader.bools_used == 8);
+   /* The fetch and the wait; the position's alloc, which is not left
+    * to one side of the branch; the jump on bool 3 to the else; one
+    * side; the jump over the other; the other; the end */
+   CHECK((shader.code[0] & 0xFFFFF000u) == 0x10092000u);
+   CHECK((shader.code[1] >> 16) == 0 && (shader.code[2] >> 28) == 12);
+   CHECK((shader.code[4] & 0xFFFF) == (0xB000 | (3 << 2)));
+   CHECK((shader.code[3] & 0x7FFF) == 5);
+   CHECK((shader.code[7] & 0xFFFF) == 0xB000);
+   CHECK((shader.code[6] & 0x7FFF) == (0x2000 | 6));
+   CHECK((shader.code[8] >> 28) == 1);
+   CHECK(((shader.code[10] >> 12) & 0xF) == 2 && !(shader.code[9] & 0x7000));
+   xenos_shader_free(&shader);
+   for (i = 0; i < 8; i++)
+      run_both(program, program_length, "bool branch");
+
+   program_length = 0;
+   emit(0xFFFF0300);
+   op(OP_DCL, 2); emit(0x80000000u | 5); emit(dst(T_INPUT, 0, 0xF, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_TEMP, 0, 0xF, 0));
+   emit(src(T_INPUT, 0, XYZW, 0));
+   op(OP_TEXKILL, 1);
+   emit(dst(T_TEMP, 0, 0x6, 0));
+   op(OP_MOV, 2);
+   emit(dst(T_COLOROUT, 0, 0xF, 0));
+   emit(src(T_TEMP, 0, XYZW, 0));
+   emit(0x0000FFFF);
+   CHECK(xenos_shader_from_d3d9(program, program_length, &shader));
+   CHECK(shader.kills);
+   CHECK(xenos_shader_container(&shader, program, program_length,
+            &container, &container_bytes, error));
+   parse_container(container, container_bytes, &c);
+   CHECK(c.outputs == 0x21);
+   for (i = 0; i < c.code_words / 3; i++)
+   {
+      const uint32_t *w = &c.code[i * 3];
+      if (kinds[i] != 1 || ((w[2] >> 24) & 31) != 25)
+         continue;
+      /* Nothing written; -r.yyzy against r.yyzy */
+      CHECK(!((w[0] >> 16) & 0xFF) && (w[2] >> 30) == 3);
+      CHECK(((w[2] >> 16) & 0xFF) == ((w[2] >> 8) & 0xFF));
+      CHECK(((w[1] >> 26) & 1) && !((w[1] >> 25) & 1));
+      CHECK(((w[1] >> 16) & 0xFF) == ((w[1] >> 8) & 0xFF));
+      CHECK(((w[1] >> 8) & 0xFF) == (1 | (2 << 6)));
+      kills++;
+   }
+   CHECK(kills == 1);
+   free(c.code);
+   free(container);
+   xenos_shader_free(&shader);
+   run_both(program, program_length, "kill");
+}
+
 /* A sine and cosine into the register they are taken of: whichever
  * of the two would overwrite the angle is made last. */
 static void sincos_program(void)
@@ -1590,9 +1735,10 @@ static void refused_program(void)
    CHECK(!xenos_shader_from_d3d9(program, program_length, &shader));
    CHECK(!shader.code && strstr(shader.error, "literal"));
    program_length = 1;
-   op(40, 1);                                   /* if b0 */
-   emit(0xE0000800u);
-   op(43, 0);
+   op(27, 2);                                   /* loop aL, i0 */
+   emit(0xF0E40800u);
+   emit(0xF0E40000u);
+   op(29, 0);
    emit(0x0000FFFF);
    CHECK(!xenos_shader_from_d3d9(program, program_length, &shader));
    CHECK(!shader.code && strstr(shader.error, "not translated"));
@@ -1870,7 +2016,8 @@ static void pair_program(const uint32_t *tokens, size_t count,
       }
    CHECK(xenos_shader_bridge_run(c.code, c.code_words, c.vertex,
             &constants[0][0], &registers[0][0], vertex_floats,
-            c.element_count * 4, &exports[0][0], export_masks, c.loops));
+            c.element_count * 4, &exports[0][0], export_masks, c.loops,
+            NULL));
    machine_run(&m, tokens);
    for (i = 0; i <= (c.vertex ? c.interpolator_count : 0); i++)
    {
@@ -2008,6 +2155,7 @@ int main(int argc, char **argv)
    gradient_program();
    console_programs();
    export_program();
+   branch_and_kill_programs();
    sincos_program();
    loop_program();
    refused_program();

@@ -31,13 +31,22 @@ defines.
   console's own on an int constant the container defines. Past 255 turns,
   which one constant cannot count, the instructions between are written
   out that many times instead.
+- `if b0`, `else`, `endif` on a bool constant the program does not define
+  itself, as jumps on the console's own bool constants: over what follows
+  where the bool is not set, and from the end of that over the `else`. A
+  vertex shader's bools are the first 128, a pixel shader's the next. The
+  jump waits for fetches before it by an instruction that does nothing
+  else, as the console compiler has it.
+- `texkill`, as one comparison of the register with its own negative that
+  writes nothing.
+- `vPos`, in the register after the interpolators.
 - `mova` and float constants read by `a0` in a vertex shader.
 - `dsx`, `dsy`, through the texture unit's gradient fetch.
 
-Refused by name, never approximated: a branch on a bool constant (`if b0`),
-a loop whose count the program sets at run time, `loop` and `aL`
-addressing, `break`, `texkill`, `texldl`/`texldb`/`texldp`/`texldd`, cube
-and volume samplers, `vPos`, `vFace`, fog and point size outputs, predicated
+Refused by name, never approximated: a branch on a bool the program
+defines (`defb`), a loop whose count the program sets at run time, `loop`
+and `aL` addressing, `break`, `texldl`/`texldb`/`texldp`/`texldd`, cube
+and volume samplers, `vFace`, fog and point size outputs, predicated
 instructions, subroutines.
 
 ## The container
@@ -59,10 +68,11 @@ Copied from the console compiler's output without knowing what they mean:
   last);
 - nothing else: the word that says which int constants loops read and
   which bool constants branches read is understood (a bit for every two
-  ints, one for every 64 bools), and only its loop half is ever set here.
+  ints, one for every 64 bools).
 
 A pixel shader has to write colour 0 and, if more, the colours right after
-it; `vPos` and pixel kills have their own bits, which are not written.
+it. One that kills says so beside the colours it writes; one that reads
+`vPos` says so, and in which register it arrives.
 
 ## Where the layout comes from
 
@@ -77,8 +87,7 @@ Two sources of shaders the console's own compiler built:
 `test --containers <files>` takes each apart and describes its microcode
 over again with this tool's writer; the description, the definitions and
 the microcode have to come out byte for byte. What is let pass there is
-only what this tool never writes (bool constants, the kill bit)
-and the older compiler's mark on the last vertex element. Four of them are
+only the older compiler's mark on the last vertex element. Four of them are
 in the test as fixtures with nothing let pass: the RetroArch libxenon pair,
 and two of RetroArch's programs as the SDK's `fxc` builds them.
 

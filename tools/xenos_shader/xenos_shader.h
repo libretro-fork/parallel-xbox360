@@ -67,6 +67,15 @@ typedef struct xenos_shader
    unsigned literal_count;
    unsigned loop_count;
    uint32_t loops_used;       /* a bit for each int constant a loop reads */
+   /* The bool constants its branches read, in the console's numbers
+    * (a pixel shader's follow a vertex shader's 128), a bit for every
+    * 64 of them */
+   unsigned bools_used;
+   unsigned kills;            /* a pixel shader that may discard */
+   /* A pixel shader that reads its pixel's position: the register it
+    * arrives in, and whether there is one */
+   unsigned reads_pixel_position;
+   unsigned pixel_position_register;
    unsigned sampler_mask;     /* texture fetch constants read */
    unsigned color_mask;       /* a pixel shader's colours written */
    unsigned writes_position;

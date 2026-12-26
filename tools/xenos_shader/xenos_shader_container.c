@@ -404,14 +404,20 @@ int xenos_shader_container(const xenos_shader_t *shader,
          unsigned written = 0;
          for (i = 0; i < 4; i++)
             written += (shader->color_mask >> i) & 1;
+         /* And whether a register is given the pixel's position */
          xc_put(&out, ((shader->register_count - 1) << 8)
+               | (shader->reads_pixel_position ? 0x40000u : 0)
                | ((uint32_t)(written * 2 + (shader->writes_depth ? 1 : 0))
                   << 27));
       }
       /* How a pixel shader's interpolators are sampled: at pixel
        * centres, and at centroids as well once one is a colour */
-      xc_put(&out, shader->is_vertex || !count ? 0 : colors ? 8 : 4);
-      xc_put(&out, loop_pairs);
+      /* With the position's register above them, and that it is in
+       * pixels */
+      xc_put(&out, (shader->is_vertex || !count ? 0 : colors ? 8 : 4)
+            | (shader->reads_pixel_position
+               ? (shader->pixel_position_register << 8) | 2 : 0));
+      xc_put(&out, loop_pairs | ((uint32_t)(shader->bools_used & 0xF) << 16));
       xc_put(&out, count | (count << 5) | ((uint32_t)components << 10));
       if (shader->is_vertex)
       {
@@ -434,7 +440,8 @@ int xenos_shader_container(const xenos_shader_t *shader,
       {
          xc_put(&out, (others << 16) | held);
          xc_put(&out, shader->color_mask
-               | (shader->writes_depth ? 0x10 : 0));
+               | (shader->writes_depth ? 0x10 : 0)
+               | (shader->kills ? 0x20 : 0));
       }
       for (i = 0; i < count; i++)
          xc_put(&out, slots[i].usage_index

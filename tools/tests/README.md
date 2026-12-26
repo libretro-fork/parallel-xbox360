@@ -56,14 +56,16 @@ for what was measured and what was not.
 
 `run_xenos_shader_tests.sh` builds `tools/xenos_shader` as strict C89 and
 compares its output, run by Xenia's interpreter, with the Direct3D 9 program
-it came from: straight-line programs, branches, loops and constants read by
+it came from: straight-line programs, branches on comparisons and on bool
+constants, loops, the pixel position and constants read by
 the address register, each taken back out of its Xbox 360 container first.
 Four shaders the console's own compiler built are fixtures the container
 writer has to reproduce byte for byte; `test --containers <files>` checks
 more of them, and `test --pair <pc.cso> <console shader>` runs one against
 the Direct3D 9 meaning of the same source. `tools/xenos_shader/README.md` has what is covered and what is
 not. Texture and gradient fetches read as zero on both sides, so only their
-encoding is checked. There is no Windows runner yet.
+encoding is checked; a pixel kill discards nothing in either, so its
+encoding is checked the same way. There is no Windows runner yet.
 
 ## Segment page lists
 
