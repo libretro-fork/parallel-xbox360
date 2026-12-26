@@ -1,8 +1,6 @@
 /* Direct3D 9 shader bytecode (shader model 2 and 3 token streams, as
- * fxc writes them for a PC) translated to Xenos microcode. C89.
- *
- * The microcode is what the console's GPU runs; the container the
- * console's Direct3D loads it from is not written here. */
+ * fxc writes them for a PC) translated to Xenos microcode, and the
+ * microcode put in the container an Xbox 360 loads a shader from. C89. */
 #ifndef XENOS_SHADER_H
 #define XENOS_SHADER_H
 
@@ -32,8 +30,13 @@ typedef struct xenos_shader_slot
    /* The register it is fetched or interpolated into; for a vertex
     * shader's output, the interpolator it is exported to. */
    unsigned char slot_register;
+   unsigned char mask;        /* the components declared or written */
    /* A vertex input's fetch: its instruction's address in the microcode. */
    unsigned short fetch_address;
+   /* A vertex shader's output: the instructions that export to it, as
+    * export_count addresses from export_addresses[export_first]. */
+   unsigned short export_first;
+   unsigned short export_count;
 } xenos_shader_slot_t;
 
 /* A float constant the program defines itself (def). */
@@ -55,6 +58,8 @@ typedef struct xenos_shader
    unsigned sampler_mask;     /* texture fetch constants read */
    unsigned color_mask;       /* a pixel shader's colours written */
    unsigned writes_position;
+   unsigned writes_depth;
+   unsigned short *export_addresses;
    xenos_shader_slot_t inputs[XENOS_SHADER_MAX_SLOTS];
    xenos_shader_slot_t outputs[XENOS_SHADER_MAX_SLOTS];
    xenos_shader_literal_t literals[XENOS_SHADER_MAX_LITERALS];
@@ -66,6 +71,15 @@ typedef struct xenos_shader
 int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
       xenos_shader_t *shader);
 void xenos_shader_free(xenos_shader_t *shader);
+
+/* The container of a translated @shader: what the console's Direct3D
+ * (or libxenon's Xe_LoadShaderFromMemory) is handed, big-endian. The
+ * constant table is taken from @tokens, the bytecode @shader was
+ * translated from. Nonzero when written, with *@container the caller's
+ * to free(); otherwise @error says why not. */
+int xenos_shader_container(const xenos_shader_t *shader,
+      const uint32_t *tokens, size_t token_count,
+      unsigned char **container, size_t *container_bytes, char error[128]);
 
 #ifdef __cplusplus
 }

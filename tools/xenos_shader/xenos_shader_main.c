@@ -1,9 +1,10 @@
-/* xenos_shader <d3d9 bytecode> <microcode out>
+/* xenos_shader [--microcode] <d3d9 bytecode> <out>
  *
  * Translates a compiled Direct3D 9 shader (fxc /T vs_3_0 and the like)
- * and writes its Xenos microcode, big-endian as the console keeps it.
- * What the console's shader container says besides is printed: the
- * inputs and outputs, and the constants the program defines. C89. */
+ * and writes it as an Xbox 360 shader container, or with --microcode
+ * its Xenos microcode alone, big-endian as the console keeps both.
+ * What went into the container is printed: the inputs and outputs, and
+ * the constants the program defines. C89. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,15 +25,21 @@ int main(int argc, char **argv)
    xenos_shader_t shader;
    uint32_t *tokens;
    unsigned char word[4];
+   unsigned char *container = NULL;
+   size_t container_bytes   = 0;
+   char error[128];
    long bytes;
    size_t i, count;
    FILE *file;
-   if (argc != 3)
+   int bare = argc == 4 && !strcmp(argv[1], "--microcode");
+   if (argc != 3 && !bare)
    {
-      fprintf(stderr, "usage: %s <d3d9 bytecode> <microcode out>\n",
-            argv[0]);
+      fprintf(stderr, "usage: %s [--microcode] <d3d9 bytecode> <out>\n"
+            "Writes the Xbox 360 container of the shader, or with\n"
+            "--microcode its Xenos microcode alone.\n", argv[0]);
       return 2;
    }
+   argv += bare;
    file = fopen(argv[1], "rb");
    if (!file || fseek(file, 0, SEEK_END) || (bytes = ftell(file)) < 4
          || fseek(file, 0, SEEK_SET))
@@ -59,6 +66,14 @@ int main(int argc, char **argv)
       free(tokens);
       return 1;
    }
+   if (!bare && !xenos_shader_container(&shader, tokens, count, &container,
+            &container_bytes, error))
+   {
+      fprintf(stderr, "%s: %s\n", argv[1], error);
+      free(tokens);
+      xenos_shader_free(&shader);
+      return 1;
+   }
    free(tokens);
    file = fopen(argv[2], "wb");
    if (!file)
@@ -66,7 +81,13 @@ int main(int argc, char **argv)
       fprintf(stderr, "%s: cannot write\n", argv[2]);
       return 1;
    }
-   for (i = 0; i < shader.code_words; i++)
+   if (container)
+   {
+      if (fwrite(container, 1, container_bytes, file) != container_bytes)
+         return 1;
+      free(container);
+   }
+   for (i = 0; bare && i < shader.code_words; i++)
    {
       word[0] = (unsigned char)(shader.code[i] >> 24);
       word[1] = (unsigned char)(shader.code[i] >> 16);
@@ -77,9 +98,11 @@ int main(int argc, char **argv)
    }
    if (fclose(file))
       return 1;
-   printf("%s shader, %lu instructions, %u registers\n",
+   printf("%s shader, %lu instructions, %u registers, %lu bytes of %s\n",
          shader.is_vertex ? "vertex" : "pixel",
-         (unsigned long)(shader.code_words / 3), shader.register_count);
+         (unsigned long)(shader.code_words / 3), shader.register_count,
+         (unsigned long)(bare ? shader.code_words * 4 : container_bytes),
+         bare ? "microcode" : "container");
    for (i = 0; i < shader.input_count; i++)
       if (shader.is_vertex)
          printf("input %s%u: r%u, fetched at %u\n",

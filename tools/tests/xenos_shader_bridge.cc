@@ -56,11 +56,12 @@ extern "C" int xenos_shader_bridge_run(const uint32_t* code, size_t words,
     std::memcpy(&memory_words[vertex_address_words], vertex_floats,
                 vertex_float_count * sizeof(float));
   }
-  // Fetch constant 0: a vertex buffer, as it lies in memory.
-  register_file[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0] =
+  // Fetch constant 95, where Direct3D binds stream 0: a vertex buffer,
+  // as it lies in memory.
+  register_file[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 95 * 2] =
       uint32_t(xe::gpu::xenos::FetchConstantType::kVertex) |
       (vertex_address_words << 2);
-  register_file[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 1] =
+  register_file[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 95 * 2 + 1] =
       uint32_t(xe::gpu::xenos::Endian::kNone) | (vertex_float_count << 2);
 
   xe::Memory memory;

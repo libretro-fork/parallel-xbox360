@@ -55,9 +55,13 @@ for what was measured and what was not.
 ## Direct3D 9 bytecode to Xenos microcode
 
 `run_xenos_shader_tests.sh` builds `tools/xenos_shader` as strict C89 and
-compares its microcode, run by Xenia's interpreter, with the Direct3D 9
-program it came from; `tools/xenos_shader/README.md` has what is covered and
-what is not. Texture fetches read as zero on both sides, so only their
+compares its output, run by Xenia's interpreter, with the Direct3D 9 program
+it came from: straight-line programs, branches, loops and constants read by
+the address register, each taken back out of its Xbox 360 container first.
+Two shaders the console's own compiler built are a fixture the container
+writer has to reproduce byte for byte; `test --containers <files>` checks
+more of them. `tools/xenos_shader/README.md` has what is covered and what is
+not. Texture and gradient fetches read as zero on both sides, so only their
 encoding is checked. There is no Windows runner yet.
 
 ## Segment page lists

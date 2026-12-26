@@ -1,8 +1,13 @@
 /* Direct3D 9 token streams to Xenos microcode. C89.
  *
- * Straight-line programs only so far: no loops, branches, relative
- * addressing, derivatives or pixel kills; each of those is refused by
- * name rather than translated wrongly. */
+ * What is laid out the way the console's own compiler lays it out
+ * (vertex fetches left for Direct3D to fill in, a fetch never followed
+ * by its reader in one exec, the empty instruction at the end) is so
+ * because shaders that compiler built were looked at; see README.md.
+ *
+ * Not translated, and refused by name: a branch on a bool constant, a
+ * loop whose count is not a literal, loop-counter addressing, pixel
+ * kills, texture fetches with a bias, a level or gradients. */
 #include "xenos_shader.h"
 
 #include <stdio.h>
@@ -19,11 +24,13 @@ enum
    XS_D3D9_LRP = 18, XS_D3D9_FRC = 19,
    XS_D3D9_DCL = 31, XS_D3D9_POW = 32,
    XS_D3D9_ABS = 35, XS_D3D9_NRM = 36, XS_D3D9_SINCOS = 37,
+   XS_D3D9_REP = 38, XS_D3D9_ENDREP = 39, XS_D3D9_IFC = 41,
+   XS_D3D9_ELSE = 42, XS_D3D9_ENDIF = 43, XS_D3D9_MOVA = 46,
    XS_D3D9_DEFB = 47, XS_D3D9_DEFI = 48,
    XS_D3D9_TEX = 66,
    XS_D3D9_DEF = 81,
    XS_D3D9_CMP = 88,
-   XS_D3D9_DP2ADD = 90,
+   XS_D3D9_DP2ADD = 90, XS_D3D9_DSX = 91, XS_D3D9_DSY = 92,
    XS_D3D9_COMMENT = 0xFFFE, XS_D3D9_END = 0xFFFF
 };
 
@@ -31,20 +38,21 @@ enum
 enum
 {
    XS_D3D9_TEMP = 0, XS_D3D9_INPUT, XS_D3D9_CONST, XS_D3D9_TEXTURE,
-   XS_D3D9_RASTOUT, XS_D3D9_ATTROUT, XS_D3D9_OUTPUT,
+   XS_D3D9_RASTOUT, XS_D3D9_ATTROUT, XS_D3D9_OUTPUT, XS_D3D9_CONSTINT,
    XS_D3D9_COLOROUT = 8, XS_D3D9_DEPTHOUT = 9, XS_D3D9_SAMPLER = 10
 };
 
 /* Xenos ALU operations (xenia/gpu/ucode.h has what each does). */
 enum
 {
-   XS_V_ADD = 0, XS_V_MUL = 1, XS_V_MAX = 2, XS_V_MIN = 3, XS_V_SGT = 5,
-   XS_V_SGE = 6, XS_V_FRC = 8, XS_V_MAD = 11, XS_V_CNDGE = 13,
-   XS_V_DP4 = 15, XS_V_DP3 = 16, XS_V_DP2ADD = 17
+   XS_V_ADD = 0, XS_V_MUL = 1, XS_V_MAX = 2, XS_V_MIN = 3, XS_V_SEQ = 4,
+   XS_V_SGT = 5, XS_V_SGE = 6, XS_V_SNE = 7, XS_V_FRC = 8, XS_V_MAD = 11,
+   XS_V_CNDGE = 13, XS_V_DP4 = 15, XS_V_DP3 = 16, XS_V_DP2ADD = 17,
+   XS_V_MAXA = 29
 };
 enum
 {
-   XS_S_EXP = 14, XS_S_LOG = 16, XS_S_RCP = 19, XS_S_RSQ = 22,
+   XS_S_SEQ = 7, XS_S_SETP_NE = 28, XS_S_EXP = 14, XS_S_LOG = 16, XS_S_RCP = 19, XS_S_RSQ = 22,
    XS_S_SIN = 48, XS_S_COS = 49, XS_S_RETAIN_PREV = 50
 };
 
@@ -52,6 +60,12 @@ enum
 #define XS_EXPORT_DEPTH    61
 #define XS_NO_REGISTER     0xFF
 #define XS_MAX_REGISTERS   64
+#define XS_MAX_INSTRUCTIONS 4000
+#define XS_MAX_DEPTH       8
+#define XS_MAX_LOOPS       4
+/* Fetch operations: a texture's texels, a register's screen gradients */
+#define XS_FETCH_TEXTURE   1
+#define XS_FETCH_GRADIENTS 18
 /* Operands copied out of constants, then a result */
 #define XS_SCRATCH_COUNT   4
 
@@ -66,7 +80,22 @@ typedef struct xs_operand
    unsigned char swizzle[4];
    unsigned char negate;
    unsigned char absolute;
+   unsigned char relative;   /* a constant, a0 added to its number */
 } xs_operand_t;
+
+/* A parameter of a Direct3D 9 instruction */
+typedef struct xs_parameter
+{
+   uint32_t token;
+   uint32_t relative;        /* the register its number is relative to */
+   unsigned char has_relative;
+} xs_parameter_t;
+
+typedef struct xs_loop
+{
+   size_t start;
+   uint32_t left;
+} xs_loop_t;
 
 typedef struct xs_target
 {
@@ -79,10 +108,12 @@ typedef struct xs_target
 typedef struct xs_instruction
 {
    uint32_t words[3];
-   uint32_t reads[2];        /* temporary registers read */
    unsigned char is_fetch;
+   unsigned char is_vertex_fetch;
    unsigned char alloc;
-   unsigned char fetch_target;
+   unsigned char predicated;
+   unsigned char sets_predicate;
+   unsigned char interpolator; /* exported to, or XS_NO_REGISTER */
 } xs_instruction_t;
 
 typedef struct xs_context
@@ -94,6 +125,16 @@ typedef struct xs_context
    unsigned major;
    unsigned scratch;         /* the first of XS_SCRATCH_COUNT */
    unsigned allocated;       /* XS_ALLOC_* already asked for */
+   unsigned highest;         /* register used */
+   unsigned levels;          /* a register for each depth of if */
+   unsigned depth;
+   unsigned predicating;
+   unsigned address_copy;    /* what mova was given */
+   unsigned address_component; /* of it in a0, or 4 */
+   unsigned loop_depth;
+   xs_loop_t loops[XS_MAX_LOOPS];
+   uint32_t ints[16];
+   unsigned char int_defined[16];
    unsigned char temp_map[32];
    unsigned char input_map[16];
    unsigned char texture_map[8];
@@ -115,6 +156,12 @@ static xs_instruction_t *xs_append(xs_context_t *ctx)
 {
    static xs_instruction_t dropped;
    xs_instruction_t *made;
+   if (ctx->count >= XS_MAX_INSTRUCTIONS)
+   {
+      xs_fail(ctx, "program too long to address", ctx->count);
+      memset(&dropped, 0, sizeof(dropped));
+      return &dropped;
+   }
    if (ctx->count == ctx->capacity)
    {
       unsigned capacity      = ctx->capacity ? ctx->capacity * 2 : 64;
@@ -131,7 +178,15 @@ static xs_instruction_t *xs_append(xs_context_t *ctx)
    }
    made = &ctx->list[ctx->count++];
    memset(made, 0, sizeof(*made));
+   made->predicated   = (unsigned char)ctx->predicating;
+   made->interpolator = XS_NO_REGISTER;
    return made;
+}
+
+static void xs_touch(xs_context_t *ctx, unsigned index)
+{
+   if (index > ctx->highest)
+      ctx->highest = index;
 }
 
 /* Two bits a component, each the distance from its own place. */
@@ -185,6 +240,8 @@ static void xs_alu(xs_context_t *ctx, unsigned vector, unsigned scalar,
 {
    unsigned i;
    unsigned absolute_constants = 0;
+   unsigned relative_constants = 0;
+   unsigned plain_constants    = 0;
    const xs_operand_t *operands[3];
    uint32_t swizzles           = 0;
    uint32_t registers          = 0;
@@ -201,10 +258,16 @@ static void xs_alu(xs_context_t *ctx, unsigned vector, unsigned scalar,
       unsigned shift              = 8 * (2 - i);
       unsigned index              = operand->index;
       if (operand->is_constant)
+      {
          absolute_constants |= operand->absolute;
+         if (operand->relative)
+            relative_constants = 1;
+         else
+            plain_constants    = 1;
+      }
       else
       {
-         made->reads[index >> 5] |= (uint32_t)1 << (index & 31);
+         xs_touch(ctx, index);
          selects                 |= (uint32_t)1 << (31 - i);
          if (operand->absolute)
             index |= 0x80;
@@ -219,7 +282,17 @@ static void xs_alu(xs_context_t *ctx, unsigned vector, unsigned scalar,
          ? XS_ALLOC_POSITION : XS_ALLOC_PARAMS;
       made->alloc    = (unsigned char)(needs & ~ctx->allocated);
       ctx->allocated |= needs;
+      if (ctx->shader->is_vertex && target->index < XENOS_SHADER_MAX_SLOTS)
+         made->interpolator = target->index;
    }
+   else
+      xs_touch(ctx, target->index);
+   /* One bit says which register every relative constant is relative
+    * to, and the two others which of the constants are */
+   if (relative_constants && plain_constants)
+      xs_fail(ctx, "relative and plain constants in one instruction", 0);
+   if (relative_constants)
+      negates |= (uint32_t)7 << 29;
    made->words[0] = target->index
       | ((uint32_t)absolute_constants << 7)
       | ((uint32_t)target->index << 8)
@@ -261,19 +334,18 @@ static unsigned xs_temp(xs_context_t *ctx, unsigned index)
 /* A source parameter. A constant that has to be read by its absolute
  * value, which a Xenos instruction can only ask of all its constants
  * at once, is copied into scratch register @slot first. */
-static xs_operand_t xs_source(xs_context_t *ctx, uint32_t token,
-      unsigned slot)
+static xs_operand_t xs_source(xs_context_t *ctx,
+      const xs_parameter_t *parameter, unsigned slot)
 {
    unsigned i;
    xs_operand_t operand;
+   uint32_t token    = parameter->token;
    unsigned type     = ((token >> 28) & 7) | ((token >> 8) & 0x18);
    unsigned index    = token & 0x7FF;
    unsigned modifier = (token >> 24) & 0xF;
    memset(&operand, 0, sizeof(operand));
    for (i = 0; i < 4; i++)
       operand.swizzle[i] = (unsigned char)((token >> (16 + 2 * i)) & 3);
-   if (token & (1u << 13))
-      xs_fail(ctx, "relative addressing is not translated yet", index);
    switch (modifier)
    {
       case 0:
@@ -319,16 +391,45 @@ static xs_operand_t xs_source(xs_context_t *ctx, uint32_t token,
       default:
          xs_fail(ctx, "source register type is not translated", type);
    }
-   if (operand.is_constant && operand.absolute)
+   if (parameter->has_relative)
+   {
+      uint32_t relative = parameter->relative;
+      unsigned by       = ((relative >> 28) & 7) | ((relative >> 8) & 0x18);
+      if (type != XS_D3D9_CONST || !ctx->shader->is_vertex)
+         xs_fail(ctx, "only float constants are addressed relatively",
+               type);
+      else if (by != XS_D3D9_TEXTURE /* a0 in a vertex shader */
+            || ctx->address_copy == XS_NO_REGISTER)
+         xs_fail(ctx, "loop-counter addressing is not translated", by);
+      else
+      {
+         /* a0 has one component here: the one this constant goes by */
+         unsigned component = (relative >> 16) & 3;
+         if (ctx->address_component != component)
+         {
+            xs_operand_t from = xs_temporary(ctx->address_copy);
+            xs_target_t into  = xs_register_target(ctx->scratch + 3, 0xF);
+            for (i = 0; i < 4; i++)
+               from.swizzle[i] = (unsigned char)component;
+            xs_vector(ctx, XS_V_MAXA, &into, &from, &from, NULL);
+            ctx->address_component = component;
+         }
+         operand.relative = 1;
+      }
+   }
+   if (operand.is_constant && (operand.absolute || operand.relative))
    {
       xs_operand_t plain = operand;
       xs_target_t copy   = xs_register_target(ctx->scratch + slot, 0xF);
       plain.negate       = 0;
+      plain.absolute     = 0;
       for (i = 0; i < 4; i++)
          plain.swizzle[i] = (unsigned char)i;
       xs_vector(ctx, XS_V_MAX, &copy, &plain, &plain, NULL);
+      /* Out of the constants, the register can be read by its
+       * absolute value itself */
       operand.is_constant = 0;
-      operand.absolute    = 0;
+      operand.relative    = 0;
       operand.index       = (unsigned char)(ctx->scratch + slot);
    }
    return operand;
@@ -346,7 +447,7 @@ static xs_target_t xs_destination(xs_context_t *ctx, uint32_t token)
    target.saturate   = (unsigned char)(modifier & 1);
    /* Partial precision and centroid change nothing here */
    if (token & (1u << 13))
-      xs_fail(ctx, "relative addressing is not translated yet", index);
+      xs_fail(ctx, "a destination addressed relatively", index);
    switch (type)
    {
       case XS_D3D9_TEMP:
@@ -374,7 +475,8 @@ static xs_target_t xs_destination(xs_context_t *ctx, uint32_t token)
          }
          break;
       case XS_D3D9_DEPTHOUT:
-         found = XS_EXPORT_DEPTH;
+         found                     = XS_EXPORT_DEPTH;
+         ctx->shader->writes_depth = 1;
          break;
       default:
          break;
@@ -389,11 +491,53 @@ static xs_target_t xs_destination(xs_context_t *ctx, uint32_t token)
    return target;
 }
 
+/* A fetch reads a register as it is: @source in one, copied if need be */
+static xs_operand_t xs_fetch_source(xs_context_t *ctx,
+      const xs_operand_t *source)
+{
+   unsigned i;
+   xs_operand_t made = *source;
+   if (made.is_constant || made.negate || made.absolute)
+   {
+      xs_target_t copy = xs_register_target(ctx->scratch, 0xF);
+      xs_operand_t all = made;
+      for (i = 0; i < 4; i++)
+         all.swizzle[i] = (unsigned char)i;
+      xs_vector(ctx, XS_V_MAX, &copy, &all, &all, NULL);
+      made.is_constant = 0;
+      made.negate      = 0;
+      made.absolute    = 0;
+      made.index       = (unsigned char)ctx->scratch;
+   }
+   return made;
+}
+
+/* A texture-unit fetch of @operation into register @into, from the
+ * @x and @y components of @source. The words are the console
+ * compiler's own for a 2D texture: every filter as the sampler has
+ * it, the level computed in a pixel shader. */
+static void xs_fetch(xs_context_t *ctx, unsigned operation, unsigned into,
+      const xs_operand_t *source, unsigned x, unsigned y, unsigned sampler)
+{
+   xs_instruction_t *made = xs_append(ctx);
+   made->is_fetch         = 1;
+   xs_touch(ctx, source->index);
+   xs_touch(ctx, into);
+   made->words[0]         = operation
+      | ((uint32_t)source->index << 5)
+      | ((uint32_t)into << 12)
+      | (1u << 19)
+      | ((uint32_t)sampler << 20)
+      | ((uint32_t)x << 26) | ((uint32_t)y << 28) | ((uint32_t)x << 30);
+   made->words[1]         = ctx->shader->is_vertex
+      ? 0x0F1FF688u : 0x1F1FF688u;
+   made->words[2]         = 0x4000;
+}
+
 static void xs_texture_fetch(xs_context_t *ctx, const xs_target_t *target,
       const xs_operand_t *coordinates, unsigned sampler)
 {
-   xs_instruction_t *made;
-   xs_operand_t source = *coordinates;
+   xs_operand_t source;
    int direct          = !target->is_export && target->mask == 0xF
       && !target->saturate;
    unsigned into       = direct ? target->index : ctx->scratch + 3;
@@ -402,37 +546,9 @@ static void xs_texture_fetch(xs_context_t *ctx, const xs_target_t *target,
       xs_fail(ctx, "sampler out of range", sampler);
       return;
    }
-   /* A fetch reads a register as it is */
-   if (source.is_constant || source.negate || source.absolute)
-   {
-      xs_target_t copy = xs_register_target(ctx->scratch, 0xF);
-      xs_operand_t all = source;
-      unsigned i;
-      for (i = 0; i < 4; i++)
-         all.swizzle[i] = (unsigned char)i;
-      xs_vector(ctx, XS_V_MAX, &copy, &all, &all, NULL);
-      source.is_constant = 0;
-      source.negate      = 0;
-      source.absolute    = 0;
-      source.index       = (unsigned char)ctx->scratch;
-   }
-   made                = xs_append(ctx);
-   made->is_fetch      = 1;
-   made->fetch_target  = (unsigned char)into;
-   made->reads[source.index >> 5] |= (uint32_t)1 << (source.index & 31);
-   made->words[0]      = 1                      /* texture fetch */
-      | ((uint32_t)source.index << 5)
-      | ((uint32_t)into << 12)
-      | (1u << 19)                              /* valid pixels only */
-      | ((uint32_t)sampler << 20)
-      | ((uint32_t)source.swizzle[0] << 26)
-      | ((uint32_t)source.swizzle[1] << 28)
-      | ((uint32_t)source.swizzle[2] << 30);
-   /* xyzw as fetched; every filter as the sampler has it */
-   made->words[1]      = 0x688 | (3u << 12) | (3u << 14) | (3u << 16)
-      | (7u << 18) | (7u << 21) | (3u << 24) | (3u << 26)
-      | ((uint32_t)(ctx->shader->is_vertex ? 0 : 1) << 28);
-   made->words[2]      = (1u << 1) | (1u << 14); /* centre, 2D */
+   source = xs_fetch_source(ctx, coordinates);
+   xs_fetch(ctx, XS_FETCH_TEXTURE, into, &source, source.swizzle[0],
+         source.swizzle[1], sampler);
    ctx->shader->sampler_mask |= 1u << sampler;
    if (!direct)
    {
@@ -441,25 +557,47 @@ static void xs_texture_fetch(xs_context_t *ctx, const xs_target_t *target,
    }
 }
 
-/* The fetches of a vertex shader's inputs, from r0.x's vertex: four
- * floats each from fetch constant 0, the first one whole and the rest
- * off its address. Direct3D rewrites them for the declaration bound. */
+/* dsx and dsy: the texture unit gives a pair of components' gradients
+ * at a time, across in x and z and down in y and w. */
+static void xs_gradients(xs_context_t *ctx, const xs_target_t *target,
+      const xs_operand_t *of, int down)
+{
+   unsigned pair, i;
+   xs_operand_t source = xs_fetch_source(ctx, of);
+   for (pair = 0; pair < 2; pair++)
+   {
+      xs_target_t part     = *target;
+      xs_operand_t fetched = xs_temporary(ctx->scratch + 3);
+      part.mask           &= (unsigned char)(3u << (2 * pair));
+      if (!part.mask)
+         continue;
+      xs_fetch(ctx, XS_FETCH_GRADIENTS, ctx->scratch + 3, &source,
+            source.swizzle[2 * pair], source.swizzle[2 * pair + 1], 0);
+      for (i = 0; i < 4; i++)
+         fetched.swizzle[i] = (unsigned char)((i & 1 ? 2 : 0)
+               + (down ? 1 : 0));
+      xs_vector(ctx, XS_V_MAX, &part, &fetched, &fetched, NULL);
+   }
+}
+
+/* The fetches of a vertex shader's inputs, of the vertex r0.x numbers:
+ * as the console compiler leaves them, with no format, stride or
+ * offset. Direct3D writes those in for the vertex declaration bound,
+ * finding the fetches by the container's table of them. */
 static void xs_vertex_fetches(xs_context_t *ctx)
 {
    unsigned i;
    xenos_shader_t *shader = ctx->shader;
    for (i = 0; i < shader->input_count; i++)
    {
-      xs_instruction_t *made         = xs_append(ctx);
-      made->is_fetch                 = 1;
-      made->fetch_target             = shader->inputs[i].slot_register;
-      made->reads[0]                 = 1;
-      made->words[0]                 =
-           ((uint32_t)shader->inputs[i].slot_register << 12) | (1u << 19);
-      made->words[1]                 = 0x688 | (38u << 16)
-         | ((uint32_t)(i ? 1 : 0) << 30);
-      made->words[2]                 = (shader->input_count * 4)
-         | ((uint32_t)(i * 4) << 8);
+      xs_instruction_t *made          = xs_append(ctx);
+      made->is_fetch                  = 1;
+      made->is_vertex_fetch           = 1;
+      xs_touch(ctx, shader->inputs[i].slot_register);
+      /* Fetch constant 95: stream 0's */
+      made->words[0]                  = 0x05F80000u
+         | ((uint32_t)shader->inputs[i].slot_register << 12);
+      made->words[1]                  = 0x688;
       shader->inputs[i].fetch_address = (unsigned short)(ctx->count - 1);
    }
 }
@@ -495,6 +633,7 @@ static void xs_declare(xs_context_t *ctx, uint32_t usage_token,
          slot                = &shader->inputs[shader->input_count++];
          slot->usage         = (unsigned char)usage;
          slot->usage_index   = (unsigned char)usage_index;
+         slot->mask          = (unsigned char)((token >> 16) & 0xF);
          slot->slot_register = (unsigned char)(*next_register)++;
          if (type == XS_D3D9_INPUT)
             ctx->input_map[index]   = slot->slot_register;
@@ -511,6 +650,7 @@ static void xs_declare(xs_context_t *ctx, uint32_t usage_token,
             slot                   = &shader->outputs[shader->output_count];
             slot->usage            = (unsigned char)usage;
             slot->usage_index      = (unsigned char)usage_index;
+            slot->mask             = (unsigned char)((token >> 16) & 0xF);
             slot->slot_register    = (unsigned char)shader->output_count++;
             ctx->output_map[index] = slot->slot_register;
          }
@@ -532,8 +672,10 @@ static void xs_implicit_outputs(xs_context_t *ctx, const uint32_t *tokens,
 {
    size_t at              = 1;
    unsigned written[2]    = { 0, 0 };
+   unsigned char masks[2][8];
    unsigned kind, index;
    xenos_shader_t *shader = ctx->shader;
+   memset(masks, 0, sizeof(masks));
    while (at < token_count)
    {
       uint32_t token  = tokens[at];
@@ -553,9 +695,15 @@ static void xs_implicit_outputs(xs_context_t *ctx, const uint32_t *tokens,
          uint32_t dest = tokens[at + 1];
          unsigned type = ((dest >> 28) & 7) | ((dest >> 8) & 0x18);
          if (type == XS_D3D9_OUTPUT && (dest & 0x7FF) < 8)
-            written[0] |= 1u << (dest & 0x7FF);
+         {
+            written[0]              |= 1u << (dest & 0x7FF);
+            masks[0][dest & 0x7FF]  |= (unsigned char)((dest >> 16) & 0xF);
+         }
          else if (type == XS_D3D9_ATTROUT && (dest & 0x7FF) < 2)
-            written[1] |= 1u << (dest & 0x7FF);
+         {
+            written[1]              |= 1u << (dest & 0x7FF);
+            masks[1][dest & 0x7FF]  |= (unsigned char)((dest >> 16) & 0xF);
+         }
       }
       at += 1 + length;
    }
@@ -568,6 +716,7 @@ static void xs_implicit_outputs(xs_context_t *ctx, const uint32_t *tokens,
             slot->usage         = (unsigned char)(kind
                   ? XENOS_SHADER_USAGE_COLOR : XENOS_SHADER_USAGE_TEXCOORD);
             slot->usage_index   = (unsigned char)index;
+            slot->mask          = masks[kind][index];
             slot->slot_register = (unsigned char)shader->output_count++;
             if (kind)
                ctx->attr_map[index]   = slot->slot_register;
@@ -583,6 +732,9 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
    size_t at              = 1;
    unsigned i;
    unsigned temps         = 0;
+   unsigned depth         = 0;
+   unsigned deepest       = 0;
+   int addresses          = 0;
    xenos_shader_t *shader = ctx->shader;
    /* A vertex shader starts with its vertex's index in r0.x */
    unsigned next_register = shader->is_vertex ? 1 : 0;
@@ -619,7 +771,23 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
             memcpy(literal->value, &tokens[at + 2], sizeof(literal->value));
          }
       }
+      else if (opcode == XS_D3D9_DEFI && length == 5)
+      {
+         unsigned index = tokens[at + 1] & 0x7FF;
+         if (index < 16)
+         {
+            ctx->ints[index]        = tokens[at + 2];
+            ctx->int_defined[index] = 1;
+         }
+      }
       else if (opcode != XS_D3D9_DEFI && opcode != XS_D3D9_DEFB)
+      {
+         if (opcode == XS_D3D9_IFC && ++depth > deepest)
+            deepest = depth;
+         else if (opcode == XS_D3D9_ENDIF && depth)
+            depth--;
+         else if (opcode == XS_D3D9_MOVA)
+            addresses = 1;
          for (i = 1; i <= length; i++)
          {
             uint32_t parameter = tokens[at + i];
@@ -628,18 +796,195 @@ static void xs_survey(xs_context_t *ctx, const uint32_t *tokens,
             if (type == XS_D3D9_TEMP && (parameter & 0x7FF) < 32)
                temps |= 1u << (parameter & 0x7FF);
          }
+      }
       at += 1 + length;
    }
+   if (deepest > XS_MAX_DEPTH)
+      xs_fail(ctx, "branches nested too deep", deepest);
    if (shader->is_vertex && ctx->major < 3)
       xs_implicit_outputs(ctx, tokens, token_count);
+   /* The position's fetch first, where the console compiler has it */
+   for (i = 1; shader->is_vertex && i < shader->input_count; i++)
+      if (     shader->inputs[i].usage == XENOS_SHADER_USAGE_POSITION
+            && shader->inputs[i].usage_index == 0)
+      {
+         xenos_shader_slot_t position = shader->inputs[i];
+         memmove(&shader->inputs[1], &shader->inputs[0],
+               i * sizeof(shader->inputs[0]));
+         shader->inputs[0] = position;
+         break;
+      }
+   /* Interpolators arrive in the registers before these */
+   ctx->highest           = next_register ? next_register - 1 : 0;
    for (i = 0; i < 32; i++)
       if (temps & (1u << i))
          ctx->temp_map[i] = (unsigned char)next_register++;
+   ctx->address_copy      = XS_NO_REGISTER;
+   ctx->address_component = 4;
+   if (addresses)
+      ctx->address_copy   = next_register++;
+   ctx->levels            = next_register;
+   next_register         += deepest;
    ctx->scratch           = next_register;
-   shader->register_count = next_register + XS_SCRATCH_COUNT;
-   if (shader->register_count > XS_MAX_REGISTERS)
+   if (next_register + XS_SCRATCH_COUNT > XS_MAX_REGISTERS)
       xs_fail(ctx, "more registers than a Xenos shader has",
-            shader->register_count);
+            next_register + XS_SCRATCH_COUNT);
+}
+
+static unsigned xs_parameters(const xs_context_t *ctx, const uint32_t *p,
+      unsigned length, xs_parameter_t *made)
+{
+   unsigned used  = 0;
+   unsigned count = 0;
+   while (used < length && count < 4)
+   {
+      memset(&made[count], 0, sizeof(made[count]));
+      made[count].token = p[used++];
+      /* From shader model 2 on, what it is relative to follows */
+      if ((made[count].token & (1u << 13)) && ctx->major >= 2
+            && used < length)
+      {
+         made[count].relative     = p[used++];
+         made[count].has_relative = 1;
+      }
+      count++;
+   }
+   return count;
+}
+
+/* The predicate becomes whether level register @index's x is set. */
+static void xs_set_predicate(xs_context_t *ctx, unsigned index)
+{
+   xs_operand_t level = xs_temporary(index);
+   xs_target_t nowhere = xs_register_target(index, 0);
+   ctx->predicating    = 0;
+   xs_scalar(ctx, XS_S_SETP_NE, &nowhere, &level);
+   if (!ctx->failed)
+      ctx->list[ctx->count - 1].sets_predicate = 1;
+   ctx->predicating    = 1;
+   /* What a0 was given under another predicate may not have happened */
+   ctx->address_component = 4;
+}
+
+/* if, else and endif without a jump: each level of nesting has a
+ * register whose x is 1 where its instructions are to run, and every
+ * instruction in it is predicated on that. */
+static void xs_branch(xs_context_t *ctx, unsigned opcode,
+      unsigned comparison, const xs_operand_t *a, const xs_operand_t *b)
+{
+   xs_target_t level;
+   xs_operand_t mine, parent;
+   if (opcode == XS_D3D9_IFC)
+   {
+      static const unsigned char operation[7] = { 0, XS_V_SGT, XS_V_SEQ,
+         XS_V_SGE, XS_V_SGT, XS_V_SNE, XS_V_SGE };
+      xs_operand_t left  = xs_replicated(a, 0);
+      xs_operand_t right = xs_replicated(b, 0);
+      if (comparison < 1 || comparison > 6 || ctx->depth >= XS_MAX_DEPTH)
+      {
+         xs_fail(ctx, "comparison is not translated", comparison);
+         return;
+      }
+      level            = xs_register_target(ctx->levels + ctx->depth, 1);
+      mine             = xs_temporary(ctx->levels + ctx->depth);
+      ctx->predicating = 0;
+      /* Less-than and less-or-equal are the others turned round */
+      if (comparison == 4 || comparison == 6)
+         xs_vector(ctx, operation[comparison], &level, &right, &left, NULL);
+      else
+         xs_vector(ctx, operation[comparison], &level, &left, &right, NULL);
+      if (ctx->depth)
+      {
+         parent = xs_temporary(ctx->levels + ctx->depth - 1);
+         xs_vector(ctx, XS_V_MUL, &level, &mine, &parent, NULL);
+      }
+      xs_set_predicate(ctx, ctx->levels + ctx->depth);
+      ctx->depth++;
+      return;
+   }
+   if (!ctx->depth)
+   {
+      xs_fail(ctx, "else or endif without an if", opcode);
+      return;
+   }
+   if (opcode == XS_D3D9_ELSE)
+   {
+      level            = xs_register_target(ctx->levels + ctx->depth - 1, 1);
+      mine             = xs_temporary(ctx->levels + ctx->depth - 1);
+      ctx->predicating = 0;
+      if (ctx->depth > 1)
+      {
+         /* Where the level outside runs and this one did not */
+         parent = xs_temporary(ctx->levels + ctx->depth - 2);
+         xs_vector(ctx, XS_V_SGT, &level, &parent, &mine, NULL);
+      }
+      else
+         xs_scalar(ctx, XS_S_SEQ, &level, &mine);
+      xs_set_predicate(ctx, ctx->levels + ctx->depth - 1);
+      return;
+   }
+   ctx->depth--;
+   ctx->predicating       = 0;
+   ctx->address_component = 4;
+   if (ctx->depth)
+      xs_set_predicate(ctx, ctx->levels + ctx->depth - 1);
+}
+
+/* rep and endrep with a literal count: the instructions between are
+ * translated that many times over. */
+static void xs_repeat(xs_context_t *ctx, const uint32_t *tokens,
+      size_t token_count, size_t *at, unsigned opcode, uint32_t counter)
+{
+   if (opcode == XS_D3D9_REP)
+   {
+      unsigned type  = ((counter >> 28) & 7) | ((counter >> 8) & 0x18);
+      unsigned index = counter & 0x7FF;
+      xs_loop_t *loop;
+      if (type != XS_D3D9_CONSTINT || index >= 16
+            || !ctx->int_defined[index])
+      {
+         xs_fail(ctx, "a loop's count has to be a literal", index);
+         return;
+      }
+      if (ctx->loop_depth == XS_MAX_LOOPS)
+      {
+         xs_fail(ctx, "loops nested too deep", ctx->loop_depth);
+         return;
+      }
+      loop        = &ctx->loops[ctx->loop_depth++];
+      loop->start = *at;
+      loop->left  = ctx->ints[index];
+      if (!loop->left)
+      {
+         /* Not once: on past its endrep */
+         unsigned nested = 1;
+         while (*at < token_count && nested)
+         {
+            uint32_t token = tokens[*at];
+            unsigned other = token & 0xFFFF;
+            if (other == XS_D3D9_END)
+               break;
+            if (other == XS_D3D9_COMMENT)
+            {
+               *at += 1 + ((token >> 16) & 0x7FFF);
+               continue;
+            }
+            if (other == XS_D3D9_REP)
+               nested++;
+            else if (other == XS_D3D9_ENDREP)
+               nested--;
+            *at += 1 + ((token >> 24) & 0xF);
+         }
+         ctx->loop_depth--;
+      }
+      return;
+   }
+   if (!ctx->loop_depth)
+      xs_fail(ctx, "endrep without a rep", 0);
+   else if (--ctx->loops[ctx->loop_depth - 1].left)
+      *at = ctx->loops[ctx->loop_depth - 1].start;
+   else
+      ctx->loop_depth--;
 }
 
 static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
@@ -650,10 +995,11 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
    {
       xs_target_t target, part, result;
       xs_operand_t a, b, c, held;
+      xs_parameter_t q[4];
+      unsigned parameters;
       uint32_t token   = tokens[at];
       unsigned opcode  = token & 0xFFFF;
       unsigned length  = (token >> 24) & 0xF;
-      const uint32_t *p = &tokens[at + 1];
       if (opcode == XS_D3D9_END)
          break;
       if (opcode == XS_D3D9_COMMENT)
@@ -661,6 +1007,7 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
          at += 1 + ((token >> 16) & 0x7FFF);
          continue;
       }
+      parameters = xs_parameters(ctx, &tokens[at + 1], length, q);
       at += 1 + length;
       if (     opcode == XS_D3D9_DCL || opcode == XS_D3D9_DEF
             || opcode == XS_D3D9_DEFI || opcode == XS_D3D9_DEFB
@@ -671,8 +1018,42 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
          xs_fail(ctx, "predicated instructions are not translated", opcode);
          break;
       }
+      /* What has no destination */
       switch (opcode)
       {
+         case XS_D3D9_IFC:
+            if (parameters != 2)
+               xs_fail(ctx, "truncated instruction", opcode);
+            else
+            {
+               a = xs_source(ctx, &q[0], 0);
+               b = xs_source(ctx, &q[1], 1);
+               xs_branch(ctx, opcode, (token >> 16) & 7, &a, &b);
+            }
+            continue;
+         case XS_D3D9_ELSE:
+         case XS_D3D9_ENDIF:
+            xs_branch(ctx, opcode, 0, NULL, NULL);
+            continue;
+         case XS_D3D9_REP:
+         case XS_D3D9_ENDREP:
+            xs_repeat(ctx, tokens, token_count, &at, opcode,
+                  parameters ? q[0].token : 0);
+            continue;
+         case XS_D3D9_MOVA:
+            if (parameters != 2 || ctx->address_copy == XS_NO_REGISTER)
+               xs_fail(ctx, "truncated instruction", opcode);
+            else
+            {
+               /* Kept whole: a0 is given the component a constant is
+                * read by when it is read */
+               a      = xs_source(ctx, &q[1], 0);
+               target = xs_register_target(ctx->address_copy,
+                     (q[0].token >> 16) & 0xF);
+               xs_vector(ctx, XS_V_MAX, &target, &a, &a, NULL);
+               ctx->address_component = 4;
+            }
+            continue;
          case XS_D3D9_MOV: case XS_D3D9_ADD: case XS_D3D9_SUB:
          case XS_D3D9_MAD: case XS_D3D9_MUL: case XS_D3D9_RCP:
          case XS_D3D9_RSQ: case XS_D3D9_DP3: case XS_D3D9_DP4:
@@ -681,29 +1062,40 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
          case XS_D3D9_LRP: case XS_D3D9_FRC: case XS_D3D9_POW:
          case XS_D3D9_ABS: case XS_D3D9_NRM: case XS_D3D9_SINCOS:
          case XS_D3D9_TEX: case XS_D3D9_CMP: case XS_D3D9_DP2ADD:
+         case XS_D3D9_DSX: case XS_D3D9_DSY:
             break;
          default:
             xs_fail(ctx, "instruction is not translated", opcode);
       }
-      if (ctx->failed || !length)
+      if (!ctx->failed && parameters < (unsigned)(
+                 opcode == XS_D3D9_MAD || opcode == XS_D3D9_CMP
+              || opcode == XS_D3D9_DP2ADD || opcode == XS_D3D9_LRP ? 4
+            : opcode == XS_D3D9_MOV || opcode == XS_D3D9_ABS
+              || opcode == XS_D3D9_FRC || opcode == XS_D3D9_RCP
+              || opcode == XS_D3D9_RSQ || opcode == XS_D3D9_EXP
+              || opcode == XS_D3D9_LOG || opcode == XS_D3D9_NRM
+              || opcode == XS_D3D9_SINCOS || opcode == XS_D3D9_DSX
+              || opcode == XS_D3D9_DSY ? 2 : 3))
+         xs_fail(ctx, "truncated instruction", opcode);
+      if (ctx->failed)
          break;
-      target = xs_destination(ctx, p[0]);
+      target = xs_destination(ctx, q[0].token);
       held   = xs_temporary(ctx->scratch + 3);
       result = xs_register_target(ctx->scratch + 3, 0xF);
       switch (opcode)
       {
          case XS_D3D9_MOV:
-            a = xs_source(ctx, p[1], 0);
+            a = xs_source(ctx, &q[1], 0);
             xs_vector(ctx, XS_V_MAX, &target, &a, &a, NULL);
             break;
          case XS_D3D9_ABS:
-            a = xs_source(ctx, p[1], 0);
+            a = xs_source(ctx, &q[1], 0);
             b = a;
             b.negate ^= 1;
             xs_vector(ctx, XS_V_MAX, &target, &a, &b, NULL);
             break;
          case XS_D3D9_FRC:
-            a = xs_source(ctx, p[1], 0);
+            a = xs_source(ctx, &q[1], 0);
             xs_vector(ctx, XS_V_FRC, &target, &a, &a, NULL);
             break;
          case XS_D3D9_ADD:
@@ -715,8 +1107,8 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
          case XS_D3D9_SLT:
          case XS_D3D9_DP3:
          case XS_D3D9_DP4:
-            a = xs_source(ctx, p[1], 0);
-            b = xs_source(ctx, p[2], 1);
+            a = xs_source(ctx, &q[1], 0);
+            b = xs_source(ctx, &q[2], 1);
             if (opcode == XS_D3D9_SUB)
                b.negate ^= 1;
             if (opcode == XS_D3D9_SLT)
@@ -734,9 +1126,9 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
          case XS_D3D9_MAD:
          case XS_D3D9_CMP:
          case XS_D3D9_DP2ADD:
-            a = xs_source(ctx, p[1], 0);
-            b = xs_source(ctx, p[2], 1);
-            c = xs_source(ctx, p[3], 2);
+            a = xs_source(ctx, &q[1], 0);
+            b = xs_source(ctx, &q[2], 1);
+            c = xs_source(ctx, &q[3], 2);
             xs_vector(ctx,
                     opcode == XS_D3D9_MAD ? XS_V_MAD
                   : opcode == XS_D3D9_CMP ? XS_V_CNDGE : XS_V_DP2ADD,
@@ -744,9 +1136,9 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             break;
          case XS_D3D9_LRP:
             /* s0 * (s1 - s2) + s2 */
-            a = xs_source(ctx, p[1], 0);
-            b = xs_source(ctx, p[2], 1);
-            c = xs_source(ctx, p[3], 2);
+            a = xs_source(ctx, &q[1], 0);
+            b = xs_source(ctx, &q[2], 1);
+            c = xs_source(ctx, &q[3], 2);
             c.negate ^= 1;
             xs_vector(ctx, XS_V_ADD, &result, &b, &c, NULL);
             c.negate ^= 1;
@@ -756,7 +1148,7 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
          case XS_D3D9_RSQ:
          case XS_D3D9_EXP:
          case XS_D3D9_LOG:
-            a = xs_source(ctx, p[1], 0);
+            a = xs_source(ctx, &q[1], 0);
             if (opcode == XS_D3D9_RSQ || opcode == XS_D3D9_LOG)
             {
                /* Of the absolute value, which a constant has no bit for */
@@ -778,7 +1170,7 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
                   &target, &a);
             break;
          case XS_D3D9_SINCOS:
-            a = xs_source(ctx, p[1], 0);
+            a = xs_source(ctx, &q[1], 0);
             /* The source may be the destination: the sine first, into
              * a register of its own */
             part = xs_register_target(ctx->scratch + 3, 0xF);
@@ -799,8 +1191,8 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             break;
          case XS_D3D9_POW:
             /* 2 ^ (log2(|s0|) * s1) */
-            a          = xs_source(ctx, p[1], 0);
-            b          = xs_source(ctx, p[2], 1);
+            a          = xs_source(ctx, &q[1], 0);
+            b          = xs_source(ctx, &q[2], 1);
             b          = xs_replicated(&b, 0);
             if (a.is_constant)
             {
@@ -817,25 +1209,37 @@ static void xs_translate(xs_context_t *ctx, const uint32_t *tokens,
             xs_scalar(ctx, XS_S_EXP, &target, &held);
             break;
          case XS_D3D9_NRM:
-            a = xs_source(ctx, p[1], 0);
+            a = xs_source(ctx, &q[1], 0);
             xs_vector(ctx, XS_V_DP3, &result, &a, &a, NULL);
             xs_scalar(ctx, XS_S_RSQ, &result, &held);
             xs_vector(ctx, XS_V_MUL, &target, &a, &held, NULL);
             break;
+         case XS_D3D9_DSX:
+         case XS_D3D9_DSY:
+            if (ctx->shader->is_vertex)
+            {
+               xs_fail(ctx, "a derivative in a vertex shader", opcode);
+               break;
+            }
+            a = xs_source(ctx, &q[1], 0);
+            xs_gradients(ctx, &target, &a, opcode == XS_D3D9_DSY);
+            break;
          case XS_D3D9_TEX:
-            if (length != 3 || ((token >> 16) & 0xFF))
+            if (parameters != 3 || ((token >> 16) & 0xFF))
             {
                xs_fail(ctx, "only a plain texld is translated",
                      (token >> 16) & 0xFF);
                break;
             }
-            a = xs_source(ctx, p[1], 0);
-            xs_texture_fetch(ctx, &target, &a, p[2] & 0x7FF);
+            a = xs_source(ctx, &q[1], 0);
+            xs_texture_fetch(ctx, &target, &a, q[2].token & 0x7FF);
             break;
          default:
             xs_fail(ctx, "instruction is not translated", opcode);
       }
    }
+   if (!ctx->failed && (ctx->depth || ctx->loop_depth))
+      xs_fail(ctx, "a branch or loop is left open", ctx->depth);
 }
 
 /* Half of a pair of control flow instructions, 48 bits each */
@@ -855,20 +1259,22 @@ static void xs_control(uint32_t *code, unsigned index, uint32_t low,
    }
 }
 
-/* The control flow in front of the instructions: an exec for every six
+/* The control flow in front of the instructions: an exec for up to six
  * of them, the last one ending the program, and an alloc before the
- * first write of each kind of output. With @code NULL, only counted. */
+ * first write of each kind of output. An exec ends after its fetches,
+ * so that what reads them is in a later one, and after an instruction
+ * that sets the predicate. With @code NULL, only counted. */
 static unsigned xs_schedule(xs_context_t *ctx, uint32_t *code,
       unsigned first)
 {
-   unsigned at            = 0;
-   unsigned made          = 0;
-   uint32_t pending[2]    = { 0, 0 };
-   xenos_shader_t *shader = ctx->shader;
+   unsigned at   = 0;
+   unsigned made = 0;
    while (at < ctx->count)
    {
       unsigned count    = 0;
       uint32_t sequence = 0;
+      unsigned fetched  = 0;  /* which of them fetch a vertex */
+      unsigned clean    = 1;
       unsigned alloc    = ctx->list[at].alloc;
       if (alloc & XS_ALLOC_POSITION)
       {
@@ -879,36 +1285,32 @@ static unsigned xs_schedule(xs_context_t *ctx, uint32_t *code,
       if (alloc & XS_ALLOC_PARAMS)
       {
          /* Interpolators and colours are the same kind */
-         unsigned size = shader->is_vertex && shader->output_count
-            ? shader->output_count - 1 : 0;
          if (code)
-            xs_control(code, made, size, 0xC000 | (2u << 9));
+            xs_control(code, made, 0, 0xC000 | (2u << 9));
          made++;
       }
-      while (     count < 6 && at + count < ctx->count
-               && !(count && ctx->list[at + count].alloc))
+      while (count < 6 && at + count < ctx->count)
       {
-         xs_instruction_t *instruction = &ctx->list[at + count];
+         const xs_instruction_t *instruction = &ctx->list[at + count];
+         if (count && (   instruction->alloc
+                       || instruction[-1].sets_predicate
+                       || (instruction[-1].is_fetch
+                           && !instruction->is_fetch)))
+            break;
          if (instruction->is_fetch)
-         {
-            unsigned target = instruction->fetch_target;
-            sequence       |= (uint32_t)1 << (2 * count);
-            pending[target >> 5] |= (uint32_t)1 << (target & 31);
-         }
-         else if (   (instruction->reads[0] & pending[0])
-                  || (instruction->reads[1] & pending[1]))
-         {
-            /* Reads what a fetch still in flight is to bring */
-            sequence  |= (uint32_t)2 << (2 * count);
-            pending[0] = 0;
-            pending[1] = 0;
-         }
+            sequence |= (uint32_t)1 << (2 * count);
+         if (instruction->is_vertex_fetch)
+            fetched  |= 1u << count;
+         if (instruction->sets_predicate)
+            clean     = 0;
          count++;
       }
       if (code)
          xs_control(code, made,
-               (first + at) | ((uint32_t)count << 12) | (sequence << 16),
-               (at + count == ctx->count ? 0x2000 : 0x1000) | (1u << 9));
+               (first + at) | ((uint32_t)count << 12) | (sequence << 16)
+               | ((uint32_t)(fetched & 0xF) << 28),
+               (at + count == ctx->count ? 0x2000 : 0x1000) | (clean << 9)
+               | (fetched >> 4));
       made++;
       at += count;
    }
@@ -919,7 +1321,7 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
       xenos_shader_t *shader)
 {
    xs_context_t ctx;
-   unsigned i, control, slots;
+   unsigned i, j, control, slots, exports;
    memset(shader, 0, sizeof(*shader));
    memset(&ctx, 0, sizeof(ctx));
    memset(ctx.temp_map, XS_NO_REGISTER, sizeof(ctx.temp_map));
@@ -952,12 +1354,20 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
       xs_fail(&ctx, "the program does nothing", 0);
    if (!ctx.failed)
    {
-      control            = xs_schedule(&ctx, NULL, 0);
-      slots              = (control + 1) / 2;
-      shader->code_words = (size_t)(slots + ctx.count) * 3;
-      shader->code       = (uint32_t*)calloc(shader->code_words,
+      control                  = xs_schedule(&ctx, NULL, 0);
+      slots                    = (control + 1) / 2;
+      exports                  = 0;
+      for (i = 0; i < ctx.count; i++)
+         if (ctx.list[i].interpolator != XS_NO_REGISTER)
+            exports++;
+      shader->register_count   = ctx.highest + 1;
+      /* An empty instruction ends it, as the console compiler's do */
+      shader->code_words       = (size_t)(slots + ctx.count + 1) * 3;
+      shader->code             = (uint32_t*)calloc(shader->code_words,
             sizeof(uint32_t));
-      if (!shader->code)
+      shader->export_addresses = (unsigned short*)calloc(exports + 1,
+            sizeof(unsigned short));
+      if (!shader->code || !shader->export_addresses)
          xs_fail(&ctx, "out of memory", (unsigned)shader->code_words);
       else if (slots + ctx.count > 4096)
          xs_fail(&ctx, "program too long to address", ctx.count);
@@ -965,20 +1375,39 @@ int xenos_shader_from_d3d9(const uint32_t *tokens, size_t token_count,
       {
          xs_schedule(&ctx, shader->code, slots);
          for (i = 0; i < ctx.count; i++)
-            memcpy(&shader->code[(slots + i) * 3], ctx.list[i].words,
-                  sizeof(ctx.list[i].words));
+         {
+            const xs_instruction_t *instruction = &ctx.list[i];
+            uint32_t *words = &shader->code[(slots + i) * 3];
+            memcpy(words, instruction->words, sizeof(instruction->words));
+            /* Run where the predicate is set */
+            if (instruction->predicated && instruction->is_fetch)
+            {
+               words[1] |= (uint32_t)1 << 31;
+               words[2] |= (uint32_t)1 << 31;
+            }
+            else if (instruction->predicated)
+               words[1] |= (uint32_t)3 << 27;
+         }
          for (i = 0; i < shader->input_count; i++)
             shader->inputs[i].fetch_address =
                (unsigned short)(shader->inputs[i].fetch_address + slots);
+         exports = 0;
+         for (j = 0; j < shader->output_count; j++)
+         {
+            xenos_shader_slot_t *slot = &shader->outputs[j];
+            slot->export_first        = (unsigned short)exports;
+            for (i = 0; i < ctx.count; i++)
+               if (ctx.list[i].interpolator == slot->slot_register)
+                  shader->export_addresses[exports++] =
+                     (unsigned short)(slots + i);
+            slot->export_count        =
+               (unsigned short)(exports - slot->export_first);
+         }
       }
    }
    free(ctx.list);
    if (ctx.failed)
-   {
-      free(shader->code);
-      shader->code       = NULL;
-      shader->code_words = 0;
-   }
+      xenos_shader_free(shader);
    return !ctx.failed;
 }
 
@@ -987,7 +1416,9 @@ void xenos_shader_free(xenos_shader_t *shader)
    if (shader)
    {
       free(shader->code);
-      shader->code       = NULL;
-      shader->code_words = 0;
+      free(shader->export_addresses);
+      shader->code             = NULL;
+      shader->export_addresses = NULL;
+      shader->code_words       = 0;
    }
 }

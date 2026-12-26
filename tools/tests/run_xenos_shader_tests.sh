@@ -6,6 +6,7 @@ out=${XENOS_SHADER_OUT:-build/tests/xenos-shader}
 mkdir -p "$out"
 warnings="-std=c89 -pedantic -Wno-long-long -Wdeclaration-after-statement -Wall -Wextra -Werror -O2"
 ${CC:-cc} $warnings ${CFLAGS:-} -c tools/xenos_shader/xenos_shader.c -o "$out/xenos_shader.o"
+${CC:-cc} $warnings ${CFLAGS:-} -c tools/xenos_shader/xenos_shader_container.c -o "$out/container.o"
 ${CC:-cc} $warnings ${CFLAGS:-} -c tools/xenos_shader/xenos_shader_main.c -o "$out/main.o"
 ${CC:-cc} $warnings ${CFLAGS:-} -c tools/tests/xenos_shader_test.c -o "$out/test.o"
 # Xenia's interpreter by itself: what it needs of the rest of the core
@@ -16,7 +17,7 @@ for unit in tools/tests/xenos_shader_bridge.cc src/xenia/gpu/shader_interpreter.
   -Itools/tests/xenos_shader_stubs -I. -Isrc -Ithird_party/libretro-common/include -Ithird_party/fmt/include \
   -c "$unit" -o "$out/$(basename "$unit" .cc).o"
 done
-${CXX:-c++} ${CXXFLAGS:-} "$out/test.o" "$out/xenos_shader.o" "$out/xenos_shader_bridge.o" "$out/shader_interpreter.o" \
+${CXX:-c++} ${CXXFLAGS:-} "$out/test.o" "$out/xenos_shader.o" "$out/container.o" "$out/xenos_shader_bridge.o" "$out/shader_interpreter.o" \
  "$out/register_file.o" "$out/ucode.o" -lm -o "$out/test"
-${CC:-cc} ${CFLAGS:-} "$out/main.o" "$out/xenos_shader.o" -o "$out/xenos_shader"
+${CC:-cc} ${CFLAGS:-} "$out/main.o" "$out/xenos_shader.o" "$out/container.o" -o "$out/xenos_shader"
 "$out/test"
