@@ -464,7 +464,12 @@ class Win32Timer : public Win32Handle<Timer> {
 
   bool Cancel() override {
     // Disarm outside mutex_, a running callback takes it to copy callback_.
-    if (auto wait_item = wait_item_.lock()) {
+    std::shared_ptr<TimerQueueWaitItem> wait_item;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      wait_item = wait_item_;
+    }
+    if (wait_item) {
       wait_item->Disarm();
     }
     return CancelWaitableTimer(handle_) ? true : false;
@@ -512,7 +517,7 @@ class Win32Timer : public Win32Handle<Timer> {
 
   std::mutex mutex_;
   std::function<void()> callback_;
-  std::weak_ptr<TimerQueueWaitItem> wait_item_;
+  std::shared_ptr<TimerQueueWaitItem> wait_item_;
 };
 
 std::unique_ptr<Timer> Timer::CreateManualResetTimer() {

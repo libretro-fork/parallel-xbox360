@@ -11,14 +11,13 @@
 #define XENIA_KERNEL_UTIL_OBJECT_TABLE_H_
 
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "xenia/base/mutex.h"
-#include "xenia/base/string_key.h"
 #include "xenia/kernel/xobject.h"
 #include "libretro/core_handle_table.h"
 #include "libretro/core_native_objects.h"
+#include "libretro/core_object_names.h"
 #include "xenia/xbox.h"
 
 namespace xe {
@@ -80,7 +79,6 @@ class ObjectTable {
   void SetNative(uint32_t guest_ptr, XObject* object);
 
   X_STATUS AddNameMapping(const std::string_view name, X_HANDLE handle);
-  void RemoveNameMapping(const std::string_view name);
   X_STATUS GetObjectByName(const std::string_view name, X_HANDLE* out_handle);
   template <typename T>
   std::vector<object_ref<T>> GetObjectsByType(XObject::Type type) {
@@ -120,7 +118,7 @@ class ObjectTable {
   xe_handle_table table_;
   xe_handle_table host_table_;
   xe_native_objects native_objects_ = {};
-  std::unordered_map<string_key_case, X_HANDLE> name_table_;
+  xe_object_names names_ = {};
 };
 
 // Generic lookup

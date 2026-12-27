@@ -999,29 +999,20 @@ static uint64_t ResolveLongjmp(ppc::PPCContext* guest_context,
   if (backend_context->current_stackpoint_depth <= pending_pops) {
     return 0;
   }
+  const uintptr_t host_address = processor->FindCodeInside(target_address);
+  if (!host_address) {
+    return 0;
+  }
   const uint32_t live_frames =
       backend_context->current_stackpoint_depth - pending_pops;
-  for (auto* entry : processor->FindFunctionsWithAddress(target_address)) {
-    auto* afunc = static_cast<A64Function*>(entry);
-    // Landing on a function's first instruction would skip its prolog.
-    if (afunc->address() == target_address) {
-      continue;
-    }
-    const uintptr_t host_address =
-        afunc->MapGuestAddressToMachineCode(target_address);
-    if (!host_address) {
-      continue;
-    }
-    const uint32_t sync_depth =
-        FindStackpointSyncDepth(backend_context->stackpoints, live_frames,
-                                static_cast<uint32_t>(guest_context->r[1]));
-    if (sync_depth != 0) {
-      backend_context->pending_stackpoint_sync_depth = sync_depth;
-      return host_address;
-    }
-    break;
+  const uint32_t sync_depth =
+      FindStackpointSyncDepth(backend_context->stackpoints, live_frames,
+                              static_cast<uint32_t>(guest_context->r[1]));
+  if (!sync_depth) {
+    return 0;
   }
-  return 0;
+  backend_context->pending_stackpoint_sync_depth = sync_depth;
+  return host_address;
 }
 
 uint64_t ResolveFunction(void* raw_context, uint64_t target_address) {

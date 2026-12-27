@@ -11,7 +11,6 @@
 #define XENIA_KERNEL_XNOTIFYLISTENER_H_
 
 #include <memory>
-#include <unordered_map>
 
 #include "xenia/base/assert.h"
 #include "xenia/base/mutex.h"
@@ -69,7 +68,11 @@ class XNotifyListener : public XObject {
  private:
   std::unique_ptr<xe::threading::Event> wait_handle_;
   xe::global_critical_region global_critical_region_;
-  std::vector<std::pair<XNotificationID, uint32_t>> notifications_;
+  struct Notification {
+    XNotificationID id;
+    uint32_t data;
+  };
+  xe::Fifo<Notification> notifications_;
   uint64_t mask_ = 0;
   uint32_t is_system_ = 0;
   uint32_t max_version_ = 0;

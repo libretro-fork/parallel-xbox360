@@ -14,13 +14,13 @@
 #include <algorithm>
 #include <retro_atomic.h>
 #include <cstddef>
-#include <deque>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "libretro/core_handle_table.h"
+#include "xenia/base/fifo.h"
 #include "xenia/base/threading.h"
 #include "xenia/kernel/kernel.h"
 #include "xenia/memory.h"
@@ -55,7 +55,7 @@ class CooperativeWaiterFifo {
 
  private:
   std::mutex lock_;
-  std::deque<XThread*> waiters_;
+  xe::Fifo<XThread*> waiters_;
 };
 
 enum X_OBJECT_TYPES : uint8_t {

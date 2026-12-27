@@ -13,7 +13,6 @@
 #include <retro_atomic.h>
 #include <chrono>
 #include <cstdint>
-#include <functional>
 #include <memory>
 
 // This is a platform independent implementation of a timer queue similar to
@@ -31,10 +30,12 @@ void ResumeTimerQueueFromState();
 struct TimerQueueWaitItem {
   using clock = std::chrono::steady_clock;
 
-  TimerQueueWaitItem(std::function<void(void*)> callback, void* userdata,
+  using Callback = void (*)(void* userdata);
+
+  TimerQueueWaitItem(Callback callback, void* userdata,
                      TimerQueue* parent_queue, clock::time_point due,
                      clock::duration interval)
-      : callback_(std::move(callback)),
+      : callback_(callback),
         userdata_(userdata),
         parent_queue_(parent_queue),
         due_(due),
@@ -62,23 +63,26 @@ struct TimerQueueWaitItem {
     kDisarmed                 // Disarmed, waiting for destruction
   };
 
-  std::function<void(void*)> callback_;
+  Callback callback_;
   void* userdata_;
   TimerQueue* parent_queue_;
   clock::time_point due_;
   clock::duration interval_;  // zero if not recurring
   retro_atomic_int_t state_;
+  // Itself, for as long as the queue has it, and the next of those it handles.
+  std::shared_ptr<TimerQueueWaitItem> queued_;
+  TimerQueueWaitItem* next_ = nullptr;
 };
 
-std::weak_ptr<TimerQueueWaitItem> QueueTimerOnce(
-    std::function<void(void*)> callback, void* userdata,
+std::shared_ptr<TimerQueueWaitItem> QueueTimerOnce(
+    TimerQueueWaitItem::Callback callback, void* userdata,
     TimerQueueWaitItem::clock::time_point due);
 
 // Callback is first executed at due, then again repeatedly after interval
 // passes (unless interval == 0). The first callback will be scheduled at
 // `max(now() - interval, due)` to mitigate callback flooding.
-std::weak_ptr<TimerQueueWaitItem> QueueTimerRecurring(
-    std::function<void(void*)> callback, void* userdata,
+std::shared_ptr<TimerQueueWaitItem> QueueTimerRecurring(
+    TimerQueueWaitItem::Callback callback, void* userdata,
     TimerQueueWaitItem::clock::time_point due,
     TimerQueueWaitItem::clock::duration interval);
 }  // namespace xe::threading

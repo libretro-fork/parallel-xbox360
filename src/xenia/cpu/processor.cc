@@ -269,11 +269,19 @@ Function* Processor::QueryFunction(uint32_t address) {
   if (!entry) {
     return nullptr;
   }
-  return entry->function;
+  return static_cast<Function*>(entry->function);
 }
 
-std::vector<Function*> Processor::FindFunctionsWithAddress(uint32_t address) {
-  return entry_table_.FindWithAddress(address);
+uintptr_t Processor::FindCodeInside(uint32_t address) {
+  uintptr_t code = 0;
+  entry_table_.FindWithAddress(address, [&code, address](Function* function) {
+    if (!code && function->address() != address && function->is_guest()) {
+      code =
+          static_cast<GuestFunction*>(function)->MapGuestAddressToMachineCode(
+              address);
+    }
+  });
+  return code;
 }
 
 void Processor::RemoveFunctionByAddress(uint32_t address) {
@@ -325,9 +333,7 @@ void Processor::InvalidateCodeRange(uint32_t address, uint32_t length) {
                                        function->address());
     }
   };
-  for (Function* function : entry_table_.DeleteRange(address, end)) {
-    forget(function);
-  }
+  entry_table_.DeleteRange(address, end, forget);
   // Dynamic code compiled under another name for the same memory, and the
   // swept keys for compiles in flight to check.
   const bool compiling = !compile_sweep_counts_.empty();
@@ -352,10 +358,7 @@ void Processor::InvalidateCodeRange(uint32_t address, uint32_t length) {
         }
         const uint32_t function_address = it->second.function_address;
         it = dynamic_code_pieces_.erase(it);
-        for (Function* function :
-             entry_table_.DeleteRange(function_address, function_address)) {
-          forget(function);
-        }
+        entry_table_.DeleteRange(function_address, function_address, forget);
       }
     };
     ForEachCodePiece(address, uint64_t(end) + 1, sweep_piece);
@@ -477,8 +480,8 @@ uint32_t Processor::SweptCodeEnd(uint32_t address) {
 
 Function* Processor::ResolveFunction(uint32_t address) {
   Entry* entry;
-  Entry::Status status = entry_table_.GetOrCreate(address, &entry);
-  if (status == Entry::STATUS_NEW) {
+  const EntryStatus status = entry_table_.GetOrCreate(address, &entry);
+  if (status == kEntryNew) {
     // Needs to be generated. We have the 'lock' on it and must do so now.
     Module* module = LookupModule(address);
     // A sweep of dynamic code while it compiles means the compile may have
@@ -542,9 +545,9 @@ Function* Processor::ResolveFunction(uint32_t address) {
       return function;
     }
   }
-  if (status == Entry::STATUS_READY) {
+  if (status == kEntryReady) {
     // Ready to use.
-    return entry->function;
+    return static_cast<Function*>(entry->function);
   } else {
     // Failed or bad state.
     return nullptr;

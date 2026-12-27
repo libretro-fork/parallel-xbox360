@@ -20,7 +20,9 @@ namespace kernel {
 XNotifyListener::XNotifyListener(KernelState* kernel_state)
     : XObject(kernel_state, kObjectType) {}
 
-XNotifyListener::~XNotifyListener() {}
+XNotifyListener::~XNotifyListener() {
+  kernel_state_->UnregisterNotifyListener(this);
+}
 
 void XNotifyListener::Initialize(uint64_t mask, uint32_t is_system,
                                  uint32_t max_version) {
@@ -46,58 +48,51 @@ void XNotifyListener::EnqueueNotification(XNotificationID id, uint32_t data) {
     return;
   }
   auto global_lock = global_critical_region_.Acquire();
-  notifications_.push_back(std::pair<XNotificationID, uint32_t>(id, data));
-  wait_handle_->Set();
+  if (notifications_.Push({id, data})) {
+    wait_handle_->Set();
+  }
 }
 
 bool XNotifyListener::DequeueNotification(XNotificationID* out_id,
                                           uint32_t* out_data) {
   auto global_lock = global_critical_region_.Acquire();
-  bool dequeued = false;
-  if (notifications_.size()) {
-    dequeued = true;
-    auto it = notifications_.begin();
-    *out_id = it->first;
-    *out_data = it->second;
-    notifications_.erase(it);
-    if (!notifications_.size()) {
-      wait_handle_->Reset();
-    }
+  Notification notification;
+  if (!notifications_.Pop(&notification)) {
+    return false;
   }
-  return dequeued;
+  *out_id = notification.id;
+  *out_data = notification.data;
+  if (!notifications_.count()) {
+    wait_handle_->Reset();
+  }
+  return true;
 }
 
 bool XNotifyListener::DequeueNotification(XNotificationID id,
                                           uint32_t* out_data) {
   auto global_lock = global_critical_region_.Acquire();
-  if (!notifications_.size()) {
+  const uint32_t index = notifications_.Find(id);
+  if (index == notifications_.count()) {
     return false;
   }
-  bool dequeued = false;
-  for (auto it = notifications_.begin(); it != notifications_.end(); ++it) {
-    if (it->first != id) {
-      continue;
-    }
-    dequeued = true;
-    *out_data = it->second;
-    notifications_.erase(it);
-    if (!notifications_.size()) {
-      wait_handle_->Reset();
-    }
-    break;
+  *out_data = notifications_[index].data;
+  notifications_.Remove(index);
+  if (!notifications_.count()) {
+    wait_handle_->Reset();
   }
-  return dequeued;
+  return true;
 }
 
 bool XNotifyListener::Save(ByteStream* stream) {
   SaveObject(stream);
 
   stream->Write(mask_);
+  stream->Write(is_system_);
   stream->Write(max_version_);
-  stream->Write(notifications_.size());
-  for (auto pair : notifications_) {
-    stream->Write<uint32_t>(pair.first);
-    stream->Write<uint32_t>(pair.second);
+  stream->Write<uint32_t>(notifications_.count());
+  for (uint32_t i = 0; i < notifications_.count(); ++i) {
+    stream->Write<uint32_t>(notifications_[i].id);
+    stream->Write<uint32_t>(notifications_[i].data);
   }
 
   return true;
@@ -115,12 +110,16 @@ object_ref<XNotifyListener> XNotifyListener::Restore(KernelState* kernel_state,
   auto max_version = stream->Read<uint32_t>();
   notify->Initialize(mask, is_system, max_version);
 
-  auto notification_count_ = stream->Read<size_t>();
-  for (size_t i = 0; i < notification_count_; i++) {
-    std::pair<XNotificationID, uint32_t> pair;
-    pair.first = stream->Read<uint32_t>();
-    pair.second = stream->Read<uint32_t>();
-    notify->notifications_.push_back(pair);
+  const uint32_t count = stream->Read<uint32_t>();
+  if (count > stream->remaining() / sizeof(Notification)) {
+    delete notify;
+    return nullptr;
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    Notification notification;
+    notification.id = stream->Read<uint32_t>();
+    notification.data = stream->Read<uint32_t>();
+    notify->notifications_.Push(notification);
   }
 
   return object_ref<XNotifyListener>(notify);

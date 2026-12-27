@@ -443,6 +443,9 @@ class SuspendGate {
 #endif
 };
 
+// As on Windows.
+constexpr size_t kMaxWaitHandles = 64;
+
 class PosixConditionBase {
  public:
   PosixConditionBase() {
@@ -523,35 +526,50 @@ class PosixConditionBase {
   // knows whether waking the shared condvar can possibly help.
   class MultiWaitRegistration {
    public:
-    explicit MultiWaitRegistration(
-        const std::vector<PosixConditionBase*>& handles)
-        : handles_(handles) {
-      for (auto* h : handles_) {
-        h->multi_wait_refs_.fetch_add(1, std::memory_order_release);
+    MultiWaitRegistration(PosixConditionBase* const* handles, size_t count)
+        : handles_(handles), count_(count) {
+      for (size_t i = 0; i < count_; ++i) {
+        handles_[i]->multi_wait_refs_.fetch_add(1, std::memory_order_release);
       }
     }
     ~MultiWaitRegistration() {
-      for (auto* h : handles_) {
-        h->multi_wait_refs_.fetch_sub(1, std::memory_order_release);
+      for (size_t i = 0; i < count_; ++i) {
+        handles_[i]->multi_wait_refs_.fetch_sub(1, std::memory_order_release);
       }
     }
 
    private:
-    const std::vector<PosixConditionBase*>& handles_;
+    PosixConditionBase* const* handles_;
+    size_t count_;
   };
 
   static std::pair<WaitResult, size_t> WaitMultiple(
-      std::vector<PosixConditionBase*>&& handles, bool wait_all,
+      PosixConditionBase* const* handles, size_t count, bool wait_all,
       std::chrono::milliseconds timeout) {
-    assert_true(!handles.empty());
+    assert_true(count && count <= kMaxWaitHandles);
 
     // For single handle, just use the normal Wait path.
-    if (handles.size() == 1) {
+    if (count == 1) {
       auto result = handles[0]->Wait(timeout);
       return std::make_pair(result, 0);
     }
 
-    MultiWaitRegistration registration(handles);
+    // The same object twice is locked once. All of them cannot be taken at once
+    // then, which Windows does not take either.
+    uint64_t repeated = 0;
+    for (size_t i = 1; i < count; ++i) {
+      for (size_t j = 0; j < i; ++j) {
+        if (handles[i] == handles[j]) {
+          repeated |= uint64_t(1) << i;
+          break;
+        }
+      }
+    }
+    if (repeated && wait_all) {
+      return std::make_pair(WaitResult::kFailed, size_t(0));
+    }
+
+    MultiWaitRegistration registration(handles, count);
 
     // For multiple handles, we need to poll since we can't wait on multiple
     // condition variables simultaneously. This is a limitation of the POSIX
@@ -563,7 +581,7 @@ class PosixConditionBase {
 
     while (true) {
 #if !XE_PLATFORM_ANDROID
-      // Cancellation point, clear of the alloc below.
+      // Cancellation point, before any lock is held.
       pthread_testcancel();
 #endif
       // Snapshot the gen before checking so a racing signal isn't missed.
@@ -575,29 +593,36 @@ class PosixConditionBase {
       bool condition_met = false;
 
       // Try to acquire all locks without blocking.
-      std::vector<std::unique_lock<std::mutex>> locks;
-      locks.reserve(handles.size());
+      size_t locked = 0;
+      auto unlock = [&]() {
+        while (locked) {
+          --locked;
+          if (!((repeated >> locked) & 1)) {
+            handles[locked]->mutex_.unlock();
+          }
+        }
+      };
       bool all_locked = true;
 
-      for (size_t i = 0; i < handles.size(); ++i) {
+      for (; locked < count; ++locked) {
+        if ((repeated >> locked) & 1) {
+          continue;
+        }
 #if XE_PLATFORM_MAC || XE_PLATFORM_ANDROID
         // macOS: no robust mutex support.
-        std::unique_lock<std::mutex> lk(handles[i]->mutex_, std::try_to_lock);
-        if (!lk.owns_lock()) {
+        if (!handles[locked]->mutex_.try_lock()) {
           all_locked = false;
           break;
         }
-        locks.emplace_back(std::move(lk));
 #else
         // Linux/Android: robust-aware trylock.
-        auto native_mutex =
-            static_cast<pthread_mutex_t*>(handles[i]->mutex_.native_handle());
+        auto native_mutex = static_cast<pthread_mutex_t*>(
+            handles[locked]->mutex_.native_handle());
         int result = pthread_mutex_trylock(native_mutex);
         if (result == 0 || result == EOWNERDEAD) {
           if (result == EOWNERDEAD) {
             pthread_mutex_consistent(native_mutex);
           }
-          locks.emplace_back(handles[i]->mutex_, std::adopt_lock);
         } else {
           all_locked = false;
           break;
@@ -607,7 +632,7 @@ class PosixConditionBase {
 
       // If we couldn't acquire all locks, release what we have and retry.
       if (!all_locked) {
-        locks.clear();
+        unlock();
         std::this_thread::yield();
         continue;
       }
@@ -616,7 +641,7 @@ class PosixConditionBase {
       if (wait_all) {
         // For wait_all, check if ALL are signaled.
         bool all_signaled = true;
-        for (size_t i = 0; i < handles.size(); ++i) {
+        for (size_t i = 0; i < count; ++i) {
           if (!handles[i]->signaled()) {
             all_signaled = false;
             break;
@@ -628,7 +653,7 @@ class PosixConditionBase {
         condition_met = all_signaled;
       } else {
         // For wait_any, check if ANY is signaled.
-        for (size_t i = 0; i < handles.size(); ++i) {
+        for (size_t i = 0; i < count; ++i) {
           if (handles[i]->signaled()) {
             first_signaled = i;
             condition_met = true;
@@ -640,15 +665,15 @@ class PosixConditionBase {
       if (condition_met) {
         // Execute post_execution for the signaled handle(s).
         if (wait_all) {
-          for (size_t i = 0; i < handles.size(); ++i) {
+          for (size_t i = 0; i < count; ++i) {
             handles[i]->post_execution();
           }
         } else {
           handles[first_signaled]->post_execution();
         }
-        locks.clear();
+        unlock();
         if (wait_all) {
-          for (size_t i = 0; i < handles.size(); ++i) {
+          for (size_t i = 0; i < count; ++i) {
             handles[i]->post_execution_unlocked();
           }
         } else {
@@ -658,7 +683,7 @@ class PosixConditionBase {
       }
 
       // Release locks before sleeping.
-      locks.clear();
+      unlock();
 
       // Check timeout.
       auto now = std::chrono::steady_clock::now();
@@ -855,8 +880,14 @@ class PosixCondition<Timer> final : public PosixConditionBase {
         QueueTimerRecurring(&CompletionRoutine, this, due_time, period);
   }
 
-  void Cancel() const {
-    if (auto wait_item = wait_item_.lock()) {
+  void Cancel() {
+    // Disarmed outside mutex_, which a running callback takes.
+    std::shared_ptr<TimerQueueWaitItem> wait_item;
+    {
+      std::lock_guard lock(mutex_);
+      wait_item = wait_item_;
+    }
+    if (wait_item) {
       wait_item->Disarm();
     }
   }
@@ -888,7 +919,7 @@ class PosixCondition<Timer> final : public PosixConditionBase {
       signal_ = false;
     }
   }
-  std::weak_ptr<TimerQueueWaitItem> wait_item_;
+  std::shared_ptr<TimerQueueWaitItem> wait_item_;
   std::function<void()> callback_;
   bool signal_;  // Protected by mutex_
   const bool manual_reset_;
@@ -1554,19 +1585,21 @@ std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[],
                                            size_t wait_handle_count,
                                            bool wait_all, bool is_alertable,
                                            std::chrono::milliseconds timeout) {
-  std::vector<PosixConditionBase*> conditions;
-  conditions.reserve(wait_handle_count);
+  if (!wait_handle_count || wait_handle_count > kMaxWaitHandles) {
+    return std::make_pair(WaitResult::kFailed, size_t(0));
+  }
+  PosixConditionBase* conditions[kMaxWaitHandles];
   for (size_t i = 0u; i < wait_handle_count; ++i) {
     auto handle = dynamic_cast<PosixWaitHandle*>(wait_handles[i]);
     if (handle == nullptr) {
       return std::make_pair(WaitResult::kFailed, 0);
     }
-    conditions.push_back(&handle->condition());
+    conditions[i] = &handle->condition();
   }
   if (is_alertable) {
     alertable_state_ = true;
   }
-  auto result = PosixConditionBase::WaitMultiple(std::move(conditions),
+  auto result = PosixConditionBase::WaitMultiple(conditions, wait_handle_count,
                                                  wait_all, timeout);
   if (is_alertable) {
     alertable_state_ = false;

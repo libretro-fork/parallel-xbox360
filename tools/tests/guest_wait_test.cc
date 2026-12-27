@@ -5,6 +5,7 @@
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xmutant.h"
+#include "xenia/kernel/xnotifylistener.h"
 #include "xenia/kernel/xobject.h"
 #include "xenia/kernel/xsemaphore.h"
 #include "xenia/kernel/xtimer.h"
@@ -277,6 +278,85 @@ static void Sections() {
   }
 }
 
+// OBJECT_ATTRIBUTES for @name at @at, which takes 0x30 bytes.
+static uint32_t Named(uint32_t at, const char* name) {
+  const uint32_t length = uint32_t(std::strlen(name));
+  std::memset(At(at), 0, 12);
+  Put32(at + 4, at + 12);
+  Put32(at + 12, (length << 16) | (length + 1)); Put32(at + 16, at + 20);
+  std::memcpy(At(at + 20), name, length + 1);
+  return at;
+}
+
+// Names, listeners and an object that a wait is given twice.
+static void Lists() {
+  const uint32_t at = scratch + 0x200, name = scratch + 0x300, out = scratch + 0x380;
+  CHECK(!Call("NtCreateEvent", {out, Named(name, "Twice"), 0, 0}));
+  const uint32_t first = Get32(out);
+  CHECK(!Call("NtDuplicateObject", {first, out, 0}));
+  const uint32_t second = Get32(out);
+  CHECK(first != second);
+  // Its name outlives the handle it was made with.
+  Call("NtClose", {first});
+  CHECK(Call("NtCreateEvent", {out, Named(name, "tWICE"), 0, 0}) == 0x40000000);
+  CHECK(Get32(out) == second);
+  Call("NtClose", {second});
+  Call("NtClose", {second});
+  CHECK(!Call("NtCreateEvent", {out, Named(name, "Twice"), 1, 1}));
+  const uint32_t event = Get32(out);
+  // Any of the same object twice, with and without its signal; both of them.
+  Put32(at, event); Put32(at + 4, event);
+  Put64(at + 8, uint64_t(Ms(10)));
+  CHECK(!Call("NtWaitForMultipleObjectsEx", {2, at, 1, 0, 0, at + 8}));
+  CHECK(Call("NtWaitForMultipleObjectsEx", {2, at, 1, 0, 0, at + 8}) == kTimeout);
+  CHECK(Call("NtWaitForMultipleObjectsEx", {2, at, 0, 0, 0, at + 8}) == kTimeout);
+  Call("NtSetEvent", {event, 0});
+  CHECK(!Call("NtWaitForMultipleObjectsEx", {2, at, 0, 0, 0, at + 8}));
+  CHECK(Call("NtWaitForSingleObjectEx", {event, 0, 0, at + 8}) == kTimeout);
+  Call("NtClose", {event});
+  // A listener is gone with its handle and gets nothing more.
+  auto* kernel = emulator->kernel_state();
+  auto listeners = [kernel]() { return kernel->object_table()->GetObjectsByType<XNotifyListener>().size(); };
+  XNotifyListener* made = new XNotifyListener(kernel);
+  made->Initialize(~uint64_t(0), 0, 10);
+  const uint32_t listener = made->handle();
+  made->Release();
+  const size_t before = listeners();
+  while (Call("XNotifyGetNext", {listener, 0, out, out + 4}));
+  for (uint32_t i = 0; i < 20; ++i) kernel->BroadcastNotification(9 + i % 2, i);
+  CHECK(Call("XNotifyGetNext", {listener, 10, out, out + 4}) == 1);
+  CHECK(Get32(out) == 10 && Get32(out + 4) == 1);
+  for (uint32_t i = 0; i < 20; ++i) {
+    if (i == 1) continue;
+    CHECK(Call("XNotifyGetNext", {listener, 0, out, out + 4}) == 1);
+    CHECK(Get32(out) == 9 + i % 2 && Get32(out + 4) == i);
+  }
+  CHECK(!Call("XNotifyGetNext", {listener, 0, out, out + 4}));
+  Call("NtClose", {listener});
+  CHECK(listeners() == before - 1);
+  kernel->BroadcastNotification(9, 1);
+  // Procedure calls that are taken back before they run, around a request that is
+  // not complete when the kernel ends. No title's module is there to start the
+  // thread that would run them.
+  const uint32_t dpcs = scratch + 0x400;
+  std::memset(At(dpcs), 0, 0x100);
+  for (uint32_t i = 0; i < 6; ++i) {
+    if (i == 3) {
+      const uint32_t overlapped = scratch + 0x600;
+      std::memset(At(overlapped), 0, 0x20);
+      kernel->CompleteOverlappedDeferredEx(
+          [](uint32_t&, uint32_t&) -> xe::X_RESULT { return 0; }, overlapped);
+      CHECK(Get32(overlapped) == 997);
+    }
+    kernel->QueueDpc(dpcs + i * 0x20, i, 0);
+    kernel->QueueDpc(dpcs + i * 0x20, i, 0);
+  }
+  for (uint32_t i : {4, 0, 5, 2, 1, 3}) {
+    CHECK(kernel->RemoveDpc(dpcs + i * 0x20));
+    CHECK(!kernel->RemoveDpc(dpcs + i * 0x20));
+  }
+}
+
 static void Test(const fs::path&) {
   if (!group || group == 1) Signals();
   if (!group || group == 2) States();
@@ -285,6 +365,7 @@ static void Test(const fs::path&) {
   if (!group || group == 5) Requests();
   if (!group || group == 6) Again();
   if (!group || group == 7) Sections();
+  if (!group || group == 8) Lists();
 }
 
 int main(int argc, char** argv) {

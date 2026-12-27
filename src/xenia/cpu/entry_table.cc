@@ -9,8 +9,6 @@
 
 #include "xenia/cpu/entry_table.h"
 
-#include <algorithm>
-
 #include "xenia/base/profiling.h"
 #include "xenia/base/threading.h"
 
@@ -24,9 +22,7 @@ EntryTable::EntryTable() {
 EntryTable::~EntryTable() {
   {
     auto global_lock = global_critical_region_.Acquire();
-    for (auto& [address, entry] : map_) {
-      delete entry;
-    }
+    xe_code_entries_free(&entries_);
   }
   if (compiled_ready_) {
     retro_eventcount_free(&compiled_);
@@ -35,39 +31,29 @@ EntryTable::~EntryTable() {
 
 Entry* EntryTable::Get(uint32_t address) {
   auto global_lock = global_critical_region_.Acquire();
-  auto it = map_.find(address);
-  if (it == map_.end()) {
-    return nullptr;
-  }
-  Entry* entry = it->second;
-  if (entry) {
-    // TODO(benvanik): wait if needed?
-    if (entry->status != Entry::STATUS_READY) {
-      entry = nullptr;
-    }
-  }
-  return entry;
+  Entry* entry = xe_code_entry_find(&entries_, address);
+  // TODO(benvanik): wait if needed?
+  return entry && entry->status == kEntryReady ? entry : nullptr;
 }
 
-Entry::Status EntryTable::GetOrCreate(uint32_t address, Entry** out_entry) {
+EntryStatus EntryTable::GetOrCreate(uint32_t address, Entry** out_entry) {
   // TODO(benvanik): replace with a map with wait-free for find.
   // https://github.com/facebook/folly/blob/master/folly/AtomicHashMap.h
 
   auto global_lock = global_critical_region_.Acquire();
 
-  auto it = map_.find(address);
-  Entry* entry = it != map_.end() ? it->second : nullptr;
-  Entry::Status status;
+  Entry* entry = xe_code_entry_find(&entries_, address);
+  EntryStatus status;
   if (entry) {
     // Compiles run outside the lock, so another caller can land here. It
     // is parked until MarkReady or MarkFailed says a compile is done, and
     // looks again: woken for any entry, it goes back to sleep for its own.
-    while (entry->status == Entry::STATUS_COMPILING) {
+    while (entry->status == kEntryCompiling) {
       global_lock.unlock();
       if (compiled_ready_) {
         const int key = retro_eventcount_prepare_wait(&compiled_);
         global_lock.lock();
-        const bool compiling = entry->status == Entry::STATUS_COMPILING;
+        const bool compiling = entry->status == kEntryCompiling;
         global_lock.unlock();
         if (compiling) {
           retro_eventcount_commit_wait(&compiled_, key);
@@ -80,16 +66,16 @@ Entry::Status EntryTable::GetOrCreate(uint32_t address, Entry** out_entry) {
       }
       global_lock.lock();
     }
-    status = entry->status;
+    status = EntryStatus(entry->status);
   } else {
     // Create and return for initialization.
-    entry = new Entry();
-    entry->address = address;
-    entry->end_address = 0;
-    entry->status = Entry::STATUS_COMPILING;
-    entry->function = 0;
-    map_.emplace(address, entry);
-    status = Entry::STATUS_NEW;
+    entry = xe_code_entry_add(&entries_, address);
+    if (entry) {
+      entry->status = kEntryCompiling;
+      status = kEntryNew;
+    } else {
+      status = kEntryFailed;
+    }
   }
   global_lock.unlock();
   *out_entry = entry;
@@ -100,27 +86,22 @@ void EntryTable::MarkReady(Entry* entry, Function* function,
                            uint32_t end_address) {
   auto global_lock = global_critical_region_.Acquire();
   entry->function = function;
-  entry->end_address = end_address;
-  entry->status = Entry::STATUS_READY;
+  entry->status = kEntryReady;
   // Whoever waits for this compile reads the status under the lock held
   // here, after this or not at all.
   if (compiled_ready_) {
     retro_eventcount_notify(&compiled_);
   }
-  // A module unload can remove the entry while it compiles.
-  auto it = map_.find(entry->address);
-  if (it == map_.end() || it->second != entry) {
-    return;
-  }
-  ready_by_address_[entry->address] = entry;
-  if (end_address > entry->address) {
-    max_ready_span_ = std::max(max_ready_span_, end_address - entry->address);
+  // A sweep could not find it without memory for that, so the next call has to
+  // compile it again.
+  if (!xe_code_entry_ready(&entries_, entry, end_address)) {
+    xe_code_entry_remove(&entries_, entry->address);
   }
 }
 
 void EntryTable::MarkFailed(Entry* entry) {
   auto global_lock = global_critical_region_.Acquire();
-  entry->status = Entry::STATUS_FAILED;
+  entry->status = kEntryFailed;
   if (compiled_ready_) {
     retro_eventcount_notify(&compiled_);
   }
@@ -128,46 +109,8 @@ void EntryTable::MarkFailed(Entry* entry) {
 
 void EntryTable::Delete(uint32_t address) {
   auto global_lock = global_critical_region_.Acquire();
-  // doesnt this leak memory by not deleting the entry?
-  map_.erase(address);
-  ready_by_address_.erase(address);
+  xe_code_entry_remove(&entries_, address);
 }
 
-std::vector<Function*> EntryTable::DeleteRange(uint32_t start, uint32_t end) {
-  auto global_lock = global_critical_region_.Acquire();
-  std::vector<Function*> removed;
-  // No entry starting further below can reach into the range.
-  const uint32_t lowest_start =
-      start > max_ready_span_ ? start - max_ready_span_ : 0;
-  auto it = ready_by_address_.lower_bound(lowest_start);
-  while (it != ready_by_address_.end() && it->first <= end) {
-    Entry* entry = it->second;
-    if (entry->end_address < start) {
-      ++it;
-      continue;
-    }
-    // Left allocated, like Delete does: code that is already running holds
-    // pointers into it and only the next lookup needs to miss.
-    removed.push_back(entry->function);
-    map_.erase(entry->address);
-    it = ready_by_address_.erase(it);
-  }
-  return removed;
-}
-
-std::vector<Function*> EntryTable::FindWithAddress(uint32_t address) {
-  auto global_lock = global_critical_region_.Acquire();
-  std::vector<Function*> fns;
-  // No entry starting further below can reach the address.
-  const uint32_t lowest_start =
-      address > max_ready_span_ ? address - max_ready_span_ : 0;
-  const auto end = ready_by_address_.upper_bound(address);
-  for (auto it = ready_by_address_.lower_bound(lowest_start); it != end; ++it) {
-    if (address <= it->second->end_address) {
-      fns.push_back(it->second->function);
-    }
-  }
-  return fns;
-}
 }  // namespace cpu
 }  // namespace xe

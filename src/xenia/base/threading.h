@@ -169,31 +169,25 @@ bool SetTlsValue(TlsHandle handle, uintptr_t value);
 // only used by XboxkrnlModule::XboxkrnlModule
 class HighResolutionTimer {
   HighResolutionTimer(std::chrono::milliseconds interval,
-                      std::function<void()> callback) {
-    assert_not_null(callback);
-    wait_item_ = QueueTimerRecurring(
-        [callback = std::move(callback)](void*) { callback(); }, nullptr,
-        TimerQueueWaitItem::clock::now(), interval);
-  }
+                      TimerQueueWaitItem::Callback callback, void* userdata)
+      : wait_item_(QueueTimerRecurring(
+            callback, userdata, TimerQueueWaitItem::clock::now(), interval)) {}
 
  public:
-  ~HighResolutionTimer() {
-    if (auto wait_item = wait_item_.lock()) {
-      wait_item->Disarm();
-    }
-  }
+  ~HighResolutionTimer() { wait_item_->Disarm(); }
 
   // Creates a new repeating timer with the given period.
   // The given function will be called back as close to the given period as
   // possible.
   static std::unique_ptr<HighResolutionTimer> CreateRepeating(
-      std::chrono::milliseconds period, std::function<void()> callback) {
+      std::chrono::milliseconds period, TimerQueueWaitItem::Callback callback,
+      void* userdata) {
     return std::unique_ptr<HighResolutionTimer>(
-        new HighResolutionTimer(period, std::move(callback)));
+        new HighResolutionTimer(period, callback, userdata));
   }
 
  private:
-  std::weak_ptr<TimerQueueWaitItem> wait_item_;
+  std::shared_ptr<TimerQueueWaitItem> wait_item_;
 };
 
 // Results for a WaitHandle operation.
@@ -264,12 +258,6 @@ inline WaitResult WaitAll(
                       timeout)
       .first;
 }
-inline WaitResult WaitAll(
-    std::vector<WaitHandle*> wait_handles, bool is_alertable,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds::max()) {
-  return WaitAll(wait_handles.data(), wait_handles.size(), is_alertable,
-                 timeout);
-}
 
 // Waits until any of the specified objects are in the signaled state, a
 // user callback is queued to the thread, or the time-out interval elapses.
@@ -282,12 +270,6 @@ inline std::pair<WaitResult, size_t> WaitAny(
     std::chrono::milliseconds timeout = std::chrono::milliseconds::max()) {
   return WaitMultiple(wait_handles, wait_handle_count, false, is_alertable,
                       timeout);
-}
-inline std::pair<WaitResult, size_t> WaitAny(
-    std::vector<WaitHandle*> wait_handles, bool is_alertable,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds::max()) {
-  return WaitAny(wait_handles.data(), wait_handles.size(), is_alertable,
-                 timeout);
 }
 struct EventInfo {
   uint32_t type;

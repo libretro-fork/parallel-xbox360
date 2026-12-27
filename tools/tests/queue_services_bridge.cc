@@ -28,8 +28,8 @@ extern "C" void services_log_stop(){xe::ShutdownLogging();}
 extern "C" int services_log_self(){return xe::IsLogWriterThread();}
 extern "C" void* services_timer_new(void(*callback)(void*),void* opaque,int64_t delay_us,int recurring){
  using namespace xe::threading;auto due=TimerQueueWaitItem::clock::now()+std::chrono::microseconds(delay_us);
- auto weak=recurring?QueueTimerRecurring(callback,opaque,due,std::chrono::microseconds(delay_us)):QueueTimerOnce(callback,opaque,due);
- return new std::shared_ptr<TimerQueueWaitItem>(weak.lock());}
+ auto item=recurring?QueueTimerRecurring(callback,opaque,due,std::chrono::microseconds(delay_us)):QueueTimerOnce(callback,opaque,due);
+ return new std::shared_ptr<TimerQueueWaitItem>(item);}
 extern "C" void services_timer_disarm(void* p){auto* item=static_cast<std::shared_ptr<xe::threading::TimerQueueWaitItem>*>(p);if(*item)(*item)->Disarm();}
 extern "C" void services_timer_free(void* p){delete static_cast<std::shared_ptr<xe::threading::TimerQueueWaitItem>*>(p);}
 extern "C" void services_timer_stop(){xe::threading::ShutdownTimerQueue();}

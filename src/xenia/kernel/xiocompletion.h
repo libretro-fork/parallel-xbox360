@@ -10,7 +10,6 @@
 #ifndef XENIA_KERNEL_XIOCOMPLETION_H_
 #define XENIA_KERNEL_XIOCOMPLETION_H_
 
-#include <queue>
 
 #include "xenia/base/threading.h"
 #include "xenia/kernel/xobject.h"
@@ -43,7 +42,7 @@ class XIOCompletion : public XObject {
   static constexpr uint32_t kMaxNotifications = INT32_MAX;
 
   std::mutex notification_lock_;
-  std::queue<IONotification> notifications_;
+  xe::Fifo<IONotification> notifications_;
   std::unique_ptr<threading::Semaphore> notification_semaphore_ = nullptr;
 };
 

@@ -7,7 +7,6 @@
  ******************************************************************************
  */
 
-#include <forward_list>
 #include <mutex>
 #include <new>
 
@@ -16,6 +15,7 @@
 #include "xenia/base/threading.h"
 #include "xenia/base/threading_timer_queue.h"
 #include "libretro/core_pause_gate.h"
+#include "libretro/core_timer_heap.h"
 #include "libretro/core_mpsc_records.h"
 #include <rthreads/rthreads.h>
 #include <rthreads/retro_eventcount.h>
@@ -77,10 +77,13 @@ class TimerQueue {
     dispatch_thread_ = nullptr;
     // A retained weak item's final owner may outlive queue shutdown. Its
     // terminal state must be visible before the parent queue is destroyed.
-    for (auto& item : wait_queue_)
-      retro_atomic_store_release_int(&item->state_, static_cast<int>(WaitItem::State::kDisarmed));
-    for (size_t i = 0; i < kWaitCount; ++i)
-      if (buffer_[i]) retro_atomic_store_release_int(&buffer_[i]->state_, static_cast<int>(WaitItem::State::kDisarmed));
+    for (uint32_t i = 0; i < waiting_.count; ++i) {
+      Drop(static_cast<WaitItem*>(waiting_.entries[i].item));
+    }
+    xe_timer_heap_free(&waiting_);
+    for (WaitItem* item : buffer_) {
+      if (item) Drop(item);
+    }
     retro_eventcount_notify(&changed_);
 #if XE_PLATFORM_WIN32
     CloseHandle(wait_timer_);
@@ -91,11 +94,6 @@ class TimerQueue {
 
   void TimerThreadMain() {
     size_t next_sequence = 0;
-    const auto comp = [](const std::shared_ptr<WaitItem>& left,
-                         const std::shared_ptr<WaitItem>& right) {
-      return left->due_ < right->due_;
-    };
-
     xe::threading::set_name("xe::threading::TimerQueue");
 
     while (!retro_atomic_load_acquire_int(&shutdown_)) {
@@ -103,29 +101,35 @@ class TimerQueue {
       {
         // Consume new wait items and add them to sorted wait queue
         size_t available = WaitUntilPublished(
-            next_sequence, wait_queue_.empty() ? clock::now() + kIdleWait
-                                               : wait_queue_.front()->due_);
+            next_sequence,
+            waiting_.count
+                ? static_cast<WaitItem*>(waiting_.entries[0].item)->due_
+                : clock::now() + kIdleWait);
 
         // Check for timeout
         if (available != next_sequence - 1) {
-          std::forward_list<std::shared_ptr<WaitItem>> wait_items;
           do {
-            wait_items.push_front(std::move(buffer_[next_sequence & (kWaitCount - 1)]));
+            WaitItem*& published = buffer_[next_sequence & (kWaitCount - 1)];
+            Keep(published);
+            published = nullptr;
             xe_mpsc_records_advance(records_.get(), 1);
             ++next_sequence;
           } while (xe_mpsc_records_peek(records_.get(), nullptr));
 
           xe_mpsc_records_commit(records_.get());
-
-          wait_items.sort(comp);
-          wait_queue_.merge(wait_items, comp);
         }
       }
 
       if (retro_atomic_load_relaxed_int(&cancelled_) &&
           retro_atomic_exchange_int(&cancelled_, 0)) {
-        wait_queue_.remove_if([](const std::shared_ptr<WaitItem>& item) {
-          return retro_atomic_load_acquire_int(&item->state_) == static_cast<int>(WaitItem::State::kDisarmed);
+        xe_timer_heap_sweep(&waiting_, [](void* item) {
+          auto* wait_item = static_cast<WaitItem*>(item);
+          if (retro_atomic_load_acquire_int(&wait_item->state_) !=
+              static_cast<int>(WaitItem::State::kDisarmed)) {
+            return false;
+          }
+          Drop(wait_item);
+          return true;
         });
       }
       if (xe_pause_gate_is_paused(pause_gate_.get()) ||
@@ -133,12 +137,15 @@ class TimerQueue {
 
       {
         // Check wait queue, invoke callbacks and reschedule
-        std::forward_list<std::shared_ptr<WaitItem>> wait_items;
-        while (!wait_queue_.empty() && !xe_pause_gate_is_paused(pause_gate_.get()) &&
+        // Those that go on wait here, so that each that is due has its turn.
+        WaitItem* again = nullptr;
+        WaitItem** again_end = &again;
+        while (waiting_.count && !xe_pause_gate_is_paused(pause_gate_.get()) &&
                !retro_atomic_load_acquire_int(&shutdown_) &&
-               wait_queue_.front()->due_ <= clock::now()) {
-          auto wait_item = std::move(wait_queue_.front());
-          wait_queue_.pop_front();
+               static_cast<WaitItem*>(waiting_.entries[0].item)->due_ <=
+                   clock::now()) {
+          auto* wait_item =
+              static_cast<WaitItem*>(xe_timer_heap_pop(&waiting_));
 
           // Ensure that it isn't disarmed
           if (retro_atomic_cas_int(&wait_item->state_, static_cast<int>(WaitItem::State::kIdle),
@@ -153,25 +160,29 @@ class TimerQueue {
               // Item is recurring and didn't self-disarm during callback:
               wait_item->due_ += wait_item->interval_;
               retro_atomic_store_release_int(&wait_item->state_, static_cast<int>(WaitItem::State::kIdle));
-              wait_items.push_front(std::move(wait_item));
+              wait_item->next_ = nullptr;
+              *again_end = wait_item;
+              again_end = &wait_item->next_;
             } else {
-              retro_atomic_store_release_int(&wait_item->state_, static_cast<int>(WaitItem::State::kDisarmed));
+              Drop(wait_item);
             }
           } else {
             // Specifically, kInCallback is illegal here
             assert_true(static_cast<int>(WaitItem::State::kDisarmed) == retro_atomic_load_acquire_int(&wait_item->state_));
+            Drop(wait_item);
           }
           retro_eventcount_notify(&changed_);
         }
-        wait_items.sort(comp);
-        wait_queue_.merge(wait_items, comp);
+        while (again) {
+          WaitItem* const wait_item = again;
+          again = wait_item->next_;
+          Keep(wait_item);
+        }
       }
     }
   }
 
-  std::weak_ptr<WaitItem> QueueTimer(std::shared_ptr<WaitItem> wait_item) {
-    auto wait_item_weak = std::weak_ptr<WaitItem>(wait_item);
-
+  std::shared_ptr<WaitItem> QueueTimer(std::shared_ptr<WaitItem> wait_item) {
     // Mitigate callback flooding
     wait_item->due_ =
         std::max(clock::now() - wait_item->interval_, wait_item->due_);
@@ -179,13 +190,14 @@ class TimerQueue {
     size_t sequence;
     if (!xe_mpsc_records_claim(records_.get(), 1, &sequence)) {
       retro_atomic_store_release_int(&wait_item->state_, static_cast<int>(WaitItem::State::kDisarmed));
-      return wait_item_weak;
+      return wait_item;
     }
-    buffer_[sequence & (kWaitCount - 1)] = std::move(wait_item);
+    wait_item->queued_ = wait_item;
+    buffer_[sequence & (kWaitCount - 1)] = wait_item.get();
     xe_mpsc_records_publish(records_.get(), sequence, 1);
     Wake();
 
-    return wait_item_weak;
+    return wait_item;
   }
 
   bool IsDispatchThread() const { return dispatch_thread_ && sthread_isself(dispatch_thread_); }
@@ -218,6 +230,19 @@ class TimerQueue {
   void ResumeFromState() { xe_pause_gate_set(pause_gate_.get(), 0); Wake(); }
 
  private:
+  // Ends one the queue had, which may be the end of it.
+  static void Drop(WaitItem* item) {
+    const std::shared_ptr<WaitItem> queued = std::move(item->queued_);
+    retro_atomic_store_release_int(
+        &item->state_, static_cast<int>(WaitItem::State::kDisarmed));
+  }
+  void Keep(WaitItem* item) {
+    if (!xe_timer_heap_push(&waiting_, item->due_.time_since_epoch().count(),
+                            item)) {
+      Drop(item);
+    }
+  }
+
   // Returns the last published sequence, or next_sequence - 1 if nothing new
   // was published.
   size_t WaitUntilPublished(size_t next_sequence,
@@ -274,12 +299,11 @@ class TimerQueue {
 
   // This ring buffer will be used to introduce timers queued by the public API
   static constexpr size_t kWaitCount = 512;
-  std::shared_ptr<WaitItem> buffer_[kWaitCount];
+  WaitItem* buffer_[kWaitCount] = {};
   std::unique_ptr<xe_mpsc_records, decltype(&xe_mpsc_records_free)> records_;
 
-  // This is a _sorted_ (ascending due_) list of active timers managed by a
-  // dedicated thread
-  std::forward_list<std::shared_ptr<WaitItem>> wait_queue_;
+  // The active timers, by due_, of the dedicated thread.
+  xe_timer_heap waiting_ = {};
   retro_atomic_int_t shutdown_, cancelled_ = 0;
   sthread_t* dispatch_thread_ = nullptr;
   retro_eventcount_t changed_;
@@ -346,22 +370,19 @@ void TimerQueueWaitItem::Disarm() {
     parent_queue_->WaitForCallback(this);
   }
 }
-// unused
-std::weak_ptr<WaitItem> QueueTimerOnce(std::function<void(void*)> callback,
-                                       void* userdata,
-                                       WaitItem::clock::time_point due) {
-  TimerQueue& queue = GetTimerQueue();
-  return queue.QueueTimer(
-      std::make_shared<WaitItem>(std::move(callback), userdata, &queue,
-                                 due, WaitItem::clock::duration::zero()));
-}
-// only used by HighResolutionTimer
-std::weak_ptr<WaitItem> QueueTimerRecurring(
-    std::function<void(void*)> callback, void* userdata,
-    WaitItem::clock::time_point due, WaitItem::clock::duration interval) {
+std::shared_ptr<WaitItem> QueueTimerOnce(WaitItem::Callback callback,
+                                         void* userdata,
+                                         WaitItem::clock::time_point due) {
   TimerQueue& queue = GetTimerQueue();
   return queue.QueueTimer(std::make_shared<WaitItem>(
-      std::move(callback), userdata, &queue, due, interval));
+      callback, userdata, &queue, due, WaitItem::clock::duration::zero()));
+}
+std::shared_ptr<WaitItem> QueueTimerRecurring(
+    WaitItem::Callback callback, void* userdata,
+    WaitItem::clock::time_point due, WaitItem::clock::duration interval) {
+  TimerQueue& queue = GetTimerQueue();
+  return queue.QueueTimer(
+      std::make_shared<WaitItem>(callback, userdata, &queue, due, interval));
 }
 
 }  // namespace threading

@@ -117,6 +117,10 @@ KernelState::~KernelState() {
     }
   }
 
+  for (Dispatch dispatch; dispatch_queue_.Pop(&dispatch);) {
+    delete dispatch.overlapped;
+  }
+
   // Delete all objects.
   object_table_.Reset();
   xboxkrnl::xeForgetDeferredDpcs();
@@ -638,19 +642,18 @@ void KernelState::SetExecutableModule(object_ref<UserModule> module) {
         [this]() {
 
           while (true) {
-            std::function<void()> fn;
+            Dispatch dispatch;
             {
               std::unique_lock lock(dispatch_mutex_);
               dispatch_cond_.wait(lock, [this]() {
-                return !dispatch_queue_.empty() || !dispatch_thread_running_;
+                return dispatch_queue_.count() || !dispatch_thread_running_;
               });
               if (!dispatch_thread_running_) {
                 break;
               }
-              fn = std::move(dispatch_queue_.front());
-              dispatch_queue_.pop_front();
+              dispatch_queue_.Pop(&dispatch);
             }
-            fn();
+            RunDispatch(dispatch);
           }
           return 0;
         },
@@ -985,14 +988,18 @@ void KernelState::ExitToDashboard() {
 
 void KernelState::RegisterThread(XThread* thread) {
   auto global_lock = global_critical_region_.Acquire();
-  threads_by_id_[thread->thread_id()] = thread;
+  XThread** known = threads_by_id_.Find(thread->thread_id());
+  if (known) {
+    *known = thread;
+  } else {
+    threads_by_id_.Add(thread->thread_id(), thread);
+  }
 }
 
 void KernelState::UnregisterThread(XThread* thread) {
   auto global_lock = global_critical_region_.Acquire();
-  auto it = threads_by_id_.find(thread->thread_id());
-  if (it != threads_by_id_.end()) {
-    threads_by_id_.erase(it);
+  if (XThread** known = threads_by_id_.Find(thread->thread_id())) {
+    threads_by_id_.Remove(known);
   }
 }
 
@@ -1050,30 +1057,25 @@ void KernelState::OnThreadExit(XThread* thread) {
 
 object_ref<XThread> KernelState::GetThreadByID(uint32_t thread_id) {
   auto global_lock = global_critical_region_.Acquire();
-  XThread* thread = nullptr;
-  auto it = threads_by_id_.find(thread_id);
-  if (it != threads_by_id_.end()) {
-    thread = it->second;
-  }
-  return retain_object(thread);
+  XThread** known = threads_by_id_.Find(thread_id);
+  return retain_object(known ? *known : nullptr);
 }
 
-std::vector<uint32_t> KernelState::GetAllThreadIDs() {
+uint32_t KernelState::GetThreadIDs(xe::be<uint32_t>* ids, uint32_t capacity) {
   auto global_lock = global_critical_region_.Acquire();
-
-  auto thread_ids_view =
-      threads_by_id_ |
-      std::views::transform([](const auto& pair) { return pair.first; });
-
-  std::vector<std::uint32_t> thread_ids(thread_ids_view.begin(),
-                                        thread_ids_view.end());
-
-  return thread_ids;
+  uint32_t cursor = 0, count = 0;
+  while (XThread** known = threads_by_id_.Next(cursor)) {
+    if (count < capacity) {
+      ids[count] = threads_by_id_.KeyOf(known);
+    }
+    ++count;
+  }
+  return count;
 }
 
 void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
   auto global_lock = global_critical_region_.Acquire();
-  notify_listeners_.push_back(retain_object(listener));
+  notify_listeners_.Push(listener);
 
   // Games seem to expect a few notifications on startup, only for the first
   // listener.
@@ -1102,10 +1104,16 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
             emulator()->audio_media_player()->IsTitleInPlaybackControl());
   }
 }
+
+void KernelState::UnregisterNotifyListener(XNotifyListener* listener) {
+  auto global_lock = global_critical_region_.Acquire();
+  notify_listeners_.Remove(notify_listeners_.Find(listener));
+}
+
 void KernelState::BroadcastNotification(XNotificationID id, uint32_t data) {
   auto global_lock = global_critical_region_.Acquire();
-  for (const auto& notify_listener : notify_listeners_) {
-    notify_listener->EnqueueNotification(id, data);
+  for (uint32_t i = 0; i < notify_listeners_.count(); ++i) {
+    notify_listeners_[i]->EnqueueNotification(id, data);
   }
 }
 void KernelState::CompleteOverlappedEx(uint32_t overlapped_ptr, X_RESULT result,
@@ -1208,22 +1216,45 @@ void KernelState::CompleteOverlappedDeferredEx(
       ev.get<XEvent>()->Reset();
     }
   }
-  std::lock_guard lock(dispatch_mutex_);
-  dispatch_queue_.push_back([this, completion_callback, overlapped_ptr,
-                             pre_callback, post_callback]() {
-    if (pre_callback) {
-      pre_callback();
-    }
-    // 5454082B infinitely loads free roam in netplay without sleep.
-    xe::threading::Sleep(kDeferredOverlappedDelayMillis);
-    uint32_t extended_error, length;
-    auto result = completion_callback(extended_error, length);
-    CompleteOverlappedEx(overlapped_ptr, result, extended_error, length);
-    if (post_callback) {
-      post_callback();
-    }
-  });
-  dispatch_cond_.notify_all();
+  auto* overlapped = new DeferredOverlapped{
+      std::move(completion_callback), std::move(pre_callback),
+      std::move(post_callback), overlapped_ptr};
+  const Dispatch dispatch = {0, 0, 0, overlapped};
+  bool queued;
+  {
+    std::lock_guard lock(dispatch_mutex_);
+    queued = dispatch_queue_.Push(dispatch);
+  }
+  if (queued) {
+    dispatch_cond_.notify_all();
+  } else {
+    // No memory for one more of them, and the title waits for this.
+    RunDispatch(dispatch);
+  }
+}
+
+void KernelState::RunDispatch(const Dispatch& dispatch) {
+  if (dispatch.dpc_ptr) {
+    auto context = XThread::GetCurrentThread()->thread_state()->context();
+    DPCImpersonationScope dpc_scope{};
+    BeginDPCImpersonation(context, dpc_scope);
+    xboxkrnl::xeRunDpc(context, dispatch.dpc_ptr, dispatch.arg1, dispatch.arg2);
+    EndDPCImpersonation(context, dpc_scope);
+    return;
+  }
+  std::unique_ptr<DeferredOverlapped> overlapped(dispatch.overlapped);
+  if (overlapped->pre_callback) {
+    overlapped->pre_callback();
+  }
+  // 5454082B infinitely loads free roam in netplay without sleep.
+  xe::threading::Sleep(kDeferredOverlappedDelayMillis);
+  uint32_t extended_error, length;
+  auto result = overlapped->completion_callback(extended_error, length);
+  CompleteOverlappedEx(overlapped->overlapped_ptr, result, extended_error,
+                       length);
+  if (overlapped->post_callback) {
+    overlapped->post_callback();
+  }
 }
 
 bool KernelState::Save(ByteStream* stream) {
@@ -1387,28 +1418,10 @@ void KernelState::QueueDpc(uint32_t dpc_ptr, uint32_t arg1, uint32_t arg2) {
   }
   {
     std::lock_guard lock(dispatch_mutex_);
-    if (std::find(dispatch_dpcs_.begin(), dispatch_dpcs_.end(), dpc_ptr) !=
-        dispatch_dpcs_.end()) {
+    if (dispatch_queue_.Find(dpc_ptr) != dispatch_queue_.count()) {
       return;
     }
-    dispatch_dpcs_.push_back(dpc_ptr);
-    dispatch_queue_.push_back([this, dpc_ptr, arg1, arg2]() {
-      {
-        std::lock_guard lock(dispatch_mutex_);
-        auto it =
-            std::find(dispatch_dpcs_.begin(), dispatch_dpcs_.end(), dpc_ptr);
-        // KeRemoveQueueDpc took it back.
-        if (it == dispatch_dpcs_.end()) {
-          return;
-        }
-        dispatch_dpcs_.erase(it);
-      }
-      auto context = XThread::GetCurrentThread()->thread_state()->context();
-      DPCImpersonationScope dpc_scope{};
-      BeginDPCImpersonation(context, dpc_scope);
-      xboxkrnl::xeRunDpc(context, dpc_ptr, arg1, arg2);
-      EndDPCImpersonation(context, dpc_scope);
-    });
+    dispatch_queue_.Push({dpc_ptr, arg1, arg2, nullptr});
   }
   dispatch_cond_.notify_all();
 }
@@ -1447,14 +1460,13 @@ bool KernelState::QueueProcessorDpc(uint8_t cpu, uint32_t dpc_ptr,
   auto& dpcs = processor_dpcs_[cpu];
   {
     std::lock_guard lock(dpcs.lock);
-    if (std::find(dpcs.queue.begin(), dpcs.queue.end(), dpc_ptr) !=
-        dpcs.queue.end()) {
+    if (dpcs.queue.Find(dpc_ptr) != dpcs.queue.count() ||
+        !dpcs.queue.Push(dpc_ptr)) {
       return false;
     }
     auto dpc = memory()->TranslateVirtual<XDPC*>(dpc_ptr);
     dpc->arg1 = arg1;
     dpc->arg2 = arg2;
-    dpcs.queue.push_back(dpc_ptr);
   }
   dpcs.event->Set(0, false);
   return true;
@@ -1466,16 +1478,15 @@ bool KernelState::IsProcessorDpcQueued(uint8_t cpu, uint32_t dpc_ptr) {
     return false;
   }
   std::lock_guard lock(dpcs.lock);
-  return std::find(dpcs.queue.begin(), dpcs.queue.end(), dpc_ptr) !=
-         dpcs.queue.end();
+  return dpcs.queue.Find(dpc_ptr) != dpcs.queue.count();
 }
 
 bool KernelState::RemoveProcessorDpc(uint32_t dpc_ptr) {
   for (auto& dpcs : processor_dpcs_) {
     std::lock_guard lock(dpcs.lock);
-    auto it = std::find(dpcs.queue.begin(), dpcs.queue.end(), dpc_ptr);
-    if (it != dpcs.queue.end()) {
-      dpcs.queue.erase(it);
+    const uint32_t index = dpcs.queue.Find(dpc_ptr);
+    if (index != dpcs.queue.count()) {
+      dpcs.queue.Remove(index);
       return true;
     }
   }
@@ -1495,11 +1506,9 @@ void KernelState::RunProcessorDpcs(uint8_t cpu) {
       uint32_t dpc_ptr, arg1, arg2;
       {
         std::lock_guard lock(dpcs.lock);
-        if (dpcs.queue.empty()) {
+        if (!dpcs.queue.Pop(&dpc_ptr)) {
           break;
         }
-        dpc_ptr = dpcs.queue.front();
-        dpcs.queue.pop_front();
         auto dpc = memory()->TranslateVirtual<XDPC*>(dpc_ptr);
         arg1 = dpc->arg1;
         arg2 = dpc->arg2;
@@ -1512,11 +1521,11 @@ void KernelState::RunProcessorDpcs(uint8_t cpu) {
 
 bool KernelState::RemoveDpc(uint32_t dpc_ptr) {
   std::lock_guard lock(dispatch_mutex_);
-  auto it = std::find(dispatch_dpcs_.begin(), dispatch_dpcs_.end(), dpc_ptr);
-  if (it == dispatch_dpcs_.end()) {
+  const uint32_t index = dispatch_queue_.Find(dpc_ptr);
+  if (index == dispatch_queue_.count()) {
     return false;
   }
-  dispatch_dpcs_.erase(it);
+  dispatch_queue_.Remove(index);
   return true;
 }
 
@@ -1796,25 +1805,6 @@ void KernelState::InitializeKernelGuestGlobals() {
 
 #define offsetof32(s, m) static_cast<uint32_t>(offsetof(s, m))
 
-  host_object_type_enum_to_guest_object_type_ptr_ = {
-      {XObject::Type::Event,
-       kernel_guest_globals_ +
-           offsetof32(KernelGuestGlobals, ExEventObjectType)},
-      {XObject::Type::Semaphore,
-       kernel_guest_globals_ +
-           offsetof32(KernelGuestGlobals, ExSemaphoreObjectType)},
-      {XObject::Type::Thread,
-       kernel_guest_globals_ +
-           offsetof32(KernelGuestGlobals, ExThreadObjectType)},
-      {XObject::Type::File,
-       kernel_guest_globals_ +
-           offsetof32(KernelGuestGlobals, IoFileObjectType)},
-      {XObject::Type::Mutant,
-       kernel_guest_globals_ +
-           offsetof32(KernelGuestGlobals, ExMutantObjectType)},
-      {XObject::Type::Device,
-       kernel_guest_globals_ +
-           offsetof32(KernelGuestGlobals, IoDeviceObjectType)}};
   xboxkrnl::xeKeSetEvent(&block->UsbdBootEnumerationDoneEvent, 1, 0);
 
   // Matches the console's boot value: CPUs 2-5 take background-scheduling
@@ -1842,7 +1832,37 @@ void KernelState::InitializeKernelGuestGlobals() {
   // Start the update timer
   timestamp_timer_ = xe::threading::HighResolutionTimer::CreateRepeating(
       std::chrono::milliseconds(1),
-      [this]() { this->UpdateKeTimestampBundle(); });
+      [](void* context) {
+        static_cast<KernelState*>(context)->UpdateKeTimestampBundle();
+      },
+      this);
+}
+
+uint32_t KernelState::GuestObjectType(XObject::Type type) const {
+  uint32_t offset;
+  switch (type) {
+    case XObject::Type::Event:
+      offset = offsetof32(KernelGuestGlobals, ExEventObjectType);
+      break;
+    case XObject::Type::Semaphore:
+      offset = offsetof32(KernelGuestGlobals, ExSemaphoreObjectType);
+      break;
+    case XObject::Type::Thread:
+      offset = offsetof32(KernelGuestGlobals, ExThreadObjectType);
+      break;
+    case XObject::Type::File:
+      offset = offsetof32(KernelGuestGlobals, IoFileObjectType);
+      break;
+    case XObject::Type::Mutant:
+      offset = offsetof32(KernelGuestGlobals, ExMutantObjectType);
+      break;
+    case XObject::Type::Device:
+      offset = offsetof32(KernelGuestGlobals, IoDeviceObjectType);
+      break;
+    default:
+      return 0;
+  }
+  return kernel_guest_globals_ + offset;
 }
 
 void KernelState::InitializeXbdmCpuCounters() {

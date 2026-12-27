@@ -28,8 +28,9 @@ XIOCompletion::~XIOCompletion() = default;
 void XIOCompletion::QueueNotification(IONotification& notification) {
   {
     std::unique_lock<std::mutex> lock(notification_lock_);
-    notifications_.push(notification);
-    notification_semaphore_->Release(1, nullptr);
+    if (notifications_.Push(notification)) {
+      notification_semaphore_->Release(1, nullptr);
+    }
   }
   kernel_state()->guest_scheduler()->WakeAll();
 }
@@ -62,12 +63,7 @@ bool XIOCompletion::WaitForNotification(uint64_t wait_ticks,
   }
 
   std::unique_lock<std::mutex> lock(notification_lock_);
-  assert_false(notifications_.empty());
-
-  std::memcpy(notify, &notifications_.front(), sizeof(IONotification));
-  notifications_.pop();
-
-  return true;
+  return notifications_.Pop(notify);
 }
 
 }  // namespace kernel

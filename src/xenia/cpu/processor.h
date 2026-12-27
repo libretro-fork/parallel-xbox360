@@ -98,7 +98,10 @@ class Processor {
   }
 
   Function* QueryFunction(uint32_t address);
-  std::vector<Function*> FindFunctionsWithAddress(uint32_t address);
+  // The machine code of an instruction inside a compiled function, for landing
+  // on it, or 0. A function's first instruction is none: that would skip its
+  // prolog.
+  uintptr_t FindCodeInside(uint32_t address);
   void RemoveFunctionByAddress(uint32_t address);
   // Forgets code compiled from [address, address + length), so the next call
   // into it compiles what the guest has since written there, and records the

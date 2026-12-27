@@ -18,7 +18,6 @@
 #include <cstring>
 #include <functional>
 #include <optional>
-#include <queue>
 
 #include "libretro/core_net_options.h"
 #include "xenia/base/byte_order.h"
@@ -233,8 +232,6 @@ class XSocket : public XObject {
   mutable uint32_t last_error_ = 0;
 
   std::unique_ptr<xe::threading::Event> event_;
-  std::mutex incoming_packet_mutex_;
-  std::queue<uint8_t*> incoming_packets_;
 
   std::mutex select_mutex_;
   object_ref<XEvent> selected_event_;

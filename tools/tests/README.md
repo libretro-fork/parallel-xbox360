@@ -422,7 +422,9 @@ beside other allocations.
 pulse with nobody run in between, a set and a reset at once, headers the title
 writes itself, a semaphore where an event was, a thread that ends with a read
 still pending, requests issued as soon as the last one's status is there, and critical
-sections that are entered before they are initialized. A number after the test's name runs one group.
+sections that are entered before they are initialized. The last group has a name whose
+first handle is closed, one object given twice to a wait, listeners that are closed, and
+procedure calls taken back before they run. A number after the test's name runs one group.
 
 `run_guest_music_tests.sh` and `.cmd` send the music player's messages as a title
 does, with silent songs and a sound device that takes blocks when it is let: lists,
@@ -459,6 +461,8 @@ of random control flow against following each on its own, and `core_edram_owners
 `core_edram_owners.h` against an owner for every tile. `run_render_target_collection_tests.sh`
 does so for the render target cache itself: what 40000 draws take from each other, the
 transfers they ask for, and depth that is kept.
+`core_kernel_lists_test.c` holds `core_fifo.h`, `core_timer_heap.h`, `core_object_names.h`
+and `core_code_entries.h` against plain lists through 100000 random steps or more each.
 `run_shared_memory_watch_tests.sh` has watches taken back while another thread writes to
 the memory, with the core's `SharedMemory`.
 

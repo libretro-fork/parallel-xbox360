@@ -386,11 +386,9 @@ dword_result_t ObReferenceObjectByHandle_entry(dword_t handle,
   uint32_t native_ptr = object->guest_object();
 
   if (object_type_ptr) {
-    auto& object_types =
-        kernel_state()->host_object_type_enum_to_guest_object_type_ptr_;
-
-    if (object_types.contains(object->type())) {
-      if (object_type_ptr != object_types[object->type()]) {
+    const uint32_t known_type = kernel_state()->GuestObjectType(object->type());
+    if (known_type) {
+      if (object_type_ptr != known_type) {
         return X_STATUS_OBJECT_TYPE_MISMATCH;
       }
     } else {

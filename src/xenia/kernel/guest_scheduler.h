@@ -19,9 +19,9 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <queue>
 #include <vector>
 
+#include "xenia/base/fifo.h"
 #include "xenia/base/threading.h"
 
 namespace xe {
@@ -377,7 +377,7 @@ class GuestScheduler {
   static constexpr size_t kMaxIoPoolThreads = 4;
   std::mutex io_pool_lock_;
   std::condition_variable io_pool_cv_;
-  std::queue<HostCall*> io_pool_queue_;
+  xe::Fifo<HostCall*> io_pool_queue_;
   std::vector<std::unique_ptr<xe::threading::Thread>> io_pool_threads_;
   // Pool workers currently inside a call, under io_pool_lock_.
   size_t io_pool_busy_ = 0;

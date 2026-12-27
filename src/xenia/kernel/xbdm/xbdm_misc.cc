@@ -320,8 +320,7 @@ dword_result_t DmGetThreadList_entry(lpdword_t thread_ids_ptr,
 
   const uint32_t array_entries = *thread_ids_size_ptr;
 
-  auto thread_ids = kernel_state()->GetAllThreadIDs();
-  uint32_t thread_ids_count = static_cast<uint32_t>(thread_ids.size());
+  uint32_t thread_ids_count = kernel_state()->GetThreadIDs(nullptr, 0);
 
   if (thread_ids_count > array_entries) {
     return XBDM_BUFFER_TOO_SMALL;
@@ -337,10 +336,10 @@ dword_result_t DmGetThreadList_entry(lpdword_t thread_ids_ptr,
 
   std::memset(thread_ids_ptr, 0, array_entries * sizeof(uint32_t));
 
-  for (uint32_t i = 0; const auto thread_id : thread_ids) {
-    thread_ids_ptr[i] = thread_id;
-    i++;
-  }
+  // One may have started since.
+  thread_ids_count =
+      std::min(array_entries,
+               kernel_state()->GetThreadIDs(thread_ids_ptr, array_entries));
 
   *thread_ids_size_ptr = thread_ids_count;
 

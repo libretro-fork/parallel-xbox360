@@ -183,6 +183,10 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\shader-flow-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_kernel_lists_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\kernel-lists-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\kernel-lists-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_edram_owners_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\edram-owners-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\edram-owners-check.exe

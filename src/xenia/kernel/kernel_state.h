@@ -13,15 +13,15 @@
 #include <atomic>
 #include <bitset>
 #include <condition_variable>
-#include <deque>
 #include <functional>
 #include <optional>
-#include <list>
 #include <mutex>
 #include <vector>
 
 #include "libretro/core_pointer_pool.h"
 #include "xenia/base/bit_map.h"
+#include "xenia/base/fifo.h"
+#include "xenia/base/key_table.h"
 #include "xenia/cpu/backend/backend.h"
 #include "xenia/cpu/export_resolver.h"
 #include "xenia/kernel/blocking_io_call.h"
@@ -305,9 +305,11 @@ class KernelState {
   void OnThreadExecute(XThread* thread);
   void OnThreadExit(XThread* thread);
   object_ref<XThread> GetThreadByID(uint32_t thread_id);
-  std::vector<uint32_t> GetAllThreadIDs();
+  // Returns how many there are, of which |ids| has the first |capacity|.
+  uint32_t GetThreadIDs(xe::be<uint32_t>* ids, uint32_t capacity);
 
   void RegisterNotifyListener(XNotifyListener* listener);
+  void UnregisterNotifyListener(XNotifyListener* listener);
   void BroadcastNotification(XNotificationID id, uint32_t data);
 
   util::NativeList* dpc_list() { return &dpc_list_; }
@@ -434,8 +436,9 @@ class KernelState {
 
   // Must be guarded by the global critical region.
   util::ObjectTable object_table_;
-  std::unordered_map<uint32_t, XThread*> threads_by_id_;
-  std::vector<object_ref<XNotifyListener>> notify_listeners_;
+  xe::KeyTable<uint32_t, XThread*> threads_by_id_;
+  // Not kept alive by it: each takes itself off as it goes.
+  xe::Fifo<XNotifyListener*> notify_listeners_;
   bool has_notified_startup_ = false;
   bool has_notified_live_startup_ = false;
   bool has_notified_xmp_startup_ = false;
@@ -454,14 +457,26 @@ class KernelState {
   // cancel holding the global lock can be waiting for it.
   std::mutex dispatch_mutex_;
   std::condition_variable dispatch_cond_;
-  std::list<std::function<void()>> dispatch_queue_;
-  // KDPCs queued on the dispatch thread that haven't started.
-  std::vector<uint32_t> dispatch_dpcs_;
+  struct DeferredOverlapped {
+    std::function<X_RESULT(uint32_t&, uint32_t&)> completion_callback;
+    std::function<void()> pre_callback;
+    std::function<void()> post_callback;
+    uint32_t overlapped_ptr;
+  };
+  // A KDPC that has not started, or else an overlapped request to complete.
+  struct Dispatch {
+    uint32_t dpc_ptr;
+    uint32_t arg1;
+    uint32_t arg2;
+    DeferredOverlapped* overlapped;
+  };
+  xe::Fifo<Dispatch> dispatch_queue_;
+  void RunDispatch(const Dispatch& dispatch);
 
   // DPCs queued to each guest processor and the thread that runs them there.
   struct ProcessorDpcs {
     std::mutex lock;
-    std::deque<uint32_t> queue;
+    xe::Fifo<uint32_t> queue;
     object_ref<XEvent> event;
     object_ref<XHostThread> thread;
     std::atomic<bool> started{false};
@@ -481,8 +496,8 @@ class KernelState {
 
  public:
   uint32_t dash_context_ = 0;
-  std::unordered_map<XObject::Type, uint32_t>
-      host_object_type_enum_to_guest_object_type_ptr_;
+  // The guest's object type of a host object's, or 0 for one it has none for.
+  uint32_t GuestObjectType(XObject::Type type) const;
   uint32_t GetKernelGuestGlobals() const { return kernel_guest_globals_; }
  private:
   std::shared_ptr<SocketIoContext> socket_io_context_;

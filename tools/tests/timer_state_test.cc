@@ -36,7 +36,7 @@ int main() {
   test_state state;
   CHECK(retro_eventcount_init(&state.changed));
   auto retained = QueueTimerOnce([](void *) { CHECK(false); }, nullptr,
-                                clock::now() + std::chrono::hours(1)).lock();
+                                clock::now() + std::chrono::hours(1));
   CHECK(retained);
   CHECK(PauseTimerQueueForState(2000000));
   for (unsigned i = 0; i < 2000; ++i) {
@@ -46,7 +46,7 @@ int main() {
       value->self->Disarm();
       retro_atomic_fetch_add_int(&value->calls, 1);
       retro_eventcount_notify(&value->changed);
-    }, &state, clock::now(), std::chrono::microseconds(1)).lock();
+    }, &state, clock::now(), std::chrono::microseconds(1));
     CHECK(state.self);
     CHECK(retro_atomic_load_acquire_int(&state.calls) == static_cast<int>(i));
     ResumeTimerQueueFromState();

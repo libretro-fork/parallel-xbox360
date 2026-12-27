@@ -349,8 +349,8 @@ void GuestScheduler::Shutdown() {
   }
   {
     std::lock_guard<std::mutex> lock(io_pool_lock_);
-    for (; !io_pool_queue_.empty(); io_pool_queue_.pop()) {
-      drop(io_pool_queue_.front());
+    for (HostCall* call; io_pool_queue_.Pop(&call);) {
+      drop(call);
     }
   }
   // Everything still linked is unreachable now that the dispatch threads are
@@ -1107,14 +1107,13 @@ void GuestScheduler::StartPoolWorkerLocked() {
 bool GuestScheduler::EnqueuePoolCall(HostCall* call) {
   {
     std::lock_guard<std::mutex> lock(io_pool_lock_);
-    if (shutting_down_.load()) {
+    if (shutting_down_.load() || !io_pool_queue_.Push(call)) {
       return false;
     }
-    io_pool_queue_.push(call);
     // Queued work counts as well as running work. In a burst every call can
     // arrive before a worker has picked any up, and a busy count alone would
     // see an idle pool and never grow it.
-    if (io_pool_busy_ + io_pool_queue_.size() > io_pool_threads_.size() &&
+    if (io_pool_busy_ + io_pool_queue_.count() > io_pool_threads_.size() &&
         io_pool_threads_.size() < kMaxIoPoolThreads) {
       StartPoolWorkerLocked();
     }
@@ -1127,12 +1126,11 @@ void GuestScheduler::IoPoolWorkerLoop() {
   Profiler::ThreadEnter("GuestScheduler IO Pool");
   std::unique_lock<std::mutex> lock(io_pool_lock_);
   while (!shutting_down_.load()) {
-    if (io_pool_queue_.empty()) {
+    HostCall* call;
+    if (!io_pool_queue_.Pop(&call)) {
       io_pool_cv_.wait(lock);
       continue;
     }
-    HostCall* call = io_pool_queue_.front();
-    io_pool_queue_.pop();
     ++io_pool_busy_;
     lock.unlock();
     RunBlockingCall(call);

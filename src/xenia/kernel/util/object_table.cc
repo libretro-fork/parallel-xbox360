@@ -43,6 +43,7 @@ void ObjectTable::Reset() {
     xe_handle_table_free(table);
   }
   xe_native_objects_free(&native_objects_);
+  xe_object_names_free(&names_);
 }
 
 object_ref<XObject> ObjectTable::LookupNative(uint32_t guest_ptr) {
@@ -193,9 +194,12 @@ X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
 
     XELOGD("Removed handle:{:08X} for {}", handle, typeid(*object).name());
 
-    // Remove object name from mapping to prevent naming collision.
+    // Its name is free again with the last handle that it was opened by.
     if (!object->name().empty()) {
-      RemoveNameMapping(object->name());
+      const xe_handle_list* left = object->handle_list();
+      xe_object_names_close(&names_, object->name().data(),
+                            object->name().size(), handle,
+                            left->count ? left->items[0] : 0);
     }
     // Release now that the object has been removed from the table.
     object->Release();
@@ -281,35 +285,25 @@ X_HANDLE ObjectTable::TranslateHandle(X_HANDLE handle) {
 X_STATUS ObjectTable::AddNameMapping(const std::string_view name,
                                      X_HANDLE handle) {
   auto global_lock = global_critical_region_.Acquire();
-  if (name_table_.count(string_key_case(name))) {
-    return X_STATUS_OBJECT_NAME_COLLISION;
-  }
-  name_table_.insert({string_key_case::create(name), handle});
-  return X_STATUS_SUCCESS;
-}
-
-void ObjectTable::RemoveNameMapping(const std::string_view name) {
-  // Names are case-insensitive.
-  auto global_lock = global_critical_region_.Acquire();
-  auto it = name_table_.find(string_key_case(name));
-  if (it != name_table_.end()) {
-    name_table_.erase(it);
-  }
+  return xe_object_names_add(&names_, name.data(), name.size(), handle)
+             ? X_STATUS_SUCCESS
+             : X_STATUS_OBJECT_NAME_COLLISION;
 }
 
 X_STATUS ObjectTable::GetObjectByName(const std::string_view name,
                                       X_HANDLE* out_handle) {
   // Names are case-insensitive.
   auto global_lock = global_critical_region_.Acquire();
-  auto it = name_table_.find(string_key_case(name));
-  if (it == name_table_.end()) {
+  const X_HANDLE handle =
+      xe_object_names_find(&names_, name.data(), name.size());
+  if (!handle) {
     *out_handle = X_INVALID_HANDLE_VALUE;
     return X_STATUS_OBJECT_NAME_NOT_FOUND;
   }
-  *out_handle = it->second;
+  *out_handle = handle;
 
   // We need to ref the handle. I think.
-  auto obj = LookupObject(it->second, true);
+  auto obj = LookupObject(handle, true);
   if (obj) {
     obj->RetainHandle();
     obj->Release();

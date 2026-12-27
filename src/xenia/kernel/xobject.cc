@@ -113,9 +113,6 @@ X_STATUS XObject::Delete() {
     // Fake return value for api-scanner
     return X_STATUS_SUCCESS;
   } else {
-    if (!name_.empty()) {
-      kernel_state_->object_table()->RemoveNameMapping(name_);
-    }
     return kernel_state_->object_table()->RemoveHandle(handles_.items[0]);
   }
 }
@@ -393,33 +390,25 @@ static xe::threading::WaitHandle* AlwaysSignaledHandle(size_t slot) {
 
 void CooperativeWaiterFifo::Add(XThread* thread) {
   std::lock_guard<std::mutex> lock(lock_);
-  for (auto* w : waiters_) {
-    if (w == thread) {
-      return;  // already queued
-    }
+  if (waiters_.Find(thread) == waiters_.count()) {
+    waiters_.Push(thread);
   }
-  waiters_.push_back(thread);
 }
 
 bool CooperativeWaiterFifo::Remove(XThread* thread) {
   std::lock_guard<std::mutex> lock(lock_);
-  for (auto it = waiters_.begin(); it != waiters_.end(); ++it) {
-    if (*it == thread) {
-      waiters_.erase(it);
-      break;
-    }
-  }
-  return !waiters_.empty();
+  waiters_.Remove(waiters_.Find(thread));
+  return waiters_.count() != 0;
 }
 
 bool CooperativeWaiterFifo::MayAcquire(XThread* thread) {
   std::lock_guard<std::mutex> lock(lock_);
-  return waiters_.empty() || waiters_.front() == thread;
+  return !waiters_.count() || waiters_[0] == thread;
 }
 
 XThread* CooperativeWaiterFifo::Front() {
   std::lock_guard<std::mutex> lock(lock_);
-  return waiters_.empty() ? nullptr : waiters_.front();
+  return waiters_.count() ? waiters_[0] : nullptr;
 }
 
 void XObject::WakeCooperativeWaiters() {
@@ -754,10 +743,19 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
 
   // Resolved per caller, so a mutant this thread already owns cannot deadlock
   // a WaitAll on itself.
+  // An object given twice to a WaitAll is one to wait for: hosts do not take
+  // it again.
+  uint32_t host_count = 0;
   auto resolve_handles = [&]() {
+    host_count = 0;
     for (size_t i = 0; i < count; ++i) {
-      wait_handles[i] = objects[i]->GetWaitHandleForCurrentThread(i);
-      assert_not_null(wait_handles[i]);
+      xe::threading::WaitHandle* const wait_handle =
+          objects[i]->GetWaitHandleForCurrentThread(i);
+      assert_not_null(wait_handle);
+      if (wait_type || std::find(wait_handles, wait_handles + host_count,
+                                 wait_handle) == wait_handles + host_count) {
+        wait_handles[host_count++] = wait_handle;
+      }
     }
   };
   resolve_handles();
@@ -824,7 +822,7 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
               if (self->cooperative_wait_queues().signaled_by) {
                 return X_STATUS_SUCCESS;
               }
-              auto r = xe::threading::WaitAny(wait_handles, count,
+              auto r = xe::threading::WaitAny(wait_handles, host_count,
                                               alertable ? true : false,
                                               std::chrono::milliseconds(0));
               switch (r.first) {
@@ -852,7 +850,7 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
                   return X_STATUS_UNSUCCESSFUL;
               }
             }
-            auto r = xe::threading::WaitAll(wait_handles, count,
+            auto r = xe::threading::WaitAll(wait_handles, host_count,
                                             alertable ? true : false,
                                             std::chrono::milliseconds(0));
             switch (r) {
@@ -914,12 +912,12 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
   X_STATUS status;
   uint32_t boost_increment = 0;
   if (wait_type) {
-    auto result = xe::threading::WaitAny(wait_handles, count,
+    auto result = xe::threading::WaitAny(wait_handles, host_count,
                                          alertable ? true : false, timeout_ms);
     while (result.first == xe::threading::WaitResult::kUserCallback &&
            RunKernelApcsForHostWait(alertable != 0)) {
       resolve_handles();
-      result = xe::threading::WaitAny(wait_handles, count,
+      result = xe::threading::WaitAny(wait_handles, host_count,
                                       alertable ? true : false, remaining());
     }
     switch (result.first) {
@@ -946,12 +944,12 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
         break;
     }
   } else {
-    auto result = xe::threading::WaitAll(wait_handles, count,
+    auto result = xe::threading::WaitAll(wait_handles, host_count,
                                          alertable ? true : false, timeout_ms);
     while (result == xe::threading::WaitResult::kUserCallback &&
            RunKernelApcsForHostWait(alertable != 0)) {
       resolve_handles();
-      result = xe::threading::WaitAll(wait_handles, count,
+      result = xe::threading::WaitAll(wait_handles, host_count,
                                       alertable ? true : false, remaining());
     }
     switch (result) {
