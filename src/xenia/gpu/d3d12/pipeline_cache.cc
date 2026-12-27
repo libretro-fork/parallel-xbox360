@@ -577,14 +577,21 @@ bool BuildNativeTextureLayout(const SpirvShader& shader, XeDxilTextureLayout& la
     }
     layout.used_texture_mask = shader.GetUsedTextureMaskAfterTranslation();
   }
-  for (const auto& binding : shader.texture_bindings()) {
-    const auto& source = binding.fetch_instr;
-    if (!source.result.GetUsedResultComponents()) continue;
+  if (!shader.texture_fetches_known()) return false;
+  const xe_view_list& fetches = shader.texture_fetches();
+  for (uint32_t i = 0; i < fetches.count; ++i) {
+    const uint32_t fetch = xe_views(&fetches)[i].key;
+    if (!XE_FETCH_GET(XE_FETCH_USED, fetch)) continue;
     XeDxilTextureInstruction instruction = {};
-    instruction.opcode = uint32_t(source.opcode); instruction.constant_index = binding.fetch_constant; instruction.dimension = uint32_t(source.dimension);
-    instruction.mag_filter = uint32_t(source.attributes.mag_filter); instruction.min_filter = uint32_t(source.attributes.min_filter);
-    instruction.mip_filter = uint32_t(source.attributes.mip_filter); instruction.aniso_filter = uint32_t(source.attributes.aniso_filter);
-    instruction.computed_lod = source.attributes.use_computed_lod; instruction.register_gradients = source.attributes.use_register_gradients;
+    instruction.opcode = XE_FETCH_GET(XE_FETCH_OPCODE, fetch);
+    instruction.constant_index = XE_FETCH_GET(XE_FETCH_CONSTANT, fetch);
+    instruction.dimension = XE_FETCH_GET(XE_FETCH_DIMENSION, fetch);
+    instruction.mag_filter = XE_FETCH_GET(XE_FETCH_MAG, fetch);
+    instruction.min_filter = XE_FETCH_GET(XE_FETCH_MIN, fetch);
+    instruction.mip_filter = XE_FETCH_GET(XE_FETCH_MIP, fetch);
+    instruction.aniso_filter = XE_FETCH_GET(XE_FETCH_ANISO, fetch);
+    instruction.computed_lod = XE_FETCH_GET(XE_FETCH_COMPUTED_LOD, fetch);
+    instruction.register_gradients = XE_FETCH_GET(XE_FETCH_GRADIENTS, fetch);
     if (!xe_dxil_texture_layout_add(&layout,&instruction,pixel)) return false;
   }
   return true;

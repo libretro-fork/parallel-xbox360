@@ -2728,7 +2728,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           xenos::PrimitiveType::kRectangleList &&
       primitive_processing_result.host_primitive_type !=
           xenos::PrimitiveType::kQuadList &&
-      vertex_shader->texture_bindings().empty() &&
+      !vertex_shader->texture_fetches().count &&
       !vertex_shader->uses_subroutine_calls() &&
       vertex_shader->memexport_eM_written() == 0 &&
       vertex_shader->constant_register_map().loop_bitmap == 0;

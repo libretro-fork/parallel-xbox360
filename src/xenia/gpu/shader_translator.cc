@@ -112,11 +112,10 @@ void Shader::AnalyzeUcode(StringBuffer* ucode_disasm_buffer) {
   if (ucode_disasm_buffer) ucode_disasm_buffer->Reset();
   VertexFetchInstruction previous_vfetch_full;
   std::memset(&previous_vfetch_full, 0, sizeof(previous_vfetch_full));
-  uint32_t unique_texture_bindings = 0;
   // Forward-only execution never reenters a label. The first scan already
   // established whether write-set tracking is needed.
   if (uses_subroutine_calls_ || has_backward_jump) {
-    cf_register_components_written_.assign(cf_pair_index_bound_ * 2, 0);
+    xe_shader_flow_track_registers(&flow_, cf_pair_index_bound_ * 2);
   }
   for (uint32_t i = 0; i < cf_pair_index_bound_; ++i) {
     ControlFlowInstruction cf_ab[2];
@@ -142,7 +141,7 @@ void Shader::AnalyzeUcode(StringBuffer* ucode_disasm_buffer) {
           ParsedExecInstruction instr;
           ParseControlFlowExec(cf.exec, cf_index, instr);
           GatherExecInformation(instr, previous_vfetch_full,
-                                unique_texture_bindings, ucode_disasm_buffer);
+                                ucode_disasm_buffer);
         } break;
         case ControlFlowOpcode::kCondExec:
         case ControlFlowOpcode::kCondExecEnd:
@@ -152,14 +151,14 @@ void Shader::AnalyzeUcode(StringBuffer* ucode_disasm_buffer) {
           ParsedExecInstruction instr;
           ParseControlFlowCondExec(cf.cond_exec, cf_index, instr);
           GatherExecInformation(instr, previous_vfetch_full,
-                                unique_texture_bindings, ucode_disasm_buffer);
+                                ucode_disasm_buffer);
         } break;
         case ControlFlowOpcode::kCondExecPred:
         case ControlFlowOpcode::kCondExecPredEnd: {
           ParsedExecInstruction instr;
           ParseControlFlowCondExecPred(cf.cond_exec_pred, cf_index, instr);
           GatherExecInformation(instr, previous_vfetch_full,
-                                unique_texture_bindings, ucode_disasm_buffer);
+                                ucode_disasm_buffer);
         } break;
         case ControlFlowOpcode::kLoopStart: {
           ParsedLoopStartInstruction instr;
@@ -221,22 +220,21 @@ void Shader::AnalyzeUcode(StringBuffer* ucode_disasm_buffer) {
   // the jumps back overlapping it. With subroutines, anything may be executed
   // before returning to a label.
   uint32_t cf_index_count = cf_pair_index_bound_ * 2;
-  if (uses_subroutine_calls_ || has_backward_jump) {
-    reentered_label_register_components_written_.assign(cf_index_count, 0);
-  }
-  if (uses_subroutine_calls_) {
-    const uint64_t all_written = xe_shader_reentry_all(
-        cf_register_components_written_.data(), cf_index_count);
+  uint64_t* const reentered =
+      flow_.registers ? flow_.registers + cf_index_count : nullptr;
+  if (!flow_.registers) {
+    // Nothing is reentered, or nothing is known (xe_shader_flow_reentered).
+  } else if (uses_subroutine_calls_) {
+    const uint64_t all_written =
+        xe_shader_reentry_all(flow_.registers, cf_index_count);
     // Borrow the already-owned labels; copying a second tree was unnecessary.
     for (uint32_t label : label_addresses_) {
-      if (label < cf_index_count)
-        reentered_label_register_components_written_[label] = all_written;
+      if (label < cf_index_count) reentered[label] = all_written;
     }
   } else if (has_backward_jump) {
-    const bool reentry_valid = xe_shader_reentry_analyze(
-        ucode_data_.data(), ucode_data_.size(),
-        cf_register_components_written_.data(),
-        reentered_label_register_components_written_.data(), cf_index_count);
+    const bool reentry_valid =
+        xe_shader_reentry_analyze(ucode_data_.data(), ucode_data_.size(),
+                                  flow_.registers, reentered, cf_index_count);
     assert_true(reentry_valid);
     (void)reentry_valid;
   }
@@ -255,127 +253,15 @@ void Shader::AnalyzeUcode(StringBuffer* ucode_disasm_buffer) {
     }
   }
 
-  if (!cf_memexport_info_.empty()) {
-    // Gather potentially "dirty" memexport elements before each control flow
-    // instruction. `alloc` (any, not only `export`) flushes the previous memory
-    // export. On the guest GPU, yielding / serializing also terminates memory
-    // exports, but for simplicity disregarding that, as that functionally does
-    // nothing compared to flushing the previous memory export only at `alloc`
-    // or even only specifically at `alloc export`, Microsoft's validator checks
-    // if eM# aren't written after a `serialize`.
-    std::vector<uint32_t> successor_stack;
-    for (uint32_t i = 0; i < cf_pair_index_bound_; ++i) {
-      ControlFlowInstruction eM_writing_cf_ab[2];
-      UnpackControlFlowInstructions(ucode_data_.data() + i * 3,
-                                    eM_writing_cf_ab);
-      for (uint32_t j = 0; j < 2; ++j) {
-        uint32_t eM_writing_cf_index = i * 2 + j;
-        uint32_t eM_written_by_cf_instr =
-            cf_memexport_info_[eM_writing_cf_index]
-                .eM_potentially_written_by_exec;
-        if (eM_writing_cf_ab[j].opcode() == ControlFlowOpcode::kCondCall) {
-          // Until subroutine calls are handled accurately, assume that all eM#
-          // have potentially been written by the subroutine for simplicity.
-          eM_written_by_cf_instr = memexport_eM_written_;
-        }
-        if (!eM_written_by_cf_instr) {
-          continue;
-        }
-
-        // If the control flow instruction potentially results in any eM# being
-        // written, mark those eM# as potentially written before each successor.
-        bool is_successor_graph_head = true;
-        successor_stack.push_back(eM_writing_cf_index);
-        while (!successor_stack.empty()) {
-          uint32_t successor_cf_index = successor_stack.back();
-          successor_stack.pop_back();
-          if (successor_cf_index >= cf_index_count) {
-            // Off the end of the program, by going on or by a jump.
-            memexport_eM_potentially_written_before_end_ |=
-                eM_written_by_cf_instr;
-            continue;
-          }
-
-          ControlFlowMemExportInfo& successor_memexport_info =
-              cf_memexport_info_[successor_cf_index];
-          if ((successor_memexport_info.eM_potentially_written_before &
-               eM_written_by_cf_instr) == eM_written_by_cf_instr) {
-            // Already marked as written before this instruction (and thus
-            // before all its successors too). Possibly this instruction is in a
-            // loop, in this case an instruction may succeed itself. The other
-            // paths are still to be gone.
-            continue;
-          }
-          // The first instruction in the traversal is the writing instruction
-          // itself, not its successor. However, if it has been visited by the
-          // traversal twice, it's in a loop, so it succeeds itself, and thus
-          // writes from it are potentially done before it too.
-          if (!is_successor_graph_head) {
-            successor_memexport_info.eM_potentially_written_before |=
-                eM_written_by_cf_instr;
-          }
-          is_successor_graph_head = false;
-
-          ControlFlowInstruction successor_cf_ab[2];
-          UnpackControlFlowInstructions(
-              ucode_data_.data() + (successor_cf_index >> 1) * 3,
-              successor_cf_ab);
-          const ControlFlowInstruction& successor_cf =
-              successor_cf_ab[successor_cf_index & 1];
-
-          bool next_instr_is_new_successor = true;
-          switch (successor_cf.opcode()) {
-            case ControlFlowOpcode::kExecEnd:
-              // One successor: end.
-              memexport_eM_potentially_written_before_end_ |=
-                  eM_written_by_cf_instr;
-              next_instr_is_new_successor = false;
-              break;
-            case ControlFlowOpcode::kCondExecEnd:
-            case ControlFlowOpcode::kCondExecPredEnd:
-            case ControlFlowOpcode::kCondExecPredCleanEnd:
-              // Two successors: next, end.
-              memexport_eM_potentially_written_before_end_ |=
-                  eM_written_by_cf_instr;
-              break;
-            case ControlFlowOpcode::kLoopStart:
-              // Two successors: next, skip.
-              successor_stack.push_back(successor_cf.loop_start.address());
-              break;
-            case ControlFlowOpcode::kLoopEnd:
-              // Two successors: next, repeat.
-              successor_stack.push_back(successor_cf.loop_end.address());
-              break;
-            case ControlFlowOpcode::kCondCall:
-              // Two successors: next, target.
-              successor_stack.push_back(successor_cf.cond_call.address());
-              break;
-            case ControlFlowOpcode::kReturn:
-              // Currently treating all subroutine calls as potentially writing
-              // all eM# for simplicity, so just exit the subroutine.
-              next_instr_is_new_successor = false;
-              break;
-            case ControlFlowOpcode::kCondJmp:
-              // One or two successors: next if conditional, target.
-              successor_stack.push_back(successor_cf.cond_jmp.address());
-              if (successor_cf.cond_jmp.is_unconditional()) {
-                next_instr_is_new_successor = false;
-              }
-              break;
-            case ControlFlowOpcode::kAlloc:
-              // Any `alloc` ends the previous export.
-              next_instr_is_new_successor = false;
-              break;
-            default:
-              break;
-          }
-          if (next_instr_is_new_successor) {
-            successor_stack.push_back(successor_cf_index + 1);
-          }
-        }
-      }
-    }
-  }
+  // Potentially "dirty" memexport elements before each control flow
+  // instruction. `alloc` (any, not only `export`) flushes the previous memory
+  // export. On the guest GPU, yielding / serializing also terminates memory
+  // exports, but for simplicity disregarding that, as that functionally does
+  // nothing compared to flushing the previous memory export only at `alloc`
+  // or even only specifically at `alloc export`, Microsoft's validator checks
+  // if eM# aren't written after a `serialize`.
+  memexport_eM_potentially_written_before_end_ = xe_shader_flow_follow_exports(
+      &flow_, ucode_data_.data(), ucode_data_.size());
 
   is_ucode_analyzed_ = true;
 
@@ -409,7 +295,7 @@ uint32_t Shader::GetInterpolatorInputMask(reg::SQ_PROGRAM_CNTL sq_program_cntl,
 void Shader::GatherExecInformation(
     const ParsedExecInstruction& instr,
     ucode::VertexFetchInstruction& previous_vfetch_full,
-    uint32_t& unique_texture_bindings, StringBuffer* ucode_disasm_buffer) {
+    StringBuffer* ucode_disasm_buffer) {
   if (ucode_disasm_buffer) instr.Disassemble(ucode_disasm_buffer);
   uint32_t sequence = instr.sequence;
   // Instructions past the end of the shader are none.
@@ -431,7 +317,6 @@ void Shader::GatherExecInformation(
                                      previous_vfetch_full, ucode_disasm_buffer);
       } else {
         GatherTextureFetchInformation(op.texture_fetch(), instr.dword_index,
-                                      unique_texture_bindings,
                                       ucode_disasm_buffer);
       }
     } else {
@@ -460,58 +345,21 @@ void Shader::GatherVertexFetchInformation(
       GatherOperandInformation(fetch_instr.operands[i]);
     }
   }
-
-  // Don't bother setting up a binding for an instruction that fetches nothing.
-  // In case of vfetch_full, however, it may still be used to set up addressing
-  // for the subsequent vfetch_mini, so operand information must still be
-  // gathered.
-  if (!fetch_instr.result.GetUsedResultComponents()) {
-    return;
-  }
-
-  // Try to allocate an attribute on an existing binding.
-  // If no binding for this fetch slot is found create it.
-  using VertexBinding = Shader::VertexBinding;
-  VertexBinding::Attribute* attrib = nullptr;
-  for (auto& vertex_binding : vertex_bindings_) {
-    if (vertex_binding.fetch_constant == op.fetch_constant_index()) {
-      // It may not hold that all strides are equal, but I hope it does.
-
-      vertex_binding.attributes.push_back({});
-      attrib = &vertex_binding.attributes.back();
-      break;
-    }
-  }
-  if (!attrib) {
-    assert_not_zero(fetch_instr.attributes.stride);
-    VertexBinding vertex_binding;
-    vertex_binding.binding_index = int(vertex_bindings_.size());
-    vertex_binding.fetch_constant = op.fetch_constant_index();
-    vertex_binding.stride_words = fetch_instr.attributes.stride;
-    vertex_binding.attributes.push_back({});
-    vertex_bindings_.emplace_back(std::move(vertex_binding));
-    attrib = &vertex_bindings_.back().attributes.back();
-  }
-
-  // Populate attribute.
-  attrib->fetch_instr = fetch_instr;
 }
 
 void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
                                            uint32_t exec_cf_index,
-                                           uint32_t& unique_texture_bindings,
                                            StringBuffer* ucode_disasm_buffer) {
-  TextureBinding binding;
-  ParseTextureFetchInstruction(op, binding.fetch_instr);
-  if (ucode_disasm_buffer) binding.fetch_instr.Disassemble(ucode_disasm_buffer);
+  ParsedTextureFetchInstruction fetch_instr;
+  ParseTextureFetchInstruction(op, fetch_instr);
+  if (ucode_disasm_buffer) fetch_instr.Disassemble(ucode_disasm_buffer);
 
-  GatherFetchResultInformation(binding.fetch_instr.result, exec_cf_index);
-  for (size_t i = 0; i < binding.fetch_instr.operand_count; ++i) {
-    GatherOperandInformation(binding.fetch_instr.operands[i]);
+  GatherFetchResultInformation(fetch_instr.result, exec_cf_index);
+  for (size_t i = 0; i < fetch_instr.operand_count; ++i) {
+    GatherOperandInformation(fetch_instr.operands[i]);
   }
-  const InstructionOperand& coordinates_operand =
-      binding.fetch_instr.operands[0];
-  if (binding.fetch_instr.CanSnapToTexelCenter(false) &&
+  const InstructionOperand& coordinates_operand = fetch_instr.operands[0];
+  if (fetch_instr.CanSnapToTexelCenter(false) &&
       coordinates_operand.storage_source ==
           InstructionStorageSource::kRegister &&
       coordinates_operand.storage_addressing_mode ==
@@ -521,7 +369,7 @@ void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
                                          << coordinates_operand.storage_index;
   }
 
-  if (binding.fetch_instr.result.GetUsedResultComponents()) {
+  if (fetch_instr.result.GetUsedResultComponents()) {
     uses_texture_fetch_instruction_results_ = true;
   }
 
@@ -535,23 +383,24 @@ void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
       // Continue.
       break;
   }
-  binding.binding_index = -1;
-  binding.fetch_constant = binding.fetch_instr.operands[1].storage_index;
-
-  // Check and see if this fetch constant was previously used...
-  for (auto& tex_binding : texture_bindings_) {
-    if (tex_binding.fetch_constant == binding.fetch_constant) {
-      binding.binding_index = tex_binding.binding_index;
-      break;
-    }
+  const uint32_t fetch =
+      XE_FETCH_PUT(XE_FETCH_OPCODE, fetch_instr.opcode) |
+      XE_FETCH_PUT(XE_FETCH_CONSTANT, fetch_instr.operands[1].storage_index) |
+      XE_FETCH_PUT(XE_FETCH_DIMENSION, fetch_instr.dimension) |
+      XE_FETCH_PUT(XE_FETCH_MAG, fetch_instr.attributes.mag_filter) |
+      XE_FETCH_PUT(XE_FETCH_MIN, fetch_instr.attributes.min_filter) |
+      XE_FETCH_PUT(XE_FETCH_MIP, fetch_instr.attributes.mip_filter) |
+      XE_FETCH_PUT(XE_FETCH_ANISO, fetch_instr.attributes.aniso_filter) |
+      XE_FETCH_PUT(XE_FETCH_USED,
+                   fetch_instr.result.GetUsedResultComponents() != 0) |
+      XE_FETCH_PUT(XE_FETCH_COMPUTED_LOD,
+                   fetch_instr.attributes.use_computed_lod) |
+      XE_FETCH_PUT(XE_FETCH_GRADIENTS,
+                   fetch_instr.attributes.use_register_gradients);
+  if (!xe_view_find(&texture_fetches_, fetch) &&
+      !xe_view_add(&texture_fetches_, fetch, 0)) {
+    texture_fetches_known_ = false;
   }
-
-  if (binding.binding_index == -1) {
-    // Assign a unique binding index.
-    binding.binding_index = unique_texture_bindings++;
-  }
-
-  texture_bindings_.emplace_back(std::move(binding));
 }
 
 void Shader::GatherAluInstructionInformation(
@@ -652,15 +501,13 @@ void Shader::GatherFetchResultInformation(const InstructionResult& result,
 
 void Shader::GatherRegisterWriteInformation(const InstructionResult& result,
                                             uint32_t exec_cf_index) {
-  if (cf_register_components_written_.empty()) return;
-  uint64_t& cf_components_written =
-      cf_register_components_written_[exec_cf_index];
   if (result.storage_addressing_mode !=
       InstructionStorageAddressingMode::kAbsolute) {
-    cf_components_written = ~UINT64_C(0);
+    xe_shader_flow_write_registers(&flow_, exec_cf_index, ~UINT64_C(0));
   } else if (result.storage_index < 16) {
-    cf_components_written |= uint64_t(result.GetUsedWriteMask())
-                             << (result.storage_index * 4);
+    xe_shader_flow_write_registers(&flow_, exec_cf_index,
+                                   uint64_t(result.GetUsedWriteMask())
+                                       << (result.storage_index * 4));
   }
 }
 
@@ -689,11 +536,8 @@ void Shader::GatherAluResultInformation(const InstructionResult& result,
       break;
     case InstructionStorageTarget::kExportData:
       memexport_eM_written_ |= uint8_t(1) << result.storage_index;
-      if (cf_memexport_info_.empty()) {
-        cf_memexport_info_.resize(2 * cf_pair_index_bound_);
-      }
-      cf_memexport_info_[exec_cf_index].eM_potentially_written_by_exec |=
-          uint32_t(1) << result.storage_index;
+      xe_shader_flow_write_export(&flow_, cf_pair_index_bound_ * 2,
+                                  exec_cf_index, result.storage_index);
       break;
     case InstructionStorageTarget::kColor:
       writes_color_targets_ |= uint32_t(1) << result.storage_index;
@@ -711,7 +555,7 @@ ShaderTranslator::ShaderTranslator() = default;
 ShaderTranslator::~ShaderTranslator() = default;
 
 void ShaderTranslator::Reset() {
-  errors_.clear();
+  had_fatal_error_ = false;
   std::memset(&previous_vfetch_full_, 0, sizeof(previous_vfetch_full_));
 }
 
@@ -760,16 +604,7 @@ bool ShaderTranslator::TranslateAnalyzedShader(
   }
 
   translation.translated_binary_ = CompleteTranslation();
-  translation.errors_ = std::move(errors_);
-
-  bool is_valid = true;
-  for (const auto& error : translation.errors_) {
-    if (error.is_fatal) {
-      is_valid = false;
-      break;
-    }
-  }
-  xe_shader_set_valid(&translation.publication_state_, is_valid);
+  xe_shader_set_valid(&translation.publication_state_, !had_fatal_error_);
 
   PostTranslation();
   if (translation.is_valid() && !translation.PrepareForPublication()) {
@@ -794,12 +629,9 @@ bool ShaderTranslator::TranslateAnalyzedShader(
 
 void ShaderTranslator::EmitTranslationError(const char* message,
                                             bool is_fatal) {
-  Shader::Error error;
-  error.is_fatal = is_fatal;
-  error.message = message;
-  // TODO(benvanik): location information.
-  errors_.push_back(std::move(error));
-  XELOGE("Shader translation {}error: {}", is_fatal ? "fatal " : "", message);
+  had_fatal_error_ |= is_fatal;
+  XELOGE("Shader {:016X}: {}{}", current_shader().ucode_data_hash(), message,
+         is_fatal ? "" : " (it is left out)");
 }
 
 void ShaderTranslator::TranslateControlFlowInstruction(
@@ -856,13 +688,9 @@ void ShaderTranslator::TranslateControlFlowInstruction(
     case ControlFlowOpcode::kAlloc: {
       ParsedAllocInstruction instr;
       ParseControlFlowAlloc(cf.alloc, cf_index_, is_vertex_shader(), instr);
-      const std::vector<Shader::ControlFlowMemExportInfo>& cf_memexport_info =
-          current_shader().cf_memexport_info();
-      ProcessAllocInstruction(instr,
-                              instr.dword_index < cf_memexport_info.size()
-                                  ? cf_memexport_info[instr.dword_index]
-                                        .eM_potentially_written_before
-                                  : 0);
+      ProcessAllocInstruction(
+          instr, current_shader().memexport_eM_potentially_written_before(
+                     instr.dword_index));
     } break;
     case ControlFlowOpcode::kMarkVsFetchDone:
       break;
@@ -1004,13 +832,9 @@ void ParseControlFlowAlloc(const ControlFlowAllocInstruction& cf,
 void ShaderTranslator::TranslateExecInstructions(
     const ParsedExecInstruction& instr) {
   ProcessExecInstructionBegin(instr);
-
-  const std::vector<Shader::ControlFlowMemExportInfo>& cf_memexport_info =
-      current_shader().cf_memexport_info();
   uint8_t eM_potentially_written_before =
-      instr.dword_index < cf_memexport_info.size()
-          ? cf_memexport_info[instr.dword_index].eM_potentially_written_before
-          : 0;
+      current_shader().memexport_eM_potentially_written_before(
+          instr.dword_index);
 
   const uint32_t* ucode_dwords = current_shader().ucode_data().data();
   uint32_t sequence = instr.sequence;

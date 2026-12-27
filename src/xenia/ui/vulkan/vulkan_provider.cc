@@ -43,7 +43,7 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(
   }
 #endif
 
-  provider->vulkan_instance_ = VulkanInstance::Create(false, 0);
+  provider->vulkan_instance_ = VulkanInstance::Create();
   if (!provider->vulkan_instance_) {
     return nullptr;
   }

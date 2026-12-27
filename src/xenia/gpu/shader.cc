@@ -44,6 +44,8 @@ Shader::Shader(xenos::ShaderType shader_type, uint64_t ucode_data_hash,
 }
 
 Shader::~Shader() {
+  xe_shader_flow_free(&flow_);
+  xe_views_free(&texture_fetches_);
   while (translations_) {
     xe_shader_variant_node* remaining = translations_;
     translations_ = nullptr;
@@ -54,17 +56,10 @@ Shader::~Shader() {
   }
 }
 
-std::string Shader::Translation::GetTranslatedBinaryString() const {
-  if (!translated_binary_.size()) return {};
-  return std::string(reinterpret_cast<const char*>(translated_binary_.data()),
-                     translated_binary_.size());
-}
-
-std::pair<std::filesystem::path, std::filesystem::path>
-Shader::Translation::Dump(const std::filesystem::path& base_path,
-                          const char* path_prefix) const {
+void Shader::Translation::Dump(const std::filesystem::path& base_path,
+                               const char* path_prefix) const {
   if (!is_valid()) {
-    return std::make_pair(std::filesystem::path(), std::filesystem::path());
+    return;
   }
 
   std::filesystem::path path = base_path;
@@ -88,22 +83,6 @@ Shader::Translation::Dump(const std::filesystem::path& base_path,
            translated_binary_.size(), binary_file);
     fclose(binary_file);
   }
-
-  std::filesystem::path disasm_path;
-  if (!host_disassembly_.empty()) {
-    disasm_path =
-        target_path / fmt::format("shader_{:016X}_{:016X}.{}.{}",
-                                  shader().ucode_data_hash(), modification(),
-                                  path_prefix, type_extension);
-    FILE* disasm_file = filesystem::OpenFile(disasm_path, "w");
-    if (disasm_file) {
-      fwrite(host_disassembly_.data(), sizeof(*host_disassembly_.data()),
-             host_disassembly_.size(), disasm_file);
-      fclose(disasm_file);
-    }
-  }
-
-  return std::make_pair(std::move(binary_path), std::move(disasm_path));
 }
 
 Shader::Translation* Shader::GetOrCreateTranslation(uint64_t modification,

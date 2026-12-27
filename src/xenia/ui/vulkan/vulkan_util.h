@@ -13,6 +13,7 @@
 #include "libretro/core_draw_stats.h"
 #include <algorithm>
 #include <cstdint>
+#include <vector>
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/math.h"
@@ -22,6 +23,25 @@ namespace xe {
 namespace ui {
 namespace vulkan {
 namespace util {
+
+// What Vulkan lists with @list(count, data), again for as long as there is
+// more than there was when it was counted. Empty if it fails.
+template <typename Item, typename List>
+VkResult Enumerate(std::vector<Item>& items_out, const List& list) {
+  VkResult result;
+  do {
+    uint32_t count = 0;
+    items_out.clear();
+    result = list(&count, nullptr);
+    if (result != VK_SUCCESS || !count) {
+      break;
+    }
+    items_out.resize(count);
+    result = list(&count, items_out.data());
+    items_out.resize(result == VK_SUCCESS ? count : 0);
+  } while (result == VK_INCOMPLETE);
+  return result;
+}
 
 template <typename DestroyFunction, typename Object>
 inline bool DestroyAndNullHandle(DestroyFunction* const destroy_function,

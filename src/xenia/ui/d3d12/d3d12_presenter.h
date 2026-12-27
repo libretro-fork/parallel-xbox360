@@ -76,7 +76,6 @@ class D3D12Presenter final : public Presenter {
   const D3D12Provider& provider() const { return provider_; }
 
 
-  bool CaptureGuestOutput(RawImage& image_out) override;
 
 #ifdef XENIA_LIBRETRO
   // GPU blit capture: R10G10B10A2 readback with persistent resources,

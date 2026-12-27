@@ -72,11 +72,10 @@ class ShaderTranslator {
   // Temporary register count, accessible via static and dynamic addressing.
   uint32_t register_count() const { return register_count_; }
 
-  // Emits a translation error that will be passed back in the result.
+  // Says it in the log. The translation is not valid after a fatal one.
   virtual void EmitTranslationError(const char* message, bool is_fatal = true);
 
   // Handles the start of translation.
-  // At this point the vertex and texture bindings have been gathered.
   virtual void StartTranslation() {}
 
   // Handles the end of translation when all ucode has been processed.
@@ -87,11 +86,6 @@ class ShaderTranslator {
 
   // Handles post-translation tasks when the shader has been fully translated.
   virtual void PostTranslation() {}
-  // Sets the host disassembly on a shader.
-  void set_host_disassembly(Shader::Translation& translation,
-                            std::string value) {
-    translation.host_disassembly_ = std::move(value);
-  }
 
   // Handles translation for control flow label addresses.
   // This is triggered once for each label required (due to control flow
@@ -151,8 +145,7 @@ class ShaderTranslator {
   // Current shader and modification being translated.
   Shader::Translation* translation_ = nullptr;
 
-  // Accumulated translation errors.
-  std::vector<Shader::Error> errors_;
+  bool had_fatal_error_ = false;
 
   // Temporary register count, accessible via static and dynamic addressing.
   uint32_t register_count_ = 0;

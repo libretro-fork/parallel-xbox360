@@ -13,16 +13,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 #include "libretro/core_video_mailbox.h"
 namespace xe {
 namespace ui {
-struct RawImage {
-  uint32_t width = 0;
-  uint32_t height = 0;
-  size_t stride = 0;
-  std::vector<uint8_t> data;
-};
 // Owns guest output images for frontend capture. No window or host presentation.
 class Presenter {
  public:
@@ -60,29 +53,7 @@ class Presenter {
                           uint32_t display_aspect_ratio_x,
                           uint32_t display_aspect_ratio_y,
                           GuestOutputRefresher refresher, void* refresher_data);
-  virtual bool CaptureGuestOutput(RawImage& image_out) = 0;
  protected:
-  static uint32_t Packed10bpcRGBTo8bpcBytes(uint32_t rgb10) {
-    // Conversion almost according to the Direct3D 10+ rules (unorm > float >
-    // unorm), but with one multiplication rather than separate division and
-    // multiplication - the results are the same for unorm10 to unorm8.
-    if constexpr (std::endian::native == std::endian::big) {
-      return (uint32_t(float(rgb10 & 0x3FF) * (255.0f / 1023.0f) + 0.5f)
-              << 24) |
-             (uint32_t(float((rgb10 >> 10) & 0x3FF) * (255.0f / 1023.0f) + 0.5f)
-              << 16) |
-             (uint32_t(float((rgb10 >> 20) & 0x3FF) * (255.0f / 1023.0f) + 0.5f)
-              << 8) |
-             uint32_t(0xFF);
-    }
-    return uint32_t(float(rgb10 & 0x3FF) * (255.0f / 1023.0f) + 0.5f) |
-           (uint32_t(float((rgb10 >> 10) & 0x3FF) * (255.0f / 1023.0f) + 0.5f)
-            << 8) |
-           (uint32_t(float((rgb10 >> 20) & 0x3FF) * (255.0f / 1023.0f) + 0.5f)
-            << 16) |
-           (uint32_t(0xFF) << 24);
-  }
-
   Presenter() {
     xe_video_mailbox_init(&guest_output_mailbox_);
   }

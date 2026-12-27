@@ -32,7 +32,6 @@ class BenchPresenter final : public xe::ui::Presenter {
 #else
   BenchPresenter() : Presenter() {}
 #endif
-  bool CaptureGuestOutput(xe::ui::RawImage&) override { return false; }
   bool Run(unsigned words, unsigned value) {
     if (words == 4) {
       struct { uintptr_t words[4]; } state = {{value, 1, 2, 3}};

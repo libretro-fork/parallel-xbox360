@@ -14,7 +14,6 @@ extern "C" void xe_test_presenter_fill(unsigned* pixels, unsigned value);
 class TestPresenter final : public xe::ui::Presenter {
  public:
   TestPresenter() : Presenter() {}
-  bool CaptureGuestOutput(xe::ui::RawImage&) override { return false; }
   bool Refresh(unsigned value, bool active, bool fail) {
     value_ = value;
     fail_ = fail;

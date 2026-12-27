@@ -31,14 +31,16 @@ extern "C" size_t xe_analysis_compare(const uint32_t* code,size_t count,unsigned
      full.writes_point_size_edge_flag_kill_vertex()!=quiet.writes_point_size_edge_flag_kill_vertex() ||
      full.uses_texture_fetch_instruction_results()!=quiet.uses_texture_fetch_instruction_results() ||
      full.point_fetch_coordinate_registers()!=quiet.point_fetch_coordinate_registers() ||
-     full.vertex_bindings().size()!=quiet.vertex_bindings().size() ||
-     full.texture_bindings().size()!=quiet.texture_bindings().size() ||
-     full.cf_memexport_info().size()!=quiet.cf_memexport_info().size() ||
+     full.texture_fetches().count!=quiet.texture_fetches().count ||
      full.memexport_eM_written()!=quiet.memexport_eM_written() ||
      full.memexport_eM_potentially_written_before_end()!=quiet.memexport_eM_potentially_written_before_end() ||
      std::memcmp(full.memexport_stream_constants(),quiet.memexport_stream_constants(),32))return 0;
+  for(uint32_t i=0;i<full.texture_fetches().count;++i)
+    if(xe_views(&full.texture_fetches())[i].key!=xe_views(&quiet.texture_fetches())[i].key)return 0;
   for(uint32_t i=0;i<full.cf_pair_index_bound()*2;++i)
-    if(full.GetRegisterComponentsWrittenBeforeReentering(i)!=quiet.GetRegisterComponentsWrittenBeforeReentering(i))return 0;
+    if(full.memexport_eM_potentially_written_before(i)!=quiet.memexport_eM_potentially_written_before(i) ||
+       full.memexport_eM_potentially_written_by_exec(i)!=quiet.memexport_eM_potentially_written_by_exec(i) ||
+       full.GetRegisterComponentsWrittenBeforeReentering(i)!=quiet.GetRegisterComponentsWrittenBeforeReentering(i))return 0;
   SpirvShaderTranslator::Features features(false);features.spirv_version=spv::Spv_1_3;
   SpirvShaderTranslator translator(features,false,false,false,false,1,1);
   auto* af=full.GetOrCreateTranslation(0);auto* aq=quiet.GetOrCreateTranslation(0);

@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "xenia/base/platform.h"
-#include "xenia/ui/renderdoc_api.h"
 #include "xenia/ui/vulkan/vulkan_api.h"
 
 #if XE_PLATFORM_WIN32
@@ -27,9 +26,7 @@ namespace vulkan {
 
 class VulkanInstance {
  public:
-  // validation_level: 0=off, 1=standard layer, 2=+synchronization validation.
-  static std::unique_ptr<VulkanInstance> Create(bool with_surface,
-                                                int validation_level);
+  static std::unique_ptr<VulkanInstance> Create();
 
 #ifdef XENIA_LIBRETRO
   // The frontend's instance, which stays the frontend's: the libretro core
@@ -48,9 +45,6 @@ class VulkanInstance {
 
   ~VulkanInstance();
 
-  // nullptr if RenderDoc is not connected.
-  RenderDocAPI* renderdoc_api() const { return renderdoc_api_.get(); }
-
   struct Functions {
     // From the loader module.
     PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = nullptr;
@@ -60,8 +54,6 @@ class VulkanInstance {
     PFN_vkCreateInstance vkCreateInstance = nullptr;
     PFN_vkEnumerateInstanceExtensionProperties
         vkEnumerateInstanceExtensionProperties = nullptr;
-    PFN_vkEnumerateInstanceLayerProperties vkEnumerateInstanceLayerProperties =
-        nullptr;
     // Vulkan 1.1.
     PFN_vkEnumerateInstanceVersion vkEnumerateInstanceVersion = nullptr;
 
@@ -70,28 +62,6 @@ class VulkanInstance {
 #define XE_UI_VULKAN_FUNCTION_PROMOTED(extension_name, core_name) \
   PFN_##core_name core_name = nullptr;
 #include "xenia/ui/vulkan/functions/instance_1_0.inc"
-    // VK_KHR_surface (#1)
-#include "xenia/ui/vulkan/functions/instance_khr_surface.inc"
-    // VK_KHR_xcb_surface (#6)
-#ifdef VK_USE_PLATFORM_XCB_KHR
-#include "xenia/ui/vulkan/functions/instance_khr_xcb_surface.inc"
-#endif
-    // VK_KHR_wayland_surface (#7)
-#ifdef VK_USE_PLATFORM_WAYLAND_KHR
-#include "xenia/ui/vulkan/functions/instance_khr_wayland_surface.inc"
-#endif
-    // VK_KHR_android_surface (#9)
-#ifdef VK_USE_PLATFORM_ANDROID_KHR
-#include "xenia/ui/vulkan/functions/instance_khr_android_surface.inc"
-#endif
-    // VK_EXT_metal_surface (#218)
-#ifdef VK_USE_PLATFORM_METAL_EXT
-#include "xenia/ui/vulkan/functions/instance_ext_metal_surface.inc"
-#endif
-    // VK_KHR_win32_surface (#10)
-#ifdef VK_USE_PLATFORM_WIN32_KHR
-#include "xenia/ui/vulkan/functions/instance_khr_win32_surface.inc"
-#endif
     // VK_KHR_get_physical_device_properties2 (#60, promoted to 1.1)
 #include "xenia/ui/vulkan/functions/instance_1_1_khr_get_physical_device_properties2.inc"
     // VK_EXT_debug_utils (#129)
@@ -107,24 +77,7 @@ class VulkanInstance {
   // Also set to true if the version of the Vulkan API they were promoted to it
   // supported (with the `ext_major_minor_` prefix rather than `ext_`).
   struct Extensions {
-    bool ext_KHR_surface = false;  // #1
-#ifdef VK_USE_PLATFORM_XCB_KHR
-    bool ext_KHR_xcb_surface = false;  // #6
-#endif
-#ifdef VK_USE_PLATFORM_WAYLAND_KHR
-    bool ext_KHR_wayland_surface = false;  // #7
-#endif
-#ifdef VK_USE_PLATFORM_ANDROID_KHR
-    bool ext_KHR_android_surface = false;  // #9
-#endif
-#ifdef VK_USE_PLATFORM_METAL_EXT
-    bool ext_EXT_metal_surface = false;  // #218
-#endif
-#ifdef VK_USE_PLATFORM_WIN32_KHR
-    bool ext_KHR_win32_surface = false;  // #10
-#endif
     bool ext_1_1_KHR_get_physical_device_properties2 = false;  // #60
-    bool ext_KHR_get_surface_capabilities2 = false;            // #120
     bool ext_EXT_debug_utils = false;                          // #129
     bool ext_KHR_portability_enumeration = false;              // #395
   };
@@ -139,8 +92,6 @@ class VulkanInstance {
  private:
   explicit VulkanInstance() = default;
 
-  std::unique_ptr<RenderDocAPI> renderdoc_api_;
-
 #if XE_PLATFORM_LINUX || XE_PLATFORM_MAC
   void* loader_ = nullptr;
 #elif XE_PLATFORM_WIN32
@@ -154,14 +105,6 @@ class VulkanInstance {
   Extensions extensions_;
 
   VkInstance instance_ = nullptr;
-
-  static VkBool32 DebugUtilsMessengerCallback(
-      VkDebugUtilsMessageSeverityFlagBitsEXT message_severity,
-      VkDebugUtilsMessageTypeFlagsEXT message_types,
-      const VkDebugUtilsMessengerCallbackDataEXT* callback_data,
-      void* user_data);
-
-  VkDebugUtilsMessengerEXT debug_utils_messenger_ = VK_NULL_HANDLE;
 
   // false for an instance taken from elsewhere (CreateExternal)
   bool owns_instance_ = true;

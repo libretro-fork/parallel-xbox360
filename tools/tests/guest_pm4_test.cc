@@ -390,11 +390,9 @@ static void TestPrograms() {
     code.insert(code.end(), words, words + 3);
     SpirvShader shader(xenos::ShaderType::kVertex, 2, code.data(), code.size(), std::endian::native);
     shader.AnalyzeUcode(text);
-    const auto& info = shader.cf_memexport_info();
-    CHECK(info.size() == 8 && info[1].eM_potentially_written_by_exec == 1);
-    CHECK(info[2].eM_potentially_written_before == 1 && info[1].eM_potentially_written_before == 1);
-    CHECK(info[6].eM_potentially_written_before == 1);
-    CHECK(!info[4].eM_potentially_written_before);
+    CHECK(shader.cf_pair_index_bound() == 4 && shader.memexport_eM_potentially_written_by_exec(1) == 1);
+    for (uint32_t cf = 0; cf < 8; ++cf)
+      CHECK(shader.memexport_eM_potentially_written_before(cf) == (cf == 1 || cf == 2 || cf == 3 || cf == 6 || cf == 7));
     CHECK(shader.memexport_eM_potentially_written_before_end() == 1);
   }
 }

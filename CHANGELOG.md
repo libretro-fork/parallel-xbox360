@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The last place where a frame was read back while waiting for the GPU is gone. It was for when there is no video context to hand a picture to, such as while the frontend makes another, and made and destroyed its buffers and commands each time; red and blue were the wrong way round in what it showed. The frontend keeps the last picture up instead. A frame that could not be made for RetroArch is tried again with the next one, where the core stayed with the slow way until it was restarted.
+- What a shader's control flow writes is followed once for all of it (`libretro/core_shader_flow.h`, C89), in one allocation each for registers and exports. Exports were followed anew from every instruction that writes one.
+- Shaders keep a word for each kind of texture fetch they have (`libretro/core_shader_fetch.h`, C89) instead of the whole parsed instruction, and no longer the parsed vertex fetches, which nothing used. An error in a translation is in the log now: it was kept and never said.
+- The pictures of the Vulkan presenter are counted in themselves (`libretro/core_hold.h`, C89).
+- Vulkan's extensions are found in a table of fixed size (`libretro/core_wanted_names.h`, C89). The core's own instance no longer looks for layers, surfaces or a debug messenger, none of which it could be told to use.
+
 - With Vulkan, a render target could be given a descriptor set that was never made, if the driver ran out of room for one earlier than it should: the failure was noted and then went on as if it had worked. All sets of a pool are made with it now, and only those that were are given out.
 - Shaders and pipelines are found in the same kind of table as render targets and textures (`libretro/core_key_table.h`), and a pipeline's own data is in it instead of in an allocation of its own. Direct3D 12 looked for them by a hash it computed for each draw that changed its pipeline, and then compared the descriptions of those with that hash.
 - Descriptors of render targets are in a pool with no lists besides it (`libretro/core_handle_pool.h`, C89) in both backends. With Direct3D 12 each was counted with atomic operations, and its address asked of the driver's heap whenever it was used.

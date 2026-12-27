@@ -15,9 +15,10 @@
 
 #include <algorithm>
 #include <cstring>
-#include <string>
-#include <unordered_map>
 #include <vector>
+
+#include "libretro/core_wanted_names.h"
+#include "xenia/ui/vulkan/vulkan_util.h"
 
 namespace xe {
 namespace ui {
@@ -115,9 +116,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   const bool get_physical_device_properties2_supported =
       vulkan_instance->extensions().ext_1_1_KHR_get_physical_device_properties2;
 
-  // Name pointers from `requested_extensions` will be used in the enabled
-  // extensions vector.
-  std::unordered_map<std::string, bool*> requested_extensions;
+  xe_wanted_names extensions = {};
 
   const auto request_promoted_extension =
       [&](const char* const name, uint32_t const major, uint32_t const minor,
@@ -126,14 +125,14 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         if (properties.apiVersion >= VK_MAKE_API_VERSION(0, major, minor, 0)) {
           *supported_ptr = true;
         } else {
-          requested_extensions.emplace(name, supported_ptr);
+          xe_wanted_add(&extensions, name, supported_ptr);
         }
       };
 
 #define XE_UI_VULKAN_STRUCT_EXTENSION(name) \
-  requested_extensions.emplace("VK_" #name, &device->extensions_.ext_##name);
+  xe_wanted_add(&extensions, "VK_" #name, &device->extensions_.ext_##name);
 #define XE_UI_VULKAN_LOCAL_EXTENSION(name) \
-  requested_extensions.emplace("VK_" #name, &ext_##name);
+  xe_wanted_add(&extensions, "VK_" #name, &ext_##name);
 #define XE_UI_VULKAN_STRUCT_PROMOTED_EXTENSION(name, major, minor) \
   request_promoted_extension(                                      \
       "VK_" #name, major, minor,                                   \
@@ -244,48 +243,27 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 #undef XE_UI_VULKAN_STRUCT_PROMOTED_EXTENSION
 #undef XE_UI_VULKAN_LOCAL_PROMOTED_EXTENSION
 
-  std::vector<const char*> enabled_extensions;
+  assert_false(extensions.full);
   {
-    uint32_t supported_extension_count = 0;
-    const VkResult get_supported_extension_count_result =
-        ifn.vkEnumerateDeviceExtensionProperties(
-            physical_device, nullptr, &supported_extension_count, nullptr);
-    if (get_supported_extension_count_result != VK_SUCCESS &&
-        get_supported_extension_count_result != VK_INCOMPLETE) {
-      XELOGW("Failed to get the Vulkan device '{}' extension count",
+    std::vector<VkExtensionProperties> supported_extensions;
+    if (util::Enumerate(supported_extensions,
+                        [&ifn, physical_device](uint32_t* count,
+                                                VkExtensionProperties* data) {
+                          return ifn.vkEnumerateDeviceExtensionProperties(
+                              physical_device, nullptr, count, data);
+                        }) != VK_SUCCESS) {
+      XELOGW("Failed to get the Vulkan device '{}' extensions",
              properties.deviceName);
       return nullptr;
     }
-    if (supported_extension_count) {
-      std::vector<VkExtensionProperties> supported_extensions(
-          supported_extension_count);
-      if (ifn.vkEnumerateDeviceExtensionProperties(
-              physical_device, nullptr, &supported_extension_count,
-              supported_extensions.data()) != VK_SUCCESS) {
-        XELOGW("Failed to get the Vulkan device '{}' extensions",
-               properties.deviceName);
-        return nullptr;
-      }
-      assert_true(supported_extension_count == supported_extensions.size());
-      for (const VkExtensionProperties& supported_extension :
-           supported_extensions) {
-        const auto requested_extension_it =
-            requested_extensions.find(supported_extension.extensionName);
-        if (requested_extension_it == requested_extensions.cend()) {
-          continue;
-        }
-        assert_not_null(requested_extension_it->second);
-        if (!*requested_extension_it->second) {
-          enabled_extensions.emplace_back(
-              requested_extension_it->first.c_str());
-          *requested_extension_it->second = true;
-        }
-      }
+    for (const VkExtensionProperties& supported_extension :
+         supported_extensions) {
+      xe_wanted_found(&extensions, supported_extension.extensionName);
     }
-    for (const auto& requested_extension : requested_extensions) {
-      if (!*requested_extension.second) {
+    for (uint32_t i = 0; i < extensions.wanted_count; ++i) {
+      if (!*extensions.wanted[i].there) {
         XELOGI("Vulkan device extension not available: {}",
-               requested_extension.first);
+               extensions.wanted[i].name);
       }
     }
 #ifdef XENIA_LIBRETRO
@@ -293,29 +271,20 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     if (frontend_request) {
       for (uint32_t i = 0; i < frontend_request->extension_count; ++i) {
         const char* const name = frontend_request->extensions[i];
-        bool enabled = false, supported = false;
-        for (const char* const e : enabled_extensions) {
-          enabled |= std::strcmp(e, name) == 0;
-        }
-        uint32_t count = 0;
-        ifn.vkEnumerateDeviceExtensionProperties(physical_device, nullptr,
-                                                 &count, nullptr);
-        std::vector<VkExtensionProperties> all(count);
-        ifn.vkEnumerateDeviceExtensionProperties(physical_device, nullptr,
-                                                 &count, all.data());
-        for (const VkExtensionProperties& e : all) {
-          supported |= std::strcmp(e.extensionName, name) == 0;
+        bool supported = false;
+        for (const VkExtensionProperties& supported_extension :
+             supported_extensions) {
+          supported |=
+              std::strcmp(supported_extension.extensionName, name) == 0;
         }
         if (!supported) {
           XELOGW("Vulkan device '{}' lacks the frontend's extension {}",
                  properties.deviceName, name);
           return nullptr;
         }
-        if (!enabled) {
-          enabled_extensions.emplace_back(name);
-          if (std::strcmp(name, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
-            device->extensions_.ext_KHR_swapchain = true;
-          }
+        if (!xe_wanted_take(&extensions, name)) {
+          XELOGW("Vulkan: too many extensions with the frontend's {}", name);
+          return nullptr;
         }
       }
     }
@@ -325,9 +294,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VkDeviceCreateInfo device_create_info = {
       VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
 
-  device_create_info.enabledExtensionCount =
-      uint32_t(enabled_extensions.size());
-  device_create_info.ppEnabledExtensionNames = enabled_extensions.data();
+  device_create_info.enabledExtensionCount = extensions.taken_count;
+  device_create_info.ppEnabledExtensionNames = extensions.taken;
 
   // Get supported Vulkan 1.1+ and extension properties and features.
   //
@@ -1111,9 +1079,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     if (device->extensions_.ext_1_3_KHR_dynamic_rendering) {
 #include "xenia/ui/vulkan/functions/device_1_3_khr_dynamic_rendering.inc"
     }
-  }
-  if (device->extensions_.ext_KHR_swapchain) {
-#include "xenia/ui/vulkan/functions/device_khr_swapchain.inc"
   }
   if (device->extensions_.ext_EXT_conditional_rendering) {
 #include "xenia/ui/vulkan/functions/device_ext_conditional_rendering.inc"

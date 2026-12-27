@@ -166,6 +166,13 @@ libretro/libretro_headless_stubs.cc
 src/xenia/base/main_init_win.cc
 src/xenia/ui/d3d12/d3d12_descriptor_heap_pool.cc
 src/xenia/ui/d3d12/d3d12_descriptor_heap_pool.h
+src/xenia/ui/vulkan/functions/device_khr_swapchain.inc
+src/xenia/ui/vulkan/functions/instance_ext_metal_surface.inc
+src/xenia/ui/vulkan/functions/instance_khr_android_surface.inc
+src/xenia/ui/vulkan/functions/instance_khr_surface.inc
+src/xenia/ui/vulkan/functions/instance_khr_wayland_surface.inc
+src/xenia/ui/vulkan/functions/instance_khr_win32_surface.inc
+src/xenia/ui/vulkan/functions/instance_khr_xcb_surface.inc
 src/xenia/ui/vulkan/vulkan_descriptor_pool_chain.cc
 src/xenia/ui/vulkan/vulkan_descriptor_pool_chain.h
 src/xenia/ui/d3d12/d3d12_immediate_drawer.cc

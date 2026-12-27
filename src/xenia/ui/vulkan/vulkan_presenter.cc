@@ -128,7 +128,7 @@ bool VulkanPresenter::CaptureGuestOutputGPUBlit(const void*& data_out,
                                                  uint32_t& width_out,
                                                  uint32_t& height_out) {
   // Acquire the guest output image
-  std::shared_ptr<GuestOutputImage> guest_output_image;
+  GuestOutputImageHold guest_output_image;
   {
     uint32_t guest_output_mailbox_index;
     auto guest_output_consumer_lease(
@@ -307,7 +307,7 @@ bool VulkanPresenter::BlitGuestOutputToImage(
     VkImage (*target_for)(void*, uint32_t, uint32_t), void* target_data,
     uint32_t slot, uint32_t& width_out, uint32_t& height_out,
     GuestOutputUpscalerBlit* upscaler) {
-  std::shared_ptr<GuestOutputImage> guest_output_image;
+  GuestOutputImageHold guest_output_image;
   xe_upscaler_frame upscaler_frame = {};
   {
     uint32_t guest_output_mailbox_index;
@@ -532,201 +532,6 @@ bool VulkanPresenter::BlitGuestOutputToImage(
 }
 #endif
 
-bool VulkanPresenter::CaptureGuestOutput(RawImage& image_out) {
-  std::shared_ptr<GuestOutputImage> guest_output_image;
-  {
-    uint32_t guest_output_mailbox_index;
-    auto guest_output_consumer_lease(
-        ConsumeGuestOutput(guest_output_mailbox_index));
-    if (guest_output_mailbox_index != UINT32_MAX) {
-      assert_true(guest_output_images_[guest_output_mailbox_index]
-                      .ever_successfully_refreshed);
-      guest_output_image =
-          guest_output_images_[guest_output_mailbox_index].image;
-    }
-    // Incremented the reference count of the guest output image - safe to leave
-    // the consumer critical section now.
-  }
-  if (!guest_output_image) {
-    return false;
-  }
-
-  VkExtent2D image_extent = guest_output_image->extent();
-  size_t pixel_count = size_t(image_extent.width) * image_extent.height;
-  VkDeviceSize buffer_size = VkDeviceSize(sizeof(uint32_t) * pixel_count);
-  VkBuffer buffer;
-  VkDeviceMemory buffer_memory;
-  if (!util::CreateDedicatedAllocationBuffer(
-          vulkan_device_, buffer_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-          util::MemoryPurpose::kReadback, buffer, buffer_memory)) {
-    XELOGE("VulkanPresenter: Failed to create the guest output capture buffer");
-    return false;
-  }
-
-  const VulkanDevice::Functions& dfn = vulkan_device_->functions();
-  const VkDevice device = vulkan_device_->device();
-
-  {
-    VkCommandPoolCreateInfo command_pool_create_info;
-    command_pool_create_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    command_pool_create_info.pNext = nullptr;
-    command_pool_create_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-    command_pool_create_info.queueFamilyIndex =
-        vulkan_device_->queue_family_graphics_compute();
-    VkCommandPool command_pool;
-    if (dfn.vkCreateCommandPool(device, &command_pool_create_info, nullptr,
-                                &command_pool) != VK_SUCCESS) {
-      XELOGE(
-          "VulkanPresenter: Failed to create the guest output capturing "
-          "command pool");
-      dfn.vkDestroyBuffer(device, buffer, nullptr);
-      dfn.vkFreeMemory(device, buffer_memory, nullptr);
-      return false;
-    }
-
-    VkCommandBufferAllocateInfo command_buffer_allocate_info;
-    command_buffer_allocate_info.sType =
-        VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    command_buffer_allocate_info.pNext = nullptr;
-    command_buffer_allocate_info.commandPool = command_pool;
-    command_buffer_allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    command_buffer_allocate_info.commandBufferCount = 1;
-    VkCommandBuffer command_buffer;
-    if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info,
-                                     &command_buffer) != VK_SUCCESS) {
-      XELOGE(
-          "VulkanPresenter: Failed to allocate the guest output capturing "
-          "command buffer");
-      dfn.vkDestroyCommandPool(device, command_pool, nullptr);
-      dfn.vkDestroyBuffer(device, buffer, nullptr);
-      dfn.vkFreeMemory(device, buffer_memory, nullptr);
-      return false;
-    }
-
-    VkCommandBufferBeginInfo command_buffer_begin_info;
-    command_buffer_begin_info.sType =
-        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    command_buffer_begin_info.pNext = nullptr;
-    command_buffer_begin_info.flags =
-        VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    command_buffer_begin_info.pInheritanceInfo = nullptr;
-    if (dfn.vkBeginCommandBuffer(command_buffer, &command_buffer_begin_info) !=
-        VK_SUCCESS) {
-      XELOGE(
-          "VulkanPresenter: Failed to begin recording the guest output "
-          "capturing command buffer");
-      dfn.vkDestroyCommandPool(device, command_pool, nullptr);
-      dfn.vkDestroyBuffer(device, buffer, nullptr);
-      dfn.vkFreeMemory(device, buffer_memory, nullptr);
-      return false;
-    }
-
-    VkImageMemoryBarrier image_memory_barrier;
-    image_memory_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    image_memory_barrier.pNext = nullptr;
-    image_memory_barrier.srcAccessMask = kGuestOutputInternalAccessMask;
-    image_memory_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-    image_memory_barrier.oldLayout = kGuestOutputInternalLayout;
-    image_memory_barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    image_memory_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    image_memory_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    image_memory_barrier.image = guest_output_image->image();
-    image_memory_barrier.subresourceRange = util::InitializeSubresourceRange();
-    dfn.vkCmdPipelineBarrier(command_buffer, kGuestOutputInternalStageMask,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                             nullptr, 1, &image_memory_barrier);
-
-    VkBufferImageCopy buffer_image_copy = {};
-    buffer_image_copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    buffer_image_copy.imageSubresource.layerCount = 1;
-    buffer_image_copy.imageExtent.width = image_extent.width;
-    buffer_image_copy.imageExtent.height = image_extent.height;
-    buffer_image_copy.imageExtent.depth = 1;
-    dfn.vkCmdCopyImageToBuffer(command_buffer, guest_output_image->image(),
-                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1,
-                               &buffer_image_copy);
-
-    // A fence doesn't guarantee host visibility and availability.
-    VkBufferMemoryBarrier buffer_memory_barrier;
-    buffer_memory_barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-    buffer_memory_barrier.pNext = nullptr;
-    buffer_memory_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    buffer_memory_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    buffer_memory_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    buffer_memory_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    buffer_memory_barrier.buffer = buffer;
-    buffer_memory_barrier.offset = 0;
-    buffer_memory_barrier.size = VK_WHOLE_SIZE;
-    std::swap(image_memory_barrier.srcAccessMask,
-              image_memory_barrier.dstAccessMask);
-    std::swap(image_memory_barrier.oldLayout, image_memory_barrier.newLayout);
-    dfn.vkCmdPipelineBarrier(
-        command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_HOST_BIT | kGuestOutputInternalStageMask, 0, 0,
-        nullptr, 1, &buffer_memory_barrier, 1, &image_memory_barrier);
-
-    if (dfn.vkEndCommandBuffer(command_buffer) != VK_SUCCESS) {
-      XELOGE(
-          "VulkanPresenter: Failed to end recording the guest output capturing "
-          "command buffer");
-      dfn.vkDestroyCommandPool(device, command_pool, nullptr);
-      dfn.vkDestroyBuffer(device, buffer, nullptr);
-      dfn.vkFreeMemory(device, buffer_memory, nullptr);
-      return false;
-    }
-
-    {
-      VulkanGPUCompletionTimeline completion_timeline(vulkan_device_,
-                                                      "guest-capture");
-      VkSubmitInfo submit_info = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-      submit_info.commandBufferCount = 1;
-      submit_info.pCommandBuffers = &command_buffer;
-      const VkResult submit_result = completion_timeline.AcquireFenceAndSubmit(
-          vulkan_device_->queue_family_graphics_compute(), 0, 1, &submit_info);
-      if (submit_result != VK_SUCCESS) {
-        XELOGE(
-            "VulkanPresenter: Failed to submit the guest output capturing "
-            "command buffer: {}",
-            vk::to_string(vk::Result(submit_result)));
-        dfn.vkDestroyCommandPool(device, command_pool, nullptr);
-        dfn.vkDestroyBuffer(device, buffer, nullptr);
-        dfn.vkFreeMemory(device, buffer_memory, nullptr);
-        return false;
-      }
-      // Destroying the completion timeline causes the submission to be awaited.
-    }
-
-    dfn.vkDestroyCommandPool(device, command_pool, nullptr);
-  }
-
-  // Don't need the buffer anymore, just its memory.
-  dfn.vkDestroyBuffer(device, buffer, nullptr);
-
-  void* mapping;
-  if (dfn.vkMapMemory(device, buffer_memory, 0, VK_WHOLE_SIZE, 0, &mapping) !=
-      VK_SUCCESS) {
-    XELOGE("VulkanPresenter: Failed to map the guest output capture memory");
-    dfn.vkFreeMemory(device, buffer_memory, nullptr);
-    return false;
-  }
-
-  image_out.width = image_extent.width;
-  image_out.height = image_extent.height;
-  image_out.stride = sizeof(uint32_t) * image_extent.width;
-  image_out.data.resize(size_t(buffer_size));
-  uint32_t* image_out_pixels =
-      reinterpret_cast<uint32_t*>(image_out.data.data());
-  for (size_t i = 0; i < pixel_count; ++i) {
-    image_out_pixels[i] = Packed10bpcRGBTo8bpcBytes(
-        reinterpret_cast<const uint32_t*>(mapping)[i]);
-  }
-
-  // Unmapping will be done by freeing.
-  dfn.vkFreeMemory(device, buffer_memory, nullptr);
-
-  return true;
-}
-
 bool VulkanPresenter::RefreshGuestOutputImpl(
     uint32_t mailbox_index, uint32_t frontbuffer_width,
     uint32_t frontbuffer_height,
@@ -798,8 +603,8 @@ bool VulkanPresenter::EnsureGuestOutputImage(uint32_t mailbox_index,
     image_instance.image.reset();
   }
   if (!image_instance.image) {
-    std::unique_ptr<GuestOutputImage> new_image = GuestOutputImage::Create(
-        vulkan_device_, width, height, guest_output_upscaler_images_wanted_);
+    GuestOutputImageHold new_image(GuestOutputImage::Create(
+        vulkan_device_, width, height, guest_output_upscaler_images_wanted_));
     if (!new_image) {
       return false;
     }
@@ -835,6 +640,21 @@ bool VulkanPresenter::AcquireWritableGuestOutputUpscalerImages(
   return true;
 }
 #endif
+
+VulkanPresenter::GuestOutputImage* VulkanPresenter::GuestOutputImage::Create(
+    const VulkanDevice* const vulkan_device, const uint32_t width,
+    const uint32_t height, const bool with_upscaler_images) {
+  assert_not_zero(width);
+  assert_not_zero(height);
+  GuestOutputImage* const image =
+      new GuestOutputImage(vulkan_device, width, height);
+  if (!image->Initialize() ||
+      (with_upscaler_images && !image->InitializeUpscalerImages())) {
+    image->LetGo();
+    return nullptr;
+  }
+  return image;
+}
 
 VulkanPresenter::GuestOutputImage::~GuestOutputImage() {
   const VulkanDevice::Functions& dfn = vulkan_device_->functions();

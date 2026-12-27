@@ -251,7 +251,6 @@ static xe::gpu::GraphicsSystem *lr_graphics = nullptr;
 static bool game_loaded = false;
 
 // Software frame capture buffer (fallback path)
-static xe::ui::RawImage captured_frame;
 
 /* ================================================================== */
 /*  Vulkan HW render state                                             */
@@ -1386,25 +1385,10 @@ static void update_audio(void) {
                                core_state.audio_buffer[i * 2 + 1]);
     }
 }
-static void update_video(void) {
-    // Capture frame using presenter's CaptureGuestOutput.
-    if (lr_graphics && lr_graphics->presenter()) {
-        if (lr_graphics->presenter()->CaptureGuestOutput(captured_frame)) {
-            if (captured_frame.width > 0 && captured_frame.height > 0 &&
-                !captured_frame.data.empty()) {
-                // RawImage R8G8B8X8 = XRGB8888 matches pixel format
-                core_state.video_cb(captured_frame.data.data(),
-                                    captured_frame.width,
-                                    captured_frame.height,
-                                    (unsigned)captured_frame.stride);
-                return;
-            }
-        }
-    }
-
-    // Fallback: blank frame to prevent RetroArch hang.
-    uint32_t w = 1280, h = 720;
-    core_state.video_cb(nullptr, w, h, w * 4);
+// No context to hand a picture to, such as between two of the frontend's: it
+// keeps the last one up. Never read back here, which would wait for the GPU.
+static void update_video_none(void) {
+    core_state.video_cb(nullptr, 1280, 720, 0);
 }
 
 // The frame's image to RetroArch, which draws it this frame
@@ -1434,7 +1418,7 @@ static void update_video_vulkan(void)
     VkImageMemoryBarrier fe_barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     VkBufferImageCopy fe_region = {};
     if (!vulkan_hw_render_active || !vk_hw) {
-        update_video();
+        update_video_none();
         return;
     }
 
@@ -1520,10 +1504,13 @@ static void update_video_vulkan(void)
     if (f.width != w || f.height != h) {
         vk_destroy_frame(f);
         if (!vk_create_frame(f, w, h)) {
-            xenia_log(RETRO_LOG_ERROR,
-                      "Failed to create frontend Vulkan frame resources %ux%u\n", w, h);
-            vulkan_hw_render_active = false;
-            update_video();
+            // Tried again with the next frame
+            static bool said = false;
+            if (!said)
+                xenia_log(RETRO_LOG_ERROR,
+                          "Failed to create frontend Vulkan frame resources %ux%u\n", w, h);
+            said = true;
+            update_video_none();
             return;
         }
     }
@@ -1649,7 +1636,7 @@ static void update_video_d3d12(void)
 {
     uint32_t width = 0, height = 0;
     if (!d3d12_hw_render_active) {
-        update_video();
+        update_video_none();
         return;
     }
     if (update_video_d3d12_shared())
@@ -2544,7 +2531,7 @@ RETRO_API void retro_run(void) {
         update_video_d3d12();
 #endif
     else
-        update_video();
+        update_video_none();
     const double video_ms = ms_since(video_start);
 
     // React to option changes

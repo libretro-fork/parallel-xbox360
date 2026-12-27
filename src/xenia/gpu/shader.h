@@ -14,14 +14,16 @@
 #define XE_SHADER_FORWARD_REENTRY_SCRATCH_FREE 1
 
 #include <algorithm>
+#include "libretro/core_shader_fetch.h"
+#include "libretro/core_shader_flow.h"
 #include "libretro/core_shader_state.h"
 #include "libretro/core_shader_variant_index.h"
+#include "libretro/core_view_list.h"
 #define XE_SHADER_INTRUSIVE_VARIANT_INDEX 1
 #include <cstdint>
 #include <filesystem>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "xenia/base/byte_order.h"
 #include "xenia/base/math.h"
@@ -725,36 +727,6 @@ class Shader {
            host_vertex_shader_type < HostVertexShaderType::kDomainEnd;
   }
 
-  struct Error {
-    bool is_fatal = false;
-    std::string message;
-  };
-
-  struct VertexBinding {
-    struct Attribute {
-      // Fetch instruction with all parameters.
-      ParsedVertexFetchInstruction fetch_instr;
-    };
-
-    // Index within the vertex binding listing.
-    int binding_index;
-    // Fetch constant index [0-95].
-    uint32_t fetch_constant;
-    // Stride of the entire binding, in words.
-    uint32_t stride_words;
-    // Packed attributes within the binding buffer.
-    std::vector<Attribute> attributes;
-  };
-
-  struct TextureBinding {
-    // Index within the texture binding listing.
-    size_t binding_index;
-    // Fetch constant index [0-31].
-    uint32_t fetch_constant;
-    // Fetch instruction with all parameters.
-    ParsedTextureFetchInstruction fetch_instr;
-  };
-
   struct ConstantRegisterMap {
     // Bitmap of all kConstantFloat registers read by the shader.
     // Any shader can only read up to 256 of the 512, and the base is dependent
@@ -803,17 +775,6 @@ class Shader {
     }
   };
 
-  struct ControlFlowMemExportInfo {
-    // Which eM elements have potentially (regardless of conditionals, loop
-    // iteration counts, predication) been written earlier in the predecessor
-    // graph of the instruction since an `alloc export`.
-    uint8_t eM_potentially_written_before = 0;
-    // For exec sequences, which eM elements are potentially (regardless of
-    // predication) written by the instructions in the sequence. For other
-    // control flow instructions, it's 0.
-    uint8_t eM_potentially_written_by_exec = 0;
-  };
-
   class Translation : protected xe_shader_variant_node {
    public:
     virtual ~Translation() {}
@@ -842,33 +803,15 @@ class Shader {
       return xe_shader_claim(&publication_state_);
     }
 
-    // Errors that occurred during translation.
-    const std::vector<Error>& errors() const { return errors_; }
-
     // Translated shader binary (or text).
     std::span<const uint8_t> translated_binary() const {
       return translated_binary_.view();
     }
 
-    // Gets the translated shader binary as a string.
-    // This is only valid if it is actually text.
-    std::string GetTranslatedBinaryString() const;
-
-    // Disassembly of the translated from the host graphics layer.
-    // May be empty if the host does not support disassembly.
-    const std::string& host_disassembly() const { return host_disassembly_; }
-
-    // In case disassembly depends on the GPU backend, for setting it
-    // externally.
-    void set_host_disassembly(std::string disassembly) {
-      host_disassembly_ = std::move(disassembly);
-    }
-
-    // For dumping after translation. Dumps the shader's translated code, and,
-    // if available, translated disassembly, to files in the given directory
-    // based on ucode hash. Returns {binary path, disassembly path if written}.
-    std::pair<std::filesystem::path, std::filesystem::path> Dump(
-        const std::filesystem::path& base_path, const char* path_prefix) const;
+    // For dumping after translation. Writes the shader's translated code to a
+    // file in the given directory based on ucode hash.
+    void Dump(const std::filesystem::path& base_path,
+              const char* path_prefix) const;
 
    protected:
     Translation(Shader& shader, uint64_t modification)
@@ -895,8 +838,6 @@ class Shader {
     Shader& shader_;
 
     retro_atomic_int_t publication_state_{0};
-    std::vector<Error> errors_;
-    std::string host_disassembly_;
   };
 
   // ucode_source_endian specifies the endianness of the ucode_dwords argument -
@@ -932,25 +873,25 @@ class Shader {
   // Microcode disassembly in D3D format, empty unless explicitly captured.
   const std::string& ucode_disassembly() const { return ucode_disassembly_; }
 
-  // All vertex bindings used in the shader.
-  const std::vector<VertexBinding>& vertex_bindings() const {
-    return vertex_bindings_;
-  }
-
-  // All texture bindings used in the shader.
-  const std::vector<TextureBinding>& texture_bindings() const {
-    return texture_bindings_;
-  }
+  // Texture fetches that need a texture, each as a core_shader_fetch.h word,
+  // those that need the same only once, in the order of the shader.
+  const xe_view_list& texture_fetches() const { return texture_fetches_; }
+  // Whether there was memory for all of them.
+  bool texture_fetches_known() const { return texture_fetches_known_; }
 
   // Bitmaps of all constant registers accessed by the shader.
   const ConstantRegisterMap& constant_register_map() const {
     return constant_register_map_;
   }
 
-  // Information about memory export state at each control flow instruction. May
-  // be empty if there are no eM# writes.
-  const std::vector<ControlFlowMemExportInfo>& cf_memexport_info() const {
-    return cf_memexport_info_;
+  // Memory export elements (eM#) that may have been written, regardless of
+  // conditionals, loop counts and predication, before a control flow
+  // instruction since an `alloc export`, or by the instructions it executes.
+  uint8_t memexport_eM_potentially_written_before(uint32_t cf_index) const {
+    return xe_shader_flow_exports_before(&flow_, cf_index);
+  }
+  uint8_t memexport_eM_potentially_written_by_exec(uint32_t cf_index) const {
+    return xe_shader_flow_exports_by(&flow_, cf_index);
   }
 
   uint8_t memexport_eM_written() const { return memexport_eM_written_; }
@@ -973,9 +914,7 @@ class Shader {
   // after the label in the program and then reach it by jumping back or
   // returning from a subroutine. Zero for labels only jumped to forward.
   uint64_t GetRegisterComponentsWrittenBeforeReentering(uint32_t label) const {
-    return label < reentered_label_register_components_written_.size()
-               ? reentered_label_register_components_written_[label]
-               : 0;
+    return xe_shader_flow_reentered(&flow_, label);
   }
   // Registers 0-15 used with absolute addressing as coordinates of texture
   // fetches that may snap to texel centers (see CanSnapToTexelCenter).
@@ -1126,13 +1065,12 @@ class Shader {
   bool is_ucode_analyzed_ = false;
 
   std::string ucode_disassembly_;
-  std::vector<VertexBinding> vertex_bindings_;
-  std::vector<TextureBinding> texture_bindings_;
+  xe_view_list texture_fetches_ = {};
+  bool texture_fetches_known_ = true;
   ConstantRegisterMap constant_register_map_ = {0};
   ShaderLabels label_addresses_;
-  // Per control flow instruction index.
-  std::vector<uint64_t> cf_register_components_written_;
-  std::vector<uint64_t> reentered_label_register_components_written_;
+  // Of each control flow instruction.
+  xe_shader_flow flow_ = {};
   uint32_t point_fetch_coordinate_registers_ = 0;
   uint32_t cf_pair_index_bound_ = 0;
   uint32_t register_static_address_bound_ = 0;
@@ -1144,12 +1082,9 @@ class Shader {
   bool uses_texture_fetch_instruction_results_ = false;
   bool writes_depth_ = false;
 
-  // Memory export eM write info for each control flow instruction, if there are
-  // any eM writes in the shader.
-  std::vector<ControlFlowMemExportInfo> cf_memexport_info_;
   // Which memexport elements (eM#) are written for any memexport in the shader.
   uint8_t memexport_eM_written_ = 0;
-  // ControlFlowMemExportInfo::eM_potentially_written_before equivalent for the
+  // What memexport_eM_potentially_written_before is, but for the
   // end of the shader, for the last memory export (or exports if the end has
   // multiple predecessor chains exporting to memory).
   uint8_t memexport_eM_potentially_written_before_end_ = 0;
@@ -1169,14 +1104,13 @@ class Shader {
   void GatherExecInformation(
       const ParsedExecInstruction& instr,
       ucode::VertexFetchInstruction& previous_vfetch_full,
-      uint32_t& unique_texture_bindings, StringBuffer* ucode_disasm_buffer);
+      StringBuffer* ucode_disasm_buffer);
   void GatherVertexFetchInformation(
       const ucode::VertexFetchInstruction& op, uint32_t exec_cf_index,
       ucode::VertexFetchInstruction& previous_vfetch_full,
       StringBuffer* ucode_disasm_buffer);
   void GatherTextureFetchInformation(const ucode::TextureFetchInstruction& op,
                                      uint32_t exec_cf_index,
-                                     uint32_t& unique_texture_bindings,
                                      StringBuffer* ucode_disasm_buffer);
   void GatherAluInstructionInformation(const ucode::AluInstruction& op,
                                        uint32_t exec_cf_index,

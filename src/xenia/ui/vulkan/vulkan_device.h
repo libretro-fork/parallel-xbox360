@@ -240,7 +240,6 @@ class VulkanDevice {
   // the Vulkan API they were promoted to it supported (with the
   // `ext_major_minor_` prefix rather than `ext_`).
   struct Extensions {
-    bool ext_KHR_swapchain = false;                     // #2
     bool ext_1_1_KHR_dedicated_allocation = false;      // #128
     bool ext_EXT_shader_stencil_export = false;         // #141
     bool ext_1_1_KHR_get_memory_requirements2 = false;  // #147
@@ -288,8 +287,6 @@ class VulkanDevice {
 #define XE_UI_VULKAN_FUNCTION_PROMOTED(extension_name, core_name) \
   PFN_##core_name core_name = nullptr;
 #include "xenia/ui/vulkan/functions/device_1_0.inc"
-    // VK_KHR_swapchain (#2)
-#include "xenia/ui/vulkan/functions/device_khr_swapchain.inc"
     // VK_KHR_get_memory_requirements2 (#147, promoted to 1.1)
 #include "xenia/ui/vulkan/functions/device_1_1_khr_get_memory_requirements2.inc"
     // VK_KHR_bind_memory2 (#158, promoted to 1.1)

@@ -454,7 +454,8 @@ stages exports that overlap, with other writes between, and compares every byte 
 is copied out with what was written there last.
 `core_key_table_test.c` holds `core_key_table.h`, `core_view_list.h` and
 `core_page_extents.h` against plain lists, `core_handle_pool_test.c` the handles of
-`core_handle_pool.h` against a list of who has which, and `core_edram_owners_test.c` the runs of
+`core_handle_pool.h` against a list of who has which, `core_shader_flow_test.c` the exports
+of random control flow against following each on its own, and `core_edram_owners_test.c` the runs of
 `core_edram_owners.h` against an owner for every tile. `run_render_target_collection_tests.sh`
 does so for the render target cache itself: what 40000 draws take from each other, the
 transfers they ask for, and depth that is kept.

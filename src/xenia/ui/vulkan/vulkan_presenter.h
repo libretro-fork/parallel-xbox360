@@ -16,11 +16,11 @@
 #include <cstdint>
 #include <memory>
 #include <utility>
-#include <vector>
 
 #include "xenia/base/assert.h"
 #include "xenia/ui/presenter.h"
 #include "xenia/ui/vulkan/vulkan_device.h"
+#include "libretro/core_hold.h"
 #include "libretro/core_readback_ring.h"
 #include "libretro/core_upscaler.h"
 #include "xenia/ui/vulkan/vulkan_gpu_completion_timeline.h"
@@ -100,7 +100,6 @@ class VulkanPresenter final : public Presenter {
 
   VulkanDevice* vulkan_device() const { return vulkan_device_; }
 
-  bool CaptureGuestOutput(RawImage& image_out) override;
 
 #ifdef XENIA_LIBRETRO
   // GPU blit capture: A2B10G10R10 to R8G8B8A8 with persistent resources.
@@ -171,23 +170,19 @@ class VulkanPresenter final : public Presenter {
   // Usable for both the guest output image itself and for intermediate images.
   class GuestOutputImage {
    public:
-    static std::unique_ptr<GuestOutputImage> Create(
-        const VulkanDevice* const vulkan_device, const uint32_t width,
-        const uint32_t height, const bool with_upscaler_images = false) {
-      assert_not_zero(width);
-      assert_not_zero(height);
-      auto image = std::unique_ptr<GuestOutputImage>(
-          new GuestOutputImage(vulkan_device, width, height));
-      if (!image->Initialize() ||
-          (with_upscaler_images && !image->InitializeUpscalerImages())) {
-        return nullptr;
+    // Null if it could not be made. Held by the caller.
+    static GuestOutputImage* Create(const VulkanDevice* vulkan_device,
+                                    uint32_t width, uint32_t height,
+                                    bool with_upscaler_images);
+    void Hold() { xe_hold_take(&hold_); }
+    void LetGo() {
+      if (xe_hold_let_go(&hold_)) {
+        delete this;
       }
-      return std::move(image);
     }
 
     GuestOutputImage(const GuestOutputImage& image) = delete;
     GuestOutputImage& operator=(const GuestOutputImage& image) = delete;
-    ~GuestOutputImage();
 
     const VkExtent2D& extent() const { return extent_; }
 
@@ -207,14 +202,18 @@ class VulkanPresenter final : public Presenter {
     GuestOutputImage(const VulkanDevice* const vulkan_device,
                      const uint32_t width, const uint32_t height)
         : vulkan_device_(vulkan_device) {
+      xe_hold_init(&hold_);
       extent_.width = width;
       extent_.height = height;
     }
+    ~GuestOutputImage();
 
     bool Initialize();
     bool InitializeUpscalerImages();
 
     const VulkanDevice* vulkan_device_;
+    // The refresher, and each copy out of it until it is done.
+    xe_hold hold_;
 
     VkExtent2D extent_;
     VkImage image_ = VK_NULL_HANDLE;
@@ -228,10 +227,41 @@ class VulkanPresenter final : public Presenter {
     VkImageView upscaler_depth_view_ = VK_NULL_HANDLE;
   };
 
+  // One hold of an image, or none.
+  class GuestOutputImageHold {
+   public:
+    GuestOutputImageHold() = default;
+    // Of one made by Create.
+    explicit GuestOutputImageHold(GuestOutputImage* image) : image_(image) {}
+    GuestOutputImageHold(const GuestOutputImageHold& other)
+        : image_(other.image_) {
+      if (image_) {
+        image_->Hold();
+      }
+    }
+    GuestOutputImageHold(GuestOutputImageHold&& other) noexcept
+        : image_(std::exchange(other.image_, nullptr)) {}
+    GuestOutputImageHold& operator=(GuestOutputImageHold other) noexcept {
+      std::swap(image_, other.image_);
+      return *this;
+    }
+    ~GuestOutputImageHold() { reset(); }
+    void reset() {
+      if (GuestOutputImage* const image = std::exchange(image_, nullptr)) {
+        image->LetGo();
+      }
+    }
+    GuestOutputImage* operator->() const { return image_; }
+    explicit operator bool() const { return image_ != nullptr; }
+
+   private:
+    GuestOutputImage* image_ = nullptr;
+  };
+
   struct GuestOutputImageInstance {
     // Refresher-side reference (painting has its own references for the purpose
     // of destruction only after painting is done on the GPU).
-    std::shared_ptr<GuestOutputImage> image;
+    GuestOutputImageHold image;
     uint64_t version = UINT64_MAX;
     uint64_t last_refresher_submission = 0;
     // For choosing the barrier stage and access mask and layout depending on
@@ -239,9 +269,8 @@ class VulkanPresenter final : public Presenter {
     // after a refresh, it can be assumed that this is true.
     bool ever_successfully_refreshed = false;
 
-    void SetToNewImage(const std::shared_ptr<GuestOutputImage>& new_image,
-                       uint64_t new_version) {
-      image = new_image;
+    void SetToNewImage(GuestOutputImageHold new_image, uint64_t new_version) {
+      image = std::move(new_image);
       version = new_version;
       last_refresher_submission = 0;
       ever_successfully_refreshed = false;
@@ -270,7 +299,7 @@ class VulkanPresenter final : public Presenter {
       void* readback_mapped = nullptr;
       VkCommandPool cmd_pool = VK_NULL_HANDLE;
       VkCommandBuffer cmd = VK_NULL_HANDLE;
-      std::shared_ptr<GuestOutputImage> source;
+      GuestOutputImageHold source;
     };
     std::array<ReadbackSlot, XE_READBACK_RING_SLOTS> readback_slots;
     // Which slot is copied into and which is returned; numbered by
@@ -284,7 +313,7 @@ class VulkanPresenter final : public Presenter {
     struct DirectSlot {
       VkCommandPool cmd_pool = VK_NULL_HANDLE;
       VkCommandBuffer cmd = VK_NULL_HANDLE;
-      std::shared_ptr<GuestOutputImage> source;
+      GuestOutputImageHold source;
       uint64_t submission = 0;
       bool submitted = false;
     };
