@@ -148,13 +148,18 @@ class DynamicCodeModule : public Module {
 };
 
 Processor::Processor(xe::Memory* memory, ExportResolver* export_resolver)
-    : memory_(memory), export_resolver_(export_resolver) {}
+    : memory_(memory), export_resolver_(export_resolver) {
+  xe_code_compiles_init(&compiles_);
+}
 
 Processor::~Processor() {
   {
     auto global_lock = global_critical_region_.Acquire();
     modules_.clear();
     dynamic_code_module_.reset();
+    xe_code_spans_free(&swept_code_ranges_);
+    xe_code_pieces_free(&dynamic_code_pieces_);
+    xe_code_compiles_free(&compiles_);
   }
 
   frontend_.reset();
@@ -215,14 +220,9 @@ void Processor::RemoveModule(const std::string_view name) {
       });
 
   if (itr != modules_.cend()) {
-    const std::vector<uint32_t> addressed_functions =
-        (*itr)->GetAddressedFunctions();
-
+    (*itr)->VisitSymbols(
+        [this](uint32_t address) { RemoveFunctionByAddress(address); });
     modules_.erase(itr);
-
-    for (const uint32_t entry : addressed_functions) {
-      RemoveFunctionByAddress(entry);
-    }
   }
 }
 
@@ -234,16 +234,6 @@ Module* Processor::GetModule(const std::string_view name) {
     }
   }
   return nullptr;
-}
-
-std::vector<Module*> Processor::GetModules() {
-  auto global_lock = global_critical_region_.Acquire();
-  std::vector<Module*> clone;
-  clone.reserve(modules_.size());
-  for (const auto& module : modules_) {
-    clone.push_back(module.get());
-  }
-  return clone;
 }
 
 Function* Processor::DefineBuiltin(const std::string_view name,
@@ -336,28 +326,12 @@ void Processor::InvalidateCodeRange(uint32_t address, uint32_t length) {
   entry_table_.DeleteRange(address, end, forget);
   // Dynamic code compiled under another name for the same memory, and the
   // swept keys for compiles in flight to check.
-  const bool compiling = !compile_sweep_counts_.empty();
-  if (compiling || !dynamic_code_pieces_.empty()) {
+  if (compiles_.began.count || dynamic_code_pieces_.count) {
     auto sweep_piece = [&](uint64_t key, uint64_t end_key) {
-      if (compiling) {
-        if (!compile_sweeps_.empty() &&
-            compile_sweeps_.back().count == sweep_count &&
-            compile_sweeps_.back().end_key == key) {
-          compile_sweeps_.back().end_key = end_key;
-        } else {
-          compile_sweeps_.push_back({sweep_count, key, end_key});
-        }
-      }
-      // No piece crosses a page, which makes the page's first key the lowest
-      // that can overlap.
-      auto it = dynamic_code_pieces_.lower_bound(key & ~uint64_t(0xFFF));
-      while (it != dynamic_code_pieces_.end() && it->first < end_key) {
-        if (it->second.end_key <= key) {
-          ++it;
-          continue;
-        }
-        const uint32_t function_address = it->second.function_address;
-        it = dynamic_code_pieces_.erase(it);
+      xe_code_compiles_write(&compiles_, sweep_count, key, end_key);
+      uint32_t function_address;
+      while (xe_code_pieces_take(&dynamic_code_pieces_, key, end_key,
+                                 &function_address)) {
         entry_table_.DeleteRange(function_address, function_address, forget);
       }
     };
@@ -369,50 +343,23 @@ void Processor::InvalidateCodeRange(uint32_t address, uint32_t length) {
 void Processor::RecordDynamicCode(const Function* function) {
   auto global_lock = global_critical_region_.Acquire();
   ForEachCodePiece(function, [&](uint64_t key, uint64_t end_key) {
-    // A recompile of the same function reuses its piece rather than piling up.
-    auto [first, last] = dynamic_code_pieces_.equal_range(key);
-    auto same = std::find_if(first, last, [function](const auto& existing) {
-      return existing.second.function_address == function->address();
-    });
-    if (same != last) {
-      same->second.end_key = std::max(same->second.end_key, end_key);
-    } else {
-      dynamic_code_pieces_.emplace(
-          key, DynamicCodePiece{end_key, function->address()});
-    }
+    xe_code_pieces_add(&dynamic_code_pieces_, key, end_key,
+                       function->address());
   });
 }
 
 uint64_t Processor::BeginCompile() {
   const uint64_t sweep_count = code_sweep_count_.load();
-  compile_sweep_counts_.insert(sweep_count);
+  xe_code_compile_begin(&compiles_, sweep_count);
   return sweep_count;
 }
 
-void Processor::EndCompile(uint64_t sweep_count) {
-  compile_sweep_counts_.erase(compile_sweep_counts_.find(sweep_count));
-  // Only sweeps after the oldest compile still in flight began can matter.
-  const uint64_t oldest = compile_sweep_counts_.empty()
-                              ? UINT64_MAX
-                              : *compile_sweep_counts_.begin();
-  while (!compile_sweeps_.empty() && compile_sweeps_.front().count <= oldest) {
-    compile_sweeps_.pop_front();
-  }
-}
-
 bool Processor::SweptSince(const Function* function, uint64_t sweep_count) {
-  if (compile_sweeps_.empty() || compile_sweeps_.back().count <= sweep_count) {
-    return false;
-  }
+  const uint64_t last_sweep = code_sweep_count_.load();
   bool swept = false;
   ForEachCodePiece(function, [&](uint64_t key, uint64_t end_key) {
-    // The log is in count order, so only its tail is newer.
-    for (auto sweep = compile_sweeps_.rbegin();
-         !swept && sweep != compile_sweeps_.rend() &&
-         sweep->count > sweep_count;
-         ++sweep) {
-      swept = sweep->start_key < end_key && key < sweep->end_key;
-    }
+    swept = swept || xe_code_compile_written(&compiles_, sweep_count,
+                                             last_sweep, key, end_key);
   });
   return swept;
 }
@@ -429,24 +376,7 @@ void Processor::RecordSweptCode(uint32_t address, uint32_t length) {
   if (CodeRangeKey(address + length - 1) != span_end - 1) {
     return;
   }
-  // Spans stay exact rather than merging, since back-to-back blocks must not
-  // bound each other. A sweep replaces any span it overlaps, except a single
-  // instruction patched past a span's start, which keeps the block's end.
-  auto range = swept_code_ranges_.lower_bound(span_start);
-  if (range != swept_code_ranges_.begin()) {
-    auto previous = range;
-    --previous;
-    if (previous->second > span_start) {
-      if (length == 4 && previous->second >= span_end) {
-        return;
-      }
-      range = previous;
-    }
-  }
-  while (range != swept_code_ranges_.end() && range->first < span_end) {
-    range = swept_code_ranges_.erase(range);
-  }
-  swept_code_ranges_.emplace(span_start, span_end);
+  xe_code_spans_write(&swept_code_ranges_, span_start, span_end);
 }
 
 uint64_t Processor::CodeRangeKey(uint32_t address) {
@@ -465,17 +395,13 @@ uint64_t Processor::CodeRangeKey(uint32_t address) {
 uint32_t Processor::SweptCodeEnd(uint32_t address) {
   auto global_lock = global_critical_region_.Acquire();
   const uint64_t key = CodeRangeKey(address);
-  auto range = swept_code_ranges_.upper_bound(key);
-  if (range == swept_code_ranges_.begin()) {
-    return 0;
-  }
-  --range;
-  if (key >= range->second) {
+  const uint64_t end = xe_code_spans_end(&swept_code_ranges_, key);
+  if (!end) {
     return 0;
   }
   // The range may be keyed by another address for the same memory, so convert
   // back to this one.
-  return address + uint32_t(range->second - key);
+  return address + uint32_t(end - key);
 }
 
 Function* Processor::ResolveFunction(uint32_t address) {
@@ -517,7 +443,7 @@ Function* Processor::ResolveFunction(uint32_t address) {
       bool swept = false;
       if (dynamic) {
         swept = defined && SweptSince(function, sweep_count);
-        EndCompile(sweep_count);
+        xe_code_compile_end(&compiles_, sweep_count);
       }
       if (!defined) {
         entry_table_.MarkFailed(entry);

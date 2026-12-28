@@ -168,10 +168,8 @@ class XFile : public XObject {
                        uint64_t byte_offset, uint32_t* out_bytes_read,
                        uint32_t apc_context, bool notify_completion = true);
 
-  // Clears the handle's wait state and runs |fn| on an I/O worker without
-  // waiting.
-  // Runs |fn| on an I/O worker for |thread|, whose exit waits for it.
-  void PostIo(XThread* thread, std::function<void()> fn);
+  // How its device takes calls that block.
+  GuestScheduler::BlockingCallClass io_call_class() const;
   // Cleared at issue, as NT clears the file object event, so a wait on the
   // handle cannot return on an earlier request's completion.
   void ResetWaitState() { async_event_->Reset(); }
@@ -209,7 +207,6 @@ class XFile : public XObject {
   XFile();
 
   // Concurrency class this file's device allows for its offloaded calls.
-  GuestScheduler::BlockingCallClass io_call_class() const;
 
   // Runs |fn| as a synchronous request on this file's device. See
   // KernelState::RunBlockingIo.

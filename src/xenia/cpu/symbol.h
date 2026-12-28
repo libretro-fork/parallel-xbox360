@@ -39,6 +39,9 @@ class Symbol {
       : type_(type), module_(module), address_(address) {}
   virtual ~Symbol() = default;
 
+  // The one its module declared before it.
+  Symbol* previous = nullptr;
+
   Type type() const { return type_; }
   Module* module() const { return module_; }
   Status status() const { return status_.load(); }

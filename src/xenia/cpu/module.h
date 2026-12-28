@@ -13,9 +13,8 @@
 #include <functional>
 #include <memory>
 #include <string>
-#include <unordered_map>
-#include <vector>
 
+#include "libretro/core_address_map.h"
 #include "xenia/base/mutex.h"
 #include "xenia/cpu/function.h"
 #include "xenia/cpu/symbol.h"
@@ -58,7 +57,17 @@ class Module {
   // because code that is already running still points into it.
   void ForgetSymbol(uint32_t address);
 
-  const std::vector<uint32_t> GetAddressedFunctions();
+  // Calls |visit(uint32_t address)| for each address with a symbol. It must
+  // not declare or forget any.
+  template <typename Visit>
+  void VisitSymbols(Visit&& visit) {
+    auto global_lock = global_critical_region_.Acquire();
+    uint32_t cursor = 0;
+    while (const xe_address_pair* pair =
+               xe_address_map_next(&symbols_, &cursor)) {
+      visit(pair->address);
+    }
+  }
   size_t QuerySymbolCount();
 
   bool ReadMap(const char* file_name);
@@ -77,9 +86,10 @@ class Module {
   Symbol::Status DefineSymbol(Symbol* symbol);
 
   xe::global_critical_region global_critical_region_;
-  // TODO(benvanik): replace with a better data structure.
-  std::unordered_map<uint32_t, Symbol*> map_;
-  std::vector<std::unique_ptr<Symbol>> list_;
+  // By address, and all there ever were, the latest first.
+  xe_address_map symbols_ = {};
+  Symbol* last_symbol_ = nullptr;
+  size_t symbol_count_ = 0;
 };
 
 }  // namespace cpu

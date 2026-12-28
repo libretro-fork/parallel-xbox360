@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A read that a game posts and does not wait for allocates nothing: the record and what it has to do go into one block of memory that later reads use again, where each made three. So does a socket call, which made one each time it was tried. In a fight of Dead or Alive 4 these were nearly all that was still allocated.
+- What is known of code that a game writes while it runs is in C89 tables (`libretro/core_code_ranges.h`), as are the symbols of a module (`libretro/core_address_map.h`) and what user mode shows of physical memory (`libretro/core_user_pages.h`). They made an allocation for each block written, each function, each symbol and each page. User mode's tables take memory only for what is mapped, where 5 MB were written as it began.
+- New tests run code that is written over under two names of its memory, and read and write through a user mode page table (`tools/tests/guest_code_test.cc`).
 - A named kernel object that a game holds by two handles keeps its name when one of them is closed. The name was lost with the first, and opening the object by it again made another one. An object that was given a name another one had no longer takes that name away when it goes.
 - A notification listener is gone when the game closes it. The kernel kept each one for good and went on filling it with every notification, so a game that made them anew grew its memory for as long as it ran.
 - With Linux, macOS and Android, a wait for any of several objects that was given the same one twice no longer spins for good, trying to lock what it holds itself. A wait for all of them counts such an object once on every system; Windows refused it.

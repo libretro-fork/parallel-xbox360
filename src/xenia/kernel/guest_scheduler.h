@@ -13,12 +13,17 @@
 #include "libretro/core_pause_gate.h"
 #include "libretro/core_io_mailbox.h"
 #include "libretro/core_address_table.h"
+#include "libretro/core_pointer_pool.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "xenia/base/fifo.h"
@@ -104,10 +109,22 @@ class GuestScheduler {
   // without waiting. kSerial calls share one worker, kConcurrent calls go to a
   // pool so one slow call cannot hold up the rest. Runs inline once shutdown
   // has begun.
-  void PostHostCall(std::function<void()> fn, BlockingCallClass call_class);
+  template <typename Fn>
+  void PostHostCall(Fn&& fn, BlockingCallClass call_class) {
+    using Posted = PostedClosure<std::decay_t<Fn>>;
+    static_assert(sizeof(Posted) <= kPostedBytes &&
+                  alignof(Posted) <= alignof(std::max_align_t));
+    auto* posted =
+        new (TakePostedMemory()) Posted{{}, this, std::forward<Fn>(fn)};
+    posted->call.invoke = &Posted::Invoke;
+    posted->call.drop = &Posted::Drop;
+    posted->call.context = posted;
+    PostHostCallRecord(&posted->call, call_class);
+  }
 
   // A posted call's record: its place in the worker's queue and what to run.
-  // PostHostCall makes one on the heap for its closure. A caller that waits
+  // PostHostCall keeps one with its closure in memory that the next call takes
+  // over. A caller that waits
   // for its call can keep one in its own frame and post that, which
   // allocates nothing: the record is the caller's again as soon as |invoke|
   // is entered, and |invoke| must not return before the caller may let go of
@@ -116,6 +133,8 @@ class GuestScheduler {
     xe_io_message message;
     void (*invoke)(void* context);
     void* context;
+    // Instead of |invoke| when no worker is left for it, or null.
+    void (*drop)(void* context) = nullptr;
   };
   void PostHostCallRecord(HostCall* call, BlockingCallClass call_class);
 
@@ -357,12 +376,29 @@ class GuestScheduler {
   std::atomic<bool> dispatched_any_{false};
   std::atomic<bool> never_dispatched_warned_{false};
 
-  // A record on the heap that owns its closure and frees itself when run.
-  struct OwnedHostCall {
+  // A record with the closure it owns, which it gives back when it is run.
+  template <typename Fn>
+  struct PostedClosure {
     HostCall call;
-    std::function<void()> fn;
-    static void Invoke(void* context);
+    GuestScheduler* scheduler;
+    Fn fn;
+
+    static void Drop(void* context) {
+      auto* posted = static_cast<PostedClosure*>(context);
+      GuestScheduler* const scheduler = posted->scheduler;
+      posted->~PostedClosure();
+      scheduler->ReturnPostedMemory(posted);
+    }
+    static void Invoke(void* context) {
+      // However the closure ends.
+      const std::unique_ptr<void, void (*)(void*)> owned(context, &Drop);
+      static_cast<PostedClosure*>(context)->fn();
+    }
   };
+  static constexpr size_t kPostedBytes = 192;
+  void* TakePostedMemory();
+  void ReturnPostedMemory(void* memory);
+  xe_pointer_pool posted_memory_;
   // Calibrated in EnsureStarted, used to render ready-list wait times.
   double ticks_per_us_ = 0.0;
 

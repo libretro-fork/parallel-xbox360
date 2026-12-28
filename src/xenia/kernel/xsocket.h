@@ -16,11 +16,11 @@
 
 #include <atomic>
 #include <cstring>
-#include <functional>
 #include <optional>
 
 #include "libretro/core_net_options.h"
 #include "xenia/base/byte_order.h"
+#include "xenia/kernel/blocking_io_call.h"
 #include "xenia/kernel/xobject.h"
 
 namespace xe {
@@ -187,7 +187,11 @@ class XSocket : public XObject {
   // thread stays free. On a fiber the socket goes non-blocking and we park
   // between attempts, otherwise |attempt| just runs once.
   void RunCooperatively(asio::error_code& ec, RetryMode mode,
-                        const std::function<void()>& attempt);
+                        BlockingIoCall attempt);
+  template <typename Fn>
+  void RunCooperatively(asio::error_code& ec, RetryMode mode, Fn&& attempt) {
+    RunCooperatively(ec, mode, BlockingIoCall::Borrow(attempt));
+  }
   void SetHostNonBlocking(bool enable);
   // Reads the local or remote address into xenia's own layout. Some hosts lay
   // sockaddr_in out differently.

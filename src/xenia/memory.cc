@@ -151,6 +151,8 @@ Memory::~Memory() {
   // Unmap all views and close mapping.
   if (mapping_ != xe::memory::kFileMappingHandleInvalid) {
     FlushUserPageTable();
+    std::free(user_pages_);
+    user_pages_ = nullptr;
     UnmapViews();
     xe::memory::CloseFileMappingHandle(mapping_, file_name_);
     mapping_base_ = nullptr;
@@ -750,7 +752,7 @@ bool Memory::AccessViolationCallback(
     // An access the entry's protection forbids is the guest's fault, as the
     // MMU raises it, whatever watches the page.
     const uint32_t piece = window_offset / kUserSmallPageSize;
-    const auto entry_access = xe::memory::PageAccess(user_piece_access_[piece]);
+    const auto entry_access = UserAllowedAccess(piece);
     if (entry_access == xe::memory::PageAccess::kNoAccess ||
         (is_write && entry_access == xe::memory::PageAccess::kReadOnly)) {
       auto hook = user_fault_hook_.load(std::memory_order_relaxed);
@@ -774,7 +776,7 @@ bool Memory::AccessViolationCallback(
             "handler took it, so it is allowed",
             is_write ? "write to" : "read of", user_address);
       }
-      user_piece_access_[piece] = uint8_t(xe::memory::PageAccess::kReadWrite);
+      SetUserAllowedAccess(piece, xe::memory::PageAccess::kReadWrite);
       xe::memory::Protect(
           user_virtual_membase() + size_t(piece) * kUserSmallPageSize,
           kUserSmallPageSize, UserPieceAccess(piece), nullptr);
@@ -1141,9 +1143,8 @@ bool Memory::UserPageBlockIsContiguous(uint32_t page,
 bool Memory::MapUserPage(uint32_t window_offset, bool allow_fallback) {
   const uint32_t window_page = window_offset & ~(kUserPageSize - 1);
   const uint32_t index = window_page / kUserPageSize;
-  const uint64_t bit = uint64_t(1) << (index % 64);
-  if (user_page_mapped_[index / 64] & bit) {
-    if (!user_page_split_.count(index)) {
+  if (xe_user_page_is_mapped(user_pages_, index)) {
+    if (!xe_user_page_is_split(user_pages_, index)) {
       // Another thread faulted on the same page and mapped it first.
       return true;
     }
@@ -1242,12 +1243,14 @@ bool Memory::MapUserPage(uint32_t window_offset, bool allow_fallback) {
     xe::memory::UnmapFileView(mapping_, view, kUserPageSize);
     return false;
   }
-  user_page_mapped_[index / 64] |= bit;
+  xe_user_page_map(user_pages_, index, false);
   const uint32_t first_piece = index * kUserSmallPagesPerView;
-  std::fill_n(user_piece_access_.begin() + first_piece, kUserSmallPagesPerView,
-              uint8_t(state == UserPageState::kMapped
-                          ? UserEntryAccess(protection)
-                          : xe::memory::PageAccess::kReadWrite));
+  for (uint32_t i = 0; i < kUserSmallPagesPerView; ++i) {
+    SetUserAllowedAccess(first_piece + i,
+                         state == UserPageState::kMapped
+                             ? UserEntryAccess(protection)
+                             : xe::memory::PageAccess::kReadWrite);
+  }
   TrackUserPieces(first_piece, kUserSmallPagesPerView,
                   file_offset & ~uint64_t(system_allocation_granularity_ - 1));
   ProtectUserPieces(first_piece, kUserSmallPagesPerView);
@@ -1269,8 +1272,7 @@ bool Memory::SplitUserPage(uint32_t index) {
     }
     return false;
   }
-  user_page_mapped_[index / 64] |= uint64_t(1) << (index % 64);
-  user_page_split_[index] = 0;
+  xe_user_page_map(user_pages_, index, true);
   // Under the global lock so a plain counter is fine.
   static uint32_t split_count = 0;
   if (xe::is_pow2(++split_count)) {
@@ -1287,10 +1289,7 @@ bool Memory::SplitUserPage(uint32_t index) {
 }
 
 bool Memory::MapUserPiece(uint32_t piece, bool allow_fallback) {
-  uint16_t& pieces = user_page_split_[piece / kUserSmallPagesPerView];
-  const auto bit =
-      static_cast<uint16_t>(1u << (piece % kUserSmallPagesPerView));
-  if (pieces & bit) {
+  if (xe_user_piece_has_view(user_pages_, piece)) {
     return true;
   }
   const uint32_t window_offset = piece * kUserSmallPageSize;
@@ -1345,8 +1344,8 @@ bool Memory::MapUserPiece(uint32_t piece, bool allow_fallback) {
     XELOGE("Memory: unable to commit user mode address {:08X}", user_address);
     return false;
   }
-  pieces |= bit;
-  user_piece_access_[piece] = uint8_t(access);
+  xe_user_piece_set_view(user_pages_, piece);
+  SetUserAllowedAccess(piece, access);
   TrackUserPieces(piece, 1, file_offset);
   ProtectUserPieces(piece, 1);
   return true;
@@ -1363,10 +1362,7 @@ void Memory::TrackUserPieces(uint32_t first_piece, uint32_t count,
       uint32_t((file_offset - 0x100000000ull) / kUserSmallPageSize);
   for (uint32_t i = 0; i < count && first_page + i < kPhysicalSmallPageCount;
        ++i) {
-    const uint32_t physical_page = first_page + i;
-    user_piece_physical_[first_piece + i] = physical_page;
-    user_block_pieces_[physical_page / kUserSmallPagesPerView].push_back(
-        first_piece + i);
+    xe_user_piece_show(user_pages_, first_piece + i, first_page + i);
   }
 }
 
@@ -1386,15 +1382,36 @@ xe::memory::PageAccess Memory::UserEntryAccess(uint32_t protection) const {
   }
 }
 
+xe::memory::PageAccess Memory::UserAllowedAccess(uint32_t piece) const {
+  switch (user_pages_->denied[piece]) {
+    case 0:
+      return xe::memory::PageAccess::kReadWrite;
+    case 1:
+      return xe::memory::PageAccess::kReadOnly;
+    default:
+      return xe::memory::PageAccess::kNoAccess;
+  }
+}
+
+void Memory::SetUserAllowedAccess(uint32_t piece,
+                                  xe::memory::PageAccess access) {
+  const uint8_t denied = access == xe::memory::PageAccess::kReadWrite  ? 0
+                         : access == xe::memory::PageAccess::kReadOnly ? 1
+                                                                       : 2;
+  // Most deny nothing, which needs no memory of its own until it is written.
+  if (user_pages_->denied[piece] != denied) {
+    user_pages_->denied[piece] = denied;
+  }
+}
+
 xe::memory::PageAccess Memory::UserPieceAccess(uint32_t piece) const {
-  const auto entry_access = xe::memory::PageAccess(user_piece_access_[piece]);
+  const auto entry_access = UserAllowedAccess(piece);
   if (entry_access == xe::memory::PageAccess::kNoAccess) {
     return entry_access;
   }
-  const uint32_t physical_page = user_piece_physical_[piece];
-  const bool watched =
-      physical_page != kUserNoPage && (user_write_watched_[physical_page / 64] &
-                                       (uint64_t(1) << (physical_page % 64)));
+  const uint32_t physical_page = xe_user_piece_physical(user_pages_, piece);
+  const bool watched = physical_page != XE_USER_NONE &&
+                       xe_user_write_is_watched(user_pages_, physical_page);
   return watched ? xe::memory::PageAccess::kReadOnly : entry_access;
 }
 
@@ -1429,12 +1446,10 @@ void Memory::WatchUserWrites(uint32_t physical_address, uint32_t length) {
       (physical_address + length - 1) / kUserSmallPageSize;
   for (uint32_t physical_page = physical_address / kUserSmallPageSize;
        physical_page <= page_last; ++physical_page) {
-    uint64_t& word = user_write_watched_[physical_page / 64];
-    const uint64_t bit = uint64_t(1) << (physical_page % 64);
-    if (word & bit) {
+    if (xe_user_write_is_watched(user_pages_, physical_page)) {
       continue;
     }
-    word |= bit;
+    xe_user_write_watch(user_pages_, physical_page, true);
     ForEachUserPieceShowing(physical_page, [&](uint32_t piece) {
       xe::memory::Protect(user_membase + size_t(piece) * kUserSmallPageSize,
                           kUserSmallPageSize, UserPieceAccess(piece), nullptr);
@@ -1444,16 +1459,12 @@ void Memory::WatchUserWrites(uint32_t physical_address, uint32_t length) {
 
 bool Memory::TriggerUserWriteWatch(uint32_t window_offset) {
   const uint32_t physical_page =
-      user_piece_physical_[window_offset / kUserSmallPageSize];
-  if (physical_page == kUserNoPage) {
+      xe_user_piece_physical(user_pages_, window_offset / kUserSmallPageSize);
+  if (physical_page == XE_USER_NONE ||
+      !xe_user_write_is_watched(user_pages_, physical_page)) {
     return false;
   }
-  uint64_t& word = user_write_watched_[physical_page / 64];
-  const uint64_t bit = uint64_t(1) << (physical_page % 64);
-  if (!(word & bit)) {
-    return false;
-  }
-  word &= ~bit;
+  xe_user_write_watch(user_pages_, physical_page, false);
   uint8_t* user_membase = user_virtual_membase();
   ForEachUserPieceShowing(physical_page, [&](uint32_t piece) {
     xe::memory::Protect(user_membase + size_t(piece) * kUserSmallPageSize,
@@ -1469,32 +1480,19 @@ bool Memory::TriggerUserWriteWatch(uint32_t window_offset) {
 void Memory::FlushUserPageTable() {
   auto global_lock = global_critical_region_.Acquire();
   uint8_t* user_membase = user_virtual_membase();
-  for (size_t word = 0; word < user_page_mapped_.size(); word++) {
-    uint64_t bits = user_page_mapped_[word];
-    uint32_t page_in_word;
-    while (xe::bit_scan_forward(bits, &page_in_word)) {
-      bits &= bits - 1;
-      const uint32_t index = uint32_t(word * 64 + page_in_word);
-      uint8_t* view = user_membase + size_t(index) * kUserPageSize;
-      if (user_page_split_.erase(index)) {
-        xe::memory::ReleaseFileViewPages(mapping_, view, kUserPageSize);
-      } else {
-        xe::memory::UnmapFileView(mapping_, view, kUserPageSize);
-      }
-      for (uint32_t piece = index * kUserSmallPagesPerView;
-           piece < (index + 1) * kUserSmallPagesPerView; ++piece) {
-        user_piece_access_[piece] = uint8_t(xe::memory::PageAccess::kReadWrite);
-        const uint32_t physical_page = user_piece_physical_[piece];
-        if (physical_page == kUserNoPage) {
-          continue;
-        }
-        auto& shown_by =
-            user_block_pieces_[physical_page / kUserSmallPagesPerView];
-        shown_by.erase(std::find(shown_by.begin(), shown_by.end(), piece));
-        user_piece_physical_[piece] = kUserNoPage;
-      }
+  if (!user_pages_) {
+    return;
+  }
+  for (uint32_t index = 0;
+       (index = xe_user_page_next_mapped(user_pages_, index)) != XE_USER_NONE;
+       ++index) {
+    uint8_t* view = user_membase + size_t(index) * kUserPageSize;
+    if (xe_user_page_is_split(user_pages_, index)) {
+      xe::memory::ReleaseFileViewPages(mapping_, view, kUserPageSize);
+    } else {
+      xe::memory::UnmapFileView(mapping_, view, kUserPageSize);
     }
-    user_page_mapped_[word] = 0;
+    xe_user_page_unmap(user_pages_, index);
   }
 }
 
@@ -1503,19 +1501,17 @@ bool Memory::EnableUserModeViews() {
   if (user_virtual_membase()) {
     return true;
   }
-  user_page_mapped_.assign(kUserPageCount / 64, 0);
-  user_piece_physical_.assign(kUserPageCount * kUserSmallPagesPerView,
-                              kUserNoPage);
-  user_piece_access_.assign(kUserPageCount * kUserSmallPagesPerView,
-                            uint8_t(xe::memory::PageAccess::kReadWrite));
-  user_block_pieces_.assign(kPhysicalSmallPageCount / kUserSmallPagesPerView,
-                            {});
   // Protecting 4 KB needs 4 KB host pages.
   user_write_watches_ = system_page_size_ == kUserSmallPageSize;
   // Watches made before now aren't known per page. Every page starts watched
   // and its first write through user mode reports it once.
-  user_write_watched_.assign(kPhysicalSmallPageCount / 64,
-                             user_write_watches_ ? ~uint64_t(0) : 0);
+  if (!user_pages_) {
+    user_pages_ = xe_user_pages_new(user_write_watches_);
+    if (!user_pages_) {
+      user_write_watches_ = false;
+      return false;
+    }
+  }
   const uint64_t layout_end = reinterpret_cast<uint64_t>(physical_membase_) +
                               0x20000000ull + system_allocation_granularity_;
   // Low 32 bits clear like the kernel membase, which the JIT may rely on.

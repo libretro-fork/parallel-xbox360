@@ -952,12 +952,12 @@ dword_result_t KeGetImagePageTableEntry_entry(dword_t address,
   // PP in bits 0-1 and no-execute in bit 2. Only a title that enters user mode
   // reads them, and bit 0 above means something else to the dashboard.
   if (kernel_state->memory()->user_virtual_membase()) {
-    for (auto* module : kernel_state->processor()->GetModules()) {
+    kernel_state->processor()->FindModule([&](cpu::Module* module) {
       auto* xex_module = dynamic_cast<cpu::XexModule*>(module);
       xex2_section_type section_type;
       if (!xex_module || xex_module->is_patch() ||
           !xex_module->GetPageSectionType(address, &section_type)) {
-        continue;
+        return false;
       }
       switch (section_type) {
         case XEX_SECTION_CODE:
@@ -970,8 +970,8 @@ dword_result_t KeGetImagePageTableEntry_entry(dword_t address,
           returned_value = (returned_value & ~0b111u) | 0b111;
           break;
       }
-      break;
-    }
+      return true;
+    });
   }
 
   return returned_value & 0x400FFFFF;  // this is actually the mask it applies

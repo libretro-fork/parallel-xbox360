@@ -16,13 +16,13 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "xenia/base/memory.h"
 #include "libretro/core_heap_state.h"
 #include "libretro/core_page_heap.h"
+#include "libretro/core_user_pages.h"
 #include "xenia/base/mutex.h"
 #include "xenia/cpu/mmio_handler.h"
 #include "xenia/guest_pointers.h"
@@ -864,11 +864,10 @@ class Memory {
   // Under the lock.
   template <typename Fn>
   void ForEachUserPieceShowing(uint32_t physical_page, Fn fn) {
-    for (uint32_t piece :
-         user_block_pieces_[physical_page / kUserSmallPagesPerView]) {
-      if (user_piece_physical_[piece] == physical_page) {
-        fn(piece);
-      }
+    for (uint32_t piece = xe_user_piece_first(user_pages_, physical_page);
+         piece != XE_USER_NONE;
+         piece = xe_user_piece_next(user_pages_, piece)) {
+      fn(piece);
     }
   }
 
@@ -954,22 +953,13 @@ class Memory {
   // TODO(has207): UserModeKernelAddress is also handed kernel addresses, which
   // the user mode table then translates as if they were user ones.
   uint32_t user_page_table_ = 0;
-  // One bit per user mode page mapped from the table, under the global lock.
-  std::vector<uint64_t> user_page_mapped_;
-  // The split pages among them, with a bit per 4 KB piece that has a view.
-  std::unordered_map<uint32_t, uint16_t> user_page_split_;
-  // The user mode views are one more alias of physical memory and writes
-  // through them have to reach the same watches. All under the global lock.
-  static constexpr uint32_t kUserNoPage = UINT32_MAX;
-  // The physical 4 KB page each 4 KB piece of the user mode space shows.
-  std::vector<uint32_t> user_piece_physical_;
-  // The PageAccess each piece's entry allows user mode, read-write where no
-  // entry applies.
-  std::vector<uint8_t> user_piece_access_;
-  // The user mode pieces showing a page in each physical 64 KB block.
-  std::vector<std::vector<uint32_t>> user_block_pieces_;
-  // A bit per physical 4 KB page whose next user mode write is reported.
-  std::vector<uint64_t> user_write_watched_;
+  // The pages mapped from the table, what each 4 KB piece shows and allows, and
+  // the writes to report: the user mode views are one more alias of physical
+  // memory, so writes through them have to reach the same watches. Null until
+  // EnableUserModeViews. Under the global lock.
+  xe_user_pages* user_pages_ = nullptr;
+  xe::memory::PageAccess UserAllowedAccess(uint32_t piece) const;
+  void SetUserAllowedAccess(uint32_t piece, xe::memory::PageAccess access);
   bool user_write_watches_ = false;
   std::atomic<UserFaultHook> user_fault_hook_{nullptr};
 

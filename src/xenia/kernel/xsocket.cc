@@ -400,7 +400,7 @@ void XSocket::SetHostNonBlocking(bool enable) {
 }
 
 void XSocket::RunCooperatively(asio::error_code& ec, RetryMode mode,
-                               const std::function<void()>& attempt) {
+                               BlockingIoCall attempt) {
   XThread* self = XThread::GetCurrentFiberThread();
   if (!self || guest_non_blocking_) {
     attempt();

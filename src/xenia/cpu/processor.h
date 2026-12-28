@@ -12,14 +12,12 @@
 
 #include <atomic>
 #include <cstdio>
-#include <deque>
-#include <map>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
+#include "libretro/core_code_ranges.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/mutex.h"
 #include "xenia/cpu/backend/backend.h"
@@ -62,7 +60,17 @@ class Processor {
   bool AddModule(std::unique_ptr<Module> module);
   void RemoveModule(const std::string_view name);
   Module* GetModule(const std::string_view name);
-  std::vector<Module*> GetModules();
+  // Calls |visit(Module*)| for each loaded one until it returns true, under the
+  // global lock.
+  template <typename Visit>
+  void FindModule(Visit&& visit) {
+    auto global_lock = global_critical_region_.Acquire();
+    for (const auto& module : modules_) {
+      if (visit(module.get())) {
+        return;
+      }
+    }
+  }
 
   Module* builtin_module() const { return builtin_module_; }
   Function* DefineBuiltin(const std::string_view name,
@@ -166,19 +174,14 @@ class Processor {
   static constexpr uint64_t kPhysicalCodeKey = 0x100000000ull;
   void RecordSweptCode(uint32_t address, uint32_t length);
   uint64_t CodeRangeKey(uint32_t address);
-  // Swept code ranges by start key, holding the exclusive end of each.
-  // Guarded with the global lock.
-  std::map<uint64_t, uint64_t> swept_code_ranges_;
+  // Swept code ranges by key. Guarded with the global lock.
+  xe_code_spans swept_code_ranges_ = {};
   // Dynamic code can be written through one name and compiled under another
   // and a sweep finds what was compiled from its memory by key. Each piece lies
   // in one 4 KB page, since the next page can be anywhere physically.
-  struct DynamicCodePiece {
-    uint64_t end_key;
-    uint32_t function_address;
-  };
   void RecordDynamicCode(const Function* function);
-  // Dynamic code pieces by start key. Guarded with the global lock.
-  std::multimap<uint64_t, DynamicCodePiece> dynamic_code_pieces_;
+  // Guarded with the global lock.
+  xe_code_pieces dynamic_code_pieces_ = {};
   // Calls |callback(key, end_key)| for the part of [start, end) in each 4 KB
   // page, or of the code |function| was compiled from.
   template <typename Callback>
@@ -194,17 +197,10 @@ class Processor {
   // dynamic code in flight is kept, and the key ranges swept since the oldest
   // of them, which the compile checks its own code against before it
   // publishes. Guarded with the global lock.
-  struct CompileSweep {
-    uint64_t count;
-    uint64_t start_key;
-    uint64_t end_key;
-  };
-  std::multiset<uint64_t> compile_sweep_counts_;
-  std::deque<CompileSweep> compile_sweeps_;
-  // Start and end a compile, returning the count it starts at. The caller
-  // holds the global lock.
+  xe_code_compiles compiles_;
+  // Starts a compile, returning the count it starts at. The caller holds the
+  // global lock.
   uint64_t BeginCompile();
-  void EndCompile(uint64_t sweep_count);
   // Whether a sweep after |sweep_count| covered the code |function| was
   // compiled from.
   bool SweptSince(const Function* function, uint64_t sweep_count);

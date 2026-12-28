@@ -173,6 +173,7 @@ GuestScheduler::GuestScheduler(KernelState* kernel_state)
     : kernel_state_(kernel_state), pause_gate_(xe_pause_gate_new()) {
   if (!pause_gate_) throw std::bad_alloc();
   xe_address_table_init(global_lock_hazard_stacks_, 32);
+  xe_pointer_pool_init(&posted_memory_);
   io_mailbox_ = xe_io_mailbox_new();
   if (!io_mailbox_) {
     xe_pause_gate_free(pause_gate_);
@@ -184,6 +185,9 @@ GuestScheduler::~GuestScheduler() {
   Shutdown();
   xe_pause_gate_free(pause_gate_);
   xe_io_mailbox_free(io_mailbox_);
+  while (void* memory = xe_pointer_pool_take(&posted_memory_)) {
+    ::operator delete(memory);
+  }
 }
 
 void GuestScheduler::SetPaused(bool paused) {
@@ -340,8 +344,8 @@ void GuestScheduler::Shutdown() {
   // Free calls no worker is left to run. One that lives in its caller's frame
   // is the caller's to keep, and its caller is not coming back either.
   auto drop = [](HostCall* call) {
-    if (call->invoke == &OwnedHostCall::Invoke) {
-      delete static_cast<OwnedHostCall*>(call->context);
+    if (call->drop) {
+      call->drop(call->context);
     }
   };
   while (xe_io_message* message = xe_io_mailbox_take(io_mailbox_)) {
@@ -1025,19 +1029,15 @@ void GuestScheduler::WaitOnFence(xe::threading::Fence& fence) {
   self->clear_cooperative_wait_shape();
 }
 
-void GuestScheduler::OwnedHostCall::Invoke(void* context) {
-  // Frees itself however the closure ends.
-  std::unique_ptr<OwnedHostCall> owned(static_cast<OwnedHostCall*>(context));
-  owned->fn();
+void* GuestScheduler::TakePostedMemory() {
+  void* const memory = xe_pointer_pool_take(&posted_memory_);
+  return memory ? memory : ::operator new(kPostedBytes);
 }
 
-void GuestScheduler::PostHostCall(std::function<void()> fn,
-                                  BlockingCallClass call_class) {
-  auto* owned = new OwnedHostCall;
-  owned->fn = std::move(fn);
-  owned->call.invoke = &OwnedHostCall::Invoke;
-  owned->call.context = owned;
-  PostHostCallRecord(&owned->call, call_class);
+void GuestScheduler::ReturnPostedMemory(void* memory) {
+  if (!xe_pointer_pool_put(&posted_memory_, memory)) {
+    ::operator delete(memory);
+  }
 }
 
 void GuestScheduler::PostHostCallRecord(HostCall* call,

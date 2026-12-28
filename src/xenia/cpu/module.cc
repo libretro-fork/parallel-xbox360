@@ -23,7 +23,14 @@ namespace cpu {
 Module::Module(Processor* processor)
     : processor_(processor), memory_(processor->memory()) {}
 
-Module::~Module() = default;
+Module::~Module() {
+  while (last_symbol_) {
+    Symbol* const symbol = last_symbol_;
+    last_symbol_ = symbol->previous;
+    delete symbol;
+  }
+  xe_address_map_free(&symbols_);
+}
 
 bool Module::ContainsAddress(uint32_t address) { return true; }
 
@@ -72,8 +79,7 @@ void Symbol::WaitWhile(Status busy) const {
 }
 
 Symbol* Module::LookupSymbolQuiescent(uint32_t address) const {
-  const auto it = map_.find(address);
-  Symbol* symbol = it != map_.end() ? it->second : nullptr;
+  auto* symbol = static_cast<Symbol*>(xe_address_map_find(&symbols_, address));
   return symbol && symbol->status() != Symbol::Status::kDeclaring &&
       symbol->status() != Symbol::Status::kFailed ? symbol : nullptr;
 }
@@ -81,8 +87,7 @@ Symbol::Status Module::DeclareSymbol(Symbol::Type type, uint32_t address,
                                      Symbol** out_symbol) {
   *out_symbol = nullptr;
   auto global_lock = global_critical_region_.Acquire();
-  auto it = map_.find(address);
-  Symbol* symbol = it != map_.end() ? it->second : nullptr;
+  auto* symbol = static_cast<Symbol*>(xe_address_map_find(&symbols_, address));
   Symbol::Status status;
   if (symbol) {
     // If we exist but are the wrong type, die.
@@ -113,8 +118,13 @@ Symbol::Status Module::DeclareSymbol(Symbol::Type type, uint32_t address,
     // Mark in-progress under the lock so concurrent lookups of the same
     // address wait until the caller finishes declaring it.
     symbol->set_status(Symbol::Status::kDeclaring);
-    map_[address] = symbol;
-    list_.emplace_back(symbol);
+    if (!xe_address_map_set(&symbols_, address, symbol)) {
+      delete symbol;
+      return Symbol::Status::kFailed;
+    }
+    symbol->previous = last_symbol_;
+    last_symbol_ = symbol;
+    ++symbol_count_;
     status = Symbol::Status::kNew;
   }
   global_lock.unlock();
@@ -175,20 +185,12 @@ Symbol::Status Module::DefineVariable(Symbol* symbol) {
 
 void Module::ForgetSymbol(uint32_t address) {
   auto global_lock = global_critical_region_.Acquire();
-  map_.erase(address);
+  xe_address_map_remove(&symbols_, address);
 }
 
-const std::vector<uint32_t> Module::GetAddressedFunctions() {
-  std::vector<uint32_t> addresses;
-
-  for (const auto& [key, _] : map_) {
-    addresses.push_back(key);
-  }
-  return addresses;
-}
 size_t Module::QuerySymbolCount() {
   auto global_lock = global_critical_region_.Acquire();
-  return list_.size();
+  return symbol_count_;
 }
 
 bool Module::ReadMap(const char* file_name) {

@@ -296,6 +296,19 @@ dword_result_t NtOpenFile_entry(
 }
 DECLARE_XBOXKRNL_EXPORT1(NtOpenFile, kFileSystem, kImplemented);
 
+// Runs |complete| on an I/O worker for |thread|, whose exit waits for it.
+// |complete| holds the thread, so the count is there to take back.
+template <typename Complete>
+static void PostIo(const XFile* file, XThread* thread, Complete&& complete) {
+  thread->AddPostedIo();
+  kernel_state()->guest_scheduler()->PostHostCall(
+      [thread, complete = std::forward<Complete>(complete)]() {
+        complete();
+        thread->RemovePostedIo();
+      },
+      file->io_call_class());
+}
+
 dword_result_t NtReadFile_entry(dword_t file_handle, dword_t event_handle,
                                 lpvoid_t apc_routine_ptr, lpvoid_t apc_context,
                                 pointer_t<X_IO_STATUS_BLOCK> io_status_block,
@@ -357,9 +370,8 @@ dword_result_t NtReadFile_entry(dword_t file_handle, dword_t event_handle,
     if (CompletesAsync(file.get(), byte_offset, thread.get(),
                        QueuesApc(apc_routine, apc_context_address))) {
       BeginRequest(file.get(), ev.get(), status_block);
-      file->PostIo(thread.get(), [complete = std::move(complete)]() {
-        complete(true);
-      });
+      PostIo(file.get(), thread.get(),
+             [complete = std::move(complete)]() { complete(true); });
       result = X_STATUS_PENDING;
     } else {
       result = complete(false);
@@ -432,7 +444,7 @@ dword_result_t NtReadFileScatter_entry(
     if (CompletesAsync(file.get(), byte_offset, thread.get(),
                        QueuesApc(apc_routine, apc_context_address))) {
       BeginRequest(file.get(), ev.get(), status_block);
-      file->PostIo(thread.get(), std::move(complete));
+      PostIo(file.get(), thread.get(), std::move(complete));
       result = X_STATUS_PENDING;
     } else {
       result = complete();

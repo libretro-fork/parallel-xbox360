@@ -249,17 +249,6 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
   return result;
 }
 
-void XFile::PostIo(XThread* thread, std::function<void()> fn) {
-  // |fn| holds the thread, so the count is there to take back.
-  thread->AddPostedIo();
-  kernel_state()->guest_scheduler()->PostHostCall(
-      [thread, fn = std::move(fn)]() {
-        fn();
-        thread->RemovePostedIo();
-      },
-      io_call_class());
-}
-
 uint64_t XFile::ReserveDriveTime(uint64_t byte_offset, uint32_t length) {
   // An async completion runs on a shared I/O worker, which must not block.
   if (GuestScheduler::CurrentThreadIsBlockingCallWorker()) {
