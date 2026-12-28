@@ -13,6 +13,7 @@
 #include <memory>
 #include <vector>
 
+#include "libretro/core_source_map.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/symbol.h"
 #include "xenia/cpu/thread_state.h"
@@ -24,11 +25,6 @@ class Export;
 
 namespace cpu {
 
-struct SourceMapEntry {
-  uint32_t guest_address;  // PPC guest address (0x82....).
-  uint32_t hir_offset;     // Block ordinal (16b) | Instr ordinal (16b)
-  uint32_t code_offset;    // Offset from emitted code start.
-};
 enum class SaveRestoreType : uint8_t { NONE, GPR, VMX, FPR };
 
 class Function : public Symbol {
@@ -128,7 +124,7 @@ class GuestFunction : public Function {
   virtual uint8_t* machine_code() const = 0;
   virtual size_t machine_code_length() const = 0;
 
-  std::vector<SourceMapEntry>& source_map() { return source_map_; }
+  xe_source_map* source_map() { return &source_map_; }
 
   ExternHandler extern_handler() const { return extern_handler_; }
   Export* export_data() const { return export_data_; }
@@ -136,9 +132,6 @@ class GuestFunction : public Function {
   // section, which the JIT does itself when it can; else 0.
   int lock_operation() const;
   void SetupExtern(ExternHandler handler, Export* export_data = nullptr);
-
-  const SourceMapEntry* LookupGuestAddress(uint32_t guest_address) const;
-  const SourceMapEntry* LookupMachineCodeOffset(uint32_t offset) const;
 
   uintptr_t MapGuestAddressToMachineCode(uint32_t guest_address) const;
   uint32_t MapMachineCodeToGuestAddress(uintptr_t host_address) const;
@@ -149,7 +142,7 @@ class GuestFunction : public Function {
   virtual bool CallImpl(ThreadState* thread_state, uint32_t return_address) = 0;
 
  protected:
-  std::vector<SourceMapEntry> source_map_;
+  xe_source_map source_map_ = {};
   ExternHandler extern_handler_ = nullptr;
   Export* export_data_ = nullptr;
 };

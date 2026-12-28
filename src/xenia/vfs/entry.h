@@ -21,6 +21,7 @@
 #include "xenia/base/string_buffer.h"
 #include "xenia/xbox.h"
 
+#include "libretro/core_name_index.h"
 #include "libretro/core_vfs_names.h"
 
 namespace xe {
@@ -189,9 +190,20 @@ class Entry {
   uint64_t access_timestamp_;
   uint64_t write_timestamp_;
   bool delete_on_close_;
-  std::vector<std::unique_ptr<Entry>> children_;
+  // The last of this one's children from now on. Returns it.
+  Entry* AddChild(std::unique_ptr<Entry> child);
 
  private:
+  // Out of this one's children, or null if it is none of them.
+  std::unique_ptr<Entry> TakeChild(Entry* child);
+  std::vector<std::unique_ptr<Entry>> children_;
+  // The same by name, each by its own node.
+  xe_name_index children_by_name_ = {};
+  struct NameNode {
+    xe_name_node node;
+    Entry* entry;
+  } by_name_ = {};
+
   friend class File;
   uint32_t open_files_ = 0;  // under the global critical region
 };

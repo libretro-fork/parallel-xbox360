@@ -257,7 +257,7 @@ void HostPathEntry::Closed() {
 bool HostPathEntry::IsEmptyFolder() const {
   std::error_code ec;
   const bool empty = std::filesystem::is_empty(host_path_, ec);
-  return ec ? children_.empty() : empty;
+  return ec ? Entry::IsEmptyFolder() : empty;
 }
 
 }  // namespace vfs

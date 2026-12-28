@@ -78,6 +78,7 @@ X64Emitter::X64Emitter(X64Backend* backend, XbyakAllocator* allocator)
 }
 
 X64Emitter::~X64Emitter() {
+  xe_source_marks_free(&source_marks_);
   for (Xbyak::Label* cached_label : label_cache_) {
     delete cached_label;
   }
@@ -85,12 +86,12 @@ X64Emitter::~X64Emitter() {
 
 bool X64Emitter::Emit(GuestFunction* function, HIRBuilder* builder,
                       void** out_code_address, size_t* out_code_size,
-                      std::vector<SourceMapEntry>* out_source_map) {
+                      xe_source_map* out_source_map) {
   SCOPE_profile_cpu_f("cpu");
   guest_module_ = dynamic_cast<XexModule*>(function->module());
   current_guest_function_ = function->address();
   // Reset.
-  source_map_arena_.Reset();
+  xe_source_marks_begin(&source_marks_);
 
   // Fill the generator with code.
   EmitFunctionInfo func_info = {};
@@ -106,7 +107,7 @@ bool X64Emitter::Emit(GuestFunction* function, HIRBuilder* builder,
   }
 
   // Stash source map.
-  source_map_arena_.CloneContents(out_source_map);
+  xe_source_map_set(out_source_map, &source_marks_, function->address());
 
   return true;
 }
@@ -308,11 +309,8 @@ bool X64Emitter::Emit(HIRBuilder* builder, EmitFunctionInfo& func_info) {
 }
 
 void X64Emitter::MarkSourceOffset(const Instr* i) {
-  auto entry = source_map_arena_.Alloc<SourceMapEntry>();
-  entry->guest_address = static_cast<uint32_t>(i->src1.offset);
-  entry->hir_offset = uint32_t(i->block->ordinal << 16) | i->ordinal;
-  entry->code_offset = static_cast<uint32_t>(getSize());
-
+  xe_source_marks_add(&source_marks_, static_cast<uint32_t>(i->src1.offset),
+                      static_cast<uint32_t>(getSize()));
 }
 
 void X64Emitter::EmitTraceUserCallReturn() {}

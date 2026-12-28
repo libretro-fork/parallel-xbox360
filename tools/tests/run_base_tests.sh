@@ -197,6 +197,10 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
 "$out/code-lists"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
+  tools/tests/core_file_names_test.c -o "$out/file-names"
+"$out/file-names"
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
   tools/tests/core_edram_owners_test.c -o "$out/edram-owners"
 "$out/edram-owners"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \

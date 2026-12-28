@@ -80,7 +80,7 @@ GuestFunction::GuestFunction(Module* module, uint32_t address)
   behavior_ = Behavior::kDefault;
 }
 
-GuestFunction::~GuestFunction() = default;
+GuestFunction::~GuestFunction() { xe_source_map_free(&source_map_); }
 
 int GuestFunction::lock_operation() const {
   if (behavior_ != Behavior::kExtern || !extern_handler_ || !export_data_) {
@@ -97,37 +97,12 @@ void GuestFunction::SetupExtern(ExternHandler handler, Export* export_data) {
   export_data_ = export_data;
 }
 
-const SourceMapEntry* GuestFunction::LookupGuestAddress(
-    uint32_t guest_address) const {
-  // TODO(benvanik): binary search? We know the list is sorted by code order.
-  for (size_t i = 0; i < source_map_.size(); ++i) {
-    const auto& entry = source_map_[i];
-    if (entry.guest_address == guest_address) {
-      return &entry;
-    }
-  }
-  return nullptr;
-}
-const SourceMapEntry* GuestFunction::LookupMachineCodeOffset(
-    uint32_t offset) const {
-  // TODO(benvanik): binary search? We know the list is sorted by code order.
-  for (int64_t i = source_map_.size() - 1; i >= 0; --i) {
-    const auto& entry = source_map_[i];
-    if (entry.code_offset <= offset) {
-      return &entry;
-    }
-  }
-  return source_map_.empty() ? nullptr : &source_map_[0];
-}
 uintptr_t GuestFunction::MapGuestAddressToMachineCode(
     uint32_t guest_address) const {
-  auto entry = LookupGuestAddress(guest_address);
-
-  if (entry) {
-    return reinterpret_cast<uintptr_t>(machine_code()) + entry->code_offset;
-  } else {
-    return 0;
-  }
+  uint32_t offset;
+  return xe_source_map_code(&source_map_, guest_address, &offset)
+             ? reinterpret_cast<uintptr_t>(machine_code()) + offset
+             : 0;
 }
 
 uint32_t GuestFunction::MapMachineCodeToGuestAddress(
@@ -136,9 +111,14 @@ uint32_t GuestFunction::MapMachineCodeToGuestAddress(
   if (!code) {
     return address();
   }
-  auto entry = LookupMachineCodeOffset(
-      static_cast<uint32_t>(host_address - reinterpret_cast<uintptr_t>(code)));
-  return entry ? entry->guest_address : address();
+  uint32_t guest_address;
+  return xe_source_map_guest(
+             &source_map_,
+             static_cast<uint32_t>(host_address -
+                                   reinterpret_cast<uintptr_t>(code)),
+             &guest_address)
+             ? guest_address
+             : address();
 }
 
 bool GuestFunction::Call(ThreadState* thread_state, uint32_t return_address) {

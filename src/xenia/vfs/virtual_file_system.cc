@@ -33,7 +33,7 @@ VirtualFileSystem::~VirtualFileSystem() {
 void VirtualFileSystem::Clear() {
   devices_.clear();
   retired_devices_.clear();
-  symlinks_.clear();
+  xe_path_links_free(&symlinks_);
 }
 
 bool VirtualFileSystem::RegisterDevice(std::unique_ptr<Device> device) {
@@ -77,90 +77,37 @@ Device* VirtualFileSystem::GetDevice(const std::string_view path) {
 
 bool VirtualFileSystem::RegisterSymbolicLink(const std::string_view path,
                                              const std::string_view target) {
-  // A link of no name is at the start of every path.
-  if (path.empty()) {
-    return false;
-  }
   auto global_lock = global_critical_region_.Acquire();
-  auto it = std::ranges::find_if(std::as_const(symlinks_), [&](const auto& s) {
-    return xe::utf8::equal_case(path, s.first);
-  });
-  if (it != symlinks_.end()) {
+  if (!xe_path_links_add(&symlinks_, path.data(), path.size(), target.data(),
+                         target.size())) {
     XELOGE("Trying to re-register already registered symbolic link: {} => {}",
            path, target);
     return false;
   }
-
-  symlinks_.insert({std::string(path), std::string(target)});
   XELOGD("Registered symbolic link: {} => {}", path, target);
-
   return true;
 }
 
 bool VirtualFileSystem::UnregisterSymbolicLink(const std::string_view path) {
   auto global_lock = global_critical_region_.Acquire();
-  auto it = std::ranges::find_if(std::as_const(symlinks_), [&](const auto& s) {
-    return xe::utf8::equal_case(path, s.first);
-  });
-  if (it == symlinks_.end()) {
-    return false;
-  }
-  XELOGD("Unregistered symbolic link: {} => {}", it->first, it->second);
-
-  symlinks_.erase(it);
-  return true;
+  return xe_path_links_remove(&symlinks_, path.data(), path.size());
 }
 
 bool VirtualFileSystem::IsSymbolicLinkRegistered(const std::string_view path) {
   auto global_lock = global_critical_region_.Acquire();
-  auto it = std::ranges::find_if(std::as_const(symlinks_), [&](const auto& s) {
-    return xe::utf8::equal_case(path, s.first);
-  });
-
-  return it != symlinks_.cend();
+  return xe_path_links_find(symlinks_, path.data(), path.size()) != nullptr;
 }
 
 bool VirtualFileSystem::FindSymbolicLink(const std::string_view path,
                                          std::string& target) {
   auto global_lock = global_critical_region_.Acquire();
-  auto it = std::ranges::find_if(std::as_const(symlinks_), [&](const auto& s) {
-    return xe::utf8::starts_with_case(path, s.first);
-  });
-  if (it == symlinks_.cend()) {
+  const xe_path_link* const link =
+      xe_path_links_match(symlinks_, path.data(), path.size());
+  if (!link) {
     return false;
   }
-  target = (*it).second;
+  target.assign(xe_path_link_target(link), link->target_length);
   return true;
-}
-
-bool VirtualFileSystem::ResolveSymbolicLink(const std::string_view path,
-                                            std::string& result) {
-  // @result is written only once a link is found: most paths have none.
-  std::string_view current = path;
-  bool was_resolved = false;
-  // A title makes links of its own, and one can lead back to itself.
-  constexpr int kMaxLinks = 32;
-  for (int links = 0;; ++links) {
-    auto it =
-        std::ranges::find_if(std::as_const(symlinks_), [&](const auto& s) {
-          return xe::utf8::starts_with_case(current, s.first);
-        });
-    if (it == symlinks_.cend()) {
-      break;
-    }
-    // Found symlink!
-    if (links == kMaxLinks) {
-      XELOGE("Symbolic links of {} never end", path);
-      result = path;
-      return false;
-    }
-    std::string joined = (*it).second;
-    joined += current.substr((*it).first.size());
-    result = xe::utf8::fix_guest_path_separators(joined);
-    current = result;
-    was_resolved = true;
-  }
-  return was_resolved;
 }
 
 namespace {
@@ -202,9 +149,19 @@ Entry* VirtualFileSystem::ResolvePath(const std::string_view path) {
   }
 
   // Resolve symlinks.
-  std::string resolved_path;
-  if (ResolveSymbolicLink(normalized_path, resolved_path)) {
-    normalized_path = resolved_path;
+  char resolved_path[1024];
+  size_t resolved_length;
+  switch (xe_path_links_resolve(symlinks_, normalized_path.data(),
+                                normalized_path.size(), resolved_path,
+                                sizeof(resolved_path), &resolved_length)) {
+    case XE_PATH_LINKS_NONE:
+      break;
+    case XE_PATH_LINKS_RESOLVED:
+      normalized_path = std::string_view(resolved_path, resolved_length);
+      break;
+    default:
+      XELOGE("Symbolic links of {} never end or lead too far", path);
+      break;
   }
 
   // Find the device with the longest matching mount path. Devices nest, e.g.
@@ -327,14 +284,12 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
 
     // If the entry does not exist on the host then remove the cached entry
     if (parent_entry) {
-      const xe::vfs::HostPathEntry* host_path =
-          dynamic_cast<const xe::vfs::HostPathEntry*>(parent_entry);
+      const auto* host_entry =
+          dynamic_cast<const xe::vfs::HostPathEntry*>(entry);
 
-      if (host_path) {
-        auto const file_path = host_path->host_path() / entry->name();
-
+      if (host_entry) {
         std::error_code ec;
-        if (!std::filesystem::exists(file_path, ec) && !ec) {
+        if (!std::filesystem::exists(host_entry->host_path(), ec) && !ec) {
           // Remove cached entry, unless a file is still open on it.
           if (entry->Delete()) {
             entry = nullptr;

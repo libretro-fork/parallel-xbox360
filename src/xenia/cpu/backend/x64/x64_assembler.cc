@@ -62,7 +62,7 @@ bool X64Assembler::Assemble(GuestFunction* function, HIRBuilder* builder) {
   void* machine_code = nullptr;
   size_t code_size = 0;
   if (!emitter_->Emit(function, builder, &machine_code, &code_size,
-                      &function->source_map())) {
+                      function->source_map())) {
     return false;
   }
 

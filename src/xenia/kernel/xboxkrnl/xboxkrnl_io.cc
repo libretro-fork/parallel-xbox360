@@ -12,6 +12,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
+#include "xenia/base/text_copy.h"
 #include "xenia/base/utf8.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/info/file.h"
@@ -210,10 +211,12 @@ dword_result_t NtCreateFile_entry(lpdword_t handle_out, dword_t desired_access,
       object_attrs->root_directory != 0;
 
   // Compute path, possibly attrs relative.
-  auto target_path = util::TranslateAnsiPath(kernel_memory(), object_name);
+  const TextCopy path_copy(
+      util::TranslateAnsiPathView(kernel_memory(), object_name));
+  std::string_view target_path = path_copy.view();
   // A name relative to a directory handle is never under \??\.
   if (!has_root_handle) {
-    xeObStripDosDevicesPrefix(target_path);
+    target_path = xeObStripDosDevicesPrefix(target_path);
   }
 
   // Enforce that the path is ASCII.
@@ -642,10 +645,12 @@ dword_result_t NtQueryFullAttributesFile_entry(
     }
   }
 
-  auto target_path = util::TranslateAnsiPath(kernel_memory(), object_name);
+  const TextCopy path_copy(
+      util::TranslateAnsiPathView(kernel_memory(), object_name));
+  std::string_view target_path = path_copy.view();
   // A name relative to a directory handle is never under \??\.
   if (!root_file) {
-    xeObStripDosDevicesPrefix(target_path);
+    target_path = xeObStripDosDevicesPrefix(target_path);
   }
 
   // Enforce that the path is ASCII.
@@ -699,7 +704,9 @@ dword_result_t NtQueryDirectoryFile_entry(
   uint32_t info = 0;
 
   auto file = kernel_state()->object_table()->LookupObject<XFile>(file_handle);
-  auto name = util::TranslateAnsiPath(kernel_memory(), file_name);
+  const TextCopy name_copy(
+      util::TranslateAnsiPathView(kernel_memory(), file_name));
+  const std::string_view name = name_copy.view();
 
   // Enforce that the path is ASCII.
   if (!IsValidPath(name, true)) {

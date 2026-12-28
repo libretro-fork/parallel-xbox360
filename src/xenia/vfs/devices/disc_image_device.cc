@@ -126,14 +126,14 @@ bool DiscImageDevice::ReadDirectory(const xe_gdfx_partition& partition,
             : partition.game_offset + size_t(found.sector) * XE_GDFX_SECTOR;
     entry->data_size_ =
         (found.attributes & kFileAttributeDirectory) ? 0 : found.length;
-    parent->children_.emplace_back(std::move(entry));
+    parent->AddChild(std::move(entry));
   }
   if (walk.damaged) {
     return false;
   }
 
   // The walk is over, so the directories in it can use its scratch.
-  for (auto& child : parent->children_) {
+  for (auto& child : parent->children()) {
     if (!(child->attributes() & kFileAttributeDirectory)) {
       continue;
     }

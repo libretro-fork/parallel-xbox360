@@ -182,7 +182,7 @@ void HostPathDevice::PopulateEntry(
         file_entry->allocation_size_ =
             xe::round_up(container_size, bytes_per_sector());
         file_entry->reported_size_fixed_ = true;
-        parent_entry->children_.push_back(std::unique_ptr<Entry>(file_entry));
+        parent_entry->AddChild(std::unique_ptr<Entry>(file_entry));
         continue;
       }
     }
@@ -190,7 +190,7 @@ void HostPathDevice::PopulateEntry(
     auto child = HostPathEntry::Create(
         this, parent_entry, parent_entry->host_path() / child_info.name,
         child_info);
-    parent_entry->children_.push_back(std::unique_ptr<Entry>(child));
+    parent_entry->AddChild(std::unique_ptr<Entry>(child));
 
     if (child_info.type == xe::filesystem::FileInfo::Type::kDirectory) {
       PopulateEntry(child, ancestors);

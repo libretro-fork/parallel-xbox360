@@ -33,7 +33,7 @@ uint32_t xeObCreateObject(X_OBJECT_TYPE* object_factory,
                           uint32_t* out_object, cpu::ppc::PPCContext* context);
 // Drops a leading \??\, the DOS devices directory the ObDosDevices root also
 // names, so \??\game:\file is game:\file.
-void xeObStripDosDevicesPrefix(std::string& path);
+std::string_view xeObStripDosDevicesPrefix(const std::string_view path);
 // Canonical link name without the \??\ or \System??\ object directory.
 std::string xeObSymbolicLinkName(std::string_view name);
 }  // namespace xboxkrnl

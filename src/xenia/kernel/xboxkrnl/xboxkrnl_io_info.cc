@@ -8,6 +8,7 @@
  */
 
 #include "xenia/base/filesystem.h"
+#include "xenia/base/text_copy.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/utf8.h"
 #include "xenia/kernel/info/file.h"
@@ -246,8 +247,9 @@ dword_result_t NtSetInformationFile_entry(
     case XFileRenameInformation: {
       auto info = info_ptr.as<X_FILE_RENAME_INFORMATION*>();
       // Compute path, possibly attrs relative.
-      auto target_path =
-          util::TranslateAnsiPath(kernel_memory(), &info->ansi_string);
+      const TextCopy path_copy(
+          util::TranslateAnsiPathView(kernel_memory(), &info->ansi_string));
+      std::string_view target_path = path_copy.view();
 
       object_ref<XFile> root_file;
       if (info->root_dir_handle != 0xFFFFFFFD &&  // ObDosDevices
@@ -258,7 +260,7 @@ dword_result_t NtSetInformationFile_entry(
           return X_STATUS_INVALID_HANDLE;
         }
       } else {
-        xeObStripDosDevicesPrefix(target_path);
+        target_path = xeObStripDosDevicesPrefix(target_path);
       }
 
       // Place IsValidPath in path from where it can be accessed everywhere

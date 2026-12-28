@@ -82,11 +82,11 @@ A64Emitter::A64Emitter(A64Backend* backend, XbyakA64Allocator* allocator)
       allocator_(allocator),
       feature_flags_(arm64::GetFeatureFlags()) {}
 
-A64Emitter::~A64Emitter() = default;
+A64Emitter::~A64Emitter() { xe_source_marks_free(&source_marks_); }
 
 bool A64Emitter::Emit(GuestFunction* function, hir::HIRBuilder* builder,
                       void** out_code_address, size_t* out_code_size,
-                      std::vector<SourceMapEntry>* out_source_map) {
+                      xe_source_map* out_source_map) {
   has_stackpoint_ = NeedsStackpoint(builder);
 
   SCOPE_profile_cpu_f("cpu");
@@ -97,7 +97,7 @@ bool A64Emitter::Emit(GuestFunction* function, hir::HIRBuilder* builder,
 
   // Reset state.
   stack_size_ = StackLayout::GUEST_STACK_SIZE;
-  source_map_arena_.Reset();
+  xe_source_marks_begin(&source_marks_);
   tail_code_.clear();
   label_bind_offsets_.clear();
   fpcr_mode_ = FPCRMode::Fpu;
@@ -131,7 +131,7 @@ bool A64Emitter::Emit(GuestFunction* function, hir::HIRBuilder* builder,
   }
 
   // Copy source map.
-  source_map_arena_.CloneContents(out_source_map);
+  xe_source_map_set(out_source_map, &source_marks_, function->address());
 
   return *out_code_address != nullptr;
 }
@@ -481,11 +481,8 @@ void A64Emitter::ResetPerFunctionState() {
 }
 
 void A64Emitter::MarkSourceOffset(const hir::Instr* i) {
-  auto entry = source_map_arena_.Alloc<SourceMapEntry>();
-  entry->guest_address = static_cast<uint32_t>(i->src1.offset);
-  entry->hir_offset = uint32_t(i->block->ordinal << 16) | i->ordinal;
-  entry->code_offset = static_cast<uint32_t>(getSize());
-
+  xe_source_marks_add(&source_marks_, static_cast<uint32_t>(i->src1.offset),
+                      static_cast<uint32_t>(getSize()));
 }
 
 void A64Emitter::DebugBreak() { brk(0xF000); }

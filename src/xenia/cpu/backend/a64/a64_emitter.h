@@ -16,7 +16,6 @@
 #include <vector>
 
 #include "xenia/base/inline_function.h"
-#include "xenia/base/arena.h"
 #include "xenia/base/vec128.h"
 #include "xenia/cpu/backend/backend.h"
 #include "xenia/cpu/backend/code_cache_base.h"
@@ -76,7 +75,7 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
 
   bool Emit(GuestFunction* function, hir::HIRBuilder* builder,
             void** out_code_address, size_t* out_code_size,
-            std::vector<SourceMapEntry>* out_source_map);
+            xe_source_map* out_source_map);
 
  public:
   // Reserved: sp, x19 (backend context), x20 (context), x21 (membase)
@@ -424,7 +423,7 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
 
   hir::Instr* current_instr_ = nullptr;
 
-  Arena source_map_arena_;
+  xe_source_marks source_marks_ = {};
 
   size_t stack_size_ = 0;
   // Whether every branch within the function, to the epilog and the tail

@@ -44,6 +44,8 @@ void Entry::SetPath(const std::string_view path) {
       absolute_path.data(), mount_path.data(), mount_path.size(), path.data(),
       path.size(), &names_));
   absolute_path_ = std::move(absolute_path);
+  by_name_.node.name = name().data();
+  by_name_.node.length = name().size();
 }
 
 void Entry::SetRootName(const std::string_view name) {
@@ -53,7 +55,27 @@ void Entry::SetRootName(const std::string_view name) {
   names_.name_length = absolute_path_.size();
 }
 
-Entry::~Entry() = default;
+Entry::~Entry() { xe_name_index_free(&children_by_name_); }
+
+Entry* Entry::AddChild(std::unique_ptr<Entry> child) {
+  Entry* const added = child.get();
+  children_.push_back(std::move(child));
+  added->by_name_.entry = added;
+  xe_name_index_add(&children_by_name_, &added->by_name_.node);
+  return added;
+}
+
+std::unique_ptr<Entry> Entry::TakeChild(Entry* child) {
+  auto it = std::ranges::find_if(
+      children_, [child](const auto& entry) { return entry.get() == child; });
+  if (it == children_.end()) {
+    return nullptr;
+  }
+  std::unique_ptr<Entry> taken = std::move(*it);
+  children_.erase(it);
+  xe_name_index_remove(&children_by_name_, &child->by_name_.node);
+  return taken;
+}
 
 void Entry::Dump(xe::StringBuffer* string_buffer, int indent) {
   for (int i = 0; i < indent; ++i) {
@@ -70,14 +92,9 @@ bool Entry::is_read_only() const { return device_->is_read_only(); }
 
 Entry* Entry::GetChild(const std::string_view name) {
   auto global_lock = global_critical_region_.Acquire();
-  auto it =
-      std::ranges::find_if(std::as_const(children_), [&](const auto& child) {
-        return xe::utf8::equal_case(child->name(), name);
-      });
-  if (it == children_.cend()) {
-    return nullptr;
-  }
-  return (*it).get();
+  xe_name_node* const node =
+      xe_name_index_find(&children_by_name_, name.data(), name.size());
+  return node ? reinterpret_cast<NameNode*>(node)->entry : nullptr;
 }
 
 Entry* Entry::ResolvePath(const std::string_view path) {
@@ -121,10 +138,10 @@ Entry* Entry::CreateEntry(const std::string_view name, uint32_t attributes) {
   if (!entry) {
     return nullptr;
   }
-  children_.push_back(std::move(entry));
+  Entry* const added = AddChild(std::move(entry));
   // TODO(benvanik): resort? would break iteration?
   Touch();
-  return children_.back().get();
+  return added;
 }
 
 File::File(uint32_t file_access, Entry* entry)
@@ -184,12 +201,7 @@ bool Entry::Delete(Entry* entry) {
   if (!DeleteEntryInternal(entry)) {
     return false;
   }
-  for (auto it = children_.begin(); it != children_.end(); ++it) {
-    if (it->get() == entry) {
-      children_.erase(it);
-      break;
-    }
-  }
+  TakeChild(entry);
   Touch();
   return true;
 }
@@ -209,15 +221,17 @@ bool Entry::Rename(Entry* parent, const std::string_view name) {
       !RenameEntryInternal(parent, name)) {
     return false;
   }
+  // In one directory it keeps its place in the order, but not in the index.
   if (parent != parent_) {
-    auto& siblings = parent_->children_;
-    auto self = std::ranges::find_if(
-        siblings, [this](const auto& child) { return child.get() == this; });
-    parent->children_.push_back(std::move(*self));
-    siblings.erase(self);
+    std::unique_ptr<Entry> self = parent_->TakeChild(this);
     parent_ = parent;
+    SetPath(ChildPath(parent, name));
+    parent->AddChild(std::move(self));
+  } else {
+    xe_name_index_remove(&parent->children_by_name_, &by_name_.node);
+    SetPath(ChildPath(parent, name));
+    xe_name_index_add(&parent->children_by_name_, &by_name_.node);
   }
-  SetPath(ChildPath(parent, name));
   for (auto& child : children_) {
     child->ParentMoved();
   }
@@ -226,19 +240,15 @@ bool Entry::Rename(Entry* parent, const std::string_view name) {
 
 std::unique_ptr<Entry> Entry::Detach(Entry* child) {
   auto global_lock = global_critical_region_.Acquire();
-  auto it = std::ranges::find_if(
-      children_, [child](const auto& entry) { return entry.get() == child; });
-  if (is_read_only() || it == children_.end() || child->HasOpenFiles()) {
+  if (is_read_only() || child->parent_ != this || child->HasOpenFiles()) {
     return nullptr;
   }
-  std::unique_ptr<Entry> detached = std::move(*it);
-  children_.erase(it);
-  return detached;
+  return TakeChild(child);
 }
 
 void Entry::Attach(std::unique_ptr<Entry> child) {
   auto global_lock = global_critical_region_.Acquire();
-  children_.push_back(std::move(child));
+  AddChild(std::move(child));
 }
 
 void Entry::ParentMoved() {

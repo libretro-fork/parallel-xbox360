@@ -464,7 +464,8 @@ transfers they ask for, and depth that is kept.
 `core_kernel_lists_test.c` holds `core_fifo.h`, `core_timer_heap.h`, `core_object_names.h`
 and `core_code_entries.h` against plain lists through 100000 random steps or more each.
 `core_code_lists_test.c` does the same for `core_address_map.h`, `core_code_ranges.h` and
-`core_user_pages.h`. `run_guest_code_tests.sh` runs 600 functions that are written over
+`core_user_pages.h`, and `core_file_names_test.c` for `core_name_index.h`,
+`core_path_links.h` and `core_source_map.h`. `run_guest_code_tests.sh` runs 600 functions that are written over
 under either of two names of their memory, by blocks and by single instructions, and reads
 and writes through a user mode page table of 4 KB and 64 KB pages.
 `run_shared_memory_watch_tests.sh` has watches taken back while another thread writes to

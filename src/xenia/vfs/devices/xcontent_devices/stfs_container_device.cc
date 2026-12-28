@@ -97,7 +97,7 @@ StfsContainerDevice::Result StfsContainerDevice::Read() {
           ReadEntry(parent_entry, &dir_entry, &entry_result);
       if (!entry) return entry_result;
       all_entries.push_back(entry.get());
-      parent_entry->children_.emplace_back(std::move(entry));
+      parent_entry->AddChild(std::move(entry));
     }
 
     const StfsHashEntry* block_hash = GetBlockHash(table_block_index);

@@ -191,6 +191,10 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\code-lists-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_file_names_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\file-names-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\file-names-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_edram_owners_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\edram-owners-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\edram-owners-check.exe

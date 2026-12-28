@@ -30,9 +30,9 @@ bool NullDevice::Initialize() {
   root_entry->attributes_ = kFileAttributeDirectory;
   root_entry_ = std::unique_ptr<Entry>(root_entry);
 
-  for (auto path : null_paths_) {
+  for (const auto& path : null_paths_) {
     auto child = NullEntry::Create(this, root_entry, path);
-    root_entry->children_.push_back(std::unique_ptr<Entry>(child));
+    root_entry->AddChild(std::unique_ptr<Entry>(child));
   }
   return true;
 }

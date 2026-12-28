@@ -13,9 +13,9 @@
 #include <memory>
 #include <span>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
+#include "libretro/core_path_links.h"
 #include "xenia/base/mutex.h"
 #include "xenia/vfs/device.h"
 #include "xenia/vfs/entry.h"
@@ -73,9 +73,7 @@ class VirtualFileSystem {
   // whose title has closed it with a request pending: no path leads there.
   std::vector<std::unique_ptr<Device>> retired_devices_;
   void FreeRetiredDevices();
-  std::unordered_map<std::string, std::string> symlinks_;
-
-  bool ResolveSymbolicLink(const std::string_view path, std::string& result);
+  xe_path_link* symlinks_ = nullptr;
 };
 
 }  // namespace vfs

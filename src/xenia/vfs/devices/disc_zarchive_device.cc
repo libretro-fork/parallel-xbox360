@@ -92,15 +92,6 @@ bool DiscZarchiveDevice::ReadAllEntries(const std::string& path,
     return false;
   }
 
-  if ((xe_zar_type(reader_.get(), handle) == 1)) {
-    auto entry = new DiscZarchiveEntry(this, parent, path);
-    entry->attributes_ = kFileAttributeReadOnly;
-    entry->handle_ = static_cast<uint32_t>(handle);
-    entry->parent_ = parent;
-    entry->children_.push_back(std::unique_ptr<Entry>(entry));
-    return true;
-  }
-
   if ((xe_zar_type(reader_.get(), handle) == 0)) {
     const uint32_t count = xe_zar_count(reader_.get(), handle);
 
@@ -139,7 +130,7 @@ bool DiscZarchiveDevice::ReadAllEntries(const std::string& path,
         entry->data_size_ = 0;
         entry->size_ = dirEntry.size;
         entry->attributes_ = kFileAttributeDirectory | kFileAttributeReadOnly;
-        node->children_.push_back(std::unique_ptr<Entry>(entry));
+        node->AddChild(std::unique_ptr<Entry>(entry));
         if (!ReadAllEntries(full_path + "\\", entry, node)) {
           return false;
         }
@@ -148,7 +139,7 @@ bool DiscZarchiveDevice::ReadAllEntries(const std::string& path,
         entry->attributes_ = kFileAttributeReadOnly;
         entry->allocation_size_ =
             xe::round_up(entry->size_, bytes_per_sector());
-        node->children_.push_back(std::unique_ptr<Entry>(entry));
+        node->AddChild(std::unique_ptr<Entry>(entry));
       }
     }
     return true;

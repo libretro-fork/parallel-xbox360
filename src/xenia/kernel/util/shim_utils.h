@@ -80,6 +80,12 @@ inline std::string_view TranslateAnsiString(const Memory* memory,
       ansi_string->length);
 }
 
+// The same where it lies, which the guest may write over.
+inline std::string_view TranslateAnsiPathView(
+    const Memory* memory, const X_ANSI_STRING* ansi_string) {
+  return string_util::trim_view(TranslateAnsiString(memory, ansi_string));
+}
+
 inline std::string TranslateAnsiPath(const Memory* memory,
                                      const X_ANSI_STRING* ansi_string) {
   // Trimmed where it lies in guest memory, then copied once.

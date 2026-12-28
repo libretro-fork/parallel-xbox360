@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A file is found in its directory by a hash of its name (`libretro/core_name_index.h`, C89) where every name in it was compared, under the global lock.
+- Where two symbolic links fit the start of a path, the one with the longer name is followed (`libretro/core_path_links.h`, C89). It was either of them, by the order of a hash map. Following links no longer allocates, nor does taking the name of a file out of guest memory to open it, ask for its attributes or list a directory.
+- Which machine code came from which guest instruction is kept in 4 bytes for each instead of 12 (`libretro/core_source_map.h`, C89), and is found by halves for a machine address instead of one by one.
 - A read that a game posts and does not wait for allocates nothing: the record and what it has to do go into one block of memory that later reads use again, where each made three. So does a socket call, which made one each time it was tried. In a fight of Dead or Alive 4 these were nearly all that was still allocated.
 - What is known of code that a game writes while it runs is in C89 tables (`libretro/core_code_ranges.h`), as are the symbols of a module (`libretro/core_address_map.h`) and what user mode shows of physical memory (`libretro/core_user_pages.h`). They made an allocation for each block written, each function, each symbol and each page. User mode's tables take memory only for what is mapped, where 5 MB were written as it began.
 - New tests run code that is written over under two names of its memory, and read and write through a user mode page table (`tools/tests/guest_code_test.cc`).
