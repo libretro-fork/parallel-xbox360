@@ -12,7 +12,6 @@
 
 #include <vector>
 
-#include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/user_tracker.h"
 #include "xenia/kernel/xam/xam.h"
@@ -198,7 +197,7 @@ class XTitleEnumerator : public XEnumerator {
       : XEnumerator(kernel_state, items_per_enumerate, sizeof(XTITLE_PLAYED)),
         current_item_(enumeration_offset) {}
 
-  void AppendItem(const xam::TitleInfo& item) { items_.push_back(item); }
+  void AppendItem(xam::TitleInfo item) { items_.push_back(std::move(item)); }
 
   uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
                       uint32_t* written_count) override;

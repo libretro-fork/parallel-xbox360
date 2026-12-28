@@ -195,9 +195,12 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       for (uint32_t i = 0; i < count; i++) {
         const X_USER_ACHIEVEMENT& achievement = achievements[i];
 
-        kernel_state_->achievement_manager()->EarnAchievement(
-            achievement.user_index, kernel_state_->title_id(),
-            achievement.achievement_id);
+        const auto user =
+            kernel_state_->xam_state()->GetUserProfile(achievement.user_index);
+        if (user) {
+          kernel_state_->xam_state()->user_tracker()->UnlockAchievement(
+              user->xuid(), achievement.achievement_id);
+        }
       }
 
       return X_E_SUCCESS;

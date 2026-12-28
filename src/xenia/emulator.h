@@ -25,8 +25,6 @@
 #include "libretro/core_launch_state.h"
 #include "libretro/core_disc_request.h"
 #include "xenia/kernel/kernel_state.h"
-#include "xenia/kernel/util/game_info_database.h"
-#include "xenia/kernel/util/xlast.h"
 #include "xenia/memory.h"
 #include "xenia/patcher/patcher.h"
 #include "xenia/vfs/device.h"
@@ -194,9 +192,6 @@ class Emulator {
   patcher::Patcher* patcher() const { return patcher_.get(); }
 
 
-  kernel::util::GameInfoDatabase* game_info_database() const {
-    return game_info_database_.get();
-  }
   using AudioSystemFactory = std::unique_ptr<apu::AudioSystem> (*)(cpu::Processor*);
   using GraphicsSystemFactory = std::unique_ptr<gpu::GraphicsSystem> (*)();
   using InputDriverFactory = std::unique_ptr<hid::InputDriver> (*)();
@@ -381,7 +376,6 @@ class Emulator {
   kernel::object_ref<kernel::XThread> main_thread_;
   std::optional<uint32_t> title_id_;  // Currently running title ID
   uint8_t current_disc_number_ = 0;
-  std::unique_ptr<kernel::util::GameInfoDatabase> game_info_database_;
 
   xe_launch_state launch_state_;
   // Held across a launch and a whole relaunch so title teardown waits for a

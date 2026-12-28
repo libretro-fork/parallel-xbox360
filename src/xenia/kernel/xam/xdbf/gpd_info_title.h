@@ -10,46 +10,69 @@
 #ifndef XENIA_KERNEL_XAM_XDBF_GPD_INFO_TITLE_H_
 #define XENIA_KERNEL_XAM_XDBF_GPD_INFO_TITLE_H_
 
-#include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
-#include "xenia/kernel/xam/xdbf/xdbf_io.h"
 
 #include <string>
 #include <vector>
-
-#include "xenia/base/memory.h"
-#include "xenia/base/string_util.h"
-#include "xenia/xbox.h"
 
 namespace xe {
 namespace kernel {
 namespace xam {
 
+struct X_ACHIEVEMENT_DETAILS {
+  xe::be<uint32_t> id;
+  xe::be<uint32_t> label_ptr;
+  xe::be<uint32_t> description_ptr;
+  xe::be<uint32_t> unachieved_ptr;
+  xe::be<uint32_t> image_id;
+  xe::be<uint32_t> gamerscore;
+  X_FILETIME unlock_time;
+  xe::be<uint32_t> flags;
+
+  static constexpr size_t kStringBufferSize = 464;
+};
+static_assert_size(X_ACHIEVEMENT_DETAILS, 36);
+
+struct AchievementDetails {
+  uint32_t id = 0;
+  std::u16string label;
+  std::u16string description;
+  std::u16string unachieved;
+  uint32_t image_id = 0;
+  uint32_t gamerscore = 0;
+  X_FILETIME unlock_time;  // 0 unless it is unlocked
+  uint32_t flags = 0;
+
+  bool IsUnlocked() const {
+    return (flags &
+            (static_cast<uint32_t>(AchievementFlags::kAchieved) |
+             static_cast<uint32_t>(AchievementFlags::kAchievedOnline))) != 0;
+  }
+};
+
 class GpdInfoTitle : public GpdInfo {
  public:
-  GpdInfoTitle() : GpdInfo(-1) {};
-  GpdInfoTitle(const uint32_t title_id) : GpdInfo(title_id) {};
-  GpdInfoTitle(const uint32_t title_id, const std::vector<uint8_t> buffer)
-      : GpdInfo(title_id, buffer) {};
+  // Unless it is there.
+  void AddAchievement(const AchievementDetails& details);
 
-  ~GpdInfoTitle() = default;
+  bool HasAchievement(uint32_t id) const {
+    return GetEntry(GpdSection::kAchievement, id, 0) != nullptr;
+  }
+  // To unlock it, or null.
+  X_XDBF_GPD_ACHIEVEMENT* GetAchievementEntry(uint32_t id);
 
-  std::vector<uint32_t> GetAchievementsIds() const;
-
-  void AddAchievement(const AchievementDetails* header);
-
-  X_XDBF_GPD_ACHIEVEMENT* GetAchievementEntry(const uint32_t id);
-  std::u16string GetAchievementTitle(const uint32_t id);
-  std::u16string GetAchievementDescription(const uint32_t id);
-  std::u16string GetAchievementUnachievedDescription(const uint32_t id);
-
-  uint32_t GetTotalGamerscore() const;
-  uint32_t GetGamerscore() const;
-  uint32_t GetAchievementCount() const;
-  uint32_t GetUnlockedAchievementCount() const;
-
- private:
-  std::u16string GetAchievementString(const uint32_t id, uint32_t index);
+  // Calls |visit(const X_XDBF_GPD_ACHIEVEMENT&)| for each.
+  template <typename Visit>
+  void VisitAchievements(Visit&& visit) const {
+    uint32_t cursor = 0;
+    while (const xe_gpd_entry* entry = xe_gpd_next(
+               &gpd_, static_cast<uint32_t>(GpdSection::kAchievement),
+               sizeof(X_XDBF_GPD_ACHIEVEMENT), &cursor)) {
+      visit(*reinterpret_cast<const X_XDBF_GPD_ACHIEVEMENT*>(entry->data));
+    }
+  }
+  // All of them, with their texts.
+  std::vector<AchievementDetails> GetAchievements() const;
 };
 
 }  // namespace xam

@@ -346,3 +346,11 @@ src/xenia/kernel/xboxkrnl/debug_monitor.h
 src/xenia/patcher/plugin_loader.cc
 src/xenia/patcher/plugin_loader.h
 src/xenia/ui/config_helpers.h
+src/xenia/kernel/util/game_info_database.cc
+src/xenia/kernel/util/game_info_database.h
+src/xenia/kernel/util/xlast.cc
+src/xenia/kernel/util/xlast.h
+src/xenia/kernel/xam/achievement_backends
+src/xenia/kernel/xam/achievement_manager.cc
+src/xenia/kernel/xam/achievement_manager.h
+src/xenia/kernel/xam/xdbf/xdbf_io.cc

@@ -661,22 +661,10 @@ dword_result_t XamUserCreateAchievementEnumerator_entry(
   const uint32_t title_id_ =
       title_id ? static_cast<uint32_t>(title_id) : kernel_state()->title_id();
 
-  const auto user_title_achievements =
-      kernel_state()->achievement_manager()->GetTitleAchievements(
-          requester_xuid, title_id_);
-
-  for (const auto& entry : user_title_achievements) {
-    auto unlock_time = X_FILETIME();
-    if (entry.IsUnlocked() && entry.unlock_time.is_valid()) {
-      unlock_time = entry.unlock_time;
-    }
-
-    auto item = AchievementDetails(
-        entry.achievement_id, entry.achievement_name.c_str(),
-        entry.unlocked_description.c_str(), entry.locked_description.c_str(),
-        entry.image_id, entry.gamerscore, unlock_time, entry.flags);
-
-    e->AppendItem(item);
+  for (auto& details :
+       kernel_state()->xam_state()->user_tracker()->GetUserTitleAchievements(
+           requester_xuid, title_id_)) {
+    e->AppendItem(std::move(details));
   }
 
   *handle_ptr = e->handle();
@@ -719,12 +707,10 @@ dword_result_t XamUserCreateTitlesPlayedEnumerator_entry(
     return result;
   }
 
-  const auto user_titles =
-      kernel_state()->xam_state()->user_tracker()->GetPlayedTitles(
-          requester_xuid);
-
-  for (const auto& title : user_titles) {
-    e->AppendItem(title);
+  for (auto& title :
+       kernel_state()->xam_state()->user_tracker()->GetPlayedTitles(
+           requester_xuid)) {
+    e->AppendItem(std::move(title));
   }
 
   *handle_ptr = e->handle();

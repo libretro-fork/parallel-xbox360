@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Game data that comes with a download is used when it is newer than the game's own. Its texts were taken only when they were older. Data of another game in the same download is left alone, and a game without data of its own no longer keeps that of the one before it.
+- A game without title data no longer crashes the core when it asks for a text or its own name, or when a download brings such data.
+- The files of a profile are written once when a game starts, and after that only when something in them changed. A start wrote both of them four or five times, and every setting a game stored wrote both again. If one cannot be written, the next change tries again.
+- Signing in reads the profile's own file and pictures. It read the file of every game ever played, which are now read when they are asked for.
+- Title data is read where it lies (`libretro/core_spa.h`, C89) and profile files are held in the memory they were read to (`libretro/core_gpd.h`, C89), where every entry, string and table of both was copied into containers of its own. New tests are in `tools/tests/core_title_files_test.c` and `tools/tests/guest_xam_test.cc`.
+- The game info database, the XLast and XML readers and the layer of achievement backends are gone. They only fed log lines, or passed calls on.
 - A file is found in its directory by a hash of its name (`libretro/core_name_index.h`, C89) where every name in it was compared, under the global lock.
 - Where two symbolic links fit the start of a path, the one with the longer name is followed (`libretro/core_path_links.h`, C89). It was either of them, by the order of a hash map. Following links no longer allocates, nor does taking the name of a file out of guest memory to open it, ask for its attributes or list a directory.
 - Which machine code came from which guest instruction is kept in 4 bytes for each instead of 12 (`libretro/core_source_map.h`, C89), and is found by halves for a machine address instead of one by one.

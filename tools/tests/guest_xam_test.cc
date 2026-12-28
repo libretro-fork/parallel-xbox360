@@ -1,6 +1,8 @@
 /* XAM's exports and the thread and wait exports as a title calls them: sockets
  * on the loopback, waits, tasks, texts and arguments that are none. */
 #include "guest_export_harness.h"
+#include "libretro/core_gpd.h"
+#include "libretro/core_spa.h"
 #include "xenia/base/clock.h"
 #include "xenia/kernel/xam/xam_state.h"
 
@@ -268,6 +270,143 @@ static void TestUsers(const fs::path& box) {
   CHECK(!Call("XamReadTileToTexture", {3, 0, 0, 0, tile, 16, 4, 0}) && Get32(tile + 4) == 0x5A5A5A5A);
 }
 
+constexpr uint32_t kTitle = 0x4D530000;
+
+// The SPA of a title with so many achievements, of 10 points each.
+static std::vector<uint8_t> MakeSpa(uint32_t title, uint8_t version, uint8_t achievements) {
+  xe_gpd file;
+  CHECK(xe_gpd_new(&file));
+  const auto section = [&](uint32_t in, uint32_t id, const char* magic, uint32_t size) {
+    uint8_t* out = xe_gpd_put(&file, in, id, 12 + size);
+    CHECK(out);
+    std::memcpy(out, magic, 4);
+    return out + 12;
+  };
+  uint8_t* head = section(XE_SPA_METADATA, 0x58544844, "XTHD", 32);
+  xe::store_and_swap<uint32_t>(head, title);
+  xe::store_and_swap<uint32_t>(head + 4, 1);
+  head[9] = version;
+  xe::store_and_swap<uint32_t>(section(XE_SPA_METADATA, 0x58535443, "XSTC", 4), 1);
+  uint8_t* list = section(XE_SPA_METADATA, 0x58414348, "XACH", 2 + 0x24 * achievements);
+  uint8_t* text = section(XE_SPA_STRINGS, 1, "XSTR", 2 + 8 + 5 * achievements);
+  list[1] = achievements;
+  text[1] = achievements + 1;
+  std::memcpy(text + 2, "\x80\0\0\4Game", 8);
+  for (uint8_t i = 0; i < achievements; ++i) {
+    uint8_t* record = list + 2 + 0x24 * i;
+    record[1] = i + 1;                          // its id
+    record[3] = record[5] = record[7] = i + 1;  // its texts
+    record[11] = 100 + i;                       // its image
+    record[13] = 10;
+    uint8_t* string = text + 10 + 5 * i;
+    string[1] = i + 1;
+    string[3] = 1;
+    string[4] = 'A' + i;
+    uint8_t* image = xe_gpd_put(&file, XE_SPA_IMAGE, 100 + i, 3);
+    CHECK(image);
+    image[0] = i;
+  }
+  size_t size;
+  uint8_t* bytes = xe_gpd_save(&file, &size);
+  CHECK(bytes);
+  std::vector<uint8_t> spa(bytes, bytes + size);
+  std::free(bytes);
+  xe_gpd_free(&file);
+  return spa;
+}
+
+static fs::path FindFile(const fs::path& root, const std::string& name) {
+  for (const auto& entry : fs::recursive_directory_iterator(root))
+    if (entry.path().filename() == name) return entry.path();
+  return {};
+}
+
+// The achievements that XamEnumerate gives, and which of them are unlocked.
+static uint32_t Achievements(uint32_t title, uint32_t* unlocked) {
+  const uint32_t size = scratch + 0x20, handle = scratch + 0x24, count = scratch + 0x28, out = scratch + 0x1000;
+  CHECK(!Call("XamUserCreateAchievementEnumerator", {title, 0, 0, 1, 0, 10, size, handle}));
+  Put32(count, 0);
+  *unlocked = 0;
+  if (Call("XamEnumerate", {Get32(handle), 0, out, Get32(size), count, 0})) Put32(count, 0);
+  for (uint32_t i = 0; i < Get32(count); ++i) {
+    CHECK(Get32(out + i * 36) == i + 1 && Get32(out + i * 36 + 20) == 10);
+    CHECK(Get32(Get32(out + i * 36 + 4)) == (('A' + i) << 16));
+    if (Get32(out + i * 36 + 32) & 0x20000) *unlocked |= 1u << i;
+  }
+  Call("NtClose", {Get32(handle)});
+  return Get32(count);
+}
+
+static void TestTitleData(const fs::path& box) {
+  auto* state = emulator->kernel_state()->xam_state();
+  auto* tracker = state->user_tracker();
+  auto* profiles = state->profile_manager();
+  const uint64_t xuid = profiles->GetProfile(static_cast<uint8_t>(0))->xuid();
+  const fs::path root = box.parent_path();
+  const uint32_t text = scratch + 0x400, length = scratch + 0x30;
+  uint32_t unlocked;
+
+  // A title need not have an SPA.
+  CHECK(!state->spa_info());
+  Put32(length, 16);
+  Put32(text, 0x55555555);
+  CHECK(!Call("XamReadString", {kTitle, 1, 0, text, length, 0}) && !(Get32(text) >> 16));
+  Put32(text, 0x55555555);
+  CHECK(!Call("XamGetCachedTitleName", {kTitle, text, length}) && !(Get32(text) >> 16) && Get32(length) == 1);
+  CHECK(!tracker->UnlockAchievement(xuid, 1) && !Achievements(kTitle, &unlocked));
+  CHECK(!tracker->HasPlayed(xuid, kTitle));
+
+  // With one it is a title that was played, and its texts are there.
+  state->LoadTitleSpa(kTitle, MakeSpa(kTitle, 5, 2));
+  CHECK(tracker->HasPlayed(xuid, kTitle) && Achievements(kTitle, &unlocked) == 2 && !unlocked);
+  Put32(length, 16);
+  CHECK(!Call("XamReadString", {kTitle, 2, 0, text, length, 0}) && Get32(text) == ('B' << 16));
+  CHECK(!Call("XamGetCachedTitleName", {kTitle, text, length}) && Get32(text) == 0x00470061 && Get32(length) == 5);
+  const std::string name = "4D530000.gpd", dashboard = "FFFE07D1.gpd";
+  const fs::path file = FindFile(root, name), titles = FindFile(root, dashboard);
+  CHECK(!file.empty() && !titles.empty());
+
+  // A download has a newer one, or an older one, or one of another title.
+  state->UpdateSpa(MakeSpa(kTitle, 4, 5));
+  state->UpdateSpa(MakeSpa(kTitle + 1, 9, 5));
+  CHECK(Achievements(kTitle, &unlocked) == 2 && !tracker->HasPlayed(xuid, kTitle + 1));
+  state->UpdateSpa(MakeSpa(kTitle, 6, 3));
+  CHECK(Achievements(kTitle, &unlocked) == 3 && state->spa_info()->achievements().size() == 3);
+  state->LoadTitleSpa(kTitle, MakeSpa(kTitle, 5, 2));
+  state->LoadTitleSpa(kTitle, {});
+  CHECK(state->spa_info() && state->spa_info()->achievements().size() == 3);
+  const auto played = tracker->GetPlayedTitles(xuid);
+  CHECK(played.size() == 1 && played[0].title_name == u"Game" && played[0].record.achievements_count == 3);
+  CHECK(played[0].record.gamerscore_total == 30);
+
+  // The files are written when something changed, and that once.
+  CHECK(fs::remove(file) && fs::remove(titles));
+  const xe::kernel::xam::UserSetting setting(
+      xe::kernel::xam::UserSettingId::XPROFILE_GAMER_ACTION_AUTO_AIM, int32_t(77));
+  tracker->UpsertSetting(xuid, kTitle, &setting);
+  CHECK(fs::exists(file) && !fs::exists(titles));
+  CHECK(fs::remove(file));
+  tracker->UpsertSetting(xuid, kTitle, &setting);
+  CHECK(!tracker->UnlockAchievement(xuid, 9));
+  CHECK(!fs::exists(file) && !fs::exists(titles));
+  CHECK(tracker->UnlockAchievement(xuid, 2) && fs::exists(file) && fs::exists(titles));
+  CHECK(fs::remove(file) && !tracker->UnlockAchievement(xuid, 2) && !fs::exists(file));
+  CHECK(tracker->UnlockAchievement(xuid, 3) && fs::exists(file));
+
+  // Read again when they are asked for, by a user who comes back.
+  state->LoadTitleSpa(kTitle + 1, {});
+  CHECK(!state->spa_info());
+  profiles->Logout(0);
+  profiles->Login(xuid, 0);
+  CHECK(Achievements(kTitle, &unlocked) == 3 && unlocked == 6);
+  CHECK(tracker->GetIcon(xuid, kTitle, xe::kernel::xam::XTileType::kAchievement, 102).size() == 3);
+  CHECK(tracker->GetIcon(xuid, kTitle, xe::kernel::xam::XTileType::kAchievement, 100).empty());
+  const auto kept = tracker->GetSetting(profiles->GetProfile(xuid), kTitle,
+      static_cast<uint32_t>(xe::kernel::xam::UserSettingId::XPROFILE_GAMER_ACTION_AUTO_AIM));
+  CHECK(kept && kept->get_int32() == 77);
+  CHECK(tracker->GetPlayedTitles(xuid)[0].record.gamerscore_earned == 20);
+}
+
 static void Text16(uint32_t address, const char* text) {
   auto* out = reinterpret_cast<uint16_t*>(At(address));
   while (*text) *out++ = xe::byte_swap(uint16_t(*text++));
@@ -303,11 +442,12 @@ static void Test(const fs::path& box) {
   TestDevices();
   TestNone();
   TestUsers(box);
+  TestTitleData(box);
   TestBoxes();
   TestAudio();
 }
 
 int main() {
   return RunGuestTest("guest_xam_test", "box:", "box", Test,
-      "PASS: sockets, waits, tasks, texts, devices, tiles, boxes and arguments that are none");
+      "PASS: sockets, waits, tasks, texts, devices, tiles, title data, boxes and arguments that are none");
 }

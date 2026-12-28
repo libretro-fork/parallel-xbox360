@@ -173,24 +173,7 @@ uint32_t XTitleEnumerator::WriteItems(uint8_t* buffer_data,
 
   for (size_t i = 0; i < actual_count; ++i, ++current_item_) {
     const auto& item = items_[current_item_];
-    details[i].base.title_id = item.id;
-    details[i].base.achievements_count = item.achievements_count;
-    details[i].base.achievements_unlocked = item.unlocked_achievements_count;
-    details[i].base.gamerscore_total = item.gamerscore_amount;
-    details[i].base.gamerscore_earned = item.title_earned_gamerscore;
-    details[i].base.online_achievement_count =
-        item.online_unlocked_achievements;
-    details[i].base.all_avatar_awards.earned = item.all_avatar_awards.earned;
-    details[i].base.all_avatar_awards.possible =
-        item.all_avatar_awards.possible;
-    details[i].base.male_avatar_awards.earned = item.male_avatar_awards.earned;
-    details[i].base.male_avatar_awards.possible =
-        item.male_avatar_awards.possible;
-    details[i].base.female_avatar_awards.earned =
-        item.female_avatar_awards.earned;
-    details[i].base.female_avatar_awards.possible =
-        item.female_avatar_awards.possible;
-    details[i].base.flags = item.flags;
+    details[i].base = item.record;
 
     // On console if title is played offline this field is set to 0.
     details[i].base.last_played = X_FILETIME((uint64_t)0);

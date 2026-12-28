@@ -103,7 +103,6 @@ add_library(retro-common STATIC
   libretro-common/memmap/memmap.c
   libretro-common/formats/wma/rwma_pro.c
   libretro-common/formats/wma/rwma_standard.c
-  libretro-common/formats/xml/rxml.c
   libretro-common/hash/lrc_hash.c
   libretro-common/crypto/crypto.c
   libretro-common/crypto/kdf.c

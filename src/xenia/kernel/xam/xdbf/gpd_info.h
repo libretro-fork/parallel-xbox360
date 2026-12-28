@@ -12,8 +12,9 @@
 
 #include <span>
 #include <string>
-#include <vector>
+#include <string_view>
 
+#include "libretro/core_gpd.h"
 #include "xenia/base/byte_order.h"
 #include "xenia/kernel/util/xfiletime.h"
 #include "xenia/kernel/xam/user_data.h"
@@ -32,16 +33,6 @@ enum class GpdSection : uint16_t {
   kTitle = 0x4,  // Dashboard Gpd exclusive
   kString = 0x5,
   kProtectedAchievement = 0x6,  // GFWL only
-};
-
-enum class AchievementTypeFlags : uint32_t {
-  kCompletion = 0x1,
-  kLeveling = 0x2,
-  kUnlock = 0x3,
-  kEvent = 0x4,
-  kTournament = 0x5,
-  kCheckpoint = 0x6,
-  kOther = 0x7,
 };
 
 enum class AchievementFlags : uint32_t {
@@ -115,87 +106,49 @@ struct X_XDBF_GPD_SETTING_HEADER {
 static_assert_size(X_XDBF_GPD_SETTING_HEADER, 0x18);
 #pragma pack(pop)
 
-inline AchievementTypeFlags constexpr GetAchievementType(const uint32_t flags) {
-  return static_cast<AchievementTypeFlags>(
-      flags & static_cast<uint32_t>(AchievementFlags::kTypeMask));
-}
-
-inline std::string constexpr GetAchievementTypeName(
-    const AchievementTypeFlags type) {
-  switch (type) {
-    case AchievementTypeFlags::kCompletion:
-      return "Completion";
-      break;
-    case AchievementTypeFlags::kLeveling:
-      return "Leveling";
-      break;
-    case AchievementTypeFlags::kUnlock:
-      return "Unlock";
-      break;
-    case AchievementTypeFlags::kEvent:
-      return "Event";
-      break;
-    case AchievementTypeFlags::kTournament:
-      return "Tournament";
-      break;
-    case AchievementTypeFlags::kCheckpoint:
-      return "Checkpoint";
-      break;
-    case AchievementTypeFlags::kOther:
-    default:
-      return "Other";
-      break;
-  }
-}
-
-class GpdInfo : public XdbfFile {
+// A profile's file for a title or, for the dashboard, of the titles played.
+// What is in it is written to in place, with Changed() called after that.
+class GpdInfo {
  public:
-  GpdInfo();
-  GpdInfo(const uint32_t title_id);
-  GpdInfo(const uint32_t title_id, const std::vector<uint8_t> buffer);
+  GpdInfo() { xe_gpd_new(&gpd_); }
+  ~GpdInfo() { xe_gpd_free(&gpd_); }
+  GpdInfo(const GpdInfo&) = delete;
+  GpdInfo& operator=(const GpdInfo&) = delete;
 
-  ~GpdInfo() = default;
+  // Takes the file, from malloc. False if it is no GPD, and this is then a new
+  // one.
+  bool Load(uint8_t* file, size_t size);
 
-  // Normally GPD ALWAYS contains one free entry that indicates EOF
-  bool IsValid() const { return !free_entries_.empty(); }
+  // The file, for free(), or null.
+  uint8_t* Save(size_t* size) const { return xe_gpd_save(&gpd_, size); }
+  // Whether it is not what was loaded or saved.
+  bool changed() const { return gpd_.changed; }
+  void Changed() { gpd_.changed = true; }
+  void Saved() { gpd_.changed = false; }
+
   // r/w image, setting, string.
   std::span<const uint8_t> GetImage(uint64_t id) const;
   void AddImage(uint32_t id, std::span<const uint8_t> image_data);
 
-  X_XDBF_GPD_SETTING_HEADER* GetSetting(uint32_t id);
-  std::span<const uint8_t> GetSettingData(uint32_t id);
-
+  const X_XDBF_GPD_SETTING_HEADER* GetSetting(uint32_t id) const;
+  std::span<const uint8_t> GetSettingData(uint32_t id) const;
   void UpsertSetting(const UserSetting* setting_data);
 
   std::u16string GetString(uint32_t id) const;
-  void AddString(uint32_t id, std::u16string string_data);
-
-  std::vector<uint8_t> Serialize() const;
+  void AddString(uint32_t id, std::u16string_view string_data);
 
  protected:
-  static bool IsSyncEntry(const Entry* const entry);
-  static bool IsEntryOfSection(const Entry* const entry,
-                               const GpdSection section);
+  // An entry of at least so many bytes, or null.
+  xe_gpd_entry* GetEntry(GpdSection section, uint64_t id, size_t least) const {
+    xe_gpd_entry* entry =
+        xe_gpd_find(&gpd_, static_cast<uint32_t>(section), id);
+    return entry && entry->size >= least ? entry : nullptr;
+  }
+  // The text that starts at |at| in an entry, up to its terminator.
+  static std::u16string GetText(const xe_gpd_entry* entry, size_t at);
+  static uint8_t* PutText(uint8_t* out, std::u16string_view text);
 
-  void UpsertEntry(Entry* entry);
-  void DeleteEntry(const Entry* entry);
-
-  uint32_t FindFreeLocation(const uint32_t entry_size);
-
- private:
-  static constexpr uint32_t base_entry_count = 512;
-
-  uint32_t title_id_ = 0;
-
-  void InsertEntry(Entry* entry);
-
-  Entry* GetSettingEntry(uint32_t id);
-
-  std::vector<const Entry*> GetSortedEntries() const;
-
-  // Header counts follow what is held.
-  void SyncCounts();
-  void MarkSpaceAsFree(uint32_t offset, uint32_t size);
+  xe_gpd gpd_;
 };
 
 }  // namespace xam

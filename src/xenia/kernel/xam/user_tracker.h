@@ -10,38 +10,25 @@
 #ifndef XENIA_KERNEL_XAM_USER_TRACKER_H_
 #define XENIA_KERNEL_XAM_USER_TRACKER_H_
 
-#include <chrono>
-#include <set>
+#include <optional>
 #include <span>
+#include <string>
+#include <utility>
+#include <vector>
 
-#include "xenia/xbox.h"
-
+#include "xenia/base/fifo.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/user_settings.h"
+#include "xenia/kernel/xam/xdbf/spa_info.h"
+#include "xenia/xbox.h"
 
 namespace xe {
 namespace kernel {
 namespace xam {
 
 struct TitleInfo {
+  X_XDBF_GPD_TITLE_PLAYED record;
   std::u16string title_name;
-  uint32_t id;
-  uint32_t unlocked_achievements_count;
-  uint32_t achievements_count;
-  uint32_t title_earned_gamerscore;
-  uint32_t gamerscore_amount;
-  uint32_t flags;
-  uint16_t online_unlocked_achievements;
-  X_XDBF_AVATARAWARDS_COUNTER all_avatar_awards;
-  X_XDBF_AVATARAWARDS_COUNTER male_avatar_awards;
-  X_XDBF_AVATARAWARDS_COUNTER female_avatar_awards;
-  std::chrono::sys_time<std::chrono::system_clock::duration> last_played;
-
-  std::span<const uint8_t> icon;
-
-  bool WasTitlePlayed() const {
-    return last_played.time_since_epoch().count() != 0;
-  }
 };
 
 class UserTracker {
@@ -54,9 +41,11 @@ class UserTracker {
   bool RemoveUser(uint64_t xuid);
 
   // SPA related methods
-  void UpdateSpaInfo(SpaInfo* spa_info);
+  // The title's, or null. It becomes one that the users have played.
+  void UpdateSpaInfo(const SpaInfo* spa_info);
 
   // User related methods
+  // False if there is none or if it was before.
   bool UnlockAchievement(uint64_t xuid, uint32_t achievement_id);
 
   // Context
@@ -83,17 +72,12 @@ class UserTracker {
       UserProfile* user) const;
 
   // Titles
-  void AddTitleToPlayedList();
-  void AddTitleToPlayedList(uint64_t xuid);
   std::vector<TitleInfo> GetPlayedTitles(uint64_t xuid) const;
-  std::optional<TitleInfo> GetUserTitleInfo(uint64_t xuid,
-                                            uint32_t title_id) const;
+  bool HasPlayed(uint64_t xuid, uint32_t title_id) const;
 
   // Achievements
-  std::vector<Achievement> GetUserTitleAchievements(uint64_t xuid,
-                                                    uint32_t title_id) const;
-  std::span<const uint8_t> GetAchievementIcon(uint64_t xuid, uint32_t title_id,
-                                              uint32_t achievement_id) const;
+  std::vector<AchievementDetails> GetUserTitleAchievements(
+      uint64_t xuid, uint32_t title_id) const;
 
   std::span<const uint8_t> GetIcon(uint64_t xuid, uint32_t title_id,
                                    XTileType tile_type, uint64_t tile_id) const;
@@ -101,20 +85,17 @@ class UserTracker {
  private:
   bool IsUserTracked(uint64_t xuid) const;
 
-  void UpdateSettingValue(uint64_t xuid, uint32_t title_id,
-                          UserSettingId setting_id, int32_t difference);
+  static void UpdateSettingValue(GpdInfo& gpd, UserSettingId setting_id,
+                                 int32_t difference);
   std::optional<UserSetting> GetGpdSetting(UserProfile* user, uint32_t title_id,
                                            uint32_t setting_id) const;
 
-  void UpdateTitleGpdFile();
-  void UpdateProfileGpd();
-  void UpdateMissingAchievemntsIcons();
+  // Puts what the SPA has and the user's GPDs do not into those.
+  void UpdateTitle(UserProfile* user);
 
-  void FlushUserData(const uint64_t xuid);
+  const SpaInfo* spa_data_ = nullptr;
 
-  SpaInfo* spa_data_ = nullptr;
-
-  std::set<uint64_t> tracked_xuids_;
+  Fifo<uint64_t> tracked_xuids_;
 };
 
 }  // namespace xam

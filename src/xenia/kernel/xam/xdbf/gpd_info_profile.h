@@ -10,14 +10,10 @@
 #ifndef XENIA_KERNEL_XAM_XDBF_GPD_INFO_PROFILE_H_
 #define XENIA_KERNEL_XAM_XDBF_GPD_INFO_PROFILE_H_
 
-#include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
-#include "xenia/kernel/xam/xdbf/spa_info.h"
 
 #include <string>
-#include <vector>
-
-#include "xenia/xbox.h"
+#include <string_view>
 
 namespace xe {
 namespace kernel {
@@ -25,25 +21,31 @@ namespace xam {
 
 class GpdInfoProfile : public GpdInfo {
  public:
-  GpdInfoProfile() : GpdInfo(kDashboardID) {};
-  GpdInfoProfile(const std::vector<uint8_t> buffer)
-      : GpdInfo(kDashboardID, buffer) {};
+  // In place of one that is there.
+  void AddTitle(uint32_t title_id, std::u16string_view title_name,
+                uint32_t achievement_count, uint32_t total_gamerscore);
 
-  ~GpdInfoProfile() = default;
-
-  void AddNewTitle(const SpaInfo* title_data);
-  // SPA-less overload. achievement_count / total_gamerscore default to 0
-  // and get filled in on the next real launch via UpdateProfileGpd.
-  void AddNewTitle(uint32_t title_id, const std::u16string& title_name,
-                   uint32_t achievement_count = 0,
-                   uint32_t total_gamerscore = 0);
-  void UpdateTitleInfo(const uint32_t title_id,
-                       X_XDBF_GPD_TITLE_PLAYED* title_data);
-
-  const std::vector<const X_XDBF_GPD_TITLE_PLAYED*> GetTitlesInfo() const;
-  X_XDBF_GPD_TITLE_PLAYED* GetTitleInfo(const uint32_t title_id);
-
-  std::u16string GetTitleName(const uint32_t title_id) const;
+  // Calls |visit(const X_XDBF_GPD_TITLE_PLAYED&)| for each.
+  template <typename Visit>
+  void VisitTitles(Visit&& visit) const {
+    uint32_t cursor = 0;
+    while (const xe_gpd_entry* entry =
+               xe_gpd_next(&gpd_, static_cast<uint32_t>(GpdSection::kTitle),
+                           sizeof(X_XDBF_GPD_TITLE_PLAYED), &cursor)) {
+      visit(*reinterpret_cast<const X_XDBF_GPD_TITLE_PLAYED*>(entry->data));
+    }
+  }
+  X_XDBF_GPD_TITLE_PLAYED* GetTitleInfo(uint32_t title_id) {
+    xe_gpd_entry* entry =
+        GetEntry(GpdSection::kTitle, title_id, sizeof(X_XDBF_GPD_TITLE_PLAYED));
+    return entry ? reinterpret_cast<X_XDBF_GPD_TITLE_PLAYED*>(entry->data)
+                 : nullptr;
+  }
+  // It follows the record and fills the rest of the entry.
+  std::u16string GetTitleName(uint32_t title_id) const {
+    return GetText(GetEntry(GpdSection::kTitle, title_id, 0),
+                   sizeof(X_XDBF_GPD_TITLE_PLAYED));
+  }
 };
 
 }  // namespace xam

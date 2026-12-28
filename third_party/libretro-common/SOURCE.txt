@@ -10,11 +10,6 @@ the same paths again from RetroArch's libretro-common (not the standalone
 libretro-common repository), add a header only when a copied file includes
 it, and keep the core's own needs in the core's files, not here.
 
-Not copies, pending their two parser options reaching RetroArch:
-  formats/xml/rxml.c, include/formats/rxml.h - RetroArch f3316c77d8 plus
-  RXML_OPT_XML10 and RXML_OPT_FIRST_TEXT, which libretro/core_xlast.c parses
-  title metadata with, lazy accumulator allocation and inline parser frames.
-
 The core's own code that used to be edits here:
   libretro/core_fiber_context.c lays out a context apart from its stack
   (libco/amd64.c and libco/aarch64.c are included there as they are).

@@ -392,11 +392,8 @@ dword_result_t XamShowAchievementsUI_entry(dword_t user_index,
                              : spa    ? spa->title_id()
                                       : kernel_state()->title_id();
 
-  const auto info =
-      kernel_state()->xam_state()->user_tracker()->GetUserTitleInfo(
-          user->xuid(), proper_title_id);
-
-  if (!info) {
+  if (!kernel_state()->xam_state()->user_tracker()->HasPlayed(
+          user->xuid(), proper_title_id)) {
     return X_ERROR_NO_SUCH_USER;
   }
 

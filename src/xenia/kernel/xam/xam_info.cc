@@ -284,8 +284,10 @@ dword_result_t XamGetCachedTitleName_entry(dword_t title_id,
 
   assert_false(title_id != kernel_state()->title_id());
 
-  std::u16string title_name = xe::to_utf16(
-      kernel_state()->emulator()->game_info_database()->GetTitleName());
+  // A title need not have an SPA, and then has no name.
+  const auto spa = kernel_state()->xam_state()->spa_info();
+  const std::u16string title_name =
+      spa ? xe::to_utf16(spa->title_name()) : std::u16string();
 
   xe::string_util::copy_and_swap_truncating(title_name_ptr, title_name,
                                             title_name.size() + 1);
@@ -312,9 +314,11 @@ dword_result_t XamReadString_entry(dword_t title_id, qword_t id,
     X_STATUS result = X_ERROR_SUCCESS;
 
     // 584111F7 reads leaderboard strings
-    const std::u16string localized_string = xe::to_utf16(
-        kernel_state()->emulator()->game_info_database()->GetLocalizedString(
-            static_cast<uint32_t>(id)));
+    const auto spa = kernel_state()->xam_state()->spa_info();
+    const std::u16string localized_string =
+        spa ? xe::to_utf16(spa->GetString(spa->default_language(),
+                                          static_cast<uint16_t>(id)))
+            : std::u16string();
 
     const size_t str_buffer_size = *string_size_ptr;
 

@@ -32,12 +32,10 @@
 #include "xenia/kernel/util/native_list.h"
 #include "xenia/kernel/util/object_table.h"
 #include "xenia/kernel/util/xmp_volume_patch.h"
-#include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/app_manager.h"
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/xam_state.h"
-#include "xenia/kernel/xam/xdbf/spa_info.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/vfs/virtual_file_system.h"
@@ -190,8 +188,9 @@ class KernelState {
 
   uint32_t title_id() const;
   bool is_title_open() const;
-  const std::unique_ptr<xam::SpaInfo> module_xdbf(
-      object_ref<UserModule> exec_module) const;
+  // The SPA a module carries, in guest memory, or nothing.
+  std::span<const uint8_t> module_spa(
+      const object_ref<UserModule>& module) const;
 
   xam::XamState* xam_state() const { return xam_state_.get(); }
 
@@ -216,9 +215,6 @@ class KernelState {
 
   SystemManagementController* smc() const { return smc_.get(); }
 
-  xam::AchievementManager* achievement_manager() const {
-    return xam_state()->achievement_manager();
-  }
   xam::AppManager* app_manager() const { return xam_state()->app_manager(); }
   xam::ContentManager* content_manager() const {
     return xam_state()->content_manager();

@@ -773,19 +773,18 @@ bool ContentManager::UpdateSpaData(vfs::Entry* spa_file_update) {
     return false;
   }
 
-  std::vector<uint8_t> data(spa_file_update->size());
-
+  const size_t size = spa_file_update->size();
+  std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[size]);
   size_t read_bytes = 0;
-  const X_STATUS read_status = file->ReadSync(
-      std::span<uint8_t>(data.data(), spa_file_update->size()), 0, &read_bytes);
+  const X_STATUS read_status =
+      data ? file->ReadSync({data.get(), size}, 0, &read_bytes)
+           : X_STATUS_NO_MEMORY;
   file->Destroy();
   if (read_status != X_STATUS_SUCCESS) {
     return false;
   }
 
-  xam::SpaInfo new_spa_data(std::span<uint8_t>(data.data(), data.size()));
-  kernel_state_->xam_state()->LoadSpaInfo(&new_spa_data);
-  kernel_state_->emulator()->game_info_database()->Update(&new_spa_data);
+  kernel_state_->xam_state()->UpdateSpa({data.get(), read_bytes});
   return true;
 }
 

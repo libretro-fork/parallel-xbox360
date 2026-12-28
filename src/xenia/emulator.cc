@@ -8,7 +8,6 @@
  */
 
 #include <cerrno>
-#include <ranges>
 
 #if !defined(_WIN32)
 #include <dlfcn.h>
@@ -45,7 +44,6 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
-#include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xdbf/spa_info.h"
 #include "xenia/kernel/xbdm/xbdm_module.h"
@@ -136,11 +134,8 @@ Emulator::Emulator(const std::filesystem::path& command_line,
       file_system_(),
       kernel_state_(),
       main_thread_(),
-      title_id_(std::nullopt),
-      game_info_database_() {
+      title_id_(std::nullopt) {
   xe_launch_state_init(&launch_state_);
-
-
 }
 
 Emulator::~Emulator() { Shutdown(); }
@@ -199,7 +194,6 @@ void Emulator::Shutdown() {
   title_id_ = std::nullopt;
   title_name_.clear();
   title_version_.clear();
-  game_info_database_.reset();
 
   XELOGI("Emulator::Shutdown: teardown complete");
 }
@@ -1532,121 +1526,16 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
 
   // Try and load the resource database (xex only).
   if (module->title_id()) {
-    auto title_id = fmt::format("{:08X}", module->title_id());
-
-    const auto db = kernel_state_->module_xdbf(module);
-
-    game_info_database_ =
-        std::make_unique<kernel::util::GameInfoDatabase>(db.get());
-    kernel_state_->xam_state()->LoadSpaInfo(db.get());
-
-    if (game_info_database_->IsValid()) {
-      title_name_ = game_info_database_->GetTitleName(static_cast<XLanguage>(
-          kernel_state_->xconfig()->ReadSetting<uint32_t>(
-              kernel::XCONFIG_USER_CATEGORY, kernel::XCONFIG_USER_LANGUAGE)));
+    auto xam_state = kernel_state_->xam_state();
+    xam_state->LoadTitleSpa(module->title_id(),
+                            kernel_state_->module_spa(module));
+    if (const auto spa = xam_state->spa_info()) {
+      title_name_ =
+          spa->title_name(spa->GetExistingLanguage(static_cast<XLanguage>(
+              kernel_state_->xconfig()->ReadSetting<uint32_t>(
+                  kernel::XCONFIG_USER_CATEGORY,
+                  kernel::XCONFIG_USER_LANGUAGE))));
       XELOGI("Title name: {}", title_name_);
-
-      // Show achievments data
-      const std::vector<kernel::util::GameInfoDatabase::Achievement>
-          achievement_list = game_info_database_->GetAchievements();
-      {
-        std::string body;
-        for (const kernel::util::GameInfoDatabase::Achievement& entry :
-             achievement_list) {
-          body += fmt::format("  [{}] {} ({}g) — {}: {}\n", entry.id,
-                              entry.label, entry.gamerscore,
-                              GetAchievementTypeName(
-                                  kernel::xam::GetAchievementType(entry.flags)),
-                              entry.description);
-        }
-        XELOGI("-- ACHIEVEMENTS ({}) --\n{}", achievement_list.size(), body);
-      }
-
-      const std::vector<kernel::util::GameInfoDatabase::Property>
-          properties_list = game_info_database_->GetProperties();
-      {
-        // 4D5307DC SPA contains a lot of properties, limit to log.
-        const auto properties_list_limit =
-            properties_list | std::views::take(150);
-        std::string body;
-        for (const kernel::util::GameInfoDatabase::Property& entry :
-             properties_list_limit) {
-          body += fmt::format(
-              "  {:08X} [{} bytes{}] {}\n", entry.id, entry.data_size,
-              entry.is_matchmaking ? ", matchmaking" : "",
-              string_util::remove_eol(string_util::trim(entry.description)));
-        }
-        XELOGI("-- PROPERTIES ({}{}) --\n{}", properties_list_limit.size(),
-               properties_list.size() > properties_list_limit.size()
-                   ? fmt::format(" of {}", properties_list.size())
-                   : "",
-               body);
-      }
-
-      const std::vector<kernel::util::GameInfoDatabase::Context> contexts_list =
-          game_info_database_->GetContexts();
-      {
-        std::string body;
-        for (const kernel::util::GameInfoDatabase::Context& entry :
-             contexts_list) {
-          body += fmt::format(
-              "  {:08X} [default={}, max={}{}] {}\n", entry.id,
-              entry.default_value, entry.max_value,
-              entry.is_matchmaking ? ", matchmaking" : "",
-              string_util::remove_eol(string_util::trim(entry.description)));
-        }
-        XELOGI("-- CONTEXTS ({}) --\n{}", contexts_list.size(), body);
-      }
-
-      const std::vector<kernel::util::GameInfoDatabase::StatsView> stats_views =
-          game_info_database_->GetStatsViews();
-      {
-        // 4D5307EA SPA contains a lot of stats, limit to log.
-        const auto stats_views_limit = stats_views | std::views::take(100);
-        std::string body;
-        for (const kernel::util::GameInfoDatabase::StatsView& entry :
-             stats_views_limit) {
-          std::string flags;
-          auto add = [&](bool b, const char* tag) {
-            if (b) {
-              if (!flags.empty()) {
-                flags += ",";
-              }
-              flags += tag;
-            }
-          };
-          add(entry.view.skilled, "skilled");
-          add(entry.view.arbitrated, "arbitrated");
-          add(entry.view.hidden, "hidden");
-          add(entry.view.team_view, "team");
-          add(entry.view.online_only, "online_only");
-          body += fmt::format(
-              "  {:08X} [{}{}{}] {}\n", entry.view.id,
-              kernel::xam::GetViewTypeName(entry.view.view_type),
-              flags.empty() ? "" : ", ", flags,
-              string_util::remove_eol(string_util::trim(entry.view.name)));
-        }
-        XELOGI("-- STATS VIEWS ({}{}) --\n{}", stats_views_limit.size(),
-               stats_views.size() > stats_views_limit.size()
-                   ? fmt::format(" of {}", stats_views.size())
-                   : "",
-               body);
-      }
-
-      const std::vector<kernel::util::GameInfoDatabase::PresenceMode>
-          presence_modes = game_info_database_->GetPresenceModes();
-      {
-        std::string body;
-        for (const kernel::util::GameInfoDatabase::PresenceMode& entry :
-             presence_modes) {
-          body += fmt::format("  ctx={}: {} contexts, {} properties\n",
-                              entry.context_value,
-                              entry.property_bag.contexts.size(),
-                              entry.property_bag.properties.size());
-        }
-        XELOGI("-- PRESENCE MODES ({}) --\n{}", presence_modes.size(), body);
-      }
-
     }
   }
 

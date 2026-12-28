@@ -162,7 +162,7 @@ A guest address has a heap only where the console has memory: `Memory::LookupHea
 
 A kernel object the title names by pointer is found through the dispatch header at that pointer, and both are the title's. `XObject::GetNativeObject<T>` gives the object only when it is of the kind `T` is: an event's header handed to a thread call is no thread. A thread's local storage is laid out by `libretro/core_tls.h` from the module header's sizes, with a slot for each of the 256 indices the kernel hands out and the initial values cut to the data they are for; an index is a slot only inside the slots (`xe_tls_slot_ok`).
 
-A title's SPA and a profile's GPD files are XDBF files, and both come from outside: the SPA from the title's executable or an update, a GPD from the profile directory. `libretro/core_xdbf.h` places the tables against the file's size, takes an entry only when its bytes are inside the data, and gives the section readers in `spa_info.cc` a cursor that stops at the end of an entry, so a count is good for as many records as are there. A GPD is written from what it holds (`GpdInfo::Serialize`): its tables have a row for every entry and gap whatever the header's counts were, and a file whose size would not fit is not written over the one on the drive.
+A title's SPA and a profile's GPD files are XDBF files, and both come from outside: the SPA from the title's executable or an update, a GPD from the profile directory. `libretro/core_xdbf.h` places the tables against the file's size, takes an entry only when its bytes are inside the data, and gives the readers of a section a cursor that stops at the end of an entry, so a count is good for as many records as are there. `libretro/core_spa.h` reads an SPA where it lies: `SpaInfo` gives spans and strings of the file, and `XamState` keeps one copy of the newest SPA of the title, which a download replaces when it is of that title and newer. `libretro/core_gpd.h` holds a GPD: what was in the file stays in the memory it was read to, and only what is put in gets its own. It is written from what it holds: its tables have a row for every entry and gap whatever the header's counts were, and a file whose size would not fit is not written over the one on the drive. A profile reads the GPD of a title when that is first asked for, and writes those that changed (`UserProfile::WriteGpds`).
 
 A profile's `Account` file is read and written by `libretro/core_account.h` (C89): 16 bytes of HMAC-SHA1, then 8 bytes of filler and the 0x17C-byte record under RC4. A file shorter than that is refused before a byte of it is used, and only that many bytes of a longer one are read, into a buffer on the stack. The gamertag and the online domain of a record end at their fields.
 
@@ -443,11 +443,10 @@ correct above 512 MiB, and streamed HMAC pads short keys over a full block while
 preserving its 64-byte key limit. Other guest AES/DES/RSA state and
 remaining third-party crypto callers still need their own migration and tests.
 
-Unused RapidJSON and pugixml sources have been removed. XLast metadata uses
-owned libretro-common XML parsing with C89 indexed queries for localized strings,
-product information, presence, properties and matchmaking metadata.
+Unused RapidJSON and pugixml sources have been removed, and so has the XLast
+reader: nothing but the log showed what a title's XLast says.
 
-Selected RetroArch libretro-common sources now provide XXH3/XXH64 hashing and DEFLATE decompression. Persistent hash values remain compatible. Embedded patch data decodes directly into its final allocation, using its generated raw size; XLast requires complete, checksum-valid gzip data with the declared output size. Threading and file-I/O migration to libretro-common is still in progress. Source provenance and local changes are recorded in `third_party/libretro-common/SOURCE.txt`.
+Selected RetroArch libretro-common sources now provide XXH3/XXH64 hashing and DEFLATE decompression. Persistent hash values remain compatible. Embedded patch data decodes directly into its final allocation, using its generated raw size. Threading and file-I/O migration to libretro-common is still in progress. Source provenance and local changes are recorded in `third_party/libretro-common/SOURCE.txt`.
 
 The archive writer uses libretro-common streaming SHA-256 with inline state and
 unchanged digest bytes; complete SHA input blocks bypass the partial-block buffer.

@@ -465,7 +465,9 @@ transfers they ask for, and depth that is kept.
 and `core_code_entries.h` against plain lists through 100000 random steps or more each.
 `core_code_lists_test.c` does the same for `core_address_map.h`, `core_code_ranges.h` and
 `core_user_pages.h`, and `core_file_names_test.c` for `core_name_index.h`,
-`core_path_links.h` and `core_source_map.h`. `run_guest_code_tests.sh` runs 600 functions that are written over
+`core_path_links.h` and `core_source_map.h`. `core_title_files_test.c` puts 30000 entries
+into a `core_gpd.h`, writes it and reads it back, and reads a `core_spa.h` cut at every
+length and with every bit of it turned. `run_guest_code_tests.sh` runs 600 functions that are written over
 under either of two names of their memory, by blocks and by single instructions, and reads
 and writes through a user mode page table of 4 KB and 64 KB pages.
 `run_shared_memory_watch_tests.sh` has watches taken back while another thread writes to
@@ -473,7 +475,8 @@ the memory, with the core's `SharedMemory`.
 
 `run_guest_xam_tests.sh` and `.cmd` do the same for XAM and for the thread and wait
 exports: streams and datagrams on the loopback, waits, tasks, threads that cannot be
-made and what they leave behind, texts, devices and null pointers. The three share
+made and what they leave behind, texts, devices, title data, achievements and when the
+files of a profile are written, and null pointers. The three share
 `guest_export_harness.h`, which sets the kernel up, runs a test on a guest thread and
 calls an export by its name.
 
@@ -1616,19 +1619,6 @@ historical finalization yields a different digest. Normal runs also check a
 synthetic boundary counter. Host benchmarks and raw measurements are in
 `results/sha1-9950x3d/README.md`; `run_sha1_benchmark.sh` reproduces them. Timers
 are confined to developer benchmarks.
-
-### XLast metadata
-
-`bash tools/tests/run_xlast_tests.sh` checks the C89 XML/query adapter against
-pugixml extracted from Git history, including text encodings, malformed input,
-localized metadata and query results. It also injects parser/index allocation
-failures and checks cleanup. The Linux default enables ASan/UBSan; use
-`SANITIZER=` with the same runner under MSYS2 MinGW. Native MSVC builds of the
-C adapter and drivers use `/TC /W4 /WX`.
-
-The production core has no pugixml dependency. `run_xlast_benchmark.sh` measures
-construction, destruction and repeated lookups separately; its reference code
-also comes from Git history. Benchmark timers are not part of emulation.
 
 ### Guest output without standalone presentation
 

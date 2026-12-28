@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include "third_party/fmt/include/fmt/format.h"
-#include "third_party/stb/stb_image.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/user_data.h"
@@ -26,416 +25,207 @@ namespace xe {
 namespace kernel {
 namespace xam {
 
+bool UserTracker::IsUserTracked(uint64_t xuid) const {
+  return tracked_xuids_.Find(xuid) != tracked_xuids_.count();
+}
+
 bool UserTracker::AddUser(uint64_t xuid) {
-  if (IsUserTracked(xuid)) {
+  if (IsUserTracked(xuid) || !tracked_xuids_.Push(xuid)) {
     XELOGW("{}: User is already on tracking list!", __func__);
     return false;
   }
-
-  tracked_xuids_.insert(xuid);
-
-  if (spa_data_) {
-    AddTitleToPlayedList(xuid);
+  if (auto user = kernel_state()->xam_state()->GetUserProfile(xuid)) {
+    UpdateTitle(user);
   }
   return true;
 }
 
 bool UserTracker::RemoveUser(uint64_t xuid) {
-  if (!IsUserTracked(xuid)) {
+  const uint32_t index = tracked_xuids_.Find(xuid);
+  if (index == tracked_xuids_.count()) {
     XELOGW("{}: User is not on tracking list!", __func__);
     return false;
   }
-
-  tracked_xuids_.erase(xuid);
-  FlushUserData(xuid);
+  tracked_xuids_.Remove(index);
+  if (auto user = kernel_state()->xam_state()->GetUserProfile(xuid)) {
+    user->WriteGpds();
+  }
   return true;
 }
 
-bool UserTracker::UnlockAchievement(uint64_t xuid, uint32_t achievement_id) {
-  if (!IsUserTracked(xuid)) {
-    XELOGW("{}: User is not on tracking list!", __func__);
-    return false;
+void UserTracker::UpdateSpaInfo(const SpaInfo* spa_info) {
+  spa_data_ = spa_info;
+  for (uint32_t i = 0; i < tracked_xuids_.count(); ++i) {
+    if (auto user =
+            kernel_state()->xam_state()->GetUserProfile(tracked_xuids_[i])) {
+      UpdateTitle(user);
+    }
   }
+}
 
-  auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return false;
-  }
-
+void UserTracker::UpdateTitle(UserProfile* user) {
   if (!spa_data_) {
-    XELOGW("{}: Missing title SPA.", __func__);
+    return;
+  }
+  const uint32_t title_id = spa_data_->title_id();
+  const bool played =
+      spa_data_->include_in_profile() && !spa_data_->is_system_app();
+
+  GpdInfoProfile& dashboard = user->dashboard_gpd_;
+  auto title_info = dashboard.GetTitleInfo(title_id);
+  const auto achievements = spa_data_->achievements();
+  if (played) {
+    if (!title_info) {
+      dashboard.AddTitle(title_id, xe::to_utf16(spa_data_->title_name()),
+                         static_cast<uint32_t>(achievements.size()),
+                         spa_data_->total_gamerscore());
+      UpdateSettingValue(dashboard,
+                         UserSettingId::XPROFILE_GAMERCARD_TITLES_PLAYED, 1);
+      title_info = dashboard.GetTitleInfo(title_id);
+    }
+    if (title_info) {
+      title_info->last_played = Clock::QueryGuestSystemTime();
+      dashboard.Changed();
+    }
+  }
+  // If the count of achievements doesn't match then the gamerscore won't
+  // either.
+  if (title_info && title_info->achievements_count < achievements.size()) {
+    title_info->achievements_count = static_cast<uint32_t>(achievements.size());
+    title_info->gamerscore_total = spa_data_->total_gamerscore();
+    dashboard.Changed();
+  }
+
+  GpdInfoTitle* gpd =
+      played ? user->MakeTitleGpd(title_id) : user->GetTitleGpd(title_id);
+  if (gpd) {
+    const auto language = spa_data_->GetExistingLanguage(
+        static_cast<XLanguage>(kernel_state()->xconfig()->ReadSetting<uint32_t>(
+            kernel::XCONFIG_USER_CATEGORY, kernel::XCONFIG_USER_LANGUAGE)));
+    for (const AchievementTableEntry& entry : achievements) {
+      if (gpd->HasAchievement(entry.id)) {
+        continue;
+      }
+      AchievementDetails details;
+      details.id = entry.id;
+      details.label =
+          xe::to_utf16(spa_data_->GetString(language, entry.label_id));
+      details.description =
+          xe::to_utf16(spa_data_->GetString(language, entry.description_id));
+      details.unachieved =
+          xe::to_utf16(spa_data_->GetString(language, entry.unachieved_id));
+      details.image_id = entry.image_id;
+      details.gamerscore = entry.gamerscore;
+      details.flags = entry.flags;
+      gpd->AddAchievement(details);
+    }
+    gpd->AddImage(kXdbfIdTitle, spa_data_->title_icon());
+    gpd->AddString(kXdbfIdTitle, xe::to_utf16(spa_data_->title_name()));
+
+    // The images of the achievements that are unlocked.
+    for (const AchievementTableEntry& entry : achievements) {
+      const auto achievement = gpd->GetAchievementEntry(entry.id);
+      if (achievement && achievement->is_achievement_unlocked()) {
+        const uint32_t image_id = achievement->image_id;
+        gpd->AddImage(image_id, spa_data_->GetIcon(image_id));
+      }
+    }
+  }
+  user->WriteGpds();
+}
+
+bool UserTracker::UnlockAchievement(uint64_t xuid, uint32_t achievement_id) {
+  auto user = IsUserTracked(xuid)
+                  ? kernel_state()->xam_state()->GetUserProfile(xuid)
+                  : nullptr;
+  if (!user || !spa_data_) {
     return false;
   }
 
   const auto spa_achievement = spa_data_->GetAchievement(achievement_id);
   if (!spa_achievement) {
-    XELOGW("{}: Missing achievement data in SPA.", __func__);
+    XELOGW("{}: Achievement {} is not in the title's SPA.", __func__,
+           achievement_id);
     return false;
   }
 
-  // Update data in profile gpd.
-  auto title_info = user->dashboard_gpd_.GetTitleInfo(spa_data_->title_id());
-  if (!title_info) {
+  GpdInfoProfile& dashboard = user->dashboard_gpd_;
+  const auto title_info = dashboard.GetTitleInfo(spa_data_->title_id());
+  const auto title_gpd = user->GetTitleGpd(spa_data_->title_id());
+  const auto achievement =
+      title_gpd ? title_gpd->GetAchievementEntry(achievement_id) : nullptr;
+  if (!title_info || !achievement || achievement->is_achievement_unlocked()) {
     return false;
   }
 
-  // Update title gpd
-  auto title_gpd = &user->games_gpd_[spa_data_->title_id()];
-  // Achievement is unlocked, so we need to add achievement icon
-  title_gpd->AddImage(spa_achievement->image_id,
-                      spa_data_->GetIcon(spa_achievement->image_id));
-
-  auto gpd_achievement = title_gpd->GetAchievementEntry(spa_achievement->id);
-  if (!gpd_achievement) {
-    XELOGW(
-        "{}: Missing achievement data in title GPD. (User: {} Title: {:08X})",
-        __func__, user->name(), spa_data_->title_id());
-    return false;
-  }
-
+  achievement->flags =
+      achievement->flags | static_cast<uint32_t>(AchievementFlags::kAchieved);
+  achievement->unlock_time = Clock::QueryGuestSystemTime();
+  title_gpd->Changed();
   title_info->achievements_unlocked++;
   title_info->gamerscore_earned += spa_achievement->gamerscore;
+  dashboard.Changed();
 
-  const std::string achievement_name = spa_data_->GetStringTableEntry(
-      spa_data_->default_language(), spa_achievement->label_id);
+  XELOGI("Player: {} Unlocked Achievement: {} ({}G)", user->name(),
+         spa_data_->GetString(spa_data_->default_language(),
+                              spa_achievement->label_id),
+         spa_achievement->gamerscore.get());
 
-  XELOGI("Player: {} Unlocked Achievement: {}", user->name(),
-         achievement_name.c_str());
-
-  gpd_achievement->flags = gpd_achievement->flags |
-                           static_cast<uint32_t>(AchievementFlags::kAchieved);
-  gpd_achievement->unlock_time = Clock::QueryGuestSystemTime();
-
-  UpdateSettingValue(xuid, kDashboardID, UserSettingId::XPROFILE_GAMERCARD_CRED,
-                     gpd_achievement->gamerscore);
-  UpdateSettingValue(xuid, kDashboardID,
+  const int32_t gamerscore = achievement->gamerscore;
+  title_gpd->AddImage(spa_achievement->image_id,
+                      spa_data_->GetIcon(spa_achievement->image_id));
+  UpdateSettingValue(dashboard, UserSettingId::XPROFILE_GAMERCARD_CRED,
+                     gamerscore);
+  UpdateSettingValue(dashboard,
                      UserSettingId::XPROFILE_GAMERCARD_ACHIEVEMENTS_EARNED, 1);
-  UpdateSettingValue(xuid, spa_data_->title_id(),
+  UpdateSettingValue(*title_gpd,
                      UserSettingId::XPROFILE_GAMERCARD_TITLE_CRED_EARNED,
-                     gpd_achievement->gamerscore);
+                     gamerscore);
   UpdateSettingValue(
-      xuid, spa_data_->title_id(),
-      UserSettingId::XPROFILE_GAMERCARD_TITLE_ACHIEVEMENTS_EARNED, 1);
-
-  FlushUserData(xuid);
+      *title_gpd, UserSettingId::XPROFILE_GAMERCARD_TITLE_ACHIEVEMENTS_EARNED,
+      1);
+  user->WriteGpds();
   return true;
 }
 
-void UserTracker::FlushUserData(const uint64_t xuid) {
-  auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return;
-  }
-
-  user->WriteGpd(kDashboardID);
-
-  if (spa_data_) {
-    user->WriteGpd(spa_data_->title_id());
-  }
-}
-
-void UserTracker::AddTitleToPlayedList() {
-  if (!spa_data_) {
-    return;
-  }
-
-  for (const uint64_t xuid : tracked_xuids_) {
-    AddTitleToPlayedList(xuid);
-  }
-}
-
-void UserTracker::AddTitleToPlayedList(uint64_t xuid) {
-  auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return;
-  }
-
-  if (!spa_data_) {
-    return;
-  }
-
-  if (!spa_data_->include_in_profile() || spa_data_->is_system_app()) {
-    return;
-  }
-
-  const uint32_t title_id = spa_data_->title_id();
-  if (!user->games_gpd_.contains(title_id)) {
-    user->games_gpd_.emplace(title_id, GpdInfoTitle(title_id));
-    UpdateTitleGpdFile();
-  }
-
-  const uint64_t current_time = Clock::QueryGuestSystemTime();
-
-  auto title_info = user->dashboard_gpd_.GetTitleInfo(title_id);
-  if (!title_info) {
-    user->dashboard_gpd_.AddNewTitle(spa_data_);
-    UpdateSettingValue(xuid, kDashboardID,
-                       UserSettingId::XPROFILE_GAMERCARD_TITLES_PLAYED, 1);
-    title_info = user->dashboard_gpd_.GetTitleInfo(title_id);
-  }
-  // Normally we only need to update last booted time. Everything else is filled
-  // during creation time OR SPA UPDATE TIME!
-  title_info->last_played = current_time;
-
-  UpdateProfileGpd();
-}
-// Privates
-bool UserTracker::IsUserTracked(uint64_t xuid) const {
-  return tracked_xuids_.contains(xuid);
-}
-
-std::optional<TitleInfo> UserTracker::GetUserTitleInfo(
-    uint64_t xuid, uint32_t title_id) const {
-  if (!IsUserTracked(xuid)) {
-    XELOGW("{}: User is not on tracking list!", __func__);
-    return std::nullopt;
-  }
-
-  auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return std::nullopt;
-  }
-
-  const auto title_data = user->dashboard_gpd_.GetTitleInfo(title_id);
-  if (!title_data) {
-    return std::nullopt;
-  }
-
-  auto game_gpd = user->games_gpd_.find(title_id);
-  if (game_gpd == user->games_gpd_.cend()) {
-    return std::nullopt;
-  }
-
-  TitleInfo info;
-  info.id = title_data->title_id;
-  info.achievements_count = title_data->achievements_count;
-  info.unlocked_achievements_count = title_data->achievements_unlocked;
-  info.gamerscore_amount = title_data->gamerscore_total;
-  info.title_earned_gamerscore = title_data->gamerscore_earned;
-  info.title_name = user->dashboard_gpd_.GetTitleName(title_id);
-  info.icon = game_gpd->second.GetImage(kXdbfIdTitle);
-
-  if (title_data->last_played.is_valid()) {
-    info.last_played =
-        chrono::WinSystemClock::to_sys(title_data->last_played.to_time_point());
-  }
-
-  return info;
+bool UserTracker::HasPlayed(uint64_t xuid, uint32_t title_id) const {
+  auto user = IsUserTracked(xuid)
+                  ? kernel_state()->xam_state()->GetUserProfile(xuid)
+                  : nullptr;
+  return user && user->dashboard_gpd_.GetTitleInfo(title_id) &&
+         user->GetTitleGpd(title_id);
 }
 
 std::vector<TitleInfo> UserTracker::GetPlayedTitles(uint64_t xuid) const {
+  std::vector<TitleInfo> played_titles;
   auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
   if (!user) {
-    return {};
+    return played_titles;
   }
 
-  std::vector<TitleInfo> played_titles;
-
-  const auto titles_data = user->dashboard_gpd_.GetTitlesInfo();
-  for (const auto& title_data : titles_data) {
-    if (!title_data->include_in_enumerator()) {
-      continue;
+  user->dashboard_gpd_.VisitTitles([&](const X_XDBF_GPD_TITLE_PLAYED& record) {
+    if (record.include_in_enumerator()) {
+      played_titles.push_back(
+          {record, user->dashboard_gpd_.GetTitleName(record.title_id)});
     }
+  });
 
-    TitleInfo info;
-    info.id = title_data->title_id;
-    info.achievements_count = title_data->achievements_count;
-    info.unlocked_achievements_count = title_data->achievements_unlocked;
-    info.gamerscore_amount = title_data->gamerscore_total;
-    info.title_earned_gamerscore = title_data->gamerscore_earned;
-    info.flags = title_data->flags;
-    info.all_avatar_awards = title_data->all_avatar_awards;
-    info.male_avatar_awards = title_data->male_avatar_awards;
-    info.female_avatar_awards = title_data->female_avatar_awards;
-    info.online_unlocked_achievements = title_data->online_achievement_count;
-    info.title_name = user->dashboard_gpd_.GetTitleName(title_data->title_id);
-
-    if (title_data->last_played.is_valid()) {
-      info.last_played = chrono::WinSystemClock::to_sys(
-          title_data->last_played.to_time_point());
-    }
-
-    auto game_gpd = user->games_gpd_.find(title_data->title_id);
-    if (game_gpd != user->games_gpd_.cend()) {
-      info.icon = game_gpd->second.GetImage(kXdbfIdTitle);
-    }
-
-    played_titles.push_back(info);
-  }
-
-  std::ranges::sort(played_titles,
-                    [](const TitleInfo& first, const TitleInfo& second) {
-                      return first.last_played > second.last_played;
-                    });
-
+  // The last played first.
+  const auto last_played = [](const TitleInfo& title) {
+    const X_FILETIME& time = title.record.last_played;
+    return time.is_valid()
+               ? uint64_t(time.high_part) << 32 | uint64_t(time.low_part)
+               : 0;
+  };
+  std::ranges::sort(played_titles, std::ranges::greater(), last_played);
   return played_titles;
 }
 
-void UserTracker::UpdateMissingAchievemntsIcons() {
-  if (!spa_data_) {
-    return;
-  }
-  for (auto& user_xuid : tracked_xuids_) {
-    auto user = kernel_state()->xam_state()->GetUserProfile(user_xuid);
-    if (!user) {
-      continue;
-    }
-
-    auto game_gpd = user->games_gpd_.find(spa_data_->title_id());
-    if (game_gpd == user->games_gpd_.cend()) {
-      continue;
-    }
-
-    for (const auto& id : game_gpd->second.GetAchievementsIds()) {
-      const auto entry = game_gpd->second.GetAchievementEntry(id);
-
-      if (!entry) {
-        continue;
-      }
-
-      if (!entry->is_achievement_unlocked()) {
-        continue;
-      }
-
-      if (!game_gpd->second.GetImage(entry->image_id).empty()) {
-        continue;
-      }
-
-      game_gpd->second.AddImage(entry->image_id,
-                                spa_data_->GetIcon(entry->image_id));
-    }
-    user->WriteGpd(spa_data_->title_id());
-  }
-}
-
-void UserTracker::UpdateSpaInfo(SpaInfo* spa_info) {
-  spa_data_ = spa_info;
-
-  if (!spa_data_) {
-    return;
-  }
-
-  // First, ensure the title is added to all tracked users' played lists
-  // This creates the necessary GPD entries before we try to update them
-  for (const uint64_t xuid : tracked_xuids_) {
-    AddTitleToPlayedList(xuid);
-  }
-
-  // Now update existing GPD files with latest SPA data
-  UpdateProfileGpd();
-  UpdateTitleGpdFile();
-  UpdateMissingAchievemntsIcons();
-}
-
-void UserTracker::UpdateTitleGpdFile() {
-  for (auto& user_xuid : tracked_xuids_) {
-    auto user = kernel_state()->xam_state()->GetUserProfile(user_xuid);
-    if (!user) {
-      continue;
-    }
-
-    auto game_gpd = user->games_gpd_.find(spa_data_->title_id());
-    if (game_gpd == user->games_gpd_.cend()) {
-      continue;
-    }
-
-    auto user_language = spa_data_->GetExistingLanguage(
-        static_cast<XLanguage>(kernel_state()->xconfig()->ReadSetting<uint32_t>(
-            kernel::XCONFIG_USER_CATEGORY, kernel::XCONFIG_USER_LANGUAGE)));
-
-    // First add achievements because of lowest ID
-    for (const auto& entry : spa_data_->GetAchievements()) {
-      AchievementDetails details(entry, spa_data_, user_language);
-      game_gpd->second.AddAchievement(&details);
-    }
-
-    // Then add game icon
-    game_gpd->second.AddImage(kXdbfIdTitle, spa_data_->title_icon());
-
-    // At the end add title name entry
-    game_gpd->second.AddString(kXdbfIdTitle,
-                               xe::to_utf16(spa_data_->title_name()));
-
-    // Check if we have icon for every unlocked achievements.
-    FlushUserData(user_xuid);
-  }
-}
-
-void UserTracker::UpdateProfileGpd() {
-  for (auto& user_xuid : tracked_xuids_) {
-    auto user = kernel_state()->xam_state()->GetUserProfile(user_xuid);
-    if (!user) {
-      continue;
-    }
-
-    auto title_data = user->dashboard_gpd_.GetTitleInfo(spa_data_->title_id());
-    if (!title_data) {
-      continue;
-    }
-
-    const uint32_t achievements_count = spa_data_->achievement_count();
-    // If achievements count doesn't match then obviously gamerscore won't match
-    // either
-    if (title_data->achievements_count < achievements_count) {
-      X_XDBF_GPD_TITLE_PLAYED title_updated_data = *title_data;
-
-      title_updated_data.achievements_count = achievements_count;
-      title_updated_data.gamerscore_total = spa_data_->total_gamerscore();
-      user->dashboard_gpd_.UpdateTitleInfo(spa_data_->title_id(),
-                                           &title_updated_data);
-    }
-
-    FlushUserData(user_xuid);
-  }
-}
-
-std::vector<Achievement> UserTracker::GetUserTitleAchievements(
+std::vector<AchievementDetails> UserTracker::GetUserTitleAchievements(
     uint64_t xuid, uint32_t title_id) const {
   auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return {};
-  }
-
-  auto game_gpd = user->games_gpd_.find(title_id);
-  if (game_gpd == user->games_gpd_.cend()) {
-    return {};
-  }
-
-  std::vector<Achievement> achievements;
-
-  for (const uint32_t id : game_gpd->second.GetAchievementsIds()) {
-    Achievement achievement(game_gpd->second.GetAchievementEntry(id));
-
-    achievement.achievement_name = game_gpd->second.GetAchievementTitle(id);
-    achievement.unlocked_description =
-        game_gpd->second.GetAchievementDescription(id);
-    achievement.locked_description =
-        game_gpd->second.GetAchievementUnachievedDescription(id);
-
-    achievements.push_back(std::move(achievement));
-  }
-
-  return achievements;
-};
-
-std::span<const uint8_t> UserTracker::GetAchievementIcon(
-    uint64_t xuid, uint32_t title_id, uint32_t achievement_id) const {
-  auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return {};
-  }
-
-  auto game_gpd = user->games_gpd_.find(title_id);
-  if (game_gpd == user->games_gpd_.cend()) {
-    return {};
-  }
-
-  const auto entry = game_gpd->second.GetAchievementEntry(achievement_id);
-  if (!entry) {
-    return {};
-  }
-
-  return GetIcon(xuid, title_id, XTileType::kAchievement, entry->image_id);
+  const auto gpd = user ? user->GetTitleGpd(title_id) : nullptr;
+  return gpd ? gpd->GetAchievements() : std::vector<AchievementDetails>();
 }
 
 void UserTracker::AddProperty(const uint64_t xuid, const Property* property) {
@@ -528,21 +318,13 @@ const Property* UserTracker::GetProperty(const uint64_t xuid,
 
 std::optional<UserSetting> UserTracker::GetGpdSetting(
     UserProfile* user, uint32_t title_id, uint32_t setting_id) const {
-  auto game_gpd = user->games_gpd_.find(title_id);
-  if (game_gpd != user->games_gpd_.cend()) {
-    auto setting = game_gpd->second.GetSetting(setting_id);
-    if (setting) {
-      return std::make_optional<UserSetting>(
-          setting, game_gpd->second.GetSettingData(setting_id));
+  for (const GpdInfo* gpd :
+       {user->GetGpd(title_id), static_cast<GpdInfo*>(&user->dashboard_gpd_)}) {
+    if (const auto setting = gpd ? gpd->GetSetting(setting_id) : nullptr) {
+      return std::make_optional<UserSetting>(setting,
+                                             gpd->GetSettingData(setting_id));
     }
   }
-
-  auto setting = user->dashboard_gpd_.GetSetting(setting_id);
-  if (setting) {
-    return std::make_optional<UserSetting>(
-        setting, user->dashboard_gpd_.GetSettingData(setting_id));
-  }
-
   return std::nullopt;
 }
 
@@ -662,34 +444,13 @@ std::optional<uint32_t> UserTracker::GetUserContext(uint64_t xuid,
 
   return entry->get_data()->data.u32;
 }
-void UserTracker::UpdateSettingValue(uint64_t xuid, uint32_t title_id,
-                                     UserSettingId setting_id,
+
+void UserTracker::UpdateSettingValue(GpdInfo& gpd, UserSettingId setting_id,
                                      int32_t difference) {
-  if (!IsUserTracked(xuid)) {
-    return;
-  }
-
-  auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
-  if (!user) {
-    return;
-  }
-
-  GpdInfo* info = user->GetGpd(title_id);
-  if (!info) {
-    return;
-  }
-
-  auto setting = info->GetSetting(static_cast<uint32_t>(setting_id));
-
-  if (!setting) {
-    UserSetting new_setting(setting_id, difference);
-    info->UpsertSetting(&new_setting);
-    return;
-  }
-
-  const int32_t new_value = setting->base_data.s32 + difference;
-  UserSetting new_setting(setting_id, new_value);
-  info->UpsertSetting(&new_setting);
+  const auto setting = gpd.GetSetting(static_cast<uint32_t>(setting_id));
+  const UserSetting changed(
+      setting_id, (setting ? int32_t(setting->base_data.s32) : 0) + difference);
+  gpd.UpsertSetting(&changed);
 }
 
 void UserTracker::UpsertSetting(uint64_t xuid, uint32_t title_id,
@@ -715,7 +476,7 @@ void UserTracker::UpsertSetting(uint64_t xuid, uint32_t title_id,
   }
 
   info->UpsertSetting(setting);
-  FlushUserData(xuid);
+  user->WriteGpds();
 }
 std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
                                               XTileType tile_type,

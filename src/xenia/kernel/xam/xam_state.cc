@@ -28,7 +28,6 @@ XamState::XamState(Emulator* emulator, KernelState* kernel_state)
   user_tracker_ = std::make_unique<UserTracker>();
   profile_manager_ =
       std::make_unique<ProfileManager>(kernel_state, user_tracker_.get());
-  achievement_manager_ = std::make_unique<AchievementManager>();
 
   LoadLanguageLocaleFallback();
   LoadLanguageTypefacePatch();
@@ -151,22 +150,36 @@ bool XamState::IsUserSignedIn(uint64_t xuid) const {
   return GetUserProfile(xuid) != nullptr;
 }
 
-void XamState::LoadSpaInfo(const SpaInfo* info) {
-  if (!info) {
+void XamState::SetSpa(std::unique_ptr<SpaInfo> spa) {
+  old_spa_info_ = std::move(spa_info_);
+  spa_info_ = std::move(spa);
+  user_tracker_->UpdateSpaInfo(spa_info_.get());
+}
+
+void XamState::LoadTitleSpa(uint32_t title_id, std::span<const uint8_t> file) {
+  const SpaInfo spa(file);
+  if (spa_info_ && spa_info_->title_id() == title_id &&
+      (file.empty() ||
+       (spa.title_id() == title_id && spa.version() <= spa_info_->version()))) {
+    // Another module of the title, or an SPA that a download was newer than.
     return;
   }
-  // Check if we have loaded SpaInfo already. If yes then check currently loaded
-  // version.
-  if (spa_info_) {
-    // Trying to load spa with lower version, for whatever reason.
-    if (*info <= *spa_info_) {
-      return;
-    }
+  if (!file.empty()) {
+    SetSpa(std::make_unique<SpaInfo>(file, true));
+  } else if (spa_info_) {
+    SetSpa(nullptr);
   }
+}
 
-  spa_info_ = std::make_unique<SpaInfo>(*info);
-  spa_info_->Load();
-  user_tracker_->UpdateSpaInfo(spa_info_.get());
+void XamState::UpdateSpa(std::span<const uint8_t> file) {
+  // A download may be of more than one title.
+  const SpaInfo spa(file);
+  if (spa_info_
+          ? spa.title_id() == spa_info_->title_id() &&
+                spa.version() > spa_info_->version()
+          : spa.title_id() && spa.title_id() == kernel_state_->title_id()) {
+    SetSpa(std::make_unique<SpaInfo>(file, true));
+  }
 }
 
 void XamState::SetContentRegisterCallback(uint32_t callback) {

@@ -254,20 +254,16 @@ uint32_t KernelState::title_id() const {
 }
 
 bool KernelState::is_title_open() const { return emulator_->is_title_open(); }
-const std::unique_ptr<xam::SpaInfo> KernelState::module_xdbf(
-    object_ref<UserModule> exec_module) const {
-  assert_not_null(exec_module);
-
+std::span<const uint8_t> KernelState::module_spa(
+    const object_ref<UserModule>& module) const {
   uint32_t resource_data = 0;
   uint32_t resource_size = 0;
-  if (XSUCCEEDED(exec_module->GetSection(
-          fmt::format("{:08X}", exec_module->title_id()).c_str(),
-          &resource_data, &resource_size))) {
-    return std::make_unique<xam::SpaInfo>(std::span<uint8_t>(
-        memory()->TranslateVirtual(resource_data), resource_size));
+  if (XFAILED(
+          module->GetSection(fmt::format("{:08X}", module->title_id()).c_str(),
+                             &resource_data, &resource_size))) {
+    return {};
   }
-
-  return nullptr;
+  return {memory()->TranslateVirtual(resource_data), resource_size};
 }
 
 uint32_t KernelState::AllocateTLS(cpu::ppc::PPCContext* context) {

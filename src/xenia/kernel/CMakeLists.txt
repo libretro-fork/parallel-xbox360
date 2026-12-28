@@ -19,7 +19,6 @@ endif()
 target_link_libraries(xenia-kernel PUBLIC
   aes_128 asio fmt retro-common xenia-apu xenia-base xenia-cpu xenia-hid xenia-vfs
 )
-target_sources(xenia-kernel PRIVATE "${PROJECT_SOURCE_DIR}/libretro/core_xlast.c")
 xe_target_defaults(xenia-kernel)
 
 if(XENIA_BUILD_TESTS)

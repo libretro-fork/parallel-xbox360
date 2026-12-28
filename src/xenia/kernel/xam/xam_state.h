@@ -11,14 +11,15 @@
 #define XENIA_KERNEL_XAM_XAM_STATE_H_
 
 #include <memory>
+#include <span>
 #include "libretro/core_ui_queue.h"
 
-#include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/app_manager.h"
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/user_tracker.h"
 #include "xenia/kernel/xam/xam.h"
+#include "xenia/kernel/xam/xdbf/spa_info.h"
 
 namespace xe {
 class Emulator;
@@ -41,13 +42,11 @@ class XamState {
 
   AppManager* app_manager() const { return app_manager_.get(); }
   ContentManager* content_manager() const { return content_manager_.get(); }
-  AchievementManager* achievement_manager() const {
-    return achievement_manager_.get();
-  }
   ProfileManager* profile_manager() const { return profile_manager_.get(); }
 
   UserTracker* user_tracker() const { return user_tracker_.get(); }
-  SpaInfo* spa_info() const { return spa_info_.get(); }
+  // Null for a title without one.
+  const SpaInfo* spa_info() const { return spa_info_.get(); }
 
   UserProfile* GetUserProfile(uint32_t user_index) const;
   UserProfile* GetUserProfile(uint64_t xuid) const;
@@ -56,7 +55,10 @@ class XamState {
   bool IsUserSignedIn(uint32_t user_index) const;
   bool IsUserSignedIn(uint64_t xuid) const;
 
-  void LoadSpaInfo(const SpaInfo* info);
+  // On the launch of a title, with the SPA it has or none.
+  void LoadTitleSpa(uint32_t title_id, std::span<const uint8_t> file);
+  // The SPA of a download, which is the title's if it is newer.
+  void UpdateSpa(std::span<const uint8_t> file);
 
   void SetContentRegisterCallback(uint32_t callback);
 
@@ -87,6 +89,7 @@ class XamState {
       xe_ui_queue_new(), &xe_ui_queue_free};
 
  private:
+  void SetSpa(std::unique_ptr<SpaInfo> spa);
   void LoadLanguageLocaleFallback();
   void LoadLanguageTypefacePatch();
   void LoadIptvServiceName();
@@ -96,10 +99,11 @@ class XamState {
   std::unique_ptr<AppManager> app_manager_;
   std::unique_ptr<ContentManager> content_manager_;
   std::unique_ptr<UserTracker> user_tracker_;
-  std::unique_ptr<AchievementManager> achievement_manager_;
   std::unique_ptr<ProfileManager> profile_manager_;
 
   std::unique_ptr<SpaInfo> spa_info_;
+  // The one before it, which a call of another thread may still be reading.
+  std::unique_ptr<SpaInfo> old_spa_info_;
 
   // Custom XAM stuff
   std::array<uint32_t, 0x12> language_fallback_address_{};
