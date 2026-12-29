@@ -337,9 +337,39 @@ static void Test(const fs::path& box) {
   TestPatches(box);
 }
 
+// What is there for the next title once one has ended, and what a file is.
+static void AfterTitle(const fs::path& root) {
+  auto drives = []() {
+    auto* files = emulator->file_system();
+    return files->ResolvePath("cache:\\") && files->ResolvePath("cache0:\\") &&
+           files->ResolvePath("cache1:\\") && !files->ResolvePath("scratch:\\");
+  };
+  CHECK(!drives());
+  emulator->MountStandardDrives();
+  CHECK(drives());
+  emulator->ResetTitle();
+  CHECK(drives());
+
+  using Type = xe::Emulator::FileSignatureType;
+  std::string disc(0x10000 + 2048, '\0');
+  disc.replace(0x10000, 20, "MICROSOFT*XBOX*MEDIA");
+  disc[0x10000 + 20] = 33;  // its directory's sector, which is not there
+  const auto type = [&]() {
+    std::ofstream(root / "disc.iso", std::ios::binary) << disc;
+    return xe::Emulator::GetFileSignature(root / "disc.iso");
+  };
+  CHECK(type() == Type::Unknown);
+  disc[0x10000 + 25] = 8;
+  CHECK(type() == Type::XISO);
+  CHECK(emulator->MountPath(root / "disc.iso", "\\Device\\Cdrom0"));
+  disc[0x10000] = 'm';
+  CHECK(type() == Type::Unknown);
+}
+
 int main() {
+  after_test = AfterTitle;
   cvars::console_type = 1;  // a test kit, which has the debug module
   return RunGuestTest("guest_system_test", "box:", "box", Test,
-      "PASS: images, links, objects, debug memory, patches, waits and arguments that are none",
+      "PASS: images, links, objects, debug memory, patches, waits, drives and arguments that are none",
       {"header.xex", "cut.xex", "small.xex"});
 }

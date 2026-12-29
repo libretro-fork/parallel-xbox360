@@ -345,6 +345,14 @@ no name, names of only dots and spaces, names with a separator or a colon,
 every byte value between two letters, and a full 42-byte name with no
 terminator.
 
+`core_code_scan_test.c` covers `core_code_scan.h`: functions found by each of the
+ways there are and near misses of them, the tables of initialisers, the register
+helpers against a hash of the list they replace and up to the image's last word, and
+3000 images of noise with headers that point anywhere.
+`run_code_queue_tests.sh` and `.cmd` have six threads work through queues that their
+work adds to, under the address and the thread sanitizer: each address is taken once
+and every thread is let go.
+
 `core_enumerate_test.c` covers `core_enumerate.h`: the next batch of an
 enumerator from every start around a short list, at the end, one past it
 and at the largest number there is, and bytes at an offset against a
@@ -420,6 +428,8 @@ the plain fraction, sizes of nothing and the largest a title can say.
 exports on the built core as `run_guest_file_tests` does the file ones, with links that
 loop, ranges that are none and null pointers, and load XEX images made in the test
 beside other allocations.
+Once the title has ended they look for the cache drives again, and tell a disc image
+from what is none.
 
 `run_guest_wait_tests.sh` and `.cmd` run guest threads that wait: two sets and a
 pulse with nobody run in between, a set and a reset at once, headers the title

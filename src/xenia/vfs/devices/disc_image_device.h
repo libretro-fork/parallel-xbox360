@@ -31,6 +31,10 @@ class DiscImageDevice : public Device {
                   const std::filesystem::path& host_path);
   ~DiscImageDevice() override;
 
+  // Whether the file has a disc's volume descriptor. Its directories are not
+  // looked at.
+  static bool IsDiscImage(const std::filesystem::path& host_path);
+
   bool Initialize() override;
   void Dump(StringBuffer* string_buffer) override;
   Entry* ResolvePath(const std::string_view path) override;

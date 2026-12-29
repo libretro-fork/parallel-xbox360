@@ -262,16 +262,13 @@ class Emulator {
   // was an extracted STFS container.
   X_STATUS LaunchXexFile(const std::filesystem::path& path);
 
-  // Launches a game from a disc image file (.iso, etc).
+  // Launches a game from a disc image or a disc archive file (.iso, .zar).
   X_STATUS LaunchDiscImage(const std::filesystem::path& path);
 
   // Launches an original Xbox game through XeFu from its .xbe file, a disc
   // image or an Xbox Original package, with |xbe_name| the game's file in it.
   X_STATUS LaunchXboxOriginal(const std::filesystem::path& path,
                               std::string_view xbe_name);
-
-  // Launches a game from a disc archive file (.zar, etc).
-  X_STATUS LaunchDiscArchive(const std::filesystem::path& path);
 
   // Launches a game from an STFS container file.
   X_STATUS LaunchStfsContainer(const std::filesystem::path& path);

@@ -13,10 +13,9 @@
 #include "libretro/core_xex_delta.h"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
-#include <unordered_set>
 
 #include "third_party/fmt/include/fmt/format.h"
 
@@ -43,7 +42,6 @@
 #include "third_party/crypto/rijndael-alg-fst.h"
 #include "xenia/cpu/ppc/ppc_decode_data.h"
 #include "xenia/cpu/ppc/ppc_instr.h"
-
 
 static constexpr uint8_t xe_xex1_retail_key[16] = {
     0xA2, 0x6C, 0x10, 0xF7, 0x1F, 0xD9, 0x35, 0xE9,
@@ -757,31 +755,47 @@ bool XexModule::Load(const std::string_view name, const std::string_view path,
   return true;
 }
 
-// The names to load an import library by, in order.
-static std::vector<std::string> ImportLibraryNames(
-    const std::string_view module_name, uint32_t title_id,
-    const std::string_view library_name) {
-  std::vector<std::string> names;
-  // xefu2019.xex and the xefu2021 builds all import xefutitle.xex. A folder
-  // holding several names each after its build, as xefutitle2019.xex, or
-  // without the build letter, as xefutitle2021.xex for xefu2021c.xex.
-  if (title_id == kXeFuTitleId &&
-      xe::utf8::equal_case(library_name, "xefutitle.xex") &&
-      module_name.size() > 4 &&
-      xe::utf8::starts_with_case(module_name, "xefu")) {
-    const std::string suffix(module_name.substr(4));
-    names.push_back("xefutitle" + suffix + ".xex");
-    std::string build = suffix;
-    while (!build.empty() && ((build.back() >= 'a' && build.back() <= 'z') ||
-                              (build.back() >= 'A' && build.back() <= 'Z'))) {
-      build.pop_back();
-    }
-    if (!build.empty() && build != suffix) {
-      names.push_back("xefutitle" + build + ".xex");
-    }
+// The names xefutitle.xex, which xefu2019.xex and the xefu2021 builds all
+// import, can have in a folder that holds several: after the build, as
+// xefutitle2019.xex, or without its letter, as xefutitle2021.xex for
+// xefu2021c.xex. False after the last.
+static bool XeFuTitleFileName(const std::string_view module_name, int which,
+                              char (&out_name)[64]) {
+  if (module_name.size() <= 4 ||
+      !xe::utf8::starts_with_case(module_name, "xefu")) {
+    return false;
   }
-  names.emplace_back(library_name);
-  return names;
+  const std::string_view suffix = module_name.substr(4);
+  std::string_view build = suffix;
+  while (!build.empty() && ((build.back() >= 'a' && build.back() <= 'z') ||
+                            (build.back() >= 'A' && build.back() <= 'Z'))) {
+    build.remove_suffix(1);
+  }
+  if (which > 1 || (which == 1 && (build.empty() || build == suffix))) {
+    return false;
+  }
+  const std::string_view part = which ? build : suffix;
+  const int length =
+      std::snprintf(out_name, sizeof(out_name), "xefutitle%.*s.xex",
+                    int(part.size()), part.data());
+  return length > 0 && size_t(length) < sizeof(out_name);
+}
+
+template <typename Visit>
+void XexModule::ForEachPageRun(Visit&& visit) const {
+  const auto* heap = memory()->LookupHeap(base_address_);
+  if (!heap) {
+    return;
+  }
+  uint32_t address = base_address_;
+  for (uint32_t i = 0; i < security_info_.page_descriptor_count; i++) {
+    // Byteswap the bitfield manually.
+    xex2_page_descriptor desc;
+    desc.value = xe::byte_swap(security_info_.page_descriptors[i].value);
+    const uint32_t size = desc.page_count * heap->page_size();
+    visit(xex2_section_type(desc.info), address, size);
+    address += size;
+  }
 }
 
 bool XexModule::LoadContinue() {
@@ -804,30 +818,19 @@ bool XexModule::LoadContinue() {
   // Scan and find the low/high addresses.
   // All code sections are continuous, so this should be easy.
   // could use a source for the above information
-  auto heap = memory()->LookupHeap(base_address_);
-  auto page_size = heap->page_size();
-
   low_address_ = UINT_MAX;
   high_address_ = 0;
-
-  auto sec_header = xex_security_info();
-  for (uint32_t i = 0, page = 0; i < sec_header->page_descriptor_count; i++) {
-    // Byteswap the bitfield manually.
-    xex2_page_descriptor desc;
-    desc.value = xe::byte_swap(sec_header->page_descriptors[i].value);
-
-    const auto start_address = base_address_ + (page * page_size);
-    const auto end_address = start_address + (desc.page_count * page_size);
-    if (desc.info == XEX_SECTION_CODE) {
-      low_address_ = std::min(low_address_, start_address);
-      high_address_ = std::max(high_address_, end_address);
+  ForEachPageRun([this](xex2_section_type type, uint32_t start, uint32_t size) {
+    if (type == XEX_SECTION_CODE) {
+      low_address_ = std::min(low_address_, start);
+      high_address_ = std::max(high_address_, start + size);
     }
-
-    page += desc.page_count;
-  }
+  });
 
   // Notify backend that we have an executable range.
-  processor_->backend()->CommitExecutableRange(low_address_, high_address_);
+  if (low_address_ < high_address_) {
+    processor_->backend()->CommitExecutableRange(low_address_, high_address_);
+  }
 
   // Add all imports (variables/functions).
   xex2_opt_import_libraries* opt_import_libraries = nullptr;
@@ -869,22 +872,21 @@ bool XexModule::LoadContinue() {
 
       if (!kernel_state_->IsModuleLoaded(library_name)) {
         kernel::object_ref<kernel::UserModule> module;
-        for (const auto& name :
-             ImportLibraryNames(name_, title_id, library_name)) {
-          // A name other than its own is only tried beside this module where
-          // it exists, so as not to log not finding it.
-          std::string load_path = name;
-          if (name != library_name) {
-            load_path = xe::utf8::join_guest_paths(
-                xe::utf8::find_base_guest_path(path_), name);
-            if (!kernel_state_->file_system()->ResolvePath(load_path)) {
-              continue;
-            }
+        char other_name[64];
+        for (int i = 0; title_id == kXeFuTitleId && !module &&
+                        xe::utf8::equal_case(library_name, "xefutitle.xex") &&
+                        XeFuTitleFileName(name_, i, other_name);
+             ++i) {
+          // Only tried beside this module where it exists, so as not to log not
+          // finding it.
+          const std::string load_path = xe::utf8::join_guest_paths(
+              xe::utf8::find_base_guest_path(path_), other_name);
+          if (kernel_state_->file_system()->ResolvePath(load_path)) {
+            module = kernel_state_->LoadUserModule(load_path);
           }
-          module = kernel_state_->LoadUserModule(load_path);
-          if (module) {
-            break;
-          }
+        }
+        if (!module) {
+          module = kernel_state_->LoadUserModule(library_name);
         }
         if (module) {
           kernel_state_->FinishLoadingUserModule(module, false);
@@ -902,43 +904,31 @@ bool XexModule::LoadContinue() {
   }
 
   // Setup memory protection.
-  for (uint32_t i = 0, page = 0; i < sec_header->page_descriptor_count; i++) {
-    // Byteswap the bitfield manually.
-    xex2_page_descriptor desc;
-    desc.value = xe::byte_swap(sec_header->page_descriptors[i].value);
-
-    auto address = base_address_ + (page * page_size);
-    auto size = desc.page_count * page_size;
-    switch (desc.info) {
+  auto* heap = memory()->LookupHeap(base_address_);
+  ForEachPageRun([heap](xex2_section_type type, uint32_t start, uint32_t size) {
+    switch (type) {
       case XEX_SECTION_CODE:
       case XEX_SECTION_READONLY_DATA:
-        heap->Protect(address, size, kMemoryProtectRead);
+        heap->Protect(start, size, kMemoryProtectRead);
         break;
       case XEX_SECTION_DATA:
-        heap->Protect(address, size, kMemoryProtectRead | kMemoryProtectWrite);
+        heap->Protect(start, size, kMemoryProtectRead | kMemoryProtectWrite);
+        break;
+      default:
         break;
     }
-
-    page += desc.page_count;
-  }
+  });
 
   return true;
 }
 
 void XexModule::KeepCodeWritable() {
-  const uint32_t page_size = base_address_ < 0x90000000 ? 64 * 1024 : 4 * 1024;
-  auto heap = memory()->LookupHeap(base_address_);
-  auto sec_header = xex_security_info();
-  for (uint32_t i = 0, page = 0; i < sec_header->page_descriptor_count; i++) {
-    xex2_page_descriptor desc;
-    desc.value = xe::byte_swap(sec_header->page_descriptors[i].value);
-    if (desc.info == XEX_SECTION_CODE) {
-      heap->Protect(base_address_ + page * page_size,
-                    desc.page_count * page_size,
-                    kMemoryProtectRead | kMemoryProtectWrite);
+  auto* heap = memory()->LookupHeap(base_address_);
+  ForEachPageRun([heap](xex2_section_type type, uint32_t start, uint32_t size) {
+    if (type == XEX_SECTION_CODE) {
+      heap->Protect(start, size, kMemoryProtectRead | kMemoryProtectWrite);
     }
-    page += desc.page_count;
-  }
+  });
   code_writable_ = true;
 }
 
@@ -952,9 +942,7 @@ void XexModule::Precompile() {
 
   // Find __savegprlr_* and __restgprlr_* and the others.
   // We can flag these for special handling (inlining/etc).
-  if (!FindSaveRest()) {
-    return;
-  }
+  FindSaveRest();
 
   info_cache_.Init(this, digest);
   // Emulator::CompleteLaunch compiles the executable after plugins patch it.
@@ -991,13 +979,20 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
 
   auto user_module = kernel_state_->GetModule(name);
 
-  auto base_name = utf8::find_base_name_from_guest_path(name);
+  const std::string base_name(utf8::find_base_name_from_guest_path(name));
+  const uint32_t image_bytes = image_size();
 
   // Imports are stored as {import descriptor, thunk addr, import desc, ...}
   // Even thunks have an import descriptor (albeit unused/useless)
   for (uint32_t i = 0; i < library->count; i++) {
-    uint32_t record_addr = library->import_table[i];
-    assert_not_zero(record_addr);
+    const uint32_t record_addr = library->import_table[i];
+    // The table is the file's.
+    if ((record_addr & 3) || record_addr < base_address_ || image_bytes < 16 ||
+        record_addr - base_address_ > image_bytes - 4) {
+      XELOGE("{} imports to {:08X}, which is outside of it", name_,
+             record_addr);
+      continue;
+    }
 
     auto record_slot =
         memory()->TranslateVirtual<xe::be<uint32_t>*>(record_addr);
@@ -1029,15 +1024,16 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
           name_, name, ordinal);
     }
 
-    StringBuffer import_name;
+    char import_name[128];
     if (record_type == 0) {
       // Variable.
 
-      import_name.Append("__imp__");
       if (kernel_export) {
-        import_name.Append(kernel_export->name);
+        std::snprintf(import_name, sizeof(import_name), "__imp__%s",
+                      kernel_export->name);
       } else {
-        import_name.AppendFormat("{}_{:03X}", base_name, ordinal);
+        std::snprintf(import_name, sizeof(import_name), "__imp__%s_%03X",
+                      base_name.c_str(), unsigned(ordinal));
       }
 
       if (kernel_export) {
@@ -1066,22 +1062,25 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
       // Setup a variable and define it.
       Symbol* var_info;
       DeclareVariable(record_addr, &var_info);
-      var_info->set_name(import_name.to_string_view());
+      var_info->set_name(import_name);
       var_info->set_status(Symbol::Status::kDeclared);
       DefineVariable(var_info);
       var_info->set_status(Symbol::Status::kDefined);
-    } else if (record_type == 1) {
-      // Thunk.
+    } else if (record_type == 1 &&
+               record_addr - base_address_ <= image_bytes - 16) {
+      // Thunk, of four instructions.
       if (kernel_export) {
-        import_name.Append(kernel_export->name);
+        std::snprintf(import_name, sizeof(import_name), "%s",
+                      kernel_export->name);
       } else {
-        import_name.AppendFormat("__{}_{:03X}", base_name, ordinal);
+        std::snprintf(import_name, sizeof(import_name), "__%s_%03X",
+                      base_name.c_str(), unsigned(ordinal));
       }
 
       Function* function;
       DeclareFunction(record_addr, &function);
       function->set_end_address(record_addr + 16 - 4);
-      function->set_name(import_name.to_string_view());
+      function->set_name(import_name);
 
       if (user_export_addr) {
         // Rewrite PPC code to set r11 to the target address
@@ -1133,7 +1132,7 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
           }
         } else {
           XELOGW("WARNING: Imported kernel function {} is unimplemented!",
-                 import_name.to_string_view());
+                 import_name);
         }
         static_cast<GuestFunction*>(function)->SetupExtern(handler,
                                                            kernel_export);
@@ -1233,749 +1232,158 @@ InfoCacheFlags* XexModule::GetInstructionAddressFlags(uint32_t guest_addr) {
   if (!loaded_ || !xe_ic_address(low_address_, high_address_, guest_addr, &offset)) return nullptr;
   return info_cache_.LookupFlags(offset);
 }
+xe_code_image XexModule::CodeImage() const {
+  xe_code_image image = {};
+  image.data = memory()->TranslateVirtual<const uint8_t*>(base_address_);
+  image.base = base_address_;
+  image.size = image_size();
+  image.low = low_address_;
+  image.high = high_address_;
+  image.sections = pe_sections_.data;
+  image.section_count = pe_sections_.size;
+  return image;
+}
+
+// Adds what a function of the image calls.
+static void QueueCallees(void* context, Function* function,
+                         xe_code_queue* queue) {
+  if (!function->has_end_address()) {
+    return;
+  }
+  const auto* image = static_cast<const xe_code_image*>(context);
+  // The scanner's end address is the last instruction, not one past it.
+  const uint32_t start = function->address();
+  const uint32_t last = function->end_address();
+  for (uint32_t instr = start; instr <= last; instr += 4) {
+    const uint32_t code = xe_code_read(image, instr);
+    if ((code >> 26) != 18) {
+      continue;
+    }
+    const uint32_t target = xe_code_branch_target(instr, code);
+    const bool is_tail_call = target < start || target > last;
+    if (xe_code_is_bl(code) || is_tail_call) {
+      xe_code_queue_add(queue, target);
+    }
+  }
+}
+
+size_t XexModule::ResolveFound(const xe_code_set& found,
+                               xe_code_image* callees_in) {
+  xe_code_queue queue;
+  if (!found.count ||
+      !xe_code_queue_init(&queue, low_address_, high_address_)) {
+    return 0;
+  }
+  uint32_t cursor = 0, address;
+  while (xe_code_set_next(&found, &cursor, &address)) {
+    xe_code_queue_add(&queue, address);
+  }
+  const size_t resolved = processor_->ResolveQueued(
+      &queue, callees_in ? QueueCallees : nullptr, callees_in);
+  xe_code_queue_free(&queue);
+  return resolved;
+}
+
 void XexModule::PrecompileDiscoveredFunctions() {
   // What is compiled now would not see the changes.
   if (code_writable_) {
     return;
   }
-  auto start_time = std::chrono::steady_clock::now();
-  auto others = PreanalyzeCode();
-  others.erase(std::remove_if(others.begin(), others.end(),
-                              [this](uint32_t address) {
-                                return !ContainsAddress(address);
-                              }),
-               others.end());
-  size_t compiled = processor_->ResolveFunctionsInParallel(std::move(others));
-  auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-      std::chrono::steady_clock::now() - start_time);
+  const auto start_time = std::chrono::steady_clock::now();
+  xe_code_set starts;
+  size_t compiled = 0;
+  if (xe_code_set_init(&starts, low_address_, high_address_)) {
+    const xe_code_image image = CodeImage();
+    xe_code_find_functions(&image, &starts);
+    compiled = ResolveFound(starts, nullptr);
+    xe_code_set_free(&starts);
+  }
   XELOGI("Precompiled {} discovered functions in {} ms", compiled,
-         elapsed.count());
-}
-static uint32_t GetBLCalledFunction(XexModule* xexmod, uint32_t current_base,
-                                    ppc::PPCOpcodeBits wrd) {
-  int32_t displ = static_cast<int32_t>(ppc::XEEXTS26(wrd.I.LI << 2));
-
-  if (wrd.I.AA) {
-    return static_cast<uint32_t>(displ);
-  } else {
-    return static_cast<uint32_t>(static_cast<int32_t>(current_base) + displ);
-  }
-}
-static bool IsOpcodeBL(unsigned w) {
-  return (w >> (32 - 6)) == 18 && ppc::PPCOpcodeBits{w}.I.LK;
-}
-
-constexpr uint32_t kScanDepth = 3;
-constexpr uint32_t kMaxScannedFunctions = 128;
-constexpr uint32_t kMaxScannedInstructions = 2048;
-constexpr uint32_t kMaxTableBytes = 0x40000;
-
-std::vector<uint32_t> XexModule::FindStaticInitializers() const {
-  std::vector<uint32_t> initializers;
-  uint32_t entry_point = 0;
-  if (!GetOptHeader(XEX_HEADER_ENTRY_POINT, &entry_point) ||
-      !IsCodeAddress(entry_point)) {
-    return initializers;
-  }
-
-  auto read = [this](uint32_t address) -> uint32_t {
-    return *memory()->TranslateVirtualBE<uint32_t>(address);
-  };
-  // A table holds code addresses and 0 or -1 padding between NULL sentinels.
-  auto add_tables = [&](std::vector<uint32_t>& constants) {
-    std::sort(constants.begin(), constants.end());
-    constants.erase(std::unique(constants.begin(), constants.end()),
-                    constants.end());
-    for (auto begin_it = constants.begin(); begin_it != constants.end();
-         ++begin_it) {
-      uint32_t begin = *begin_it;
-      const PESection* section = nullptr;
-      for (size_t section_index = 0; section_index < pe_sections_.size; ++section_index) {
-        const PESection& candidate = pe_sections_.data[section_index];
-        if (!(candidate.flags & kXEPESectionContainsCode) &&
-            begin >= candidate.address &&
-            begin - candidate.address < candidate.raw_size) {
-          section = &candidate;
-          break;
-        }
-      }
-      if (!section || (begin & 3) || read(begin)) {
-        continue;
-      }
-      uint32_t section_end =
-          section->address + std::min(section->size, section->raw_size);
-      uint32_t limit = std::min(section_end - 4, begin + kMaxTableBytes);
-      uint32_t valid_end = begin;
-      while (valid_end < limit) {
-        uint32_t value = read(valid_end);
-        if (value && value != UINT32_MAX && !IsCodeAddress(value)) {
-          break;
-        }
-        valid_end += 4;
-      }
-      uint32_t table_end = begin;
-      for (auto end_it = begin_it + 1;
-           end_it != constants.end() && *end_it <= valid_end; ++end_it) {
-        if (!(*end_it & 3) && !read(*end_it)) {
-          table_end = *end_it;
-        }
-      }
-      for (uint32_t address = begin; address < table_end; address += 4) {
-        uint32_t value = read(address);
-        if (value && value != UINT32_MAX) {
-          initializers.push_back(value);
-        }
-      }
-    }
-  };
-
-  // _cinit hands _initterm its [begin, end) bounds as lis/addi constants.
-  std::vector<uint32_t> functions = {entry_point};
-  std::unordered_set<uint32_t> queued = {entry_point};
-  for (uint32_t depth = 0; depth < kScanDepth; ++depth) {
-    std::vector<uint32_t> next_depth;
-    for (uint32_t function : functions) {
-      std::array<uint32_t, 32> registers = {};
-      std::vector<uint32_t> constants;
-      for (uint32_t i = 0, address = function;
-           i < kMaxScannedInstructions && address < high_address_;
-           ++i, address += 4) {
-        uint32_t code = read(address);
-        ppc::PPCOpcodeBits bits{code};
-        uint32_t opcode = code >> 26;
-        if (code == 0x4E800020) {
-          break;
-        } else if (IsOpcodeBL(code)) {
-          uint32_t callee = GetBLCalledFunction(nullptr, address, bits);
-          if (depth + 1 < kScanDepth && IsCodeAddress(callee) &&
-              next_depth.size() < kMaxScannedFunctions &&
-              queued.insert(callee).second) {
-            next_depth.push_back(callee);
-          }
-        } else if (opcode == 15 && !bits.D.RA) {
-          registers[bits.D.RT] = static_cast<uint32_t>(bits.D.DS) << 16;
-        } else if (opcode == 14 && bits.D.RA) {
-          registers[bits.D.RT] =
-              registers[bits.D.RA] +
-              static_cast<uint32_t>(ppc::XEEXTS16(bits.D.DS));
-          constants.push_back(registers[bits.D.RT]);
-        } else if (opcode == 24) {
-          registers[bits.D.RA] = registers[bits.D.RT] | bits.D.DS;
-          constants.push_back(registers[bits.D.RA]);
-        }
-      }
-      add_tables(constants);
-    }
-    functions.swap(next_depth);
-  }
-
-  std::sort(initializers.begin(), initializers.end());
-  initializers.erase(std::unique(initializers.begin(), initializers.end()),
-                     initializers.end());
-  return initializers;
+         std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now() - start_time)
+             .count());
 }
 
 void XexModule::PrecompileStaticInitializers() {
-  auto start_time = std::chrono::steady_clock::now();
-  std::vector<uint32_t> initializers = FindStaticInitializers();
-  if (initializers.empty()) {
+  const auto start_time = std::chrono::steady_clock::now();
+  uint32_t entry_point = 0;
+  xe_code_set initializers;
+  if (!GetOptHeader(XEX_HEADER_ENTRY_POINT, &entry_point) ||
+      !xe_code_set_init(&initializers, low_address_, high_address_)) {
     return;
   }
-  size_t initializer_count = initializers.size();
-
+  xe_code_image image = CodeImage();
+  xe_code_find_initializers(&image, entry_point, &initializers);
   // Lazy compiles during static init can reorder the threads it starts.
-  auto add_callees = [this](Function* function, std::vector<uint32_t>& found) {
-    if (!function->has_end_address()) {
-      return;
-    }
-    // The scanner's end address is the last instruction, not one past it.
-    uint32_t start = function->address();
-    uint32_t last = function->end_address();
-    for (uint32_t instr = start; instr <= last; instr += 4) {
-      uint32_t code = *memory()->TranslateVirtualBE<uint32_t>(instr);
-      if ((code >> 26) != 18) {
-        continue;
-      }
-      uint32_t target =
-          GetBLCalledFunction(this, instr, ppc::PPCOpcodeBits{code});
-      bool is_tail_call = target < start || target > last;
-      if ((IsOpcodeBL(code) || is_tail_call) && IsCodeAddress(target)) {
-        found.push_back(target);
-      }
-    }
-  };
-  size_t compiled = processor_->ResolveFunctionsInParallel(
-      std::move(initializers), add_callees);
-
-  auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-      std::chrono::steady_clock::now() - start_time);
+  const size_t compiled = ResolveFound(initializers, &image);
   XELOGI(
       "Precompiled {} static initializers and callees ({} functions) in {} ms",
-      initializer_count, compiled, elapsed.count());
+      initializers.count, compiled,
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - start_time)
+          .count());
+  xe_code_set_free(&initializers);
 }
 
-std::vector<uint32_t> XexModule::PreanalyzeCode() {
-  uint32_t low_8_aligned = xe::align<uint32_t>(low_address_, 8);
-
-  uint32_t highest_exec_addr = 0;
-
-  for (size_t section_index = 0; section_index < pe_sections_.size; ++section_index) {
-    const PESection& sec = pe_sections_.data[section_index];
-    if ((sec.flags & kXEPESectionContainsCode)) {
-      highest_exec_addr =
-          std::max<uint32_t>(highest_exec_addr, sec.address + sec.size);
+void XexModule::FindSaveRest() {
+  // They are marked for special codegen.
+  uint32_t starts[XE_CODE_HELPERS_KINDS] = {};
+  const xe_code_image image = CodeImage();
+  ForEachPageRun([&](xex2_section_type type, uint32_t start, uint32_t size) {
+    if (type == XEX_SECTION_CODE &&
+        !(starts[XE_CODE_HELPERS_GPR] && starts[XE_CODE_HELPERS_FPR] &&
+          starts[XE_CODE_HELPERS_VMX])) {
+      xe_code_find_helpers(&image, start, start + size, starts);
     }
-  }
-  uint32_t high_8_aligned = highest_exec_addr & ~(8U - 1);
-  if (high_8_aligned <= low_8_aligned) return {};
-  std::vector<uint32_t> funcstarts;
-  funcstarts.reserve((high_8_aligned - low_8_aligned) / 8);
-  {
-    // all functions seem to start on 8 byte boundaries, except for obvious ones
-    // like the save/rest funcs
-    uint32_t* range_start =
-        (uint32_t*)memory()->TranslateVirtual(low_8_aligned);
-    uint32_t* range_end = (uint32_t*)memory()->TranslateVirtual(
-        high_8_aligned);  // align down to multiple of 8
+  });
 
-    constexpr uint8_t mfspr_r12_lr[4] = {0x7D, 0x88, 0x02, 0xA6};
-
-    // a blr instruction, with 4 zero bytes afterwards to pad the next address
-    // to 8 byte alignment
-    // if we see this prior to our address, we can assume we are a function
-    // start
-    constexpr uint8_t blr[4] = {0x4E, 0x80, 0x0, 0x20};
-
-    uint32_t blr32 = *reinterpret_cast<const uint32_t*>(&blr[0]);
-
-    uint32_t mfspr_r12_lr32 =
-        *reinterpret_cast<const uint32_t*>(&mfspr_r12_lr[0]);
-
-    auto add_new_func = [&funcstarts](uint32_t addr) {
-      funcstarts.push_back(addr);
-    };
-    /*
-                First pass: detect save of the link register at an eight byte
-       aligned address
-        */
-    for (uint32_t* first_pass = range_start; first_pass < range_end;
-         first_pass += 2) {
-      if (*first_pass == mfspr_r12_lr32) {
-        // Push our newly discovered function start into our list
-        // All addresses in the list are sorted until the second pass
-        add_new_func(
-            static_cast<uint32_t>(reinterpret_cast<uintptr_t>(first_pass) -
-                                  reinterpret_cast<uintptr_t>(range_start)) +
-            low_8_aligned);
-      } else if (first_pass[-1] == 0 && *first_pass != 0) {
-        // originally i checked for blr followed by 0, but some functions are
-        // actually aligned to greater boundaries. something that appears to be
-        // longjmp (it occurs in most games, so standard library, and loads ctx,
-        // so longjmp) is aligned to 16 bytes in most games
-        uint32_t* check_iter = &first_pass[-2];
-
-        while (!*check_iter) {
-          --check_iter;
-        }
-
-        XE_LIKELY_IF(*check_iter == blr32) {
-          add_new_func(
-              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(first_pass) -
-                                    reinterpret_cast<uintptr_t>(range_start)) +
-              low_8_aligned);
-        }
-      }
-    }
-    uint32_t current_guestaddr = low_8_aligned;
-    // Second pass: detect branch with link instructions and decode the target
-    // address. We can safely assume that if bl is to address, that address is
-    // the start of the function
-    for (uint32_t* second_pass = range_start; second_pass < range_end;
-         second_pass++, current_guestaddr += 4) {
-      uint32_t current_call = xe::byte_swap(*second_pass);
-
-      if (IsOpcodeBL(current_call)) {
-        uint32_t called_function = GetBLCalledFunction(
-            this, current_guestaddr, ppc::PPCOpcodeBits{current_call});
-        // must be 8 byte aligned and in range
-        if ((called_function & (8 - 1)) == 0 &&
-            called_function >= low_address_ &&
-            called_function < high_address_) {
-          add_new_func(called_function);
-        }
-      }
-    }
-
-    // Third pass: functions whose address is formed with lis + addi/ori, such
-    // as callbacks stored into a table. A leaf that is never the target of a bl
-    // has no .pdata entry and can follow the previous blr without padding, so
-    // none of the passes above find it and it compiles on first call.
-    auto in_code_section = [this](uint32_t address) {
-      for (size_t section_index = 0; section_index < pe_sections_.size; ++section_index) {
-        const PESection& section = pe_sections_.data[section_index];
-        if ((section.flags & kXEPESectionContainsCode) &&
-            address >= section.address &&
-            address - section.address < section.size) {
-          return true;
-        }
-      }
-      return false;
-    };
-    auto read = [this](uint32_t address) -> uint32_t {
-      return *memory()->TranslateVirtualBE<uint32_t>(address);
-    };
-    auto is_address_taken_function = [&](uint32_t address) {
-      if ((address & 3) || !in_code_section(address) ||
-          !in_code_section(address - 4)) {
-        return false;
-      }
-      uint32_t first = read(address);
-      // A table of code addresses (a jump table) rather than code.
-      if (!first || in_code_section(first)) {
-        return false;
-      }
-      uint32_t previous = read(address - 4);
-      bool previous_is_b =
-          (previous >> 26) == 18 && !ppc::PPCOpcodeBits{previous}.I.LK;
-      return !previous || previous == 0x4E800020 || previous_is_b;
-    };
-    // How far an addi/ori may follow the lis its value started from.
-    constexpr uint32_t kConstantWindowBytes = 64;
-    for (size_t section_index = 0; section_index < pe_sections_.size; ++section_index) {
-      const PESection& section = pe_sections_.data[section_index];
-      if (!(section.flags & kXEPESectionContainsCode)) {
-        continue;
-      }
-      std::array<uint32_t, 32> registers = {};
-      std::array<uint32_t, 32> lis_address = {};
-      auto clear = [&](uint32_t reg) { lis_address[reg] = 0; };
-      uint32_t section_end = section.address + (section.size & ~3u);
-      for (uint32_t address = section.address; address < section_end;
-           address += 4) {
-        uint32_t code = read(address);
-        ppc::PPCOpcodeBits bits{code};
-        uint32_t opcode = code >> 26;
-        if (opcode == 15 && !bits.D.RA) {
-          registers[bits.D.RT] = static_cast<uint32_t>(bits.D.DS) << 16;
-          lis_address[bits.D.RT] = address;
+  static constexpr struct {
+    SaveRestoreType type;
+    const char* save_name;
+    const char* restore_name;
+    Function::Behavior restore_behavior;
+  } kKinds[XE_CODE_HELPERS_KINDS] = {
+      {SaveRestoreType::GPR, "__savegprlr_%u", "__restgprlr_%u",
+       Function::Behavior::kEpilogReturn},
+      {SaveRestoreType::FPR, "__savefpr_%u", "__restfpr_%u",
+       Function::Behavior::kEpilog},
+      {SaveRestoreType::VMX, "__savevmx_%u", "__restvmx_%u",
+       Function::Behavior::kEpilog},
+  };
+  // Compiled in a second round: the code of anything that calls them needs
+  // their addresses, and their own needs all of them marked.
+  for (int round = 0; round < 2; ++round) {
+    for (int kind = 0; kind < XE_CODE_HELPERS_KINDS; ++kind) {
+      xe_code_helper helper;
+      for (uint32_t i = 0; starts[kind] && xe_code_helpers_at(kind, i, &helper);
+           ++i) {
+        const uint32_t address = starts[kind] + helper.offset;
+        if (round) {
+          processor_->ResolveFunction(address);
           continue;
         }
-        uint32_t source = 32, dest = 32, value = 0;
-        if (opcode == 14 && bits.D.RA) {
-          source = bits.D.RA;
-          dest = bits.D.RT;
-          value = registers[source] +
-                  static_cast<uint32_t>(ppc::XEEXTS16(bits.D.DS));
-        } else if (opcode == 24) {
-          source = bits.D.RT;
-          dest = bits.D.RA;
-          value = registers[source] | bits.D.DS;
-        }
-        if (source != 32 && lis_address[source] &&
-            address - lis_address[source] <= kConstantWindowBytes) {
-          registers[dest] = value;
-          lis_address[dest] = lis_address[source];
-          if (is_address_taken_function(value)) {
-            add_new_func(value);
-          }
+        const auto& of = kKinds[kind];
+        Function* function;
+        DeclareFunction(address, &function);
+        if (!function) {
           continue;
         }
-        // Anything else that may write a register ends its constant. Clearing
-        // too much only loses a candidate; a stale high half invents one.
-        bool is_branch = opcode == 16 || opcode == 18 || opcode == 19;
-        if (is_branch && (code & 1)) {
-          // A call clobbers the volatile registers.
-          clear(0);
-          for (uint32_t reg = 3; reg <= 12; ++reg) {
-            clear(reg);
-          }
-        } else if (!is_branch && opcode != 10 && opcode != 11) {
-          // Update forms and logical ops write RA, most others RT.
-          clear(bits.D.RT);
-          clear(bits.D.RA);
+        char name[32];
+        std::snprintf(name, sizeof(name),
+                      helper.restore ? of.restore_name : of.save_name,
+                      unsigned(helper.index));
+        if (helper.end_offset) {
+          function->set_end_address(starts[kind] + helper.end_offset);
         }
-      }
-    }
-
-    auto pdata = this->GetPESection(".pdata");
-
-    if (pdata) {
-      uint32_t* pdata_base =
-          (uint32_t*)this->memory()->TranslateVirtual(pdata->address);
-
-      uint32_t n_pdata_entries = pdata->raw_size / 8;
-
-      for (uint32_t i = 0; i < n_pdata_entries; ++i) {
-        uint32_t funcaddr = xe::load_and_swap<uint32_t>(&pdata_base[i * 2]);
-        if (funcaddr >= low_address_ && funcaddr <= highest_exec_addr) {
-          add_new_func(funcaddr);
-        } else {
-          // we hit 0 for func addr, that means we're done
-          break;
-        }
+        function->set_name(name);
+        function->set_behavior(helper.restore ? of.restore_behavior
+                                              : Function::Behavior::kProlog);
+        function->SetSaverest(of.type, helper.restore != 0,
+                              uint8_t(helper.index));
+        function->set_status(Symbol::Status::kDeclared);
       }
     }
   }
-
-  // Sort the list of function starts and then ensure that all addresses are
-  // unique
-  std::sort(funcstarts.begin(), funcstarts.end());
-  funcstarts.erase(std::unique(funcstarts.begin(), funcstarts.end()),
-                   funcstarts.end());
-  return funcstarts;
-}
-bool XexModule::FindSaveRest() {
-  // Special stack save/restore functions.
-  // http://research.microsoft.com/en-us/um/redmond/projects/invisible/src/crt/md/ppc/xxx.s.htm
-  // It'd be nice to stash these away and mark them as such to allow for
-  // special codegen.
-  // __savegprlr_14 to __savegprlr_31
-  // __restgprlr_14 to __restgprlr_31
-  static constexpr uint32_t gprlr_code_values[] = {
-      0x68FFC1F9,  // __savegprlr_14
-      0x70FFE1F9,  // __savegprlr_15
-      0x78FF01FA,  // __savegprlr_16
-      0x80FF21FA,  // __savegprlr_17
-      0x88FF41FA,  // __savegprlr_18
-      0x90FF61FA,  // __savegprlr_19
-      0x98FF81FA,  // __savegprlr_20
-      0xA0FFA1FA,  // __savegprlr_21
-      0xA8FFC1FA,  // __savegprlr_22
-      0xB0FFE1FA,  // __savegprlr_23
-      0xB8FF01FB,  // __savegprlr_24
-      0xC0FF21FB,  // __savegprlr_25
-      0xC8FF41FB,  // __savegprlr_26
-      0xD0FF61FB,  // __savegprlr_27
-      0xD8FF81FB,  // __savegprlr_28
-      0xE0FFA1FB,  // __savegprlr_29
-      0xE8FFC1FB,  // __savegprlr_30
-      0xF0FFE1FB,  // __savegprlr_31
-      0xF8FF8191, 0x2000804E,
-      0x68FFC1E9,  // __restgprlr_14
-      0x70FFE1E9,  // __restgprlr_15
-      0x78FF01EA,  // __restgprlr_16
-      0x80FF21EA,  // __restgprlr_17
-      0x88FF41EA,  // __restgprlr_18
-      0x90FF61EA,  // __restgprlr_19
-      0x98FF81EA,  // __restgprlr_20
-      0xA0FFA1EA,  // __restgprlr_21
-      0xA8FFC1EA,  // __restgprlr_22
-      0xB0FFE1EA,  // __restgprlr_23
-      0xB8FF01EB,  // __restgprlr_24
-      0xC0FF21EB,  // __restgprlr_25
-      0xC8FF41EB,  // __restgprlr_26
-      0xD0FF61EB,  // __restgprlr_27
-      0xD8FF81EB,  // __restgprlr_28
-      0xE0FFA1EB,  // __restgprlr_29
-      0xE8FFC1EB,  // __restgprlr_30
-      0xF0FFE1EB,  // __restgprlr_31
-      0xF8FF8181, 0xA603887D, 0x2000804E,
-  };
-  // __savefpr_14 to __savefpr_31
-  // __restfpr_14 to __restfpr_31
-  static constexpr uint32_t fpr_code_values[] = {
-      0x70FFCCD9,  // __savefpr_14
-      0x78FFECD9,  // __savefpr_15
-      0x80FF0CDA,  // __savefpr_16
-      0x88FF2CDA,  // __savefpr_17
-      0x90FF4CDA,  // __savefpr_18
-      0x98FF6CDA,  // __savefpr_19
-      0xA0FF8CDA,  // __savefpr_20
-      0xA8FFACDA,  // __savefpr_21
-      0xB0FFCCDA,  // __savefpr_22
-      0xB8FFECDA,  // __savefpr_23
-      0xC0FF0CDB,  // __savefpr_24
-      0xC8FF2CDB,  // __savefpr_25
-      0xD0FF4CDB,  // __savefpr_26
-      0xD8FF6CDB,  // __savefpr_27
-      0xE0FF8CDB,  // __savefpr_28
-      0xE8FFACDB,  // __savefpr_29
-      0xF0FFCCDB,  // __savefpr_30
-      0xF8FFECDB,  // __savefpr_31
-      0x2000804E,
-      0x70FFCCC9,  // __restfpr_14
-      0x78FFECC9,  // __restfpr_15
-      0x80FF0CCA,  // __restfpr_16
-      0x88FF2CCA,  // __restfpr_17
-      0x90FF4CCA,  // __restfpr_18
-      0x98FF6CCA,  // __restfpr_19
-      0xA0FF8CCA,  // __restfpr_20
-      0xA8FFACCA,  // __restfpr_21
-      0xB0FFCCCA,  // __restfpr_22
-      0xB8FFECCA,  // __restfpr_23
-      0xC0FF0CCB,  // __restfpr_24
-      0xC8FF2CCB,  // __restfpr_25
-      0xD0FF4CCB,  // __restfpr_26
-      0xD8FF6CCB,  // __restfpr_27
-      0xE0FF8CCB,  // __restfpr_28
-      0xE8FFACCB,  // __restfpr_29
-      0xF0FFCCCB,  // __restfpr_30
-      0xF8FFECCB,  // __restfpr_31
-      0x2000804E,
-  };
-  // __savevmx_14 to __savevmx_31
-  // __savevmx_64 to __savevmx_127
-  // __restvmx_14 to __restvmx_31
-  // __restvmx_64 to __restvmx_127
-  static constexpr uint32_t vmx_code_values[] = {
-      0xE0FE6039,  // __savevmx_14
-      0xCE61CB7D, 0xF0FE6039, 0xCE61EB7D, 0x00FF6039, 0xCE610B7E, 0x10FF6039,
-      0xCE612B7E, 0x20FF6039, 0xCE614B7E, 0x30FF6039, 0xCE616B7E, 0x40FF6039,
-      0xCE618B7E, 0x50FF6039, 0xCE61AB7E, 0x60FF6039, 0xCE61CB7E, 0x70FF6039,
-      0xCE61EB7E, 0x80FF6039, 0xCE610B7F, 0x90FF6039, 0xCE612B7F, 0xA0FF6039,
-      0xCE614B7F, 0xB0FF6039, 0xCE616B7F, 0xC0FF6039, 0xCE618B7F, 0xD0FF6039,
-      0xCE61AB7F, 0xE0FF6039, 0xCE61CB7F, 0xF0FF6039,  // __savevmx_31
-      0xCE61EB7F, 0x2000804E,
-
-      0x00FC6039,  // __savevmx_64
-      0xCB610B10, 0x10FC6039, 0xCB612B10, 0x20FC6039, 0xCB614B10, 0x30FC6039,
-      0xCB616B10, 0x40FC6039, 0xCB618B10, 0x50FC6039, 0xCB61AB10, 0x60FC6039,
-      0xCB61CB10, 0x70FC6039, 0xCB61EB10, 0x80FC6039, 0xCB610B11, 0x90FC6039,
-      0xCB612B11, 0xA0FC6039, 0xCB614B11, 0xB0FC6039, 0xCB616B11, 0xC0FC6039,
-      0xCB618B11, 0xD0FC6039, 0xCB61AB11, 0xE0FC6039, 0xCB61CB11, 0xF0FC6039,
-      0xCB61EB11, 0x00FD6039, 0xCB610B12, 0x10FD6039, 0xCB612B12, 0x20FD6039,
-      0xCB614B12, 0x30FD6039, 0xCB616B12, 0x40FD6039, 0xCB618B12, 0x50FD6039,
-      0xCB61AB12, 0x60FD6039, 0xCB61CB12, 0x70FD6039, 0xCB61EB12, 0x80FD6039,
-      0xCB610B13, 0x90FD6039, 0xCB612B13, 0xA0FD6039, 0xCB614B13, 0xB0FD6039,
-      0xCB616B13, 0xC0FD6039, 0xCB618B13, 0xD0FD6039, 0xCB61AB13, 0xE0FD6039,
-      0xCB61CB13, 0xF0FD6039, 0xCB61EB13, 0x00FE6039, 0xCF610B10, 0x10FE6039,
-      0xCF612B10, 0x20FE6039, 0xCF614B10, 0x30FE6039, 0xCF616B10, 0x40FE6039,
-      0xCF618B10, 0x50FE6039, 0xCF61AB10, 0x60FE6039, 0xCF61CB10, 0x70FE6039,
-      0xCF61EB10, 0x80FE6039, 0xCF610B11, 0x90FE6039, 0xCF612B11, 0xA0FE6039,
-      0xCF614B11, 0xB0FE6039, 0xCF616B11, 0xC0FE6039, 0xCF618B11, 0xD0FE6039,
-      0xCF61AB11, 0xE0FE6039, 0xCF61CB11, 0xF0FE6039, 0xCF61EB11, 0x00FF6039,
-      0xCF610B12, 0x10FF6039, 0xCF612B12, 0x20FF6039, 0xCF614B12, 0x30FF6039,
-      0xCF616B12, 0x40FF6039, 0xCF618B12, 0x50FF6039, 0xCF61AB12, 0x60FF6039,
-      0xCF61CB12, 0x70FF6039, 0xCF61EB12, 0x80FF6039, 0xCF610B13, 0x90FF6039,
-      0xCF612B13, 0xA0FF6039, 0xCF614B13, 0xB0FF6039, 0xCF616B13, 0xC0FF6039,
-      0xCF618B13, 0xD0FF6039, 0xCF61AB13, 0xE0FF6039, 0xCF61CB13,
-      0xF0FF6039,  // __savevmx_127
-      0xCF61EB13, 0x2000804E,
-
-      0xE0FE6039,  // __restvmx_14
-      0xCE60CB7D, 0xF0FE6039, 0xCE60EB7D, 0x00FF6039, 0xCE600B7E, 0x10FF6039,
-      0xCE602B7E, 0x20FF6039, 0xCE604B7E, 0x30FF6039, 0xCE606B7E, 0x40FF6039,
-      0xCE608B7E, 0x50FF6039, 0xCE60AB7E, 0x60FF6039, 0xCE60CB7E, 0x70FF6039,
-      0xCE60EB7E, 0x80FF6039, 0xCE600B7F, 0x90FF6039, 0xCE602B7F, 0xA0FF6039,
-      0xCE604B7F, 0xB0FF6039, 0xCE606B7F, 0xC0FF6039, 0xCE608B7F, 0xD0FF6039,
-      0xCE60AB7F, 0xE0FF6039, 0xCE60CB7F, 0xF0FF6039,  // __restvmx_31
-      0xCE60EB7F, 0x2000804E,
-
-      0x00FC6039,  // __restvmx_64
-      0xCB600B10, 0x10FC6039, 0xCB602B10, 0x20FC6039, 0xCB604B10, 0x30FC6039,
-      0xCB606B10, 0x40FC6039, 0xCB608B10, 0x50FC6039, 0xCB60AB10, 0x60FC6039,
-      0xCB60CB10, 0x70FC6039, 0xCB60EB10, 0x80FC6039, 0xCB600B11, 0x90FC6039,
-      0xCB602B11, 0xA0FC6039, 0xCB604B11, 0xB0FC6039, 0xCB606B11, 0xC0FC6039,
-      0xCB608B11, 0xD0FC6039, 0xCB60AB11, 0xE0FC6039, 0xCB60CB11, 0xF0FC6039,
-      0xCB60EB11, 0x00FD6039, 0xCB600B12, 0x10FD6039, 0xCB602B12, 0x20FD6039,
-      0xCB604B12, 0x30FD6039, 0xCB606B12, 0x40FD6039, 0xCB608B12, 0x50FD6039,
-      0xCB60AB12, 0x60FD6039, 0xCB60CB12, 0x70FD6039, 0xCB60EB12, 0x80FD6039,
-      0xCB600B13, 0x90FD6039, 0xCB602B13, 0xA0FD6039, 0xCB604B13, 0xB0FD6039,
-      0xCB606B13, 0xC0FD6039, 0xCB608B13, 0xD0FD6039, 0xCB60AB13, 0xE0FD6039,
-      0xCB60CB13, 0xF0FD6039, 0xCB60EB13, 0x00FE6039, 0xCF600B10, 0x10FE6039,
-      0xCF602B10, 0x20FE6039, 0xCF604B10, 0x30FE6039, 0xCF606B10, 0x40FE6039,
-      0xCF608B10, 0x50FE6039, 0xCF60AB10, 0x60FE6039, 0xCF60CB10, 0x70FE6039,
-      0xCF60EB10, 0x80FE6039, 0xCF600B11, 0x90FE6039, 0xCF602B11, 0xA0FE6039,
-      0xCF604B11, 0xB0FE6039, 0xCF606B11, 0xC0FE6039, 0xCF608B11, 0xD0FE6039,
-      0xCF60AB11, 0xE0FE6039, 0xCF60CB11, 0xF0FE6039, 0xCF60EB11, 0x00FF6039,
-      0xCF600B12, 0x10FF6039, 0xCF602B12, 0x20FF6039, 0xCF604B12, 0x30FF6039,
-      0xCF606B12, 0x40FF6039, 0xCF608B12, 0x50FF6039, 0xCF60AB12, 0x60FF6039,
-      0xCF60CB12, 0x70FF6039, 0xCF60EB12, 0x80FF6039, 0xCF600B13, 0x90FF6039,
-      0xCF602B13, 0xA0FF6039, 0xCF604B13, 0xB0FF6039, 0xCF606B13, 0xC0FF6039,
-      0xCF608B13, 0xD0FF6039, 0xCF60AB13, 0xE0FF6039, 0xCF60CB13,
-      0xF0FF6039,  // __restvmx_127
-      0xCF60EB13, 0x2000804E,
-  };
-
-  // TODO(benvanik): these are almost always sequential, if present.
-  //     It'd be smarter to search around the other ones to prevent
-  //     3 full module scans.
-  uint32_t gplr_start = 0;
-  uint32_t fpr_start = 0;
-  uint32_t vmx_start = 0;
-
-  auto page_size = base_address_ <= 0x90000000 ? 64 * 1024 : 4 * 1024;
-  auto sec_header = xex_security_info();
-  std::vector<uint32_t> resolve_on_exit{};
-  resolve_on_exit.reserve(256);
-  for (uint32_t i = 0, page = 0; i < sec_header->page_descriptor_count; i++) {
-    // Byteswap the bitfield manually.
-    xex2_page_descriptor desc;
-    desc.value = xe::byte_swap(sec_header->page_descriptors[i].value);
-
-    const auto start_address = base_address_ + (page * page_size);
-    const auto end_address = start_address + (desc.page_count * page_size);
-
-    if (desc.info == XEX_SECTION_CODE) {
-      if (!gplr_start) {
-        gplr_start = memory_->SearchAligned(start_address, end_address,
-                                            gprlr_code_values,
-                                            xe::countof(gprlr_code_values));
-      }
-      if (!fpr_start) {
-        fpr_start =
-            memory_->SearchAligned(start_address, end_address, fpr_code_values,
-                                   xe::countof(fpr_code_values));
-      }
-      if (!vmx_start) {
-        vmx_start =
-            memory_->SearchAligned(start_address, end_address, vmx_code_values,
-                                   xe::countof(vmx_code_values));
-      }
-      if (gplr_start && fpr_start && vmx_start) {
-        break;
-      }
-    }
-
-    page += desc.page_count;
-  }
-
-  // Add function stubs.
-  char name[32];
-
-  auto AddXexFunction = [this, &resolve_on_exit](uint32_t address,
-                                                 Function** function) {
-    DeclareFunction(address, function);
-    resolve_on_exit.push_back(address);
-  };
-  if (gplr_start) {
-    uint32_t address = gplr_start;
-    for (int n = 14; n <= 31; n++) {
-      auto format_result =
-          fmt::format_to_n(name, xe::countof(name), "__savegprlr_{}", n);
-      Function* function;
-
-      AddXexFunction(address, &function);
-      function->set_end_address(address + (31 - n) * 4 + 2 * 4);
-      function->set_name(std::string_view(name, format_result.size));
-      // TODO(benvanik): set type  fn->type = FunctionSymbol::User;
-      // TODO(benvanik): set flags fn->flags |= FunctionSymbol::kFlagSaveGprLr;
-      function->set_behavior(Function::Behavior::kProlog);
-      function->set_status(Symbol::Status::kDeclared);
-      function->SetSaverest(cpu::SaveRestoreType::GPR, false, n);
-
-      address += 4;
-    }
-    address = gplr_start + 20 * 4;
-    for (int n = 14; n <= 31; n++) {
-      auto format_result =
-          fmt::format_to_n(name, xe::countof(name), "__restgprlr_{}", n);
-      Function* function;
-      AddXexFunction(address, &function);
-      function->set_end_address(address + (31 - n) * 4 + 3 * 4);
-      function->set_name(std::string_view(name, format_result.size));
-      // TODO(benvanik): set type  fn->type = FunctionSymbol::User;
-      // TODO(benvanik): set flags fn->flags |= FunctionSymbol::kFlagRestGprLr;
-      function->set_behavior(Function::Behavior::kEpilogReturn);
-      function->set_status(Symbol::Status::kDeclared);
-      function->SetSaverest(cpu::SaveRestoreType::GPR, true, n);
-      address += 4;
-    }
-  }
-  if (fpr_start) {
-    uint32_t address = fpr_start;
-    for (int n = 14; n <= 31; n++) {
-      auto format_result =
-          fmt::format_to_n(name, xe::countof(name), "__savefpr_{}", n);
-      Function* function;
-      AddXexFunction(address, &function);
-      function->set_end_address(address + (31 - n) * 4 + 1 * 4);
-      function->set_name(std::string_view(name, format_result.size));
-      // TODO(benvanik): set type  fn->type = FunctionSymbol::User;
-      // TODO(benvanik): set flags fn->flags |= FunctionSymbol::kFlagSaveFpr;
-      function->set_behavior(Function::Behavior::kProlog);
-      function->set_status(Symbol::Status::kDeclared);
-
-      function->SetSaverest(cpu::SaveRestoreType::FPR, false, n);
-      address += 4;
-    }
-    address = fpr_start + (18 * 4) + (1 * 4);
-    for (int n = 14; n <= 31; n++) {
-      auto format_result =
-          fmt::format_to_n(name, xe::countof(name), "__restfpr_{}", n);
-      Function* function;
-      AddXexFunction(address, &function);
-      function->set_end_address(address + (31 - n) * 4 + 1 * 4);
-      function->set_name(std::string_view(name, format_result.size));
-      // TODO(benvanik): set type  fn->type = FunctionSymbol::User;
-      // TODO(benvanik): set flags fn->flags |= FunctionSymbol::kFlagRestFpr;
-      function->set_behavior(Function::Behavior::kEpilog);
-      function->set_status(Symbol::Status::kDeclared);
-      function->SetSaverest(cpu::SaveRestoreType::FPR, true, n);
-      address += 4;
-    }
-  }
-  if (vmx_start) {
-    // vmx is:
-    // 14-31 save
-    // 64-127 save
-    // 14-31 rest
-    // 64-127 rest
-    uint32_t address = vmx_start;
-    for (int n = 14; n <= 31; n++) {
-      auto format_result =
-          fmt::format_to_n(name, xe::countof(name), "__savevmx_{}", n);
-      Function* function;
-      AddXexFunction(address, &function);
-      function->set_name(std::string_view(name, format_result.size));
-      // TODO(benvanik): set type  fn->type = FunctionSymbol::User;
-      // TODO(benvanik): set flags fn->flags |= FunctionSymbol::kFlagSaveVmx;
-      function->set_behavior(Function::Behavior::kProlog);
-      function->set_status(Symbol::Status::kDeclared);
-      function->SetSaverest(cpu::SaveRestoreType::VMX, false, n);
-      address += 2 * 4;
-    }
-    address += 4;
-    for (int n = 64; n <= 127; n++) {
-      auto format_result =
-          fmt::format_to_n(name, xe::countof(name), "__savevmx_{}", n);
-      Function* function;
-      AddXexFunction(address, &function);
-      function->set_name(std::string_view(name, format_result.size));
-      // TODO(benvanik): set type  fn->type = FunctionSymbol::User;
-      // TODO(benvanik): set flags fn->flags |= FunctionSymbol::kFlagSaveVmx;
-      function->set_behavior(Function::Behavior::kProlog);
-      function->set_status(Symbol::Status::kDeclared);
-      function->SetSaverest(cpu::SaveRestoreType::VMX, false, n);
-      address += 2 * 4;
-    }
-    address = vmx_start + (18 * 2 * 4) + (1 * 4) + (64 * 2 * 4) + (1 * 4);
-    for (int n = 14; n <= 31; n++) {
-      auto format_result =
-          fmt::format_to_n(name, xe::countof(name), "__restvmx_{}", n);
-      Function* function;
-      AddXexFunction(address, &function);
-      function->set_name(std::string_view(name, format_result.size));
-      // TODO(benvanik): set type  fn->type = FunctionSymbol::User;
-      // TODO(benvanik): set flags fn->flags |= FunctionSymbol::kFlagRestVmx;
-      function->set_behavior(Function::Behavior::kEpilog);
-      function->set_status(Symbol::Status::kDeclared);
-      function->SetSaverest(cpu::SaveRestoreType::VMX, true, n);
-      address += 2 * 4;
-    }
-    address += 4;
-    for (int n = 64; n <= 127; n++) {
-      auto format_result =
-          fmt::format_to_n(name, xe::countof(name), "__restvmx_{}", n);
-      Function* function;
-      AddXexFunction(address, &function);
-      function->set_name(std::string_view(name, format_result.size));
-      // TODO(benvanik): set type  fn->type = FunctionSymbol::User;
-      // TODO(benvanik): set flags fn->flags |= FunctionSymbol::kFlagRestVmx;
-      function->set_behavior(Function::Behavior::kEpilog);
-      function->set_status(Symbol::Status::kDeclared);
-      function->SetSaverest(cpu::SaveRestoreType::VMX, true, n);
-      address += 2 * 4;
-    }
-  }
-  for (auto&& to_ensure_precompiled : resolve_on_exit) {
-    // we want to make sure an address for these functions is available before
-    // any other functions are compiled for code generation purposes but we do
-    // it outside of our loops, because we also want to make sure we've marked
-    // up the symbol with info about it being save/rest and whatnot
-    processor_->ResolveFunction(to_ensure_precompiled);
-  }
-  return true;
 }
 
 }  // namespace cpu

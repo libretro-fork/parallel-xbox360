@@ -688,30 +688,6 @@ void Memory::Copy(uint32_t dest, uint32_t src, uint32_t size) {
   std::memcpy(pdest, psrc, size);
 }
 
-uint32_t Memory::SearchAligned(uint32_t start, uint32_t end,
-                               const uint32_t* values, size_t value_count) {
-  assert_true(start <= end);
-  auto p = TranslateVirtual<const uint32_t*>(start);
-  auto pe = TranslateVirtual<const uint32_t*>(end);
-  while (p != pe) {
-    if (*p == values[0]) {
-      const uint32_t* pc = p + 1;
-      size_t matched = 1;
-      for (size_t n = 1; n < value_count; n++, pc++) {
-        if (*pc != values[n]) {
-          break;
-        }
-        matched++;
-      }
-      if (matched == value_count) {
-        return HostToGuestVirtual(p);
-      }
-    }
-    p++;
-  }
-  return 0;
-}
-
 bool Memory::AddVirtualMappedRange(uint32_t virtual_address, uint32_t mask,
                                    uint32_t size, void* context,
                                    cpu::MMIOReadCallback read_callback,

@@ -566,11 +566,6 @@ class Memory {
   // Copies a non-overlapping range of guest memory (like a memcpy).
   void Copy(uint32_t dest, uint32_t src, uint32_t size);
 
-  // Searches the given range of guest memory for a run of dword values in
-  // big-endian order.
-  uint32_t SearchAligned(uint32_t start, uint32_t end, const uint32_t* values,
-                         size_t value_count);
-
   // Defines a memory-mapped IO (MMIO) virtual address range that when accessed
   // will trigger the specified read and write callbacks for dword read/writes.
   bool AddVirtualMappedRange(uint32_t virtual_address, uint32_t mask,

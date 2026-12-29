@@ -35,6 +35,13 @@ DiscImageDevice::DiscImageDevice(const std::string_view mount_path,
 
 DiscImageDevice::~DiscImageDevice() = default;
 
+bool DiscImageDevice::IsDiscImage(const std::filesystem::path& host_path) {
+  xe_gdfx_partition partition;
+  const auto image = MappedMemory::Open(host_path, MappedMemory::Mode::kRead);
+  return image &&
+         xe_gdfx_find_partition(image->data(), image->size(), &partition);
+}
+
 bool DiscImageDevice::Initialize() {
   mmap_ = MappedMemory::Open(host_path_, MappedMemory::Mode::kRead);
   if (!mmap_) {

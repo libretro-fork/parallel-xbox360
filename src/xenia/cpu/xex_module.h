@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 #include "libretro/core_byte_storage.h"
+#include "libretro/core_code_queue.h"
+#include "libretro/core_code_scan.h"
 #include "libretro/core_xex_image.h"
 #include "libretro/core_pe_image.h"
 #include "libretro/core_instruction_cache.h"
@@ -224,11 +226,13 @@ class XexModule : public xe::cpu::Module {
   std::unique_ptr<Function> CreateFunction(uint32_t address) override;
 
  private:
-  std::vector<uint32_t> FindStaticInitializers() const;
-  bool IsCodeAddress(uint32_t address) const {
-    return !(address & 3) && address >= low_address_ && address < high_address_;
-  }
-  std::vector<uint32_t> PreanalyzeCode();
+  // Calls |visit(xex2_section_type, address, size)| for each run of pages.
+  template <typename Visit>
+  void ForEachPageRun(Visit&& visit) const;
+  xe_code_image CodeImage() const;
+  // Compiles them, and with an image all that they call in it. Returns how
+  // many.
+  size_t ResolveFound(const xe_code_set& found, xe_code_image* callees_in);
   friend struct XexInfoCache;
   void ReadSecurityInfo();
 
@@ -244,7 +248,7 @@ class XexModule : public xe::cpu::Module {
 
   bool SetupLibraryImports(const std::string_view name,
                            const xex2_import_library* library);
-  bool FindSaveRest();
+  void FindSaveRest();
 
   kernel::KernelState* kernel_state_ = nullptr;
   std::string name_;

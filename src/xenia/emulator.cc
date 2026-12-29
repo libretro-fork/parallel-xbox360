@@ -16,6 +16,8 @@
 #include "xenia/emulator.h"
 
 #include <algorithm>
+#include <cinttypes>
+#include <cstdio>
 #include <cstring>
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/apu/audio_system.h"
@@ -531,13 +533,9 @@ Emulator::FileSignatureType Emulator::GetFileSignature(
 
   xe_file_probe_close(&owner.probe);
 
-  // Check if XISO
-  std::unique_ptr<vfs::Device> device =
-      std::make_unique<vfs::DiscImageDevice>("", path);
-
-  XELOGI("Checking for XISO");
-
-  if (device->Initialize()) {
+  // By its volume descriptor alone. Its directories are read when it is
+  // mounted.
+  if (vfs::DiscImageDevice::IsDiscImage(path)) {
     return FileSignatureType::XISO;
   }
 
@@ -602,7 +600,7 @@ X_STATUS Emulator::LaunchPath(const std::filesystem::path& path) {
     } break;
     case FileSignatureType::ZAR: {
       mount_result = MountPath(path, "\\Device\\Cdrom0");
-      return mount_result ? mount_result : LaunchDiscArchive(path);
+      return mount_result ? mount_result : LaunchDiscImage(path);
     } break;
     case FileSignatureType::EXE:
     case FileSignatureType::Unknown:
@@ -749,17 +747,6 @@ X_STATUS Emulator::LaunchXboxOriginal(const std::filesystem::path& path,
   return result ? result : LaunchXexFile(launcher);
 }
 
-X_STATUS Emulator::LaunchDiscArchive(const std::filesystem::path& path) {
-  std::string module_path = FindLaunchModule();
-  X_STATUS result = CompleteLaunch(path, module_path);
-
-  if (result == X_STATUS_NOT_FOUND && !cvars::launch_module.empty()) {
-    return LaunchDefaultModule(path);
-  }
-  SetDeploymentType(XDeploymentType::kOpticalDisc);
-  return result;
-}
-
 X_STATUS Emulator::LaunchStfsContainer(const std::filesystem::path& path) {
   std::string module_path = FindLaunchModule();
   X_STATUS result = CompleteLaunch(path, module_path);
@@ -816,44 +803,7 @@ void Emulator::RelaunchTitle(const std::string& host_path,
 
   // Publish relaunch ownership before teardown so concurrent control sees it.
   xe_launch_state_set_active(&launch_state_, 1);
-  if (audio_system_) audio_system_->CancelPendingOutput();
-
-  // Stop the dispatch thread gracefully before force-terminating threads,
-  // otherwise TerminateThread corrupts the CV it's blocked on.
-  kernel_state_->ShutdownDispatchThread();
-
-  // Stop the GPU command processor before terminating guest threads so its
-  // worker can cleanly run ShutdownContext and free its Vulkan resources.
-  if (graphics_system_ && graphics_system_->command_processor()) {
-    graphics_system_->command_processor()->Shutdown();
-  }
-  // The other host workers too, as they're not terminated below.
-  if (graphics_system_) {
-    graphics_system_->StopVblankWorker();
-  }
-  if (audio_system_) {
-    audio_system_->StopWorker();
-  }
-
-  // Force-terminate remaining threads.
-  {
-    auto threads =
-        kernel_state()->object_table()->GetObjectsByType<kernel::XThread>(
-            kernel::XObject::Type::Thread);
-    XELOGI("RelaunchTitle: terminating {} threads", threads.size());
-    for (auto thread : threads) {
-      // Their owners stop host threads. Killing one could leave a lock it
-      // holds taken for good.
-      if (thread->is_host_thread()) {
-        continue;
-      }
-      thread->Terminate(0);
-    }
-  }
-
-  // Terminate only marks fiber-backed threads. Stop the scheduler so no fiber
-  // is still executing guest code when the kernel is torn down.
-  kernel_state_->guest_scheduler()->Shutdown();
+  StopTitleThreads();
 
   // Reports the relaunch failed, unless a newer request replaces it and starts
   // over itself. ResetTitle or that request clears the relaunch flag.
@@ -979,62 +929,31 @@ void Emulator::ResetTitle() {
 }
 
 void Emulator::MountStandardDrives() {
-  auto fs = file_system_.get();
-
-  if (cvars::mount_scratch) {
-    auto scratch_device = std::make_unique<xe::vfs::HostPathDevice>(
-        "\\SCRATCH", storage_root_ / "scratch", false);
-    if (!scratch_device->Initialize()) {
-      XELOGE("Unable to scan scratch path");
-    } else {
-      if (!fs->RegisterDevice(std::move(scratch_device))) {
-        XELOGE("Unable to register scratch path");
-      } else {
-        fs->RegisterSymbolicLink("scratch:", "\\SCRATCH");
-      }
+  static constexpr struct {
+    const char* mount_path;
+    const char* directory;
+    const char* link;
+  } kDrives[] = {
+      {"\\SCRATCH", "scratch", "scratch:"},
+      {"\\CACHE0", "cache0", "cache0:"},
+      {"\\CACHE1", "cache1", "cache1:"},
+      // Some (older?) games try accessing cache:\ too
+      {"\\CACHE", "cache", "cache:"},
+  };
+  for (size_t i = 0; i < xe::countof(kDrives); ++i) {
+    const auto& drive = kDrives[i];
+    if (i ? !cvars::mount_cache : !cvars::mount_scratch) {
+      continue;
     }
+    auto device = std::make_unique<xe::vfs::HostPathDevice>(
+        drive.mount_path, storage_root_ / drive.directory, false);
+    if (!device->Initialize() ||
+        !file_system_->RegisterDevice(std::move(device))) {
+      XELOGE("Unable to mount {}", drive.link);
+      continue;
+    }
+    file_system_->RegisterSymbolicLink(drive.link, drive.mount_path);
   }
-
-  if (cvars::mount_cache) {
-    auto cache0_device = std::make_unique<xe::vfs::HostPathDevice>(
-        "\\CACHE0", storage_root_ / "cache0", false);
-    if (!cache0_device->Initialize()) {
-      XELOGE("Unable to scan cache0 path");
-    } else {
-      if (!fs->RegisterDevice(std::move(cache0_device))) {
-        XELOGE("Unable to register cache0 path");
-      } else {
-        fs->RegisterSymbolicLink("cache0:", "\\CACHE0");
-      }
-    }
-
-    auto cache1_device = std::make_unique<xe::vfs::HostPathDevice>(
-        "\\CACHE1", storage_root_ / "cache1", false);
-    if (!cache1_device->Initialize()) {
-      XELOGE("Unable to scan cache1 path");
-    } else {
-      if (!fs->RegisterDevice(std::move(cache1_device))) {
-        XELOGE("Unable to register cache1 path");
-      } else {
-        fs->RegisterSymbolicLink("cache1:", "\\CACHE1");
-      }
-    }
-
-    // Some (older?) games try accessing cache:\ too
-    auto cache_device = std::make_unique<xe::vfs::HostPathDevice>(
-        "\\CACHE", storage_root_ / "cache", false);
-    if (!cache_device->Initialize()) {
-      XELOGE("Unable to scan cache path");
-    } else {
-      if (!fs->RegisterDevice(std::move(cache_device))) {
-        XELOGE("Unable to register cache path");
-      } else {
-        fs->RegisterSymbolicLink("cache:", "\\CACHE");
-      }
-    }
-  }
-
-
 }
 
 namespace {
@@ -1134,18 +1053,20 @@ bool Emulator::ExceptionCallback(Exception* ex) {
       // the one the PC is in: in a libretro core that is the core's library,
       // not the frontend's executable.
       uint64_t module_base = 0;
-      std::string module_name = "module";
+      // Nothing here takes memory from the heap, which the crash may have been
+      // in.
+      const char* module_name = "module";
 #if XE_PLATFORM_WIN32 == 1
+      char module_path[MAX_PATH] = {};
       HMODULE module_handle = nullptr;
       if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                  GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                              reinterpret_cast<LPCWSTR>(ex->pc()),
                              &module_handle)) {
         module_base = reinterpret_cast<uint64_t>(module_handle);
-        wchar_t module_path[MAX_PATH];
-        if (GetModuleFileNameW(module_handle, module_path, MAX_PATH)) {
-          module_name = xe::path_to_utf8(
-              std::filesystem::path(module_path).filename());
+        if (GetModuleFileNameA(module_handle, module_path, MAX_PATH)) {
+          const char* slash = std::strrchr(module_path, '\\');
+          module_name = slash ? slash + 1 : module_path;
         }
       }
 #else
@@ -1154,8 +1075,8 @@ bool Emulator::ExceptionCallback(Exception* ex) {
           dl_info.dli_fbase) {
         module_base = reinterpret_cast<uint64_t>(dl_info.dli_fbase);
         if (dl_info.dli_fname) {
-          module_name = xe::path_to_utf8(
-              std::filesystem::path(dl_info.dli_fname).filename());
+          const char* slash = std::strrchr(dl_info.dli_fname, '/');
+          module_name = slash ? slash + 1 : dl_info.dli_fname;
         }
       }
 #endif
@@ -1178,7 +1099,7 @@ bool Emulator::ExceptionCallback(Exception* ex) {
 #endif
       }
       const char* code_name = "unknown exception";
-      std::string fault_detail;
+      char fault_detail[48] = "";
       switch (ex->code()) {
         case Exception::Code::kAccessViolation: {
           code_name = "access violation";
@@ -1193,8 +1114,9 @@ bool Emulator::ExceptionCallback(Exception* ex) {
             default:
               break;
           }
-          fault_detail =
-              fmt::format(" ({} at 0x{:016X})", op, ex->fault_address());
+          std::snprintf(fault_detail, sizeof(fault_detail),
+                        " (%s at 0x%016" PRIX64 ")", op,
+                        uint64_t(ex->fault_address()));
         } break;
         case Exception::Code::kIllegalInstruction:
           code_name = "illegal instruction";
@@ -1208,8 +1130,8 @@ bool Emulator::ExceptionCallback(Exception* ex) {
           "0x{:08X}, host sp 0x{:016X}, sp%16={}). "
           "Halting fiber to keep the dispatcher alive.",
           fiber_self->handle(), fiber_self->thread_id(), code_name,
-          fault_detail, ex->pc(), module_name, module_offset, guest_lr, host_sp,
-          host_sp % 16);
+          static_cast<const char*>(fault_detail), ex->pc(), module_name,
+          module_offset, guest_lr, host_sp, host_sp % 16);
       DivertToThunk(ex, &HaltCrashedFiberThunk);
       return true;
     }
@@ -1227,26 +1149,24 @@ bool Emulator::ExceptionCallback(Exception* ex) {
 
   auto context = current_thread->thread_state()->context();
 
-  std::string crash_msg;
-  crash_msg.append("==== CRASH DUMP ====\n");
+  // A line at a time, for nothing here takes memory from the heap, which the
+  // crash may have been in.
+  XELOGE("==== CRASH DUMP ====");
   // Fiber-backed guest threads have no host thread, so report 0 for the host id
   // and avoid null-dereferencing thread() inside the crash handler.
-  crash_msg.append(fmt::format(
-      "Thread ID (Host: 0x{:08X} / Guest: 0x{:08X})\n",
-      current_thread->thread() ? current_thread->thread()->system_id() : 0,
-      current_thread->thread_id()));
-  crash_msg.append(
-      fmt::format("Thread Handle: 0x{:08X}\n", current_thread->handle()));
+  XELOGE("Thread ID (Host: 0x{:08X} / Guest: 0x{:08X}), handle 0x{:08X}",
+         current_thread->thread() ? current_thread->thread()->system_id() : 0,
+         current_thread->thread_id(), current_thread->handle());
+  // LR is usually the caller, which a crash in a shared stub needs.
   if (guest_function) {
-    crash_msg.append(
-        fmt::format("PC: 0x{:08X}\n",
-                    guest_function->MapMachineCodeToGuestAddress(ex->pc())));
+    XELOGE("PC: 0x{:08X}, LR: 0x{:08X}",
+           guest_function->MapMachineCodeToGuestAddress(ex->pc()),
+           uint32_t(context->lr));
   } else {
-    crash_msg.append(fmt::format(
-        "PC: unavailable (unmapped host JIT address 0x{:016X})\n", ex->pc()));
+    XELOGE(
+        "PC: unavailable (unmapped host JIT address 0x{:016X}), LR: 0x{:08X}",
+        ex->pc(), uint32_t(context->lr));
   }
-  // Usually the caller, which a crash in a shared stub needs.
-  crash_msg.append(fmt::format("LR: 0x{:08X}\n", uint32_t(context->lr)));
   if (ex->code() == Exception::Code::kAccessViolation) {
     const char* op_str = "unknown";
     if (ex->access_violation_operation() ==
@@ -1256,28 +1176,27 @@ bool Emulator::ExceptionCallback(Exception* ex) {
                Exception::AccessViolationOperation::kWrite) {
       op_str = "write";
     }
-    crash_msg.append(fmt::format("Access Violation: {} at 0x{:016X}\n", op_str,
-                                 ex->fault_address()));
+    XELOGE("Access Violation: {} at 0x{:016X}", op_str, ex->fault_address());
   } else if (ex->code() == Exception::Code::kIllegalInstruction) {
-    crash_msg.append("Illegal Instruction\n");
+    XELOGE("Illegal Instruction");
   }
-  crash_msg.append("Registers:\n");
-  for (int i = 0; i < 32; i++) {
-    crash_msg.append(fmt::format(" r{:<3} = {:016X}\n", i, context->r[i]));
+  for (int i = 0; i < 32; i += 4) {
+    XELOGE(" r{:<2} = {:016X} {:016X} {:016X} {:016X}", i, context->r[i],
+           context->r[i + 1], context->r[i + 2], context->r[i + 3]);
   }
-  for (int i = 0; i < 32; i++) {
-    crash_msg.append(fmt::format(" f{:<3} = {:016X} = (double){} = (float){}\n",
-                                 i,
-                                 *reinterpret_cast<uint64_t*>(&context->f[i]),
-                                 context->f[i], *(float*)&context->f[i]));
+  for (int i = 0; i < 32; i += 4) {
+    XELOGE(" f{:<2} = {} {} {} {}", i, context->f[i], context->f[i + 1],
+           context->f[i + 2], context->f[i + 3]);
   }
-  for (int i = 0; i < 128; i++) {
-    crash_msg.append(
-        fmt::format(" v{:<3} = [0x{:08X}, 0x{:08X}, 0x{:08X}, 0x{:08X}]\n", i,
-                    context->v[i].u32[0], context->v[i].u32[1],
-                    context->v[i].u32[2], context->v[i].u32[3]));
+  for (int i = 0; i < 128; i += 2) {
+    const auto& a = context->v[i];
+    const auto& b = context->v[i + 1];
+    XELOGE(
+        " v{:<3} = [{:08X} {:08X} {:08X} {:08X}] [{:08X} {:08X} {:08X} "
+        "{:08X}]",
+        i, a.u32[0], a.u32[1], a.u32[2], a.u32[3], b.u32[0], b.u32[1], b.u32[2],
+        b.u32[3]);
   }
-  XELOGE("{}", crash_msg);
   // Halt the crashed thread without unwinding the rest of the emulator. Host
   // mode suspends self. Fiber mode diverts the resume PC to a halt thunk, since
   // calling Suspend here would yield from inside the exception handler.
@@ -1398,8 +1317,9 @@ bool Emulator::SetupAgain() {
         fmt::format("Failed to set the emulator up again: {:08X}", result));
     return false;
   }
-  return true;
+  // A title can start another executable and still have files in cache:.
   MountStandardDrives();
+  return true;
 }
 
 void Emulator::ResetTitleState() {

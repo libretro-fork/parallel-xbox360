@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The `cache:` drives are there again after a game starts another executable of its own. They have been missing since the emulator reports a failed restart instead of ending the process.
+- The functions of a game are found in C89 (`libretro/core_code_scan.h`), and nothing outside the image is read whatever its code and headers say. Each is marked in a bitmap, where a list held every call's target and was sorted; the helpers that save registers are found in one pass instead of three. In Dead or Alive 4 it finds the same 21,411 functions in about 60% of the time.
+- The threads that compile them before the game starts take them from a queue without a lock (`libretro/core_code_queue.h`).
+- An import that a module's table places outside the module is left out. It was written to wherever it said.
+- A disc image is recognised by its volume descriptor. Its whole directory tree was read for that, twice, before it was read to be mounted.
+- A crash report has all the registers. It was cut at 4 KB, and took memory from the heap the crash could have been in.
 - With several title updates installed the newest one that is for the game's build is used. The first by name was, and if that was for another build, none. One for another build is not left mounted either.
 - A module that is unloaded takes only itself out of the recompiler. It was looked up by its name, so unloading one took away another that had the same, as a game and its update have.
 - An update that fails halfway stops the game from starting. Its error was taken for success, and the game ran with half of it. A module the game loads later fails to load instead.

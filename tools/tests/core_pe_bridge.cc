@@ -13,11 +13,24 @@ template<class Tag, typename Tag::type Member> struct PeReadMember {
   friend typename Tag::type pe_read(Tag) { return Member; }
 };
 template struct PeReadMember<PeReadTag, &PeModule::ReadPEHeaders>;
-struct PeAnalyzeTag {
-  using type = std::vector<uint32_t> (PeModule::*)();
-  friend type pe_read(PeAnalyzeTag);
+struct PeImageTag {
+  using type = xe_code_image (PeModule::*)() const;
+  friend type pe_read(PeImageTag);
 };
-template struct PeReadMember<PeAnalyzeTag, &PeModule::PreanalyzeCode>;
+template struct PeReadMember<PeImageTag, &PeModule::CodeImage>;
+// How many functions the image as it was last read has.
+static uint32_t pe_functions(const PeModule& module, uint32_t size) {
+  xe_code_image image = (module.*pe_read(PeImageTag{}))();
+  xe_code_set starts;
+  image.low = image.base;
+  image.high = image.base + size;
+  if (image.base != 0x82000000 || image.size != size ||
+      !xe_code_set_init(&starts, image.low, image.high)) return UINT32_MAX;
+  xe_code_find_functions(&image, &starts);
+  const uint32_t count = starts.count;
+  xe_code_set_free(&starts);
+  return count;
+}
 static_assert(sizeof(PESection) == sizeof(xe_pe_section));
 static_assert(sizeof(PESection) == 32 && offsetof(PESection, raw_address) == 12);
 static_assert(sizeof(XIMAGE_SECTION_HEADER) == 40);
@@ -61,7 +74,7 @@ extern "C" int xe_test_pe_module(const uint8_t* pe, size_t size,
   if (!(module.*read)() || module.GetPESection(".text")) return 0;
   if (module.LoadContinue() || module.LoadContinue()) return 0;
   std::memcpy(guest, pe, size); guest[70] = guest[71] = 0;
-  if ((module.*read)() || !(module.*pe_read(PeAnalyzeTag{}))().empty()) return 0;
+  if ((module.*read)() || pe_functions(module, uint32_t(size))) return 0;
   std::memcpy(guest, pe, size);
   if ((module.*read)() || !module.Unload() || module.GetPESection(".text") ||
       module.is_valid_executable()) return 0;

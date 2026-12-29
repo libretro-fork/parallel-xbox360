@@ -13,10 +13,10 @@
 #include <atomic>
 #include <cstdio>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
+#include "libretro/core_code_queue.h"
 #include "libretro/core_code_ranges.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/mutex.h"
@@ -130,11 +130,13 @@ class Processor {
   Function* LookupImportQuiescent(uint32_t address) const;
   Function* LookupFunction(Module* module, uint32_t address);
   Function* ResolveFunction(uint32_t address);
-  // |expand| appends more addresses to resolve from each resolved function.
-  size_t ResolveFunctionsInParallel(
-      std::vector<uint32_t> addresses,
-      const std::function<void(Function*, std::vector<uint32_t>&)>& expand =
-          {});
+  // Resolves all that is in the queue, on as many threads as there are
+  // processors, and returns how many could be. |expand| can add more to it from
+  // each function that was.
+  using ExpandCallback = void (*)(void* context, Function* function,
+                                  xe_code_queue* queue);
+  size_t ResolveQueued(xe_code_queue* queue, ExpandCallback expand,
+                       void* context);
 
   bool Execute(ThreadState* thread_state, uint32_t address);
   bool ExecuteRaw(ThreadState* thread_state, uint32_t address);

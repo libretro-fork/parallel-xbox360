@@ -29,6 +29,7 @@ inline xe::Emulator* emulator;
 inline uint32_t scratch;  // guest memory for arguments
 inline xe::Emulator::AudioSystemFactory guest_audio;  // none unless a test has one
 inline void (*prepare_files)(const fs::path& box);    // what is more than an "x"
+inline void (*after_test)(const fs::path& root);      // off the guest thread, last
 
 inline uint64_t Call64(const char* name, std::initializer_list<uint64_t> args) {
   auto* context = xe::kernel::XThread::GetCurrentThread()->thread_state()->context();
@@ -93,6 +94,7 @@ inline int RunGuestTest(const char* name, const char* link, const fs::path& box,
     xe::threading::Wait(thread->thread(), false);
   }
   CHECK(finished);
+  if (after_test) after_test(root);
   instance.Shutdown();
   std::puts(pass);
   return 0;
