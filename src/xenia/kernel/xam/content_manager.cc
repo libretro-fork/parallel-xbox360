@@ -10,6 +10,8 @@
 #include "xenia/kernel/xam/content_manager.h"
 
 #include "libretro/core_content_name.h"
+#include "libretro/core_file.h"
+#include "libretro/core_name_rules.h"
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -76,23 +78,13 @@ ContentPackage::~ContentPackage() {
 
 void ContentPackage::LoadPackageLicenseMask(
     const std::filesystem::path header_path) {
-  if (!std::filesystem::exists(header_path)) {
-    return;
+  std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
+      xe_file_open(xe::path_to_utf8(header_path).c_str()), &xe_file_close);
+  uint32_t license;
+  if (file && xe_file_read(file.get(), sizeof(XCONTENT_AGGREGATE_DATA),
+                           &license, sizeof(license))) {
+    license_ = license;
   }
-
-  auto file = xe::filesystem::OpenFile(header_path, "rb");
-  if (!file) {
-    return;
-  }
-  auto file_size = std::filesystem::file_size(header_path);
-  if (file_size < sizeof(XCONTENT_AGGREGATE_DATA) + sizeof(license_)) {
-    fclose(file);
-    return;
-  }
-
-  fseek(file, sizeof(XCONTENT_AGGREGATE_DATA), SEEK_SET);
-  size_t result = fread(&license_, 1, sizeof(license_), file);
-  fclose(file);
 }
 
 // Whether a package's file name, the title's, names one entry of the
@@ -107,7 +99,12 @@ ContentManager::ContentManager(KernelState* kernel_state,
                                const std::filesystem::path& root_path)
     : kernel_state_(kernel_state), root_path_(root_path) {}
 
-ContentManager::~ContentManager() = default;
+ContentManager::~ContentManager() {
+  // Those the title left open.
+  for (ContentPackage* package; open_packages_.Pop(&package);) {
+    delete package;
+  }
+}
 
 std::filesystem::path ContentManager::ResolvePackageRoot(
     uint64_t xuid, uint32_t title_id, XContentType content_type) const {
@@ -168,16 +165,13 @@ std::filesystem::path ContentManager::ResolvePackagePath(
   };
 
   if (data.content_type == XContentType::kPublisher) {
-    const std::unordered_set<uint32_t> title_ids =
-        FindPublisherTitleIds(xuid, data.title_id);
-
-    for (const auto& title_id : title_ids) {
+    // The title's own first, and then any other of its publisher's.
+    for (const uint32_t title_id : FindPublisherTitleIds(xuid, data.title_id)) {
       auto package_path = get_package_path(title_id);
-
-      if (!std::filesystem::exists(package_path)) {
-        continue;
+      std::error_code ec;
+      if (std::filesystem::exists(package_path, ec)) {
+        return package_path;
       }
-      return package_path;
     }
   }
 
@@ -208,44 +202,27 @@ std::filesystem::path ContentManager::ResolvePackageHeaderPath(
          content_type_str / final_name;
 }
 
-std::unordered_set<uint32_t> ContentManager::FindPublisherTitleIds(
+std::vector<uint32_t> ContentManager::FindPublisherTitleIds(
     const uint64_t xuid, uint32_t base_title_id) const {
+  std::vector<uint32_t> title_ids = {base_title_id};
   if (base_title_id == kCurrentlyRunningTitleId) {
     base_title_id = kernel_state_->title_id();
   }
-  std::unordered_set<uint32_t> title_ids = {};
-
+  const auto type_name =
+      fmt::format("{:08X}", static_cast<uint32_t>(XContentType::kPublisher));
   // A publisher's titles are the directories whose name begins with its id.
-  char publisher_id[5];
-  const size_t publisher_id_size =
-      fmt::format_to_n(publisher_id, sizeof(publisher_id) - 1, "{:04X}",
-                       static_cast<uint16_t>(base_title_id >> 16))
-          .size;
-  // Get all publisher entries
-  auto publisher_entries = xe::filesystem::FilterByName(
-      xe::filesystem::ListDirectories(root_path_ /
-                                      fmt::format("{:016X}", xuid)),
-      [&](const std::string_view name) {
-        return name.size() >= publisher_id_size &&
-               !std::memcmp(name.data(), publisher_id, publisher_id_size);
-      });
-
-  for (const auto& entry : publisher_entries) {
-    std::filesystem::path path_to_publisher_dir =
-        entry.path / entry.name /
-        fmt::format("{:08X}", static_cast<uint32_t>(XContentType::kPublisher));
-
-    if (!std::filesystem::exists(path_to_publisher_dir)) {
+  for (const auto& entry : xe::filesystem::ListDirectories(
+           root_path_ / fmt::format("{:016X}", xuid))) {
+    const std::string name = xe::path_to_utf8(entry.name);
+    if (!xe_rule_hex_name(name.data(), name.size(), 8, 1)) {
       continue;
     }
-
-    title_ids.insert(xe::string_util::from_string<uint32_t>(
-        xe::path_to_utf8(entry.name), true));
-  }
-
-  // Always remove current title. It will be handled differently
-  if (title_ids.count(base_title_id)) {
-    title_ids.erase(base_title_id);
+    const auto title_id = xe::string_util::from_string<uint32_t>(name, true);
+    std::error_code ec;
+    if (title_id != base_title_id && title_id >> 16 == base_title_id >> 16 &&
+        std::filesystem::exists(entry.path / entry.name / type_name, ec)) {
+      title_ids.push_back(title_id);
+    }
   }
   return title_ids;
 }
@@ -255,13 +232,13 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
     const XContentType content_type) const {
   std::vector<XCONTENT_AGGREGATE_DATA> result;
 
-  std::unordered_set<uint32_t> title_ids = {title_id};
+  std::vector<uint32_t> title_ids = {title_id};
 
   if (content_type == XContentType::kPublisher) {
     title_ids = FindPublisherTitleIds(xuid, title_id);
   }
 
-  for (const uint32_t& title_id : title_ids) {
+  for (const uint32_t title_id : title_ids) {
     // Search path:
     // content_root/xuid/title_id/type_name/*
     auto package_root = ResolvePackageRoot(xuid, title_id, content_type);
@@ -272,6 +249,10 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
       if (XSUCCEEDED(ReadContentHeaderFile(xe::path_to_utf8(file_info.name),
                                            xuid, title_id, content_type,
                                            content_data))) {
+        // It is opened by the name it has here, whatever its header says.
+        content_data.set_file_name(xe::path_to_utf8(file_info.name));
+        content_data.device_id = device_id;
+        content_data.content_type = content_type;
         result.emplace_back(std::move(content_data));
         continue;
       }
@@ -392,26 +373,11 @@ X_RESULT ContentManager::WriteContentHeaderFile(const uint64_t xuid,
 
   auto header_path = ResolvePackageHeaderPath(data.file_name(), used_xuid,
                                               data.title_id, data.content_type);
-  auto parent_path = header_path.parent_path();
-
-  if (!std::filesystem::exists(parent_path)) {
-    if (!std::filesystem::create_directories(parent_path)) {
-      return X_STATUS_ACCESS_DENIED;
-    }
-  }
-
-  xe::filesystem::CreateEmptyFile(header_path);
-
-  if (std::filesystem::exists(header_path)) {
-    auto file = xe::filesystem::OpenFile(header_path, "wb");
-    if (!file) {
-      return X_STATUS_ACCESS_DENIED;
-    }
-    fwrite(&data, 1, sizeof(XCONTENT_AGGREGATE_DATA), file);
-    fclose(file);
-    return X_STATUS_SUCCESS;
-  }
-  return X_STATUS_NO_SUCH_FILE;
+  std::error_code ec;
+  std::filesystem::create_directories(header_path.parent_path(), ec);
+  return xe::filesystem::WriteAllBytes(header_path, &data, sizeof(data))
+             ? X_STATUS_SUCCESS
+             : X_STATUS_ACCESS_DENIED;
 }
 
 X_RESULT ContentManager::ReadContentHeaderFile(
@@ -421,35 +387,19 @@ X_RESULT ContentManager::ReadContentHeaderFile(
   if (!NameIsOneEntry(file_name)) {
     return X_ERROR_INVALID_NAME;
   }
-  auto header_file_path =
+  const auto path =
       ResolvePackageHeaderPath(file_name, xuid, title_id, content_type);
-  constexpr uint32_t header_size = sizeof(XCONTENT_AGGREGATE_DATA);
-
-  if (std::filesystem::exists(header_file_path)) {
-    auto file = xe::filesystem::OpenFile(header_file_path, "rb");
-    if (!file) {
-      return X_STATUS_NO_SUCH_FILE;
-    }
-
-    std::array<uint8_t, header_size> buffer;
-
-    auto file_size = std::filesystem::file_size(header_file_path);
-    if (file_size < header_size) {
-      fclose(file);
-      return X_STATUS_END_OF_FILE;
-    }
-
-    size_t result = fread(buffer.data(), 1, header_size, file);
-    if (result != header_size) {
-      fclose(file);
-      return X_STATUS_END_OF_FILE;
-    }
-
-    fclose(file);
-    std::memcpy(&data, buffer.data(), buffer.size());
-    return X_STATUS_SUCCESS;
+  std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
+      xe_file_open(xe::path_to_utf8(path).c_str()), &xe_file_close);
+  if (!file) {
+    return X_STATUS_NO_SUCH_FILE;
   }
-  return X_STATUS_NO_SUCH_FILE;
+  XCONTENT_AGGREGATE_DATA read;
+  if (!xe_file_read(file.get(), 0, &read, sizeof(read))) {
+    return X_STATUS_END_OF_FILE;
+  }
+  data = read;
+  return X_STATUS_SUCCESS;
 }
 
 X_RESULT ContentManager::CreatePackage(const uint64_t xuid,
@@ -524,8 +474,10 @@ X_RESULT ContentManager::CreateContent(const std::string_view root_name,
     return X_ERROR_ACCESS_DENIED;
   }
 
-  open_packages_.insert(
-      {string_key_insensitive::create(root_name), package.release()});
+  if (!open_packages_.Push(package.get())) {
+    return X_ERROR_NOT_ENOUGH_MEMORY;
+  }
+  package.release();
 
   return X_ERROR_SUCCESS;
 }
@@ -559,7 +511,7 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
   }
 
   package->LoadPackageLicenseMask(ResolvePackageHeaderPath(
-      data.file_name(), xuid, kernel_state_->title_id(), data.content_type));
+      data.file_name(), xuid, data.title_id, data.content_type));
 
   content_license = package->GetPackageLicense();
   if (static_cast<uint32_t>(cvars::license_mask) > 0) {
@@ -575,8 +527,10 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
     }
   }
 
-  open_packages_.insert(
-      {string_key_insensitive::create(root_name), package.release()});
+  if (!open_packages_.Push(package.get())) {
+    return X_ERROR_NOT_ENOUGH_MEMORY;
+  }
+  package.release();
 
   return X_ERROR_SUCCESS;
 }
@@ -586,15 +540,13 @@ X_RESULT ContentManager::CloseContent(const std::string_view root_name) {
 
   // 415607D6 - Uses XamContentCreate with name "save", but XamContentClose with
   // "SAVE".
-  auto it = open_packages_.find(string_key_insensitive(root_name));
-  if (it == open_packages_.end()) {
+  const uint32_t index = FindOpenPackage(root_name);
+  if (index == open_packages_.count()) {
     return X_ERROR_FILE_NOT_FOUND;
   }
-  auto package = it->second;
+  const std::unique_ptr<ContentPackage> package(open_packages_[index]);
   CloseOpenedFilesFromContent(*package);
-
-  open_packages_.erase(it);
-  delete package;
+  open_packages_.Remove(index);
 
   return X_ERROR_SUCCESS;
 }
@@ -709,20 +661,33 @@ std::filesystem::path ContentManager::ResolveGameUserContentPath(
          title_id;
 }
 
+uint32_t ContentManager::FindOpenPackage(
+    const std::string_view root_name) const {
+  uint32_t index = 0;
+  while (index < open_packages_.count() &&
+         !xe::utf8::equal_case(open_packages_[index]->root_name(), root_name)) {
+    ++index;
+  }
+  return index;
+}
+
 bool ContentManager::IsRootTaken(const std::string_view root_name) {
   auto global_lock = global_critical_region_.Acquire();
-  return open_packages_.count(string_key_insensitive(root_name)) ||
+  return FindOpenPackage(root_name) != open_packages_.count() ||
          kernel_state_->file_system()->IsSymbolicLinkRegistered(
              std::string(root_name) + ':');
 }
 
 bool ContentManager::IsContentOpen(
     const std::filesystem::path& package_path) const {
-  return std::ranges::any_of(open_packages_, [&](const auto& content) {
+  for (uint32_t i = 0; i < open_packages_.count(); ++i) {
     std::error_code ec;
-    return std::filesystem::equivalent(package_path,
-                                       content.second->package_path(), ec);
-  });
+    if (std::filesystem::equivalent(package_path,
+                                    open_packages_[i]->package_path(), ec)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void ContentManager::CloseOpenedFilesFromContent(

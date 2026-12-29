@@ -210,50 +210,36 @@ dword_result_t XamContentCreateEnumeratorInternal_entry(
     title = kernel_state()->title_id();
   }
 
-  std::vector<XCONTENT_AGGREGATE_DATA> enumerated_content =
-      {};  // XCONTENT_DATA_INTERNAL
-
+  auto content_manager = kernel_state()->content_manager();
+  const auto type = static_cast<XContentType>(content_type.value());
+  std::vector<XCONTENT_AGGREGATE_DATA> content;
+  const auto add = [&](std::vector<XCONTENT_AGGREGATE_DATA> more) {
+    content.insert(content.end(), more.begin(), more.end());
+  };
   if (!device_info || device_info->device_id == DummyDeviceId::HDD) {
-    std::vector<uint64_t> xuids_to_enumerate = {};
+    const auto hdd = static_cast<uint32_t>(DummyDeviceId::HDD);
     if (xuid) {
-      xuids_to_enumerate.push_back(xuid);
+      add(content_manager->ListContent(hdd, xuid, title, type));
     }
-
     if (!xuid || !(content_flags & vfs::XContentFlag::kExcludeCommon)) {
-      xuids_to_enumerate.push_back(0);  // Common content
+      add(content_manager->ListContent(hdd, 0, title, type));
     }
-
-    for (const auto& xuid : xuids_to_enumerate) {
-      auto user_enumerated_data =
-          kernel_state()->content_manager()->ListContent(
-              static_cast<uint32_t>(DummyDeviceId::HDD), xuid, title,
-              static_cast<XContentType>(content_type.value()));
-
-      enumerated_content.insert(enumerated_content.end(),
-                                user_enumerated_data.cbegin(),
-                                user_enumerated_data.cend());
-    }
-
-    // Remove duplicates
-    enumerated_content.erase(std::ranges::unique(enumerated_content).begin(),
-                             enumerated_content.end());
   }
-
   if (!device_info || device_info->device_id == DummyDeviceId::ODD) {
-    auto disc_enumerated_data =
-        kernel_state()->content_manager()->ListContentODD(
-            static_cast<uint32_t>(DummyDeviceId::ODD), 0, title,
-            XContentType(uint32_t(content_type)));
-
-    enumerated_content.insert(enumerated_content.end(),
-                              disc_enumerated_data.cbegin(),
-                              disc_enumerated_data.cend());
+    add(content_manager->ListContentODD(
+        static_cast<uint32_t>(DummyDeviceId::ODD), 0, title, type));
   }
 
-  for (const auto& content_data : enumerated_content) {
-    e->AppendItem(content_data);
-    XELOGI("{}: Adding: {} (Filename: {}) to enumerator result", __func__,
-           xe::to_utf8(content_data.display_name()), content_data.file_name());
+  for (size_t i = 0; i < content.size(); ++i) {
+    // A title opens a package by its device, type and name. Of several with
+    // the same, as the user's and one of all users, it can only have the
+    // first.
+    const XCONTENT_DATA& data = content[i];
+    if (std::none_of(
+            content.begin(), content.begin() + i,
+            [&data](const XCONTENT_DATA& prior) { return prior == data; })) {
+      e->AppendItem(data);
+    }
   }
 
   XELOGD("XamContentCreateEnumeratorInternal: added {} items to enumerator",

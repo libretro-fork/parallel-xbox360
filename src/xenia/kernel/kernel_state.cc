@@ -44,10 +44,12 @@ DEFINE_bool(apply_title_update, true, "Apply title updates.", "Kernel");
 namespace xe {
 namespace kernel {
 
-std::function<void(uint32_t title_id, std::optional<uint64_t> hash)>
-    before_title_patches;
+void (*before_title_patches)(uint32_t title_id,
+                             std::optional<uint64_t> hash) = nullptr;
 
 constexpr std::chrono::milliseconds kDeferredOverlappedDelayMillis(25);
+// The root a title finds its update at.
+constexpr std::string_view kUpdateRoot = "UPDATE";
 
 // This is a global object initialized with the XboxkrnlModule.
 // It references the current kernel state object that all kernel methods should
@@ -372,19 +374,18 @@ void KernelState::FreeTLS(cpu::ppc::PPCContext* context, uint32_t slot) {
   }
 
   // Clear TLS values in all threads of this process
-  const std::vector<object_ref<XThread>> threads =
-      object_table()->GetObjectsByType<XThread>();
-
-  uint32_t current_process_ptr = current_kthread->process.m_ptr;
-  for (const object_ref<XThread>& thread : threads) {
-    if (!thread || !thread->is_guest_thread()) {
-      continue;
-    }
-
-    auto thread_kthread = thread->guest_object<X_KTHREAD>();
-    if (thread_kthread &&
-        thread_kthread->process.m_ptr == current_process_ptr) {
-      thread->SetTLSValue(slot, 0);
+  {
+    auto global_lock = global_critical_region_.Acquire();
+    uint32_t cursor = 0;
+    while (XThread** known = threads_by_id_.Next(cursor)) {
+      XThread* thread = *known;
+      auto thread_kthread = thread->is_guest_thread()
+                                ? thread->guest_object<X_KTHREAD>()
+                                : nullptr;
+      if (thread_kthread &&
+          thread_kthread->process.m_ptr == current_kthread->process.m_ptr) {
+        thread->SetTLSValue(slot, 0);
+      }
     }
   }
 
@@ -394,25 +395,6 @@ void KernelState::FreeTLS(cpu::ppc::PPCContext* context, uint32_t slot) {
   xboxkrnl::xeKeKfReleaseSpinLock(context, tls_lock, old_irql);
 }
 
-void KernelState::RegisterTitleTerminateNotification(uint32_t routine,
-                                                     uint32_t priority) {
-  TerminateNotification notify;
-  notify.guest_routine = routine;
-  notify.priority = priority;
-
-  terminate_notifications_.push_back(notify);
-}
-
-void KernelState::RemoveTitleTerminateNotification(uint32_t routine) {
-  for (auto it = terminate_notifications_.begin();
-       it != terminate_notifications_.end(); it++) {
-    if (it->guest_routine == routine) {
-      terminate_notifications_.erase(it);
-      break;
-    }
-  }
-}
-
 void KernelState::RegisterModule(XModule* module) {}
 
 void KernelState::UnregisterModule(XModule* module) {}
@@ -420,7 +402,7 @@ void KernelState::UnregisterModule(XModule* module) {}
 bool KernelState::RegisterUserModule(object_ref<UserModule> module) {
   auto lock = global_critical_region_.Acquire();
 
-  for (auto user_module : user_modules_) {
+  for (const auto& user_module : user_modules_) {
     if (user_module->path() == module->path()) {
       // Already loaded.
       return false;
@@ -436,7 +418,7 @@ bool KernelState::IsKernelModule(const std::string_view name) {
     return false;
   }
   // NOTE: no global lock required as the kernel module list is static.
-  for (auto kernel_module : kernel_modules_) {
+  for (const auto& kernel_module : kernel_modules_) {
     if (kernel_module->Matches(name)) {
       return true;
     }
@@ -449,7 +431,7 @@ bool KernelState::IsModuleLoaded(const std::string_view name) {
     return true;
   }
 
-  for (auto kernel_module : kernel_modules_) {
+  for (const auto& kernel_module : kernel_modules_) {
     if (kernel_module->Matches(name)) {
       return true;
     }
@@ -457,7 +439,7 @@ bool KernelState::IsModuleLoaded(const std::string_view name) {
 
   auto global_lock = global_critical_region_.Acquire();
 
-  for (auto user_module : user_modules_) {
+  for (const auto& user_module : user_modules_) {
     if (user_module->Matches(name)) {
       return true;
     }
@@ -470,7 +452,7 @@ object_ref<KernelModule> KernelState::GetKernelModule(
     const std::string_view name) {
   assert_true(IsKernelModule(name));
 
-  for (auto kernel_module : kernel_modules_) {
+  for (const auto& kernel_module : kernel_modules_) {
     if (kernel_module->Matches(name)) {
       return retain_object(kernel_module.get());
     }
@@ -493,7 +475,7 @@ object_ref<XModule> KernelState::GetModule(const std::string_view name,
   auto global_lock = global_critical_region_.Acquire();
 
   if (!user_only) {
-    for (auto kernel_module : kernel_modules_) {
+    for (const auto& kernel_module : kernel_modules_) {
       if (kernel_module->Matches(name)) {
         return retain_object(kernel_module.get());
       }
@@ -508,7 +490,7 @@ object_ref<XModule> KernelState::GetModule(const std::string_view name,
     path = entry->absolute_path();
   }
 
-  for (auto user_module : user_modules_) {
+  for (const auto& user_module : user_modules_) {
     if (user_module->Matches(path)) {
       return retain_object(user_module.get());
     }
@@ -785,29 +767,64 @@ X_RESULT KernelState::FinishLoadingUserModule(
 
 X_RESULT KernelState::ApplyTitleUpdate(
     const object_ref<UserModule> title_module) {
-  const auto title_updates = FindTitleUpdate(title_module->title_id());
-  if (title_updates.empty()) {
-    return X_STATUS_SUCCESS;
+  object_ref<UserModule> patch_module;
+  // One that is not needed is not kept, with all that it read.
+  const auto drop = [this, &patch_module]() {
+    if (patch_module) {
+      object_table()->ReleaseHandle(patch_module->handle());
+      patch_module.reset();
+    }
+  };
+
+  if (content_manager()->IsRootTaken(kUpdateRoot)) {
+    // For a module the title loads later, from the update it runs with.
+    patch_module = LoadUpdateModule(title_module);
+    if (!patch_module || !UpdateVersion(title_module, patch_module)) {
+      drop();
+      return X_STATUS_SUCCESS;
+    }
+  } else {
+    // Of several, the newest that is for this build of the title.
+    const auto title_updates = FindTitleUpdate(title_module->title_id());
+    const xam::XCONTENT_AGGREGATE_DATA* newest = nullptr;
+    uint32_t newest_version = 0;
+    const xam::XCONTENT_AGGREGATE_DATA* loaded = nullptr;
+    for (const auto& title_update : title_updates) {
+      drop();
+      content_manager()->CloseContent(kUpdateRoot);
+      patch_module = LoadTitleUpdate(title_update, title_module);
+      loaded = &title_update;
+      if (!patch_module) {
+        // It can have files for the title without a change to its code.
+        newest = newest ? newest : loaded;
+        continue;
+      }
+      const auto version = UpdateVersion(title_module, patch_module);
+      if (version && *version >= newest_version) {
+        newest = loaded;
+        newest_version = *version;
+      }
+    }
+    if (newest != loaded) {
+      drop();
+      content_manager()->CloseContent(kUpdateRoot);
+      if (newest) {
+        patch_module = LoadTitleUpdate(*newest, title_module);
+      }
+    }
+    if (!patch_module) {
+      return X_STATUS_SUCCESS;
+    }
   }
 
-  auto patch_module = LoadTitleUpdate(&title_updates.front(), title_module);
-  if (!patch_module) {
-    return X_STATUS_SUCCESS;
+  const X_STATUS result =
+      patch_module->xex_module()->ApplyPatch(title_module->xex_module());
+  if (result != X_STATUS_SUCCESS) {
+    XELOGE("Failed to apply XEX patch, code: {}", result);
   }
-
-  if (!patch_module->xex_module()->is_patch()) {
-    return X_STATUS_UNSUCCESSFUL;
-  }
-
-  if (!IsPatchSignatureProper(title_module, patch_module)) {
-    XELOGW(
-        "Skipping incompatible title update for {} due to signature mismatch",
-        title_module->name());
-
-    return X_STATUS_SUCCESS;
-  }
-
-  return ApplyTitleUpdate(title_module, patch_module);
+  drop();
+  // What it had changed until then is of neither version.
+  return result == X_STATUS_SUCCESS ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
 }
 
 std::vector<xam::XCONTENT_AGGREGATE_DATA> KernelState::FindTitleUpdate(
@@ -820,106 +837,73 @@ std::vector<xam::XCONTENT_AGGREGATE_DATA> KernelState::FindTitleUpdate(
       1, 0, title_id, xe::XContentType::kInstaller);
 }
 
-const object_ref<UserModule> KernelState::LoadTitleUpdate(
-    const xam::XCONTENT_AGGREGATE_DATA* title_update,
-    const object_ref<UserModule> module) {
-  uint32_t disc_number = -1;
-  if (module->is_multi_disc_title()) {
-    disc_number = module->disc_number();
-  }
-
+object_ref<UserModule> KernelState::LoadTitleUpdate(
+    const xam::XCONTENT_AGGREGATE_DATA& title_update,
+    const object_ref<UserModule>& module) {
+  const uint32_t disc_number =
+      module->is_multi_disc_title() ? module->disc_number() : -1;
   uint32_t content_license = 0;
-  X_RESULT open_status = content_manager()->OpenContent(
-      "UPDATE", 0, *title_update, content_license, disc_number);
+  if (content_manager()->OpenContent(kUpdateRoot, 0, title_update,
+                                     content_license, disc_number)) {
+    return nullptr;
+  }
+  return LoadUpdateModule(module);
+}
 
+object_ref<UserModule> KernelState::LoadUpdateModule(
+    const object_ref<UserModule>& module) {
   const std::string& mount_path = title_mount_path_;
-  if (mount_path.empty()) {
-    return nullptr;
-  }
-
-  if (!module->path().starts_with(mount_path)) {
-    return nullptr;
-  }
-
-  std::string resolved_path = "";
-  if (!file_system()->FindSymbolicLink(kDefaultUpdateSymbolicLink,
+  std::string resolved_path;
+  if (mount_path.empty() || module->path().size() <= mount_path.size() ||
+      !module->path().starts_with(mount_path) ||
+      !file_system()->FindSymbolicLink(kDefaultUpdateSymbolicLink,
                                        resolved_path)) {
     return nullptr;
   }
 
-  const std::string relative_path =
-      module->path().substr(mount_path.size() + 1) + 'p';
-
   // A multi-disc update mounts at discNNN inside the package, so the target
   // no longer always ends in a separator.
-  const std::string patch_guest_path =
-      xe::utf8::join_guest_paths(resolved_path, relative_path);
-
-  xe::vfs::Entry* patch_entry =
-      kernel_state()->file_system()->ResolvePath(patch_guest_path);
-
+  const std::string patch_guest_path = xe::utf8::join_guest_paths(
+      resolved_path, module->path().substr(mount_path.size() + 1) + 'p');
+  xe::vfs::Entry* patch_entry = file_system()->ResolvePath(patch_guest_path);
   if (!patch_entry) {
     XELOGI("Loading XEX patch failed. Path doesn't exist {}", patch_guest_path);
     return nullptr;
   }
 
-  const std::string patch_path = patch_entry->absolute_path();
-  XELOGI("Loading XEX patch from {}", patch_path);
   auto patch_module = object_ref<UserModule>(new UserModule(this));
-
-  X_RESULT result = patch_module->LoadFromFile(patch_path);
-  if (result != X_STATUS_SUCCESS) {
+  const X_RESULT result =
+      patch_module->LoadFromFile(patch_entry->absolute_path());
+  if (result != X_STATUS_SUCCESS || !patch_module->xex_module()->is_patch()) {
     XELOGE("Failed to load XEX patch, code: {}", result);
+    object_table()->ReleaseHandle(patch_module->handle());
     return nullptr;
   }
-
   return patch_module;
 }
 
-bool KernelState::IsPatchSignatureProper(
-    const object_ref<UserModule> title_module,
-    const object_ref<UserModule> patch_module) const {
+std::optional<uint32_t> KernelState::UpdateVersion(
+    const object_ref<UserModule>& title_module,
+    const object_ref<UserModule>& patch_module) const {
   xex2_opt_delta_patch_descriptor* patch_header = nullptr;
-  patch_module->GetOptHeader(XEX_HEADER_DELTA_PATCH_DESCRIPTOR,
-                             reinterpret_cast<void**>(&patch_header));
-
-  assert_not_null(patch_header);
+  if (XFAILED(patch_module->GetOptHeader(XEX_HEADER_DELTA_PATCH_DESCRIPTOR,
+                                         &patch_header)) ||
+      !patch_header ||
+      patch_header->size < offsetof(xex2_opt_delta_patch_descriptor, info)) {
+    return std::nullopt;
+  }
 
   // Compare hash inside delta descriptor to base XEX signature
   uint8_t digest[0x14];
   SHA1Digest(reinterpret_cast<const uint8_t*>(
                  title_module->xex_module()->xex_security_info()->rsa_signature),
              0x100, digest);
-
-  if (memcmp(digest, patch_header->digest_source, 0x14) != 0) {
-    XELOGW(
-        "XEX patch signature hash doesn't match base XEX signature hash, patch "
-        "will likely fail!");
-
-    return false;
+  if (std::memcmp(digest, patch_header->digest_source, sizeof(digest))) {
+    XELOGW("Skipping a title update that is for another build of {}",
+           title_module->name());
+    return std::nullopt;
   }
-  return true;
-}
-
-X_RESULT KernelState::ApplyTitleUpdate(
-    const object_ref<UserModule> title_module,
-    const object_ref<UserModule> patch_module) {
-  if (!title_module) {
-    XELOGE("{}: No title_module provided!", __FUNCTION__);
-    return X_STATUS_UNSUCCESSFUL;
-  }
-
-  if (!patch_module) {
-    XELOGE("{}: No patch_module provided!", __FUNCTION__);
-    return X_STATUS_UNSUCCESSFUL;
-  }
-
-  X_STATUS result =
-      patch_module->xex_module()->ApplyPatch(title_module->xex_module());
-  if (result != X_STATUS_SUCCESS) {
-    XELOGE("Failed to apply XEX patch, code: {}", result);
-  }
-  return result;
+  return patch_header->target_version_value;
 }
 
 void KernelState::UnloadUserModule(const object_ref<UserModule>& module,
@@ -1159,47 +1143,8 @@ void KernelState::CompleteOverlappedImmediateEx(uint32_t overlapped_ptr,
   CompleteOverlappedEx(overlapped_ptr, result, extended_error, length);
 }
 
-void KernelState::CompleteOverlappedDeferred(
-    std::function<void()> completion_callback, uint32_t overlapped_ptr,
-    X_RESULT result, std::function<void()> pre_callback,
-    std::function<void()> post_callback) {
-  CompleteOverlappedDeferredEx(std::move(completion_callback), overlapped_ptr,
-                               result, result, 0, pre_callback, post_callback);
-}
-
-void KernelState::CompleteOverlappedDeferredEx(
-    std::function<void()> completion_callback, uint32_t overlapped_ptr,
-    X_RESULT result, uint32_t extended_error, uint32_t length,
-    std::function<void()> pre_callback, std::function<void()> post_callback) {
-  CompleteOverlappedDeferredEx(
-      [completion_callback, result, extended_error, length](
-          uint32_t& cb_extended_error, uint32_t& cb_length) -> X_RESULT {
-        completion_callback();
-        cb_extended_error = extended_error;
-        cb_length = length;
-        return result;
-      },
-      overlapped_ptr, pre_callback, post_callback);
-}
-
-void KernelState::CompleteOverlappedDeferred(
-    std::function<X_RESULT()> completion_callback, uint32_t overlapped_ptr,
-    std::function<void()> pre_callback, std::function<void()> post_callback) {
-  CompleteOverlappedDeferredEx(
-      [completion_callback](uint32_t& extended_error,
-                            uint32_t& length) -> X_RESULT {
-        auto result = completion_callback();
-        extended_error = static_cast<uint32_t>(result);
-        length = 0;
-        return result;
-      },
-      overlapped_ptr, pre_callback, post_callback);
-}
-
-void KernelState::CompleteOverlappedDeferredEx(
-    std::function<X_RESULT(uint32_t&, uint32_t&)> completion_callback,
-    uint32_t overlapped_ptr, std::function<void()> pre_callback,
-    std::function<void()> post_callback) {
+void KernelState::DeferOverlapped(std::unique_ptr<DeferredOverlapped> request,
+                                  uint32_t overlapped_ptr) {
   auto ptr = memory()->TranslateVirtual(overlapped_ptr);
   XOverlappedSetResult(ptr, X_ERROR_IO_PENDING);
   XOverlappedSetContext(ptr, XThread::GetCurrentThreadHandle());
@@ -1212,10 +1157,8 @@ void KernelState::CompleteOverlappedDeferredEx(
       ev.get<XEvent>()->Reset();
     }
   }
-  auto* overlapped = new DeferredOverlapped{
-      std::move(completion_callback), std::move(pre_callback),
-      std::move(post_callback), overlapped_ptr};
-  const Dispatch dispatch = {0, 0, 0, overlapped};
+  request->overlapped_ptr = overlapped_ptr;
+  const Dispatch dispatch = {0, 0, 0, request.release()};
   bool queued;
   {
     std::lock_guard lock(dispatch_mutex_);
@@ -1239,18 +1182,13 @@ void KernelState::RunDispatch(const Dispatch& dispatch) {
     return;
   }
   std::unique_ptr<DeferredOverlapped> overlapped(dispatch.overlapped);
-  if (overlapped->pre_callback) {
-    overlapped->pre_callback();
-  }
   // 5454082B infinitely loads free roam in netplay without sleep.
   xe::threading::Sleep(kDeferredOverlappedDelayMillis);
-  uint32_t extended_error, length;
-  auto result = overlapped->completion_callback(extended_error, length);
+  uint32_t extended_error = 0, length = 0;
+  const X_RESULT result = overlapped->RunRequest(extended_error, length);
   CompleteOverlappedEx(overlapped->overlapped_ptr, result, extended_error,
                        length);
-  if (overlapped->post_callback) {
-    overlapped->post_callback();
-  }
+  overlapped->AfterRequest();
 }
 
 bool KernelState::Save(ByteStream* stream) {

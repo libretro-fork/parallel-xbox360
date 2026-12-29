@@ -95,11 +95,6 @@ struct X_KPROCESS {
 };
 static_assert_size(X_KPROCESS, 0x60);
 
-struct TerminateNotification {
-  uint32_t guest_routine;
-  uint32_t priority;
-};
-
 // structure for KeTimeStampBuindle
 // a bit like the timers on KUSER_SHARED on normal win32
 // https://www.geoffchappell.com/studies/windows/km/ntoskrnl/inc/api/ntexapi_x/kuser_shared_data/index.htm
@@ -169,12 +164,20 @@ struct KernelVersion {
 
 // Called with a title module's title ID and hash right before its patches are
 // applied: the libretro core lists that game's patches as core options there
-// and writes the patch files their values say, so a change made in the
-// options applies on this boot
-extern std::function<void(uint32_t title_id, std::optional<uint64_t> hash)>
-    before_title_patches;
+// and selects those that are on, so a change made in the options applies on
+// this boot
+extern void (*before_title_patches)(uint32_t title_id,
+                                    std::optional<uint64_t> hash);
 
 class KernelState {
+  // A request and what it runs, in one block.
+  struct DeferredOverlapped {
+    virtual ~DeferredOverlapped() = default;
+    virtual X_RESULT RunRequest(uint32_t& extended_error, uint32_t& length) = 0;
+    virtual void AfterRequest() = 0;
+    uint32_t overlapped_ptr = 0;
+  };
+
  public:
   explicit KernelState(Emulator* emulator);
   ~KernelState();
@@ -245,9 +248,6 @@ class KernelState {
   uint32_t AllocateTLS(cpu::ppc::PPCContext* context);
   void FreeTLS(cpu::ppc::PPCContext* context, uint32_t slot);
 
-  void RegisterTitleTerminateNotification(uint32_t routine, uint32_t priority);
-  void RemoveTitleTerminateNotification(uint32_t routine);
-
   void RegisterModule(XModule* module);
   void UnregisterModule(XModule* module);
   bool RegisterUserModule(object_ref<UserModule> module);
@@ -317,24 +317,25 @@ class KernelState {
   void CompleteOverlappedImmediateEx(uint32_t overlapped_ptr, X_RESULT result,
                                      uint32_t extended_error, uint32_t length);
 
-  void CompleteOverlappedDeferred(
-      std::function<void()> completion_callback, uint32_t overlapped_ptr,
-      X_RESULT result, std::function<void()> pre_callback = nullptr,
-      std::function<void()> post_callback = nullptr);
+  // Runs |run|, an X_RESULT(uint32_t& extended_error, uint32_t& length), on
+  // the dispatch thread, and completes the request with what it says. |after|
+  // runs when the title can see that.
+  template <typename Run, typename After = void (*)()>
   void CompleteOverlappedDeferredEx(
-      std::function<void()> completion_callback, uint32_t overlapped_ptr,
-      X_RESULT result, uint32_t extended_error, uint32_t length,
-      std::function<void()> pre_callback = nullptr,
-      std::function<void()> post_callback = nullptr);
-
-  void CompleteOverlappedDeferred(
-      std::function<X_RESULT()> completion_callback, uint32_t overlapped_ptr,
-      std::function<void()> pre_callback = nullptr,
-      std::function<void()> post_callback = nullptr);
-  void CompleteOverlappedDeferredEx(
-      std::function<X_RESULT(uint32_t&, uint32_t&)> completion_callback,
-      uint32_t overlapped_ptr, std::function<void()> pre_callback = nullptr,
-      std::function<void()> post_callback = nullptr);
+      Run run, uint32_t overlapped_ptr, After after = [] {}) {
+    struct Request : DeferredOverlapped {
+      Request(Run&& run, After&& after)
+          : run_(std::move(run)), after_(std::move(after)) {}
+      X_RESULT RunRequest(uint32_t& extended_error, uint32_t& length) override {
+        return run_(extended_error, length);
+      }
+      void AfterRequest() override { after_(); }
+      Run run_;
+      After after_;
+    };
+    DeferOverlapped(std::make_unique<Request>(std::move(run), std::move(after)),
+                    overlapped_ptr);
+  }
 
   bool Save(ByteStream* stream);
   bool Restore(ByteStream* stream);
@@ -404,15 +405,17 @@ class KernelState {
 
   std::vector<xam::XCONTENT_AGGREGATE_DATA> FindTitleUpdate(
       const uint32_t title_id) const;
-  const object_ref<UserModule> LoadTitleUpdate(
-      const xam::XCONTENT_AGGREGATE_DATA* title_update,
-      const object_ref<UserModule> module);
-  bool IsPatchSignatureProper(const object_ref<UserModule> title_module,
-                              const object_ref<UserModule> patch_module) const;
-
-  X_RESULT ApplyTitleUpdate(const object_ref<UserModule> title_module,
-                            const object_ref<UserModule> patch_module);
-
+  // Mounts one, which nothing else is as an update, and loads what it has for
+  // the module. Null if it has nothing.
+  object_ref<UserModule> LoadTitleUpdate(
+      const xam::XCONTENT_AGGREGATE_DATA& title_update,
+      const object_ref<UserModule>& module);
+  // What the mounted one has for the module, or null.
+  object_ref<UserModule> LoadUpdateModule(const object_ref<UserModule>& module);
+  // The version it makes of the module, or nothing if it is for another build.
+  std::optional<uint32_t> UpdateVersion(
+      const object_ref<UserModule>& title_module,
+      const object_ref<UserModule>& patch_module) const;
   Emulator* emulator_;
   Memory* memory_;
   cpu::Processor* processor_;
@@ -442,7 +445,6 @@ class KernelState {
   object_ref<UserModule> executable_module_;
   std::vector<object_ref<KernelModule>> kernel_modules_;
   std::vector<object_ref<UserModule>> user_modules_;
-  std::vector<TerminateNotification> terminate_notifications_;
   uint32_t kernel_guest_globals_ = 0;
 
   std::atomic<bool> dispatch_thread_running_;
@@ -453,12 +455,6 @@ class KernelState {
   // cancel holding the global lock can be waiting for it.
   std::mutex dispatch_mutex_;
   std::condition_variable dispatch_cond_;
-  struct DeferredOverlapped {
-    std::function<X_RESULT(uint32_t&, uint32_t&)> completion_callback;
-    std::function<void()> pre_callback;
-    std::function<void()> post_callback;
-    uint32_t overlapped_ptr;
-  };
   // A KDPC that has not started, or else an overlapped request to complete.
   struct Dispatch {
     uint32_t dpc_ptr;
@@ -468,6 +464,8 @@ class KernelState {
   };
   xe::Fifo<Dispatch> dispatch_queue_;
   void RunDispatch(const Dispatch& dispatch);
+  void DeferOverlapped(std::unique_ptr<DeferredOverlapped> request,
+                       uint32_t overlapped_ptr);
 
   // DPCs queued to each guest processor and the thread that runs them there.
   struct ProcessorDpcs {

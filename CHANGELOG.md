@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- With several title updates installed the newest one that is for the game's build is used. The first by name was, and if that was for another build, none. One for another build is not left mounted either.
+- A module that is unloaded takes only itself out of the recompiler. It was looked up by its name, so unloading one took away another that had the same, as a game and its update have.
+- An update that fails halfway stops the game from starting. Its error was taken for success, and the game ran with half of it. A module the game loads later fails to load instead.
+- A list of saved games or downloads names a package once, where one of the player's and one for all players had the same name, and by the name it can be opened with, whatever its header says. What the games of a publisher share is listed with what the running game has of it, which was left out.
+- An enumerator does not write past the end of guest memory. All of them hold their items in one block (`xe_enum_items` in `libretro/core_enumerate.h`, C89), and the texts of achievements are made once.
+- Content that a game left open is closed when it ends. A request that is completed later is one allocation instead of up to four, and freeing a thread's local storage slot makes no list of all threads.
 - `setjmp` and `longjmp` in a game work again, and stores to hardware registers are compiled as such the next time a game is started. What the recompiler remembers of a game's instructions goes into a file named after the hash of its code, and the name was made in upper case where only lower case was taken, so there was never a file and nothing was remembered. Without a writable folder it is now kept in memory.
 - The patches chosen in the Patch Manager are applied straight from the core. They were written into `system/Xenia-Edge/patches` at every start and exit and read back from there, so where that folder could not be written there were none. Patch files of your own in it are read as before; one with the name of a file the core has for the game is not, and was overwritten before.
 - A patch file with an error, or without a value where one belongs, no longer ends the core, and a write to where the game has no memory is left out. Patches of type `u16string` write the console's byte order.

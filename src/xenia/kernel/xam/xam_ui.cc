@@ -40,7 +40,15 @@ X_RESULT xeXamDispatchWithoutDialog(std::function<X_RESULT()> run_callback,
     post();
     return result;
   }
-  kernel_state()->CompleteOverlappedDeferred(run_callback, overlapped, nullptr, post);
+  kernel_state()->CompleteOverlappedDeferredEx(
+      [run_callback = std::move(run_callback)](uint32_t& extended_error,
+                                               uint32_t& length) -> X_RESULT {
+        const X_RESULT result = run_callback();
+        extended_error = result;
+        length = 0;
+        return result;
+      },
+      overlapped, post);
   return X_ERROR_IO_PENDING;
 }
 

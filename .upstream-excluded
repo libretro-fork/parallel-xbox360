@@ -361,3 +361,4 @@ src/xenia/patcher/patch_db.h
 src/xenia/patcher/patch_file_editor.cc
 src/xenia/patcher/patch_file_editor.h
 third_party/tomlplusplus
+src/xenia/base/string_key.h

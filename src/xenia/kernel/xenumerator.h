@@ -10,8 +10,7 @@
 #ifndef XENIA_KERNEL_XENUMERATOR_H_
 #define XENIA_KERNEL_XENUMERATOR_H_
 
-#include <vector>
-
+#include "libretro/core_enumerate.h"
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/kernel/xam/user_tracker.h"
 #include "xenia/kernel/xam/xam.h"
@@ -61,7 +60,7 @@ class XEnumerator : public XObject {
   static const XObject::Type kObjectType = XObject::Type::Enumerator;
 
   XEnumerator(KernelState* kernel_state, size_t items_per_enumerate,
-              size_t item_size);
+              size_t item_size, size_t first_item = 0);
   virtual ~XEnumerator();
 
   X_STATUS Initialize(uint32_t user_index, uint32_t app_id,
@@ -85,204 +84,100 @@ class XEnumerator : public XObject {
     return result;
   }
 
+  // Writes the next batch to a title's buffer. What does not respect
+  // |buffer_size| there are titles for: 4E4D07F0 asks for more content than
+  // it says it has room for, and FFFE07D1 for profiles with a size of 0.
   virtual uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
-                              uint32_t* written_count) = 0;
+                              uint32_t* written_count);
 
-  size_t item_size() const { return item_size_; }
-  size_t items_per_enumerate() const { return items_per_enumerate_; }
-  size_t extra_size() const { return extra_size_; }
+  // The next batch where it is, of an enumerator that gives one item at a
+  // time, or null at the end.
+  const uint8_t* TakeItem() {
+    size_t count;
+    return xe_enum_batch(&items_, SIZE_MAX, &count);
+  }
+
+  size_t item_count() const { return items_.count; }
+  size_t item_size() const { return items_.item_bytes; }
+  size_t items_per_enumerate() const { return items_.per_batch; }
 
  protected:
   // The bytes from a title's buffer to the end of guest memory.
   size_t BufferRoom(const uint8_t* buffer_data) const;
 
- private:
-  size_t items_per_enumerate_;
-  size_t item_size_;
-  size_t extra_size_;
+  xe_enum_items items_;
 };
 
 class XStaticUntypedEnumerator : public XEnumerator {
  public:
-  XStaticUntypedEnumerator(KernelState* kernel_state,
-                           size_t items_per_enumerate, size_t item_size)
-      : XEnumerator(kernel_state, items_per_enumerate, item_size),
-        item_count_(0),
-        current_item_(0) {}
+  using XEnumerator::XEnumerator;
 
-  size_t item_count() const { return item_count_; }
-
-  uint8_t* AppendItem();
-
-  uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
-                      uint32_t* written_count) override;
-
- private:
-  size_t item_count_;
-  size_t current_item_;
-  std::vector<uint8_t> buffer_;
+  // Zeroes, valid until the next one, or null without memory.
+  uint8_t* AppendItem() { return xe_enum_add(&items_); }
 };
 
 template <typename T>
-class XStaticEnumerator : public XStaticUntypedEnumerator {
+class XStaticEnumerator : public XEnumerator {
  public:
-  XStaticEnumerator(KernelState* kernel_state, size_t items_per_enumerate)
-      : XStaticUntypedEnumerator(kernel_state, items_per_enumerate, sizeof(T)) {
-  }
+  XStaticEnumerator(KernelState* kernel_state, size_t items_per_enumerate,
+                    size_t first_item = 0)
+      : XEnumerator(kernel_state, items_per_enumerate, sizeof(T), first_item) {}
 
-  T* AppendItem() {
-    return reinterpret_cast<T*>(XStaticUntypedEnumerator::AppendItem());
-  }
+  T* AppendItem() { return reinterpret_cast<T*>(xe_enum_add(&items_)); }
 
   void AppendItem(const T& item) {
-    auto ptr = AppendItem();
-    item.Write(ptr);
+    if (T* added = AppendItem()) {
+      *added = item;
+    }
   }
 };
+
+using ContentEnumerator = XStaticEnumerator<xam::XCONTENT_DATA>;
+using ProfileEnumerator = XStaticEnumerator<xam::X_PROFILEENUMRESULT>;
 
 class XAchievementEnumerator : public XEnumerator {
  public:
   XAchievementEnumerator(KernelState* kernel_state, size_t items_per_enumerate,
                          size_t enumeration_offset, uint32_t flags)
-      : XEnumerator(
-            kernel_state, items_per_enumerate,
-            sizeof(xam::X_ACHIEVEMENT_DETAILS) +
-                (!!(flags & 7) ? xam::X_ACHIEVEMENT_DETAILS::kStringBufferSize
-                               : 0)),
-        current_item_(enumeration_offset),
+      : XEnumerator(kernel_state, items_per_enumerate, sizeof(Item),
+                    enumeration_offset),
         flags_(flags) {}
 
-  void AppendItem(xam::AchievementDetails item) {
-    items_.push_back(std::move(item));
-  }
+  void AppendItem(const xam::AchievementDetails& item);
 
   uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
                       uint32_t* written_count) override;
 
  private:
-  struct StringBuffer {
-    uint8_t* data;
-    size_t remaining_bytes;
+  struct Item {
+    // Where a text was asked for, 1 more than its offset in the texts.
+    xam::X_ACHIEVEMENT_DETAILS record;
+    uint32_t text_bytes;
+    uint8_t texts[xam::X_ACHIEVEMENT_DETAILS::kStringBufferSize];
   };
 
-  uint32_t AppendString(StringBuffer& sb, const std::u16string_view string) {
-    const size_t count = string.length() + 1;
-    const size_t size = count * sizeof(char16_t);
-    if (size > sb.remaining_bytes) {
-      assert_always();
-      return 0;
-    }
-    string_util::copy_and_swap_truncating(reinterpret_cast<char16_t*>(sb.data),
-                                          string, count);
-    sb.data += size;
-    sb.remaining_bytes -= size;
-    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(sb.data - size));
-  }
-
- private:
   uint32_t flags_;
-  std::vector<xam::AchievementDetails> items_;
-  size_t current_item_ = 0;
 };
 
-class XTitleEnumerator : public XEnumerator {
+struct XTITLE_PLAYED {
+  xam::X_XDBF_GPD_TITLE_PLAYED base;
+  xe::be<char16_t> title_name[64];
+};
+
+class XTitleEnumerator : public XStaticEnumerator<XTITLE_PLAYED> {
  public:
-  struct XTITLE_PLAYED {
-    xam::X_XDBF_GPD_TITLE_PLAYED base;
-    xe::be<char16_t> title_name[64];
-  };
+  using XStaticEnumerator::XStaticEnumerator;
 
-  XTitleEnumerator(KernelState* kernel_state, size_t items_per_enumerate,
-                   size_t enumeration_offset)
-      : XEnumerator(kernel_state, items_per_enumerate, sizeof(XTITLE_PLAYED)),
-        current_item_(enumeration_offset) {}
+  void AppendItem(const xam::TitleInfo& item);
+};
 
-  void AppendItem(xam::TitleInfo item) { items_.push_back(std::move(item)); }
+class XMPCreateUserPlaylistEnumerator
+    : public XStaticEnumerator<xam::XMP_USER_PLAYLIST_INFO> {
+ public:
+  using XStaticEnumerator::XStaticEnumerator;
 
   uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
                       uint32_t* written_count) override;
-
- private:
-  std::vector<xam::TitleInfo> items_;
-  size_t current_item_ = 0;
-};
-
-class XUserStatsEnumerator : public XEnumerator {
- public:
-  struct XUSER_STATS_SPEC {
-    xe::be<uint32_t> ViewId;
-    xe::be<uint32_t> NumColumnIds;
-    xe::be<uint16_t> rgwColumnIds[0x40];
-  };
-
-  XUserStatsEnumerator(KernelState* kernel_state, size_t items_per_enumerate)
-      : XEnumerator(kernel_state, items_per_enumerate, 0) {}
-
-  uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
-                      uint32_t* written_count) override;
-
- private:
-  std::vector<XUSER_STATS_SPEC> items_;
-  size_t current_item_ = 0;
-};
-
-class XMPCreateUserPlaylistEnumerator : public XEnumerator {
- public:
-  XMPCreateUserPlaylistEnumerator(KernelState* kernel_state,
-                                  size_t items_per_enumerate)
-      : XEnumerator(kernel_state, items_per_enumerate,
-                    sizeof(xam::XMP_USER_PLAYLIST_INFO)) {}
-
-  size_t item_count() const { return items_.size(); }
-
-  void AppendItem(const xam::XMP_USER_PLAYLIST_INFO& item) {
-    items_.push_back(item);
-  }
-
-  uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
-                      uint32_t* written_count) override;
-
- private:
-  std::vector<xam::XMP_USER_PLAYLIST_INFO> items_;
-  size_t current_item_ = 0;
-};
-
-class ProfileEnumerator : public XEnumerator {
- public:
-  ProfileEnumerator(KernelState* kernel_state, size_t items_per_enumerate)
-      : XEnumerator(kernel_state, items_per_enumerate,
-                    sizeof(xam::X_PROFILEENUMRESULT)) {}
-
-  size_t item_count() const { return items_.size(); }
-
-  void AppendItem(const xam::X_PROFILEENUMRESULT& item) {
-    items_.push_back(item);
-  }
-
-  uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
-                      uint32_t* written_count) override;
-
- private:
-  std::vector<xam::X_PROFILEENUMRESULT> items_;
-  size_t current_item_ = 0;
-};
-
-class ContentEnumerator : public XEnumerator {
- public:
-  ContentEnumerator(KernelState* kernel_state, size_t items_per_enumerate)
-      : XEnumerator(kernel_state, items_per_enumerate,
-                    sizeof(xam::XCONTENT_DATA)) {}
-
-  size_t item_count() const { return items_.size(); }
-
-  void AppendItem(const xam::XCONTENT_DATA& item) { items_.push_back(item); }
-
-  uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
-                      uint32_t* written_count) override;
-
- private:
-  std::vector<xam::XCONTENT_DATA> items_;
-  size_t current_item_ = 0;
 };
 
 }  // namespace kernel

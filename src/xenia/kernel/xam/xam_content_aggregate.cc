@@ -52,35 +52,24 @@ dword_result_t XamContentAggregateCreateEnumerator_entry(qword_t xuid,
   if (!device_info || device_info->device_type == DeviceType::HDD) {
     // Fetch any alternate title IDs defined in the XEX header
     // (used by games to load saves from other titles, etc)
-    std::vector<uint32_t> title_ids{title_id ? title_id.value()
-                                             : kCurrentlyRunningTitleId};
-    auto exe_module = kernel_state()->GetExecutableModule();
-    if (exe_module && exe_module->xex_module()) {
-      const auto alt_ids = exe_module->xex_module()->alternate_title_ids();
-      std::ranges::copy(alt_ids, std::back_inserter(title_ids));
-    }
-
-    for (const auto& title_id : title_ids) {
-      // Get all content data.
-      auto content_datas = kernel_state()->content_manager()->ListContent(
-          static_cast<uint32_t>(DummyDeviceId::HDD),
-          xuid == -1 ? 0 : static_cast<uint64_t>(xuid), title_id,
-          content_type_enum);
-      for (const auto& content_data : content_datas) {
-        auto item = e->AppendItem();
-        assert_not_null(item);
-        if (item) {
-          item->content_data.device_id = content_data.device_id;
-          item->content_data.content_type = content_data.content_type;
-          item->content_data.display_name_raw = content_data.display_name_raw;
-          std::memcpy(item->content_data.file_name_raw,
-                      content_data.file_name_raw,
-                      sizeof(content_data.file_name_raw));
-          item->content_data.padding[0] = 0;
-          item->content_data.padding[1] = 0;
-
+    const auto add_content = [&](uint32_t of_title) {
+      for (const auto& content_data :
+           kernel_state()->content_manager()->ListContent(
+               static_cast<uint32_t>(DummyDeviceId::HDD),
+               xuid == -1 ? 0 : static_cast<uint64_t>(xuid), of_title,
+               content_type_enum)) {
+        if (auto item = e->AppendItem()) {
+          item->content_data = content_data;
           item->title_id = content_data.title_id;
         }
+      }
+    };
+    add_content(title_id ? title_id.value() : kCurrentlyRunningTitleId);
+    auto exe_module = kernel_state()->GetExecutableModule();
+    if (exe_module && exe_module->xex_module()) {
+      for (const uint32_t of_title :
+           exe_module->xex_module()->alternate_title_ids()) {
+        add_content(of_title);
       }
     }
   }

@@ -1080,7 +1080,7 @@ bool ContentNamesStayInTheirDirectory() {
 bool EnumeratorsStopAtTheirLastItem() {
   using namespace xe::kernel;
   using xe::X_RESULT;
-  alignas(8) static uint8_t buffer[8 * sizeof(XTitleEnumerator::XTITLE_PLAYED)];
+  alignas(8) static uint8_t buffer[8 * sizeof(XTITLE_PLAYED)];
   uint32_t written = 77;
   const auto played = [](uint32_t id) {
     xam::TitleInfo title = {};
@@ -1106,7 +1106,7 @@ bool EnumeratorsStopAtTheirLastItem() {
     titles.AppendItem(played(0x22222222));
     titles.AppendItem(played(0x33333333));
     const auto* out =
-        reinterpret_cast<const XTitleEnumerator::XTITLE_PLAYED*>(buffer);
+        reinterpret_cast<const XTITLE_PLAYED*>(buffer);
     if (titles.WriteItems(buffer, sizeof(buffer), &written) !=
             X_ERROR_SUCCESS ||
         written != 2 || out[0].base.title_id != 0x22222222u ||

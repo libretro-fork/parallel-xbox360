@@ -93,14 +93,7 @@ static uint32_t XMPCreateUserPlaylistEnumeratorHandle(
     return result;
   }
 
-  std::vector<xam::XMP_USER_PLAYLIST_INFO> user_playlist_info = {};
-
-  for (const auto& playlist_info : user_playlist_info) {
-    e->AppendItem(playlist_info);
-  }
-
-  XELOGI("{}: added {} items to enumerator", __func__, e->item_count());
-
+  // There are none.
   out_enum_handle = e->handle();
   return X_ERROR_SUCCESS;
 }

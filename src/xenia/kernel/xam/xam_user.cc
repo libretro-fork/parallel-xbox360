@@ -661,10 +661,10 @@ dword_result_t XamUserCreateAchievementEnumerator_entry(
   const uint32_t title_id_ =
       title_id ? static_cast<uint32_t>(title_id) : kernel_state()->title_id();
 
-  for (auto& details :
+  for (const auto& details :
        kernel_state()->xam_state()->user_tracker()->GetUserTitleAchievements(
            requester_xuid, title_id_)) {
-    e->AppendItem(std::move(details));
+    e->AppendItem(details);
   }
 
   *handle_ptr = e->handle();
@@ -691,10 +691,10 @@ dword_result_t XamUserCreateTitlesPlayedEnumerator_entry(
     requester_xuid = xuid;
   }
 
-  if (game_count > UINT32_MAX / sizeof(XTitleEnumerator::XTITLE_PLAYED)) {
+  if (game_count > UINT32_MAX / sizeof(XTITLE_PLAYED)) {
     return X_ERROR_INVALID_PARAMETER;
   }
-  *buffer_size_ptr = game_count * sizeof(XTitleEnumerator::XTITLE_PLAYED);
+  *buffer_size_ptr = game_count * sizeof(XTITLE_PLAYED);
 
   auto e = object_ref<XTitleEnumerator>(
       new XTitleEnumerator(kernel_state(), game_count, starting_index));
@@ -707,10 +707,10 @@ dword_result_t XamUserCreateTitlesPlayedEnumerator_entry(
     return result;
   }
 
-  for (auto& title :
+  for (const auto& title :
        kernel_state()->xam_state()->user_tracker()->GetPlayedTitles(
            requester_xuid)) {
-    e->AppendItem(std::move(title));
+    e->AppendItem(title);
   }
 
   *handle_ptr = e->handle();
@@ -1175,8 +1175,9 @@ dword_result_t XamUserCreateStatsEnumerator_entry(
     *buffer_size_ptr = 0;  // sizeof(X_STATS_DETAILS) * stats_ptr->stats_amount;
   }
 
-  auto e = object_ref<XUserStatsEnumerator>(
-      new XUserStatsEnumerator(kernel_state(), 0));
+  // There are none.
+  auto e = object_ref<XStaticUntypedEnumerator>(
+      new XStaticUntypedEnumerator(kernel_state(), 0, 0));
   const X_STATUS result = e->Initialize(user_index, 0xFB, 0xB0023, 0xB0024, 0);
   if (XFAILED(result)) {
     e->ReleaseHandle();

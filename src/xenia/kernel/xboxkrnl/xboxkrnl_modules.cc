@@ -157,7 +157,12 @@ dword_result_t xeXexLoadImage(
     // Not found; attempt to load as a user module.
     auto user_module = load_callback();
     if (user_module) {
-      kernel_state()->ApplyTitleUpdate(user_module);
+      if (XFAILED(kernel_state()->ApplyTitleUpdate(user_module))) {
+        // Its code can be half changed.
+        kernel_state()->UnloadUserModule(user_module, false);
+        *hmodule_ptr = 0;
+        return X_STATUS_UNSUCCESSFUL;
+      }
       kernel_state()->FinishLoadingUserModule(user_module);
       // Give up object ownership, this reference will be released by the last
       // XexUnloadImage call
@@ -287,22 +292,11 @@ dword_result_t XexGetProcedureAddress_entry(lpvoid_t hmodule, dword_t ordinal,
 }
 DECLARE_XBOXKRNL_EXPORT1(XexGetProcedureAddress, kModules, kImplemented);
 
+// For what runs on when a title ends, to take back what it had of it. Nothing
+// does here: the kernel goes with the title.
 void ExRegisterTitleTerminateNotification_entry(
-    pointer_t<X_EX_TITLE_TERMINATE_REGISTRATION> reg, dword_t create) {
-  if (!reg) {
-    return;
-  }
-  if (create) {
-    // Adding.
-    kernel_state()->RegisterTitleTerminateNotification(
-        reg->notification_routine, reg->priority);
-  } else {
-    // Removing.
-    kernel_state()->RemoveTitleTerminateNotification(reg->notification_routine);
-  }
-}
-DECLARE_XBOXKRNL_EXPORT1(ExRegisterTitleTerminateNotification, kModules,
-                         kImplemented);
+    pointer_t<X_EX_TITLE_TERMINATE_REGISTRATION> reg, dword_t create) {}
+DECLARE_XBOXKRNL_EXPORT1(ExRegisterTitleTerminateNotification, kModules, kStub);
 // todo: replace magic numbers
 dword_result_t XexLoadImageHeaders_entry(pointer_t<X_ANSI_STRING> path,
                                          pointer_t<xex2_header> header,

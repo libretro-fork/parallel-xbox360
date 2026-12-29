@@ -10,15 +10,14 @@
 #ifndef XENIA_KERNEL_XAM_CONTENT_MANAGER_H_
 #define XENIA_KERNEL_XAM_CONTENT_MANAGER_H_
 
+#include <cstring>
 #include <memory>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
+#include "xenia/base/fifo.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/mutex.h"
-#include "xenia/base/string_key.h"
 #include "xenia/base/string_util.h"
 #include "xenia/vfs/entry.h"
 #include "xenia/xbox.h"
@@ -60,7 +59,8 @@ struct XCONTENT_DATA {
     // Package is located via device_id/content_type/file_name, so only need to
     // compare those
     return device_id == other.device_id && content_type == other.content_type &&
-           file_name() == other.file_name();
+           !std::strncmp(file_name_raw, other.file_name_raw,
+                         countof(file_name_raw));
   }
 
   std::u16string display_name() const {
@@ -214,6 +214,7 @@ class ContentPackage {
   const uint32_t GetPackageLicense() const { return license_; }
 
   bool is_mounted() const { return mounted_; }
+  const std::string& root_name() const { return root_name_; }
 
   // Ends in a separator, so it prefixes only this package's entries.
   const std::string& device_path() const { return device_path_; }
@@ -300,9 +301,12 @@ class ContentManager {
       const std::string_view file_name, uint64_t xuid, uint32_t title_id,
       const XContentType content_type) const;
 
-  std::unordered_set<uint32_t> FindPublisherTitleIds(
-      const uint64_t xuid,
-      uint32_t base_title_id = kCurrentlyRunningTitleId) const;
+  // The title itself, or kCurrentlyRunningTitleId, and then the others of its
+  // publisher that have content for all of them, in the order of their ids.
+  std::vector<uint32_t> FindPublisherTitleIds(const uint64_t xuid,
+                                              uint32_t base_title_id) const;
+  // In open_packages_, or their count.
+  uint32_t FindOpenPackage(const std::string_view root_name) const;
 
   bool UpdateSpaData(vfs::Entry* spa_file_update);
 
@@ -311,7 +315,8 @@ class ContentManager {
 
   // TODO(benvanik): remove use of global lock, it's bad here!
   xe::global_critical_region global_critical_region_;
-  std::unordered_map<string_key_insensitive, ContentPackage*> open_packages_;
+  // Its own, by the names of their roots.
+  xe::Fifo<ContentPackage*> open_packages_;
 };
 
 }  // namespace xam

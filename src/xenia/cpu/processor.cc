@@ -210,13 +210,13 @@ bool Processor::AddModule(std::unique_ptr<Module> module) {
   return true;
 }
 
-void Processor::RemoveModule(const std::string_view name) {
+void Processor::RemoveModule(const Module* removed) {
   auto global_lock = global_critical_region_.Acquire();
 
   auto itr = std::ranges::find_if(
       std::as_const(modules_),
-      [name](std::unique_ptr<xe::cpu::Module> const& module) {
-        return module->name() == name;
+      [removed](std::unique_ptr<xe::cpu::Module> const& module) {
+        return module.get() == removed;
       });
 
   if (itr != modules_.cend()) {

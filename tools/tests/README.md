@@ -348,7 +348,8 @@ terminator.
 `core_enumerate_test.c` covers `core_enumerate.h`: the next batch of an
 enumerator from every start around a short list, at the end, one past it
 and at the largest number there is, and bytes at an offset against a
-buffer's room, with sums that wrap.
+buffer's room, with sums that wrap. The store for its items is filled past
+its first block and taken in batches, into room for fewer than there are.
 
 `core_app_messages_test.c` covers `xe_app_message_block`: each message of
 the five apps by the bytes its handler reads, the ones that read none,
@@ -402,7 +403,10 @@ which submission wrote what.
 `core_content_request_test.c` covers `core_content_request.h`: every way to ask for a
 save, with and without the save and its root, and the names a root can have.
 `run_guest_content_tests.sh` and `.cmd` make, open, empty, replace and delete saves
-through XAM's exports, open and closed, and look at what is left on the host.
+through XAM's exports, open and closed, and look at what is left on the host. They
+list packages with the same name for a player and for all, and what a publisher's
+titles share, and install title updates by turns: several versions, one for another
+build of the title, and one with files and no code.
 
 `core_xex_exports_test.c` covers `core_xex_exports.h`: every field and entry of an
 export directory with numbers outside the image, the image cut at every length and

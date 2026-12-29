@@ -58,7 +58,8 @@ class Processor {
   bool Setup(std::unique_ptr<backend::Backend> backend);
 
   bool AddModule(std::unique_ptr<Module> module);
-  void RemoveModule(const std::string_view name);
+  // Deletes it. Another one can have its name, as a title's update has.
+  void RemoveModule(const Module* removed);
   Module* GetModule(const std::string_view name);
   // Calls |visit(Module*)| for each loaded one until it returns true, under the
   // global lock.
