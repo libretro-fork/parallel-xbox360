@@ -386,7 +386,8 @@ the position, lengths past what a file or guest memory holds and scattered reads
 `xe_guest_path_is_name`. `run_guest_file_tests.sh` and `.cmd` link the built core and
 call the kernel's file exports themselves, with a guest thread's context, on a folder
 in the build directory: positions, renames, completion waits, bad handles, and files
-deleted, overwritten, resized and dated while others have them open.
+deleted, overwritten, resized and dated while others have them open, or taken away by
+another program. Four threads open, replace and delete one file at once.
 `core_file_time_test.c` covers `core_file_time.h`.
 
 `core_compared_pages_test.c` covers `core_compared_pages.h` with a title that
@@ -475,7 +476,8 @@ of random control flow against following each on its own, and `core_edram_owners
 `core_edram_owners.h` against an owner for every tile. `run_render_target_collection_tests.sh`
 does so for the render target cache itself: what 40000 draws take from each other, the
 transfers they ask for, and depth that is kept.
-`core_ready_list_test.c` holds `core_ready_list.h` against plain arrays through 100000
+`core_dir_list_test.c` lists a directory it makes: order, sizes, times, links and 400
+long names. `core_ready_list_test.c` holds `core_ready_list.h` against plain arrays through 100000
 changes.
 `core_kernel_lists_test.c` holds `core_fifo.h`, `core_timer_heap.h`, `core_object_names.h`
 and `core_code_entries.h` against plain lists through 100000 random steps or more each.

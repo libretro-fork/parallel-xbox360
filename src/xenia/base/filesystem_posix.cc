@@ -14,10 +14,8 @@
 #include "xenia/base/string.h"
 #include "xenia/xbox.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <ftw.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <string.h>
@@ -137,14 +135,6 @@ bool TruncateStdioFile(FILE* file, uint64_t length) {
   return true;
 }
 
-static uint64_t convertUnixtimeToWinFiletime(time_t unixtime) {
-  // Unix uses seconds since 1/1/1970, Windows uses 100ns intervals since
-  // 1/1/1601. Convert and add the epoch difference.
-  // See https://msdn.microsoft.com/en-us/library/ms724228
-  uint64_t filetime = (uint64_t(unixtime) * 10000000) + 116444736000000000ULL;
-  return filetime;
-}
-
 bool CreateEmptyFile(const std::filesystem::path& path) {
   int file = creat(path.c_str(), 0774);
   if (file >= 0) {
@@ -166,27 +156,38 @@ class PosixFileHandle : public FileHandle {
   }
   bool Read(size_t file_offset, void* buffer, size_t buffer_length,
             size_t* out_bytes_read) override {
-    ssize_t out = pread(handle_, buffer, buffer_length, file_offset);
-    if (out >= 0) {
-      *out_bytes_read = out;
-      return true;
-    } else {
-      *out_bytes_read = 0;
-      return false;
+    // A host may give less than there is at once.
+    size_t done = 0;
+    while (done < buffer_length) {
+      const ssize_t out = pread(handle_, static_cast<char*>(buffer) + done,
+                                buffer_length - done, file_offset + done);
+      if (out > 0) {
+        done += size_t(out);
+      } else if (!out || errno != EINTR) {
+        break;
+      }
     }
+    *out_bytes_read = done;
+    // Nothing to read is the end of the file, as it is on Windows.
+    return done || !buffer_length;
   }
   bool Write(size_t file_offset, const void* buffer, size_t buffer_length,
              size_t* out_bytes_written) override {
-    ssize_t out = append_only_
-                      ? write(handle_, buffer, buffer_length)
-                      : pwrite(handle_, buffer, buffer_length, file_offset);
-    if (out >= 0) {
-      *out_bytes_written = out;
-      return true;
-    } else {
-      *out_bytes_written = 0;
-      return false;
+    size_t done = 0;
+    while (done < buffer_length) {
+      const char* const data = static_cast<const char*>(buffer) + done;
+      const size_t left = buffer_length - done;
+      const ssize_t out = append_only_
+                              ? write(handle_, data, left)
+                              : pwrite(handle_, data, left, file_offset + done);
+      if (out > 0) {
+        done += size_t(out);
+      } else if (!out || errno != EINTR) {
+        break;
+      }
     }
+    *out_bytes_written = done;
+    return done || !buffer_length;
   }
   bool SetLength(size_t length) override {
     return ftruncate(handle_, length) >= 0 ? true : false;
@@ -250,73 +251,6 @@ std::unique_ptr<FileHandle> FileHandle::OpenExisting(
   }
   return std::make_unique<PosixFileHandle>(path, handle, append_only);
 }
-
-std::optional<FileInfo> GetInfo(const std::filesystem::path& path) {
-  FileInfo info{};
-  struct stat st;
-  if (stat(path.c_str(), &st) == 0) {
-    if (S_ISDIR(st.st_mode)) {
-      info.type = FileInfo::Type::kDirectory;
-      // On Linux st.st_size can have non-zero size (generally 4096) so make 0
-      info.total_size = 0;
-    } else {
-      info.type = FileInfo::Type::kFile;
-      info.total_size = st.st_size;
-    }
-    info.path = path.parent_path();
-    info.name = path.filename();
-    info.create_timestamp = convertUnixtimeToWinFiletime(st.st_ctime);
-    info.access_timestamp = convertUnixtimeToWinFiletime(st.st_atime);
-    info.write_timestamp = convertUnixtimeToWinFiletime(st.st_mtime);
-    return std::move(info);
-  }
-  return {};
-}
-
-namespace internal {
-
-std::vector<FileInfo> ListFilesUnsorted(const std::filesystem::path& path) {
-  std::vector<FileInfo> result;
-
-  DIR* dir = opendir(path.c_str());
-  if (!dir) {
-    return result;
-  }
-
-  while (auto ent = readdir(dir)) {
-    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
-      continue;
-    }
-
-    FileInfo info;
-
-    info.name = ent->d_name;
-    const auto child_path = path / info.name;
-    struct stat st;
-    if (stat(child_path.c_str(), &st) != 0 &&
-        lstat(child_path.c_str(), &st) != 0) {
-      std::memset(&st, 0, sizeof(st));
-    }
-    info.create_timestamp = convertUnixtimeToWinFiletime(st.st_ctime);
-    info.access_timestamp = convertUnixtimeToWinFiletime(st.st_atime);
-    info.write_timestamp = convertUnixtimeToWinFiletime(st.st_mtime);
-    info.path = path;
-    // d_type is unreliable: DT_LNK for a symlinked directory, and DT_UNKNOWN
-    // on filesystems that do not populate it. Classify from the stat.
-    if (S_ISDIR(st.st_mode)) {
-      info.type = FileInfo::Type::kDirectory;
-      info.total_size = 0;
-    } else {
-      info.type = FileInfo::Type::kFile;
-      info.total_size = st.st_size;
-    }
-    result.push_back(info);
-  }
-  closedir(dir);
-  return std::move(result);
-}
-
-}  // namespace internal
 
 }  // namespace filesystem
 }  // namespace xe

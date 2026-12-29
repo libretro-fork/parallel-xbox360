@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A file that one thread opens or asks about while another deletes or replaces it is kept until that is done. It could be gone from memory in between, which ended the process.
+- Opening a file asks the host once. It asked if the file was there first, every time. Only when it cannot be opened is that looked at, and a file that another program took away is made again if the game wanted that.
+- Reading at the end of a file says so on every host. On Linux and others it was a read of nothing that went well.
+- File times are read to 100 nanoseconds on Linux and others, where the part of a second was lost.
+- Directories are listed in C89 (`libretro/core_dir_list.h`), with all names in one block. Sorting made four strings for every two names it compared.
+- A folder of the host that cannot be made or looked at fails to mount. It threw an exception.
 - A game's timers take no memory each time they are set and each time they come due, once there have been a few. It was up to three allocations for setting one and another for each time it expired.
 - A game never loses a timer. No more than 512 could be on their way to the thread that calls them, and one that found no room never came.
 - When a timer comes due, the game's own record of it is changed before a waiting thread wakes. A thread could still see it as set, or an old signal could come back after it was used.

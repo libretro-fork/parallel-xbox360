@@ -29,9 +29,10 @@ class HostPathEntry : public Entry {
 
   static HostPathEntry* Create(Device* device, Entry* parent,
                                const std::filesystem::path& full_path,
-                               xe::filesystem::FileInfo file_info);
+                               const std::string_view name,
+                               const xe_file_facts& facts);
 
-  const std::filesystem::path& host_path() const { return host_path_; }
+  std::filesystem::path host_path() const { return host_path_; }
 
   X_STATUS Open(uint32_t desired_access, File** out_file) override;
 
@@ -41,6 +42,7 @@ class HostPathEntry : public Entry {
                                            size_t length) override;
   void update() override;
 
+  bool IsGone() const override;
   bool Overwrite() override;
   bool IsEmptyFolder() const override;
 
@@ -68,7 +70,8 @@ class HostPathEntry : public Entry {
   void ParentMoved() override;
   void Closed() override;
 
-  std::filesystem::path host_path_;
+  // Not a path, which has a list of its parts as well.
+  std::filesystem::path::string_type host_path_;
   // When set, size_ is a synthesized value (e.g. an STFS container size for a
   // collapsed content package) and update() must not overwrite it with the
   // backing file's real size.

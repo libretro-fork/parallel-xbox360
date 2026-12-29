@@ -660,12 +660,16 @@ dword_result_t NtQueryFullAttributesFile_entry(
 
   // Resolve the file using the virtual file system. The host lookup can block
   // on a slow drive.
-  vfs::Entry* entry = nullptr;
+  vfs::EntryHold entry;
   kernel_state()->RunBlockingIo(
       [&]() {
-        entry = root_file
-                    ? root_file->entry()->ResolvePath(target_path)
-                    : kernel_state()->file_system()->ResolvePath(target_path);
+        {
+          auto global_lock = xe::global_critical_region::AcquireDirect();
+          entry = vfs::EntryHold(
+              root_file
+                  ? root_file->entry()->ResolvePath(target_path)
+                  : kernel_state()->file_system()->ResolvePath(target_path));
+        }
         if (entry) {
           entry->update();
         }

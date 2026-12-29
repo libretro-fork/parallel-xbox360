@@ -9,6 +9,8 @@
 
 #include "xenia/vfs/devices/host_path_device.h"
 
+#include <cstring>
+
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -30,12 +32,14 @@ HostPathDevice::HostPathDevice(const std::string_view mount_path,
 HostPathDevice::~HostPathDevice() = default;
 
 bool HostPathDevice::Initialize() {
-  if (!std::filesystem::exists(host_path_)) {
+  std::error_code ec;
+  if (!std::filesystem::exists(host_path_, ec)) {
     if (!read_only_) {
       // Create the path.
-      std::filesystem::create_directories(host_path_);
-    } else {
-      XELOGE("Host path does not exist");
+      std::filesystem::create_directories(host_path_, ec);
+    }
+    if (read_only_ || ec) {
+      XELOGE("Host path {} does not exist", xe::path_to_utf8(host_path_));
       return false;
     }
   }
@@ -43,7 +47,7 @@ bool HostPathDevice::Initialize() {
   auto root_entry = new HostPathEntry(this, nullptr, "", host_path_);
   root_entry->attributes_ = kFileAttributeDirectory;
   root_entry_ = std::unique_ptr<Entry>(root_entry);
-  PopulateEntry(root_entry);
+  PopulateEntry(root_entry, nullptr);
 
   return true;
 }
@@ -81,27 +85,22 @@ bool IsContentTypeName(const std::string_view name) {
 // A single-file content package is a directory holding one payload file. The
 // thumbnail is Xenia bookkeeping, not game data, so it is ignored. Returns that
 // payload's info so the package can be presented as the file itself.
-bool ResolveSinglePackagePayload(const std::filesystem::path& package_dir,
-                                 xe::filesystem::FileInfo& out_payload) {
-  xe::filesystem::FileInfo* payload = nullptr;
-  auto entries = xe::filesystem::ListFiles(package_dir);
-  for (auto& entry : entries) {
-    if (entry.type == xe::filesystem::FileInfo::Type::kDirectory) {
-      return false;
+const xe_dir_item* FindSinglePackagePayload(
+    const xe::filesystem::DirectoryList& package) {
+  const xe_dir_item* payload = nullptr;
+  for (const xe_dir_item& item : package) {
+    if (item.facts.directory) {
+      return nullptr;
     }
-    if (entry.name == kPackageThumbnailFileName) {
+    if (std::strcmp(item.name, kPackageThumbnailFileName) == 0) {
       continue;
     }
     if (payload) {
-      return false;
+      return nullptr;
     }
-    payload = &entry;
+    payload = &item;
   }
-  if (!payload) {
-    return false;
-  }
-  out_payload = *payload;
-  return true;
+  return payload;
 }
 
 // Size the 360 STFS container would have for a single-file saved-game package.
@@ -128,54 +127,46 @@ uint64_t StfsSingleFileContainerSize(uint64_t payload_size) {
 
 }  // namespace
 
-void HostPathDevice::PopulateEntry(HostPathEntry* parent_entry) {
-  std::vector<std::filesystem::path> ancestors;
-  PopulateEntry(parent_entry, ancestors);
-}
-
-void HostPathDevice::PopulateEntry(
-    HostPathEntry* parent_entry,
-    std::vector<std::filesystem::path>& ancestors) {
+void HostPathDevice::PopulateEntry(HostPathEntry* parent_entry,
+                                   const Ancestor* above) {
   std::error_code ec;
-  auto canonical_self =
-      std::filesystem::canonical(parent_entry->host_path(), ec);
+  const std::filesystem::path parent_path = parent_entry->host_path();
+  Ancestor self = {above, std::filesystem::canonical(parent_path, ec)};
   if (!ec) {
-    for (const auto& seen : ancestors) {
-      if (seen == canonical_self) {
+    for (const Ancestor* seen = above; seen; seen = seen->above) {
+      if (seen->path == self.path) {
         XELOGW(
             "HostPathDevice: {} is already on the path being walked; not "
             "following it again",
-            xe::path_to_utf8(parent_entry->host_path()));
+            xe::path_to_utf8(parent_path));
         return;
       }
     }
-    ancestors.push_back(canonical_self);
+    above = &self;
   }
 
-  auto child_infos = xe::filesystem::ListFiles(parent_entry->host_path());
-  for (auto& child_info : child_infos) {
+  const bool is_content_type =
+      collapse_content_packages_ && IsContentTypeName(parent_entry->name());
+  for (const xe_dir_item& item : xe::filesystem::DirectoryList(parent_path)) {
+    const std::string_view name(item.name, item.length);
     // Xenia bookkeeping, never part of the package the console hands out.
-    if (child_info.type == xe::filesystem::FileInfo::Type::kFile &&
-        child_info.name == kPackageThumbnailFileName) {
+    if (!item.facts.directory && name == kPackageThumbnailFileName) {
       continue;
     }
+    const std::filesystem::path path = parent_path / xe::to_path(name);
 
     // On the content partition, present a single-file package (a directory
     // under a content-type folder holding one payload file) as that file, the
     // way the console stores it. A game that stats the raw content path then
     // sees the save instead of an empty directory.
-    if (collapse_content_packages_ &&
-        child_info.type == xe::filesystem::FileInfo::Type::kDirectory &&
-        IsContentTypeName(parent_entry->name())) {
-      const auto package_dir = parent_entry->host_path() / child_info.name;
-      xe::filesystem::FileInfo payload;
-      if (ResolveSinglePackagePayload(package_dir, payload)) {
-        const auto payload_host = package_dir / payload.name;
+    if (is_content_type && item.facts.directory) {
+      const xe::filesystem::DirectoryList package(path);
+      if (const xe_dir_item* payload = FindSinglePackagePayload(package)) {
         const uint64_t container_size =
-            StfsSingleFileContainerSize(payload.total_size);
-        payload.name = child_info.name;
-        auto file_entry =
-            HostPathEntry::Create(this, parent_entry, payload_host, payload);
+            StfsSingleFileContainerSize(payload->facts.size);
+        auto file_entry = HostPathEntry::Create(
+            this, parent_entry, path / xe::to_path(payload->name), name,
+            payload->facts);
         // Report the STFS container size, not the raw payload size, and keep it
         // pinned so update() does not reset it to the backing file's size.
         file_entry->size_ = container_size;
@@ -187,18 +178,12 @@ void HostPathDevice::PopulateEntry(
       }
     }
 
-    auto child = HostPathEntry::Create(
-        this, parent_entry, parent_entry->host_path() / child_info.name,
-        child_info);
+    auto child =
+        HostPathEntry::Create(this, parent_entry, path, name, item.facts);
     parent_entry->AddChild(std::unique_ptr<Entry>(child));
-
-    if (child_info.type == xe::filesystem::FileInfo::Type::kDirectory) {
-      PopulateEntry(child, ancestors);
+    if (item.facts.directory) {
+      PopulateEntry(child, above);
     }
-  }
-
-  if (!ec) {
-    ancestors.pop_back();
   }
 }
 

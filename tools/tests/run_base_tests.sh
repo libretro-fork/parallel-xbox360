@@ -222,6 +222,10 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
 "$out/xex-exports"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
+  tools/tests/core_dir_list_test.c libretro/core_dir_list.c -o "$out/dir-list"
+"$out/dir-list" "$out"
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
   tools/tests/core_ready_list_test.c -o "$out/ready-list"
 "$out/ready-list"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \

@@ -67,6 +67,12 @@ class VirtualFileSystem {
                                      const std::filesystem::path& base_path);
 
  private:
+  // What OpenFile opens, made or emptied as it is asked for.
+  X_STATUS FindOrCreate(Entry* root_entry, const std::string_view path,
+                        FileDisposition creation_disposition, bool wants_write,
+                        bool is_directory, bool is_non_directory,
+                        EntryHold* out_entry, FileAction* out_action);
+
   xe::global_critical_region global_critical_region_;
   std::vector<std::unique_ptr<Device>> devices_;
   // Unregistered with files still open on them, such as a save package's

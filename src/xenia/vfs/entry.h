@@ -12,6 +12,7 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "xenia/base/filesystem.h"
@@ -109,6 +110,8 @@ class Entry {
   // Files open on this entry, and whether there are on it or below it.
   uint32_t open_files() const { return open_files_; }
   bool HasOpenFiles() const;
+  // Whether the host has it no more. Another program may have taken it.
+  virtual bool IsGone() const { return false; }
   // Empties a file where it is. False when it has to be deleted and made
   // again.
   virtual bool Overwrite() { return false; }
@@ -205,7 +208,35 @@ class Entry {
   } by_name_ = {};
 
   friend class File;
+  friend class EntryHold;
   uint32_t open_files_ = 0;  // under the global critical region
+};
+
+// Keeps an entry, and the device it is on, while it is used outside of the
+// global critical region, as an open file does: it is not deleted until then.
+// Taken within the region the entry was looked up in.
+class EntryHold {
+ public:
+  EntryHold() = default;
+  explicit EntryHold(Entry* entry);
+  EntryHold(EntryHold&& other) noexcept : entry_(other.entry_) {
+    other.entry_ = nullptr;
+  }
+  EntryHold& operator=(EntryHold&& other) noexcept {
+    std::swap(entry_, other.entry_);
+    return *this;
+  }
+  ~EntryHold();
+
+  explicit operator bool() const { return entry_ != nullptr; }
+  Entry* operator->() const { return entry_; }
+  Entry* get() const { return entry_; }
+  // Lets go of it and has its directory forget it, if nobody else has it.
+  bool Forget();
+
+ private:
+  Entry* Release();
+  Entry* entry_ = nullptr;
 };
 
 // The path on the device of a child of |parent| called |name|, for making its

@@ -211,16 +211,17 @@ std::vector<uint32_t> ContentManager::FindPublisherTitleIds(
   const auto type_name =
       fmt::format("{:08X}", static_cast<uint32_t>(XContentType::kPublisher));
   // A publisher's titles are the directories whose name begins with its id.
-  for (const auto& entry : xe::filesystem::ListDirectories(
-           root_path_ / fmt::format("{:016X}", xuid))) {
-    const std::string name = xe::path_to_utf8(entry.name);
-    if (!xe_rule_hex_name(name.data(), name.size(), 8, 1)) {
+  const auto user_path = root_path_ / fmt::format("{:016X}", xuid);
+  for (const auto& entry : xe::filesystem::DirectoryList(user_path)) {
+    const std::string_view name(entry.name, entry.length);
+    if (!entry.facts.directory ||
+        !xe_rule_hex_name(name.data(), name.size(), 8, 1)) {
       continue;
     }
     const auto title_id = xe::string_util::from_string<uint32_t>(name, true);
     std::error_code ec;
     if (title_id != base_title_id && title_id >> 16 == base_title_id >> 16 &&
-        std::filesystem::exists(entry.path / entry.name / type_name, ec)) {
+        std::filesystem::exists(user_path / entry.name / type_name, ec)) {
       title_ids.push_back(title_id);
     }
   }
@@ -242,28 +243,26 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
     // Search path:
     // content_root/xuid/title_id/type_name/*
     auto package_root = ResolvePackageRoot(xuid, title_id, content_type);
-    auto file_infos = xe::filesystem::ListFiles(package_root);
-
-    for (const auto& file_info : file_infos) {
+    for (const auto& item : xe::filesystem::DirectoryList(package_root)) {
+      const std::string_view name(item.name, item.length);
       XCONTENT_AGGREGATE_DATA content_data;
-      if (XSUCCEEDED(ReadContentHeaderFile(xe::path_to_utf8(file_info.name),
-                                           xuid, title_id, content_type,
+      if (XSUCCEEDED(ReadContentHeaderFile(name, xuid, title_id, content_type,
                                            content_data))) {
         // It is opened by the name it has here, whatever its header says.
-        content_data.set_file_name(xe::path_to_utf8(file_info.name));
+        content_data.set_file_name(name);
         content_data.device_id = device_id;
         content_data.content_type = content_type;
         result.emplace_back(std::move(content_data));
         continue;
       }
 
-      std::u16string display_name = xe::path_to_utf16(file_info.name);
-      if (file_info.type != xe::filesystem::FileInfo::Type::kDirectory) {
+      std::u16string display_name = xe::to_utf16(name);
+      if (!item.facts.directory) {
         // A title can install content by copying the package file itself, so
         // take the name a container carries instead of the extracted layout's
         // directory name.
         auto header = vfs::XContentContainerDevice::ReadContainerHeader(
-            file_info.path / file_info.name);
+            package_root / xe::to_path(name));
         if (!header || !header->content_header.is_magic_valid()) {
           continue;
         }
@@ -278,7 +277,7 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
       content_data.device_id = device_id;
       content_data.content_type = content_type;
       content_data.set_display_name(display_name);
-      content_data.set_file_name(xe::path_to_utf8(file_info.name));
+      content_data.set_file_name(name);
       content_data.title_id = title_id;
       content_data.xuid = xuid;
       result.emplace_back(std::move(content_data));
@@ -439,11 +438,12 @@ X_RESULT ContentManager::TruncateContent(const uint64_t xuid,
                ? X_ERROR_SUCCESS
                : X_ERROR_ACCESS_DENIED;
   }
-  for (const auto& entry : xe::filesystem::ListFiles(package_path)) {
-    if (entry.name == vfs::kPackageThumbnailFileName) {
+  for (const auto& entry : xe::filesystem::DirectoryList(package_path)) {
+    const std::string_view name(entry.name, entry.length);
+    if (name == vfs::kPackageThumbnailFileName) {
       continue;
     }
-    std::filesystem::remove_all(entry.path / entry.name, ec);
+    std::filesystem::remove_all(package_path / xe::to_path(name), ec);
     if (ec) {
       return X_ERROR_ACCESS_DENIED;
     }

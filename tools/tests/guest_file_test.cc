@@ -4,6 +4,7 @@
 #include "xenia/base/clock.h"
 #include <fstream>
 #include <iterator>
+#include <thread>
 
 // An OBJECT_ATTRIBUTES at scratch, with its string.
 static uint32_t Attributes(const char* path, uint32_t root = 0) {
@@ -92,7 +93,9 @@ static void TestOpenFiles(const fs::path& box) {
   CHECK(!Write(file, "0123456789", 0) && !Call("NtClose", {file}));
   file = Create("cache:\\shared", 5);
   CHECK(file && Get32(scratch + 0x4C) == 3 && Query("cache:\\shared") && Get64(scratch + 0x2028) == 0);
-  CHECK(Read(file, 4, 0) == "error" || Read(file, 4, 0).empty());
+  // The end of the file, on every host.
+  Put64(scratch + 0x50, 0);
+  CHECK(Call("NtReadFile", {file, 0, 0, 0, scratch + 0x48, scratch + 0x2000, 4, scratch + 0x50}) == 0xC0000011);
   CHECK(!Write(file, "x", 5) && Read(file, 10, 0) == "01234x");
   CHECK(Query("cache:\\shared") && Get64(scratch + 0x2028) == 6);
   CHECK(!Call("NtClose", {file}) && Host(box / "shared") == "01234x");
@@ -163,7 +166,73 @@ static void TestReplace(const fs::path& box) {
   fs::remove_all(box / "profile");
 }
 
+// Files that another program takes away, and threads that open, replace and
+// delete one file at once.
+static void TestGone(const fs::path& box) {
+  uint32_t status, file;
+  const auto make = [&]() {
+    const uint32_t made = Open("cache:\\gone");
+    CHECK(made && !Write(made, "gone", 0) && !Call("NtClose", {made}));
+    CHECK(fs::remove(box / "gone"));
+  };
+  make();
+  CHECK(!Create("cache:\\gone", 1) && !Query("cache:\\gone"));
+  make();
+  CHECK(!Create("cache:\\gone", 4) && !fs::exists(box / "gone"));
+  for (uint32_t disposition : {0u, 2u, 3u, 5u}) {
+    make();
+    file = Create("cache:\\gone", disposition);
+    CHECK(file && !Write(file, "new", 0) && Read(file, 9, 0) == "new" && !Call("NtClose", {file}));
+    CHECK(Host(box / "gone") == "new");
+    CHECK(fs::remove(box / "gone"));
+  }
+  // In a directory that is gone with it.
+  file = Create("cache:\\folder", 2, 0x21);
+  CHECK(file && !Call("NtClose", {file}) && fs::remove(box / "folder"));
+  Open("cache:\\folder\\file", &status);
+  CHECK(status == 0xC0000022 && !fs::exists(box / "folder"));
+  CHECK((file = Create("cache:\\folder", 3, 0x21)) && fs::is_directory(box / "folder"));
+  CHECK(!SetDelete(file, true) && !Call("NtClose", {file}));
+
+  auto* file_system = emulator->file_system();
+  // As much of a path as is not there, by any separators.
+  CHECK(file_system->CreatePath("cache:\\one\\/two\\three\\", xe::vfs::kFileAttributeDirectory));
+  CHECK(fs::is_directory(box / "one" / "two" / "three"));
+  CHECK(!file_system->CreatePath("cache:\\one\\two", xe::vfs::kFileAttributeDirectory) ||
+        file_system->ResolvePath("cache:\\one\\two\\three"));
+  CHECK(!file_system->CreatePath("none:\\one", xe::vfs::kFileAttributeDirectory));
+  CHECK(!file_system->CreatePath("", xe::vfs::kFileAttributeDirectory));
+
+  std::atomic<unsigned> opened{0}, wrong{0};
+  std::vector<std::thread> threads;
+  for (unsigned t = 0; t < 4; ++t) {
+    threads.emplace_back([&, t]() {
+      for (unsigned i = 0; i < 4000; ++i) {
+        using Disposition = xe::vfs::FileDisposition;
+        static constexpr Disposition kWays[] = {Disposition::kOpenIf, Disposition::kSuperscede,
+            Disposition::kOverwriteIf, Disposition::kOpen};
+        xe::vfs::File* open = nullptr;
+        xe::vfs::FileAction action;
+        if (!file_system->OpenFile(nullptr, "cache:\\fought", kWays[(t + i) % 4], 0xC0000000, false, true,
+                                   &open, &action)) {
+          size_t done = 0;
+          const uint8_t byte = 'x';
+          wrong += open->entry()->name() != "fought" || open->WriteSync({&byte, 1}, 0, &done) || done != 1;
+          if (i % 3 == 0) open->entry()->SetForDeletion(true);
+          open->Destroy();
+          ++opened;
+        }
+      }
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  CHECK(opened > 4000 && !wrong);
+  file = Create("cache:\\fought", 3);
+  CHECK(file && !SetDelete(file, true) && !Call("NtClose", {file}) && !fs::exists(box / "fought"));
+}
+
 static void Test(const fs::path& box) {
+  TestGone(box);
   TestOpenFiles(box);
   TestReplace(box);
   uint32_t status, file, other;

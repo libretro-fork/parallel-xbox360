@@ -216,7 +216,7 @@ The kernel's lists are C89 as well. `libretro/core_fifo.h` is a ring for things 
 
 Code that a game writes while it runs is followed by `libretro/core_code_ranges.h`: the blocks it was written in, which functions were compiled from which memory, and what was written while others were being compiled. `libretro/core_address_map.h` has the symbols of a module by address, and `libretro/core_user_pages.h` what a user mode page table shows of physical memory. `libretro/core_source_map.h` says which guest instruction machine code came from.
 
-Paths are resolved with `libretro/core_path_links.h`, which follows the symbolic links at their start, and `libretro/core_name_index.h`, which finds a name in a directory whatever its case.
+What a folder of the host has in it comes from `libretro/core_dir_list.c`, in the order NTFS would give it on any host. An entry of a mounted device is held while a file is opened on it, as that is done outside of the kernel's global lock. Paths are resolved with `libretro/core_path_links.h`, which follows the symbolic links at their start, and `libretro/core_name_index.h`, which finds a name in a directory whatever its case.
 
 Pipelines are made by the workers of `libretro/core_job_pool.c`, which has a second ring below the first. What the disk cache holds goes into the lower one, and a worker takes from it only when it finds nothing in the upper. A draw that needs one still waiting there asks for it again in the upper ring; whichever request comes first claims the pipeline (`core_pipeline_publication.h`) and the other does nothing. No draw waits for any of it.
 

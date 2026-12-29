@@ -25,30 +25,30 @@ namespace vfs {
 HostPathEntry::HostPathEntry(Device* device, Entry* parent,
                              const std::string_view path,
                              const std::filesystem::path& host_path)
-    : Entry(device, parent, path), host_path_(host_path) {}
+    : Entry(device, parent, path), host_path_(host_path.native()) {}
 
 HostPathEntry::~HostPathEntry() { CutToSize(); }
 
 HostPathEntry* HostPathEntry::Create(Device* device, Entry* parent,
                                      const std::filesystem::path& full_path,
-                                     xe::filesystem::FileInfo file_info) {
-  const std::string name = xe::path_to_utf8(file_info.name);
+                                     const std::string_view name,
+                                     const xe_file_facts& facts) {
   const ChildPath path(parent, name);
   auto entry = new HostPathEntry(device, parent, path, full_path);
 
-  entry->create_timestamp_ = file_info.create_timestamp;
-  entry->access_timestamp_ = file_info.access_timestamp;
-  entry->write_timestamp_ = file_info.write_timestamp;
-  if (file_info.type == xe::filesystem::FileInfo::Type::kDirectory) {
+  entry->create_timestamp_ = facts.created;
+  entry->access_timestamp_ = facts.accessed;
+  entry->write_timestamp_ = facts.written;
+  if (facts.directory) {
     entry->attributes_ = kFileAttributeDirectory;
   } else {
     entry->attributes_ = kFileAttributeNormal;
     if (device->is_read_only()) {
       entry->attributes_ |= kFileAttributeReadOnly;
     }
-    entry->size_ = file_info.total_size;
+    entry->size_ = size_t(facts.size);
     entry->allocation_size_ =
-        xe::round_up(file_info.total_size, device->bytes_per_sector());
+        xe::round_up(entry->size_, device->bytes_per_sector());
   }
   return entry;
 }
@@ -82,7 +82,7 @@ std::unique_ptr<MappedMemory> HostPathEntry::OpenMapped(MappedMemory::Mode mode,
 
 std::unique_ptr<Entry> HostPathEntry::CreateEntryInternal(
     const std::string_view name, uint32_t attributes) {
-  auto full_path = host_path_ / xe::to_path(name);
+  const auto full_path = host_path() / xe::to_path(name);
   if (attributes & kFileAttributeDirectory) {
     std::error_code ec;
     if (!std::filesystem::create_directories(full_path, ec)) {
@@ -95,16 +95,16 @@ std::unique_ptr<Entry> HostPathEntry::CreateEntryInternal(
     }
     fclose(file);
   }
-  auto file_info = xe::filesystem::GetInfo(full_path);
-  if (!file_info) {
+  xe_file_facts facts;
+  if (!xe_file_facts_read(xe::path_to_utf8(full_path).c_str(), &facts)) {
     return nullptr;
   }
   return std::unique_ptr<Entry>(
-      HostPathEntry::Create(device_, this, full_path, file_info.value()));
+      HostPathEntry::Create(device_, this, full_path, name, facts));
 }
 
 bool HostPathEntry::DeleteEntryInternal(Entry* entry) {
-  auto full_path = host_path_ / xe::to_path(entry->name());
+  const auto full_path = host_path() / xe::to_path(entry->name());
   std::error_code ec;  // avoid exception on remove/remove_all failure
   if (entry->attributes() & kFileAttributeDirectory) {
     // One that is empty, or is not there any more.
@@ -135,9 +135,9 @@ bool HostPathEntry::RenameEntryInternal(Entry* parent,
   }
   // A content package shown as its one file is that file's directory.
   const std::filesystem::path from =
-      reported_size_fixed_ ? host_path_.parent_path() : host_path_;
+      reported_size_fixed_ ? host_path().parent_path() : host_path();
   const std::filesystem::path to =
-      static_cast<HostPathEntry*>(parent)->host_path_ / xe::to_path(name);
+      static_cast<HostPathEntry*>(parent)->host_path() / xe::to_path(name);
   std::error_code ec;
   std::filesystem::rename(from, to, ec);
   if (ec) {
@@ -145,36 +145,41 @@ bool HostPathEntry::RenameEntryInternal(Entry* parent,
            xe::path_to_utf8(to), ec.message());
     return false;
   }
-  host_path_ = reported_size_fixed_ ? to / host_path_.filename() : to;
+  host_path_ =
+      (reported_size_fixed_ ? to / host_path().filename() : to).native();
   return true;
 }
 
 void HostPathEntry::ParentMoved() {
-  const std::filesystem::path& above =
-      static_cast<HostPathEntry*>(parent_)->host_path_;
-  host_path_ = reported_size_fixed_
-                   ? above / host_path_.parent_path().filename() /
-                         host_path_.filename()
-                   : above / host_path_.filename();
+  std::filesystem::path moved =
+      static_cast<HostPathEntry*>(parent_)->host_path();
+  const std::filesystem::path from = host_path();
+  if (reported_size_fixed_) {
+    moved /= from.parent_path().filename();
+  }
+  host_path_ = (moved / from.filename()).native();
   Entry::ParentMoved();
 }
 
 void HostPathEntry::update() {
-  auto file_info = xe::filesystem::GetInfo(host_path_);
-  if (!file_info) {
+  xe_file_facts facts;
+  if (!xe_file_facts_read(xe::path_to_utf8(host_path()).c_str(), &facts)) {
     return;
   }
   // Creation time never changes, and posix reports st_ctime here, which
   // moves on every write.
-  access_timestamp_ = file_info->access_timestamp;
-  write_timestamp_ = file_info->write_timestamp;
+  access_timestamp_ = facts.accessed;
+  write_timestamp_ = facts.written;
   // A synthesized size, such as a collapsed package container, must stand.
-  if (file_info->type == xe::filesystem::FileInfo::Type::kFile &&
-      !reported_size_fixed_ && !overwritten_) {
-    size_ = file_info->total_size;
-    allocation_size_ =
-        xe::round_up(file_info->total_size, device()->bytes_per_sector());
+  if (!facts.directory && !reported_size_fixed_ && !overwritten_) {
+    size_ = size_t(facts.size);
+    allocation_size_ = xe::round_up(size_, device()->bytes_per_sector());
   }
+}
+
+bool HostPathEntry::IsGone() const {
+  std::error_code ec;
+  return !std::filesystem::exists(host_path_, ec) && !ec;
 }
 
 bool HostPathEntry::Overwrite() {
@@ -239,9 +244,9 @@ void HostPathEntry::CutToSize() {
   if (std::filesystem::file_size(host_path_, ec) != size_ && !ec) {
     std::filesystem::resize_file(host_path_, size_, ec);
   }
-  if (ec) {
-    XELOGE("{}: Cannot cut {} to its size: {}", __func__, host_path_,
-           ec.message());
+  if (ec && ec != std::errc::no_such_file_or_directory) {
+    XELOGE("{}: Cannot cut {} to its size: {}", __func__,
+           xe::path_to_utf8(host_path()), ec.message());
   }
 }
 

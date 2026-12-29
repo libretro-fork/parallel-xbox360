@@ -57,31 +57,6 @@ size_t hash_fnv1a_case(const std::string_view view) {
   return size_t(xe_utf8_hash_fnv1a(view.data(), view.size(), 1));
 }
 
-std::vector<std::string_view> split(const std::string_view haystack,
-                                    const std::string_view needles,
-                                    bool remove_empty) {
-  std::vector<std::string_view> result;
-  size_t last = 0;
-  for (;;) {
-    size_t length;
-    const size_t at = xe_utf8_find_any(haystack.data(), haystack.size(), last,
-                                       needles.data(), needles.size(), &length);
-    if (at == XE_UTF8_NPOS) {
-      break;
-    }
-    if (at != last) {
-      result.push_back(haystack.substr(last, at - last));
-    } else if (!remove_empty) {
-      result.push_back("");
-    }
-    last = at + length;
-  }
-  if (last != haystack.size()) {
-    result.push_back(haystack.substr(last));
-  }
-  return result;
-}
-
 bool equal_z(const std::string_view left, const std::string_view right) {
   // No text at all equals only no text at all, as it always has here, even
   // against text that is a terminator and more.
@@ -136,10 +111,6 @@ bool ends_with(const std::string_view haystack, const std::string_view needle) {
                            needle.size()) != 0;
 }
 
-std::vector<std::string_view> split_path(const std::string_view path) {
-  return split(path, "\\/", true);
-}
-
 std::string join_paths(const std::string_view left_path,
                        const std::string_view right_path, char32_t separator) {
   if (left_path.empty()) {
@@ -156,24 +127,6 @@ std::string join_paths(const std::string_view left_path,
     result.push_back(char(separator));
   }
   result.append(right_path);
-  return result;
-}
-
-std::string join_paths(const std::vector<std::string>& paths,
-                       char32_t separator) {
-  std::string result;
-  for (const auto& path : paths) {
-    result = join_paths(result, path, separator);
-  }
-  return result;
-}
-
-std::string join_paths(const std::vector<std::string_view>& paths,
-                       char32_t separator) {
-  std::string result;
-  for (const auto path : paths) {
-    result = join_paths(result, path, separator);
-  }
   return result;
 }
 

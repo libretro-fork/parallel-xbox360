@@ -161,6 +161,40 @@ File::~File() {
   }
 }
 
+EntryHold::EntryHold(Entry* entry) : entry_(entry) {
+  if (entry_) {
+    auto global_lock = xe::global_critical_region::AcquireDirect();
+    ++entry_->open_files_;
+    ++entry_->device_->open_files_;
+  }
+}
+
+Entry* EntryHold::Release() {
+  Entry* const entry = entry_;
+  entry_ = nullptr;
+  --entry->open_files_;
+  --entry->device_->open_files_;
+  return entry;
+}
+
+EntryHold::~EntryHold() {
+  if (entry_) {
+    auto global_lock = xe::global_critical_region::AcquireDirect();
+    // A file that was to go once it is closed may have been, meanwhile.
+    Release()->FilesClosed();
+  }
+}
+
+bool EntryHold::Forget() {
+  auto global_lock = xe::global_critical_region::AcquireDirect();
+  Entry* const entry = Release();
+  if (entry->parent() && entry->Delete()) {
+    return true;
+  }
+  entry->FilesClosed();
+  return false;
+}
+
 bool Entry::HasOpenFiles() const {
   auto global_lock = xe::global_critical_region::AcquireDirect();
   if (open_files_) {

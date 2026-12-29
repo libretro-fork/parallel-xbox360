@@ -518,9 +518,9 @@ static std::filesystem::path ResolveHostFileName(
   if (dir.empty() || name.empty()) {
     return path;
   }
-  for (const auto& info : xe::filesystem::ListFiles(dir)) {
-    if (xe::utf8::equal_case(xe::path_to_utf8(info.name), name)) {
-      return dir / info.name;
+  for (const auto& item : xe::filesystem::DirectoryList(dir)) {
+    if (xe::utf8::equal_case(item.name, name)) {
+      return dir / xe::to_path(std::string_view(item.name));
     }
   }
   return path;

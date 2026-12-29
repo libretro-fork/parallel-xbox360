@@ -277,24 +277,22 @@ std::vector<uint64_t> ProfileManager::FindProfiles() const {
   // Info: Profile directory name is also it's offline xuid
   std::vector<uint64_t> profiles_xuids;
 
-  auto profiles_directory = xe::filesystem::FilterByName(
-      xe::filesystem::ListDirectories(
-          kernel_state_->emulator()->content_root()),
-      [](const std::string_view name) {
-        return xe_rule_hex_name(name.data(), name.size(), 16, 0) != 0;
-      });
-
-  for (const auto& profile : profiles_directory) {
-    const std::string profile_xuid = xe::path_to_utf8(profile.name);
-    if (profile_xuid == fmt::format("{:016X}", 0)) {
+  const auto content_root = kernel_state_->emulator()->content_root();
+  for (const auto& profile : xe::filesystem::DirectoryList(content_root)) {
+    const std::string_view profile_xuid(profile.name, profile.length);
+    if (!profile.facts.directory ||
+        !xe_rule_hex_name(profile_xuid.data(), profile_xuid.size(), 16, 0) ||
+        profile_xuid == "0000000000000000") {
       continue;
     }
 
+    std::error_code ec;
     if (!std::filesystem::exists(
-            profile.path / profile.name / kDashboardStringID /
-            fmt::format("{:08X}",
-                        static_cast<uint32_t>(XContentType::kProfile)) /
-            profile.name)) {
+            content_root / profile_xuid / kDashboardStringID /
+                fmt::format("{:08X}",
+                            static_cast<uint32_t>(XContentType::kProfile)) /
+                profile_xuid,
+            ec)) {
       XELOGE("Profile {} doesn't have profile package!", profile_xuid);
       continue;
     }

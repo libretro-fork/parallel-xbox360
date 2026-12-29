@@ -79,16 +79,17 @@ bool Patcher::ApplyPatchesForTitle(Memory* memory, uint32_t title_id,
   if (!std::filesystem::is_directory(patches_dir_, error)) {
     return writable_code;
   }
-  for (const auto& entry : xe::filesystem::ListFiles(patches_dir_)) {
-    const std::string name = xe::path_to_utf8(entry.name);
+  for (const auto& entry : xe::filesystem::DirectoryList(patches_dir_)) {
+    const std::string name(entry.name, entry.length);
     if (!xe_rule_patch_file_name(name.data(), name.size()) ||
         std::ranges::find(selected_, name, &PatchFile::name) !=
             selected_.end()) {
       continue;
     }
-    writable_code |= ApplyFile(
-        memory, name, xe::filesystem::ReadAllText(entry.path / entry.name), {},
-        title_id, *hash);
+    writable_code |=
+        ApplyFile(memory, name,
+                  xe::filesystem::ReadAllText(patches_dir_ / xe::to_path(name)),
+                  {}, title_id, *hash);
   }
   return writable_code;
 }

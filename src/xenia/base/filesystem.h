@@ -11,13 +11,11 @@
 #define XENIA_BASE_FILESYSTEM_H_
 
 #include <filesystem>
-#include <iterator>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
+#include "libretro/core_dir_list.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/string.h"
 
@@ -131,43 +129,22 @@ class FileHandle {
   std::filesystem::path path_;
 };
 
-struct FileInfo {
-  enum class Type {
-    kFile,
-    kDirectory,
-  };
-  Type type;
-  std::filesystem::path name;
-  std::filesystem::path path;
-  size_t total_size;
-  uint64_t create_timestamp;
-  uint64_t access_timestamp;
-  uint64_t write_timestamp;
-};
-
-std::optional<FileInfo> GetInfo(const std::filesystem::path& path);
-namespace internal {
-// Lists a directory in whatever order the host hands it back, which differs
-// between platforms. Callers want ListFiles.
-std::vector<FileInfo> ListFilesUnsorted(const std::filesystem::path& path);
-}  // namespace internal
-
-std::vector<FileInfo> ListFiles(const std::filesystem::path& path);
-std::vector<FileInfo> ListDirectories(const std::filesystem::path& path);
-// The files whose name |accept| takes, a bool(std::string_view) given the
-// name in UTF-8. The rules the core has are in libretro/core_name_rules.h.
-template <typename Accept>
-std::vector<FileInfo> FilterByName(const std::vector<FileInfo>& files,
-                                   Accept&& accept) {
-  std::vector<FileInfo> filtered_entries;
-  for (const FileInfo& file : files) {
-    if (accept(std::string_view(xe::path_to_utf8(file.name.filename())))) {
-      filtered_entries.push_back(file);
-    }
+// What is in a directory (core_dir_list.h). Empty if it is not there.
+class DirectoryList {
+ public:
+  explicit DirectoryList(const std::filesystem::path& path) {
+    xe_dir_list_read(&list_, xe::path_to_utf8(path).c_str());
   }
-  return filtered_entries;
-}
+  ~DirectoryList() { xe_dir_list_free(&list_); }
+  DirectoryList(const DirectoryList&) = delete;
+  DirectoryList& operator=(const DirectoryList&) = delete;
 
+  const xe_dir_item* begin() const { return list_.items; }
+  const xe_dir_item* end() const { return list_.items + list_.count; }
+
+ private:
+  xe_dir_list list_;
+};
 
 #if XE_PLATFORM_ANDROID
 void AndroidInitialize();

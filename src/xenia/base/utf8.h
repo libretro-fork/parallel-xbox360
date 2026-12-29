@@ -11,7 +11,6 @@
 #define XENIA_BASE_UTF8_H_
 
 #include <string>
-#include <vector>
 
 #include "xenia/base/platform.h"
 
@@ -24,11 +23,6 @@ std::string upper_ascii(const std::string_view view);
 
 size_t hash_fnv1a(const std::string_view view);
 size_t hash_fnv1a_case(const std::string_view view);
-
-// Splits the given haystack on any delimiters (needles) and returns all parts.
-std::vector<std::string_view> split(const std::string_view haystack,
-                                    const std::string_view needles,
-                                    bool remove_empty = false);
 
 bool equal_z(const std::string_view left, const std::string_view right);
 
@@ -51,47 +45,14 @@ bool starts_with_case(const std::string_view haystack,
 bool ends_with(const std::string_view haystack, const std::string_view needle);
 
 
-// Splits the given path on any valid path separator and returns all parts.
-std::vector<std::string_view> split_path(const std::string_view path);
-
 // Joins two path segments with the given separator.
 std::string join_paths(const std::string_view left_path,
                        const std::string_view right_path,
                        char32_t separator = kPathSeparator);
 
-std::string join_paths(const std::vector<std::string>& paths,
-                       char32_t separator = kPathSeparator);
-
-std::string join_paths(const std::vector<std::string_view>& paths,
-                       char32_t separator = kPathSeparator);
-
-inline std::string join_paths(
-    std::initializer_list<const std::string_view> paths,
-    char32_t separator = kPathSeparator) {
-  std::string result;
-  for (auto path : paths) {
-    result = join_paths(result, path, separator);
-  }
-  return result;
-}
-
 inline std::string join_guest_paths(const std::string_view left_path,
                                     const std::string_view right_path) {
   return join_paths(left_path, right_path, kGuestPathSeparator);
-}
-
-inline std::string join_guest_paths(const std::vector<std::string>& paths) {
-  return join_paths(paths, kGuestPathSeparator);
-}
-
-inline std::string join_guest_paths(
-    const std::vector<std::string_view>& paths) {
-  return join_paths(paths, kGuestPathSeparator);
-}
-
-inline std::string join_guest_paths(
-    std::initializer_list<const std::string_view> paths) {
-  return join_paths(paths, kGuestPathSeparator);
 }
 
 // Replaces all path separators with the given value and removes redundant

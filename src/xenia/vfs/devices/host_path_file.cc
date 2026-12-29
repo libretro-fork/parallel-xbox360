@@ -42,6 +42,10 @@ X_STATUS HostPathFile::ReadSync(std::span<uint8_t> buffer, size_t byte_offset,
 
   const size_t length = static_cast<HostPathEntry*>(entry_)->ReadableBytes(
       byte_offset, buffer.size());
+  if (!length && !buffer.empty()) {
+    *out_bytes_read = 0;
+    return X_STATUS_END_OF_FILE;
+  }
   if (file_handle_->Read(byte_offset, buffer.data(), length, out_bytes_read)) {
     return X_STATUS_SUCCESS;
   } else {

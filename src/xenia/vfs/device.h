@@ -81,6 +81,7 @@ class Device {
 
  private:
   friend class File;
+  friend class EntryHold;
   uint32_t open_files_ = 0;
 };
 

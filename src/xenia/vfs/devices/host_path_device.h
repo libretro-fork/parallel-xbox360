@@ -12,7 +12,6 @@
 
 #include <filesystem>
 #include <string>
-#include <vector>
 
 #include "xenia/vfs/device.h"
 
@@ -54,10 +53,12 @@ class HostPathDevice : public Device {
   std::filesystem::path host_path() const { return host_path_; }
 
  private:
-  void PopulateEntry(HostPathEntry* parent_entry);
-  // Canonical paths on the recursion stack, so a directory symlink cycle ends.
-  void PopulateEntry(HostPathEntry* parent_entry,
-                     std::vector<std::filesystem::path>& ancestors);
+  // The directories being walked, so that one a link leads back to ends it.
+  struct Ancestor {
+    const Ancestor* above;
+    std::filesystem::path path;
+  };
+  void PopulateEntry(HostPathEntry* parent_entry, const Ancestor* above);
 
   std::string name_;
   std::filesystem::path host_path_;

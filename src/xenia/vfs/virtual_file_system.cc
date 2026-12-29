@@ -9,7 +9,6 @@
 
 #include "xenia/vfs/virtual_file_system.h"
 
-#include "devices/host_path_entry.h"
 #include "libretro/core_utf8.h"
 #include "libretro/core_content_extract.h"
 #include "xenia/vfs/content_input.h"
@@ -190,58 +189,52 @@ Entry* VirtualFileSystem::ResolvePath(const std::string_view path) {
 
 Entry* VirtualFileSystem::CreatePath(const std::string_view path,
                                      uint32_t attributes) {
-  auto path_parts = xe::utf8::split_path(path);
-  if (path_parts.empty()) {
-    return nullptr;
-  }
+  auto global_lock = global_critical_region_.Acquire();
 
-  // A device mount spans several path components, not just the first.
-  Entry* parent_entry = nullptr;
-  size_t next_part = path_parts.size();
-  while (next_part > 0) {
-    const auto& part = path_parts[next_part - 1];
-    const size_t prefix_length =
-        static_cast<size_t>(part.data() + part.size() - path.data());
-    parent_entry = ResolvePath(path.substr(0, prefix_length));
-    if (parent_entry) {
-      break;
+  // The longest part of the path that is there. A device's mount spans several
+  // components.
+  size_t known = path.size();
+  Entry* entry = nullptr;
+  for (;;) {
+    while (known && (path[known - 1] == '\\' || path[known - 1] == '/')) {
+      --known;
     }
-    --next_part;
-  }
-  if (!parent_entry) {
-    return nullptr;
-  }
-
-  for (size_t i = next_part; i < path_parts.size(); ++i) {
-    const bool is_last = i == path_parts.size() - 1;
-    auto child_entry = parent_entry->CreateEntry(
-        path_parts[i], is_last ? attributes : kFileAttributeDirectory);
-    if (!child_entry) {
+    if (!known) {
       return nullptr;
     }
-    parent_entry = child_entry;
+    entry = ResolvePath(path.substr(0, known));
+    if (entry) {
+      break;
+    }
+    while (known && path[known - 1] != '\\' && path[known - 1] != '/') {
+      --known;
+    }
   }
-  return parent_entry;
+
+  // The rest is made.
+  size_t length;
+  const char* name =
+      xe_guest_path_next(path.data(), path.size(), &known, &length);
+  while (name && entry) {
+    size_t next_length;
+    const char* const next =
+        xe_guest_path_next(path.data(), path.size(), &known, &next_length);
+    entry = entry->CreateEntry(std::string_view(name, length),
+                               next ? kFileAttributeDirectory : attributes);
+    name = next;
+    length = next_length;
+  }
+  return entry;
 }
-X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
-                                     const std::string_view path,
-                                     FileDisposition creation_disposition,
-                                     uint32_t desired_access, bool is_directory,
-                                     bool is_non_directory, File** out_file,
-                                     FileAction* out_action) {
+
+X_STATUS VirtualFileSystem::FindOrCreate(
+    Entry* root_entry, const std::string_view path,
+    FileDisposition creation_disposition, bool wants_write, bool is_directory,
+    bool is_non_directory, EntryHold* out_entry, FileAction* out_action) {
+  auto global_lock = global_critical_region_.Acquire();
+
   // TODO(gibbed): should 'is_directory' remain as a bool or should it be
   // flipped to a generic FileAttributeFlags?
-
-  // Cleanup access.
-  if (desired_access & FileAccess::kGenericRead) {
-    desired_access |= FileAccess::kFileReadData;
-  }
-  if (desired_access & FileAccess::kGenericWrite) {
-    desired_access |= FileAccess::kFileWriteData;
-  }
-  if (desired_access & FileAccess::kGenericAll) {
-    desired_access |= FileAccess::kFileReadData | FileAccess::kFileWriteData;
-  }
 
   // Lookup host device/parent path.
   // If no device or parent, fail.
@@ -282,20 +275,10 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
       return X_STATUS_FILE_IS_A_DIRECTORY;
     }
 
-    // If the entry does not exist on the host then remove the cached entry
-    if (parent_entry) {
-      const auto* host_entry =
-          dynamic_cast<const xe::vfs::HostPathEntry*>(entry);
-
-      if (host_entry) {
-        std::error_code ec;
-        if (!std::filesystem::exists(host_entry->host_path(), ec) && !ec) {
-          // Remove cached entry, unless a file is still open on it.
-          if (entry->Delete()) {
-            entry = nullptr;
-          }
-        }
-      }
+    // One the host has no more is in nobody's way.
+    if (creation_disposition == FileDisposition::kCreate && entry->parent() &&
+        entry->IsGone() && entry->Delete()) {
+      entry = nullptr;
     }
   }
 
@@ -322,8 +305,6 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
   }
 
   // Verify permissions.
-  bool wants_write = desired_access & FileAccess::kFileWriteData ||
-                     desired_access & FileAccess::kFileAppendData;
   if (wants_write && ((parent_entry && parent_entry->is_read_only()) ||
                       (entry && entry->is_read_only()))) {
     // Fail if read only device and wants write.
@@ -331,13 +312,9 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
     // TODO(benvanik): figure out why games are opening read-only files with
     // write modes.
     XELOGW("Attempted to open read-only file/dir for write: {}", path);
-    desired_access = FileAccess::kGenericRead | FileAccess::kFileReadData;
   }
 
-  bool created = false;
   if (!entry) {
-    // Remember that we are creating this new, instead of replacing.
-    created = true;
     *out_action = FileAction::kCreated;
   } else {
     // May need to delete, if it exists.
@@ -389,14 +366,54 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
     }
   }
 
-  // Open.
-  auto result = entry->Open(desired_access, out_file);
-  if (XFAILED(result)) {
-    *out_action = FileAction::kDoesNotExist;
-    // One emptied above keeps nothing past its size.
-    entry->FilesClosed();
+  *out_entry = EntryHold(entry);
+  return X_STATUS_SUCCESS;
+}
+
+X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
+                                     const std::string_view path,
+                                     FileDisposition creation_disposition,
+                                     uint32_t desired_access, bool is_directory,
+                                     bool is_non_directory, File** out_file,
+                                     FileAction* out_action) {
+  // Cleanup access.
+  if (desired_access & FileAccess::kGenericRead) {
+    desired_access |= FileAccess::kFileReadData;
   }
-  return result;
+  if (desired_access & FileAccess::kGenericWrite) {
+    desired_access |= FileAccess::kFileWriteData;
+  }
+  if (desired_access & FileAccess::kGenericAll) {
+    desired_access |= FileAccess::kFileReadData | FileAccess::kFileWriteData;
+  }
+
+  const bool wants_write = desired_access & FileAccess::kFileWriteData ||
+                           desired_access & FileAccess::kFileAppendData;
+
+  for (bool again = false;; again = true) {
+    EntryHold entry;
+    X_STATUS result =
+        FindOrCreate(root_entry, path, creation_disposition, wants_write,
+                     is_directory, is_non_directory, &entry, out_action);
+    if (XFAILED(result)) {
+      return result;
+    }
+    if (wants_write && entry->is_read_only()) {
+      desired_access = FileAccess::kGenericRead | FileAccess::kFileReadData;
+    }
+    // The host can take its time, so this is outside of the global critical
+    // region.
+    result = entry->Open(desired_access, out_file);
+    if (XSUCCEEDED(result)) {
+      return result;
+    }
+    *out_action = FileAction::kDoesNotExist;
+    // The host may have it no more. Then neither is it here, and it is looked
+    // for again, for it may have to be made.
+    if (again || !entry->IsGone() || !entry.Forget()) {
+      return result;
+    }
+  }
 }
 
 X_STATUS VirtualFileSystem::RenameEntry(Entry* entry, Entry* root_entry,
