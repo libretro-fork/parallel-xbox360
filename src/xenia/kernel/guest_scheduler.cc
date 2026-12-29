@@ -13,9 +13,7 @@
 #include <algorithm>
 #include <new>
 #include <chrono>
-#include <string>
-#include <thread>
-#include <vector>
+#include <cstdio>
 
 #include "xenia/base/assert.h"
 #include "xenia/base/clock.h"
@@ -53,6 +51,10 @@ static bool OnDispatchThread(const char* what) {
   }
   XELOGW("GuestScheduler: {} called off a dispatch thread, ignoring", what);
   return false;
+}
+
+static XThread* ThreadOf(const xe_ready_link* link) {
+  return static_cast<XThread*>(link->item);
 }
 
 // Clamps a thread's priority to the ready-queue index range [0, 31].
@@ -174,6 +176,7 @@ GuestScheduler::GuestScheduler(KernelState* kernel_state)
   if (!pause_gate_) throw std::bad_alloc();
   xe_address_table_init(global_lock_hazard_stacks_, 32);
   xe_pointer_pool_init(&posted_memory_);
+  xe_call_ring_init(&io_pool_calls_);
   io_mailbox_ = xe_io_mailbox_new();
   if (!io_mailbox_) {
     xe_pause_gate_free(pause_gate_);
@@ -258,8 +261,9 @@ void GuestScheduler::EnsureStarted() {
     xe::threading::Thread::CreationParameters params;
     cpus_[i].host_thread =
         xe::threading::Thread::Create(params, [this, i]() { RunLoop(i); });
-    cpus_[i].host_thread->set_name(std::string("Guest CPU ") +
-                                   std::to_string(i));
+    char name[16];
+    std::snprintf(name, sizeof(name), "Guest CPU %d", i);
+    cpus_[i].host_thread->set_name(name);
   }
 }
 
@@ -279,12 +283,6 @@ void GuestScheduler::Shutdown() {
   }
   if (io_event_) {
     io_event_->Set();
-  }
-  {
-    // shutting_down_ is not set under this lock, so notify through it. A bare
-    // notify can land in the window before a worker parks.
-    std::lock_guard<std::mutex> lock(io_pool_lock_);
-    io_pool_cv_.notify_all();
   }
   if (watchdog_event_) {
     watchdog_event_->Set();
@@ -337,69 +335,55 @@ void GuestScheduler::Shutdown() {
     xe::threading::Wait(io_thread_.get(), false);
     io_thread_.reset();
   }
-  for (auto& thread : io_pool_threads_) {
-    xe::threading::Wait(thread.get(), false);
+  for (IoPoolWorker& worker : io_pool_) {
+    // As above, for this one.
+    std::call_once(worker.once, [] {});
+    if (worker.thread) {
+      worker.event->Set();
+      xe::threading::Wait(worker.thread.get(), false);
+      worker.thread.reset();
+    }
   }
-  io_pool_threads_.clear();
   // Free calls no worker is left to run. One that lives in its caller's frame
   // is the caller's to keep, and its caller is not coming back either.
-  auto drop = [](HostCall* call) {
-    if (call->drop) {
-      call->drop(call->context);
-    }
-  };
   while (xe_io_message* message = xe_io_mailbox_take(io_mailbox_)) {
-    drop(static_cast<HostCall*>(message->context));
+    DropCall(static_cast<HostCall*>(message->context));
   }
-  {
-    std::lock_guard<std::mutex> lock(io_pool_lock_);
-    for (HostCall* call; io_pool_queue_.Pop(&call);) {
-      drop(call);
-    }
-  }
+  DropPoolCalls();
   // Everything still linked is unreachable now that the dispatch threads are
   // gone. Reclaim each thread so a relaunch does not leak it and its stack.
-  std::vector<XThread*> leftovers;
+  xe_ready_list leftovers = {};
   {
     std::lock_guard<std::mutex> lock(lock_);
-    auto drain = [&leftovers](XThread*& head, XThread*& tail) {
-      for (XThread* t = head; t;) {
-        auto& links = t->scheduler_links();
-        XThread* next = links.ready_next;
-        links.queued = false;
-        links.blocked = false;
-        links.suspended = false;
-        links.ready_next = nullptr;
-        leftovers.push_back(t);
-        t = next;
-      }
-      head = nullptr;
-      tail = nullptr;
-    };
     for (Cpu& cpu : cpus_) {
-      for (int prio = 0; prio < 32; ++prio) {
-        drain(cpu.ready_head[prio], cpu.ready_tail[prio]);
+      for (xe_ready_list& level : cpu.ready.levels) {
+        xe_ready_list_take(&leftovers, &level);
       }
-      cpu.ready_summary = 0;
-      drain(cpu.blocked_head, cpu.blocked_tail);
-      drain(cpu.suspended_head, cpu.suspended_tail);
+      retro_atomic_store_relaxed_int(&cpu.ready.summary, 0);
+      xe_ready_list_take(&leftovers, &cpu.blocked);
+      xe_ready_list_take(&leftovers, &cpu.suspended);
       if (cpu.exited_thread) {
-        leftovers.push_back(cpu.exited_thread);
+        xe_ready_list_append(&leftovers,
+                             &cpu.exited_thread->scheduler_links().link);
         cpu.exited_thread = nullptr;
       }
       cpu.yield_to_other = nullptr;
       cpu.current_thread = nullptr;
       cpu.has_blocked.store(false, std::memory_order_relaxed);
     }
+    for (xe_ready_link* link = leftovers.first; link; link = link->next) {
+      auto& links = ThreadOf(link)->scheduler_links();
+      links.queued = false;
+      links.blocked = false;
+      links.suspended = false;
+    }
   }
-  if (!leftovers.empty()) {
-    XELOGI("GuestScheduler: reclaiming {} parked fibers on shutdown",
-           leftovers.size());
-  }
-  for (XThread* t : leftovers) {
+  while (xe_ready_link* link = leftovers.first) {
+    xe_ready_list_remove(&leftovers, link);
+    XThread* const thread = ThreadOf(link);
     // A parked waiter's registration would otherwise dangle on the object.
-    XObject::AbandonCooperativeWait(t);
-    t->ReclaimExited();
+    XObject::AbandonCooperativeWait(thread);
+    thread->ReclaimExited();
   }
   stopped_.store(true);
 }
@@ -411,7 +395,7 @@ void GuestScheduler::EnqueueReady(XThread* thread, int cpu_index,
     auto& links = thread->scheduler_links();
     // The single gate for every "make it runnable" request, so a state that
     // already owns its wake-up is a silent no-op. Blocked and suspended move
-    // via RereadyBlocked and ResumeThread, all three lists sharing ready_next.
+    // via RereadyBlocked and ResumeThread, all three lists sharing one link.
     if (links.blocked || links.suspended) {
       return;
     }
@@ -454,9 +438,8 @@ void GuestScheduler::ResumeThread(XThread* thread) {
     auto& links = thread->scheduler_links();
     if (links.suspended) {
       Cpu& cpu = cpus_[links.cpu];
-      UnlinkLocked(cpu.suspended_head, cpu.suspended_tail, thread);
+      xe_ready_list_remove(&cpu.suspended, &links.link);
       links.suspended = false;
-      links.ready_next = nullptr;
     }
   }
   // Only enqueues if it was never queued, e.g. created suspended.
@@ -476,46 +459,36 @@ bool GuestScheduler::ParkSuspended(XThread* thread, int cpu_index) {
   // Clearing running last, so it is never both unowned and unlisted.
   links.suspended = true;
   links.cpu = cpu_index;
-  links.ready_next = nullptr;
   links.quantum_deadline_tick = 0;
-  Cpu& cpu = cpus_[cpu_index];
-  LinkTailLocked(cpu.suspended_head, cpu.suspended_tail, thread);
+  xe_ready_list_append(&cpus_[cpu_index].suspended, &links.link);
   links.running = false;
   return true;
 }
 
-XThread* GuestScheduler::HighestReadyExcept(const Cpu& cpu, XThread* except) {
-  uint32_t summary = cpu.ready_summary;
-  while (summary) {
-    int level = 31 - xe::lzcnt(summary);
-    summary &= ~(uint32_t(1) << level);
-    XThread* head = cpu.ready_head[level];
-    if (head != except) {
-      return head;
-    }
-    // Its successor outranks anything on a lower level.
-    if (except->scheduler_links().ready_next) {
-      return except->scheduler_links().ready_next;
+void GuestScheduler::UnlinkLocked(XThread* thread) {
+  auto& links = thread->scheduler_links();
+  if (links.cpu >= 0) {
+    Cpu& cpu = cpus_[links.cpu];
+    if (links.queued) {
+      xe_ready_queue_remove(&cpu.ready, &links.link, links.queued_prio);
+    } else if (links.blocked) {
+      xe_ready_list_remove(&cpu.blocked, &links.link);
+    } else if (links.suspended) {
+      xe_ready_list_remove(&cpu.suspended, &links.link);
     }
   }
-  return nullptr;
+  links.queued = false;
+  links.blocked = false;
+  links.suspended = false;
 }
 
 XThread* GuestScheduler::DequeueReady(int cpu_index) {
   std::lock_guard<std::mutex> lock(lock_);
   Cpu& cpu = cpus_[cpu_index];
-  if (cpu.ready_summary == 0) {
+  uint32_t summary = xe_ready_queue_summary(&cpu.ready);
+  if (!summary) {
     return nullptr;
   }
-  // Owned from here, not from SwitchTo, because in between it is in no list
-  // and a concurrent MarkReady would queue it onto another CPU.
-  auto own = [this](XThread* picked) {
-    auto& links = picked->scheduler_links();
-    links.ready_next = nullptr;
-    links.queued = false;
-    links.running = true;
-    return picked;
-  };
 
   // Strict priority alone lets a high-priority yield-spinner deadlock on the
   // lower-priority co-resident it depends on, so a voluntary yield opts out.
@@ -525,76 +498,40 @@ XThread* GuestScheduler::DequeueReady(int cpu_index) {
   // Prefer the low priority band while a window is open. Unlike the console we
   // still run the locked-out band rather than idle, so a wrong mask can only
   // slow a thread down, never strand it.
-  uint32_t summary = cpu.ready_summary;
   if (cpu.background_until_tick) {
     if (Clock::host_tick_count_raw() >= cpu.background_until_tick) {
       cpu.background_until_tick = 0;
     } else if (uint32_t banded = summary & kBackgroundReadyMask) {
-      // Only a changed top bit means the mask picked a different thread.
-      if (xe::lzcnt(banded) != xe::lzcnt(summary)) {
-      }
       summary = banded;
     }
   }
 
-  // Highest set bit = highest ready priority.
-  int level = 31 - xe::lzcnt(summary);
-  XThread* thread = cpu.ready_head[level];
+  int level = xe_ready_highest(summary);
+  xe_ready_link* link = cpu.ready.levels[level].first;
   // HACK with no console analogue, off unless guest_scheduler_spin_quanta is
   // set. The console starves this case too, so anything promoted here is a
   // thread the hardware would not have run. Background mode above is the real
   // mechanism - this only keeps a title moving whose defect is still unfound.
-  if (yielder && thread == yielder) {
-    if (XThread* other = HighestReadyExcept(cpu, yielder)) {
-      // |other| may sit mid-list, so unlink it generally rather than as a head.
-      int other_level = other->scheduler_links().queued_prio;
-      UnlinkLocked(cpu.ready_head[other_level], cpu.ready_tail[other_level],
-                   other);
-      if (!cpu.ready_head[other_level]) {
-        cpu.ready_summary &= ~(uint32_t(1) << other_level);
-      }
-      return own(other);
+  if (yielder && ThreadOf(link) == yielder) {
+    if (xe_ready_link* other = xe_ready_queue_after(&cpu.ready, link, level)) {
+      link = other;
+      level = ThreadOf(other)->scheduler_links().queued_prio;
     }
   }
-
-  cpu.ready_head[level] = thread->scheduler_links().ready_next;
-  if (!cpu.ready_head[level]) {
-    cpu.ready_tail[level] = nullptr;
-    cpu.ready_summary &= ~(uint32_t(1) << level);
-  }
-  return own(thread);
-}
-
-void GuestScheduler::LinkTailLocked(XThread*& head, XThread*& tail,
-                                    XThread* thread) {
-  if (tail) {
-    tail->scheduler_links().ready_next = thread;
-  } else {
-    head = thread;
-  }
-  tail = thread;
-}
-
-void GuestScheduler::LinkHeadLocked(XThread*& head, XThread*& tail,
-                                    XThread* thread) {
-  thread->scheduler_links().ready_next = head;
-  head = thread;
-  if (!tail) {
-    tail = thread;
-  }
+  xe_ready_queue_remove(&cpu.ready, link, level);
+  // Owned from here, not from SwitchTo, because in between it is in no list
+  // and a concurrent MarkReady would queue it onto another CPU.
+  XThread* const thread = ThreadOf(link);
+  thread->scheduler_links().queued = false;
+  thread->scheduler_links().running = true;
+  return thread;
 }
 
 void GuestScheduler::LinkReadyLocked(Cpu& cpu, XThread* thread, bool at_head) {
   auto& links = thread->scheduler_links();
   int prio = ClampPriority(thread->priority());
   links.queued_prio = prio;
-  links.ready_next = nullptr;
-  if (at_head) {
-    LinkHeadLocked(cpu.ready_head[prio], cpu.ready_tail[prio], thread);
-  } else {
-    LinkTailLocked(cpu.ready_head[prio], cpu.ready_tail[prio], thread);
-  }
-  cpu.ready_summary |= uint32_t(1) << prio;
+  xe_ready_queue_add(&cpu.ready, &links.link, prio, at_head);
   // Outranking the running fiber flags it, so its next JIT safepoint yields
   // and the dispatcher picks us.
   XThread* running = cpu.current_thread;
@@ -605,23 +542,6 @@ void GuestScheduler::LinkReadyLocked(Cpu& cpu, XThread* thread, bool at_head) {
   }
 }
 
-void GuestScheduler::UnlinkLocked(XThread*& head, XThread*& tail,
-                                  XThread* thread) {
-  XThread** link = &head;
-  XThread* prev = nullptr;
-  while (*link) {
-    if (*link == thread) {
-      *link = thread->scheduler_links().ready_next;
-      if (tail == thread) {
-        tail = prev;
-      }
-      return;
-    }
-    prev = *link;
-    link = &(*link)->scheduler_links().ready_next;
-  }
-}
-
 void GuestScheduler::RequeueForPriority(XThread* thread) {
   std::lock_guard<std::mutex> lock(lock_);
   auto& links = thread->scheduler_links();
@@ -629,11 +549,7 @@ void GuestScheduler::RequeueForPriority(XThread* thread) {
     return;
   }
   Cpu& cpu = cpus_[links.cpu];
-  int old = links.queued_prio;
-  UnlinkLocked(cpu.ready_head[old], cpu.ready_tail[old], thread);
-  if (!cpu.ready_head[old]) {
-    cpu.ready_summary &= ~(uint32_t(1) << old);
-  }
+  xe_ready_queue_remove(&cpu.ready, &links.link, links.queued_prio);
   LinkReadyLocked(cpu, thread, false);
 }
 
@@ -652,11 +568,7 @@ void GuestScheduler::MigrateForAffinity(XThread* thread) {
       return;
     }
     Cpu& from = cpus_[links.cpu];
-    int prio = links.queued_prio;
-    UnlinkLocked(from.ready_head[prio], from.ready_tail[prio], thread);
-    if (!from.ready_head[prio]) {
-      from.ready_summary &= ~(uint32_t(1) << prio);
-    }
+    xe_ready_queue_remove(&from.ready, &links.link, links.queued_prio);
     if (from.yield_to_other == thread) {
       from.yield_to_other = nullptr;
     }
@@ -674,24 +586,7 @@ bool GuestScheduler::ForgetThread(XThread* thread) {
   // A thread that ever ran has a live fiber stack and one a dispatch thread
   // owns is about to be switched to, so neither may be freed.
   const bool reclaimable = !links.has_run && !links.running;
-  if (links.cpu >= 0) {
-    Cpu& cpu = cpus_[links.cpu];
-    if (links.queued) {
-      int prio = links.queued_prio;
-      UnlinkLocked(cpu.ready_head[prio], cpu.ready_tail[prio], thread);
-      if (!cpu.ready_head[prio]) {
-        cpu.ready_summary &= ~(uint32_t(1) << prio);
-      }
-    } else if (links.blocked) {
-      UnlinkLocked(cpu.blocked_head, cpu.blocked_tail, thread);
-    } else if (links.suspended) {
-      UnlinkLocked(cpu.suspended_head, cpu.suspended_tail, thread);
-    }
-  }
-  links.queued = false;
-  links.blocked = false;
-  links.suspended = false;
-  links.ready_next = nullptr;
+  UnlinkLocked(thread);
   // Drop every raw pointer a CPU may still hold to it. A fiber detaching itself
   // keeps current_thread, which SwitchTo clears on the way out.
   for (Cpu& cpu : cpus_) {
@@ -717,24 +612,7 @@ bool GuestScheduler::TerminateThread(XThread* thread) {
     if (stopped_.load() || !started_.load()) {
       // No dispatcher will ever run it again, detach it and let the caller
       // free the stack, parked frames and all.
-      if (links.cpu >= 0) {
-        Cpu& cpu = cpus_[links.cpu];
-        if (links.queued) {
-          int prio = links.queued_prio;
-          UnlinkLocked(cpu.ready_head[prio], cpu.ready_tail[prio], thread);
-          if (!cpu.ready_head[prio]) {
-            cpu.ready_summary &= ~(uint32_t(1) << prio);
-          }
-        } else if (links.blocked) {
-          UnlinkLocked(cpu.blocked_head, cpu.blocked_tail, thread);
-        } else if (links.suspended) {
-          UnlinkLocked(cpu.suspended_head, cpu.suspended_tail, thread);
-        }
-      }
-      links.queued = false;
-      links.blocked = false;
-      links.suspended = false;
-      links.ready_next = nullptr;
+      UnlinkLocked(thread);
       assert_false(links.running);
       return !links.running;
     }
@@ -746,15 +624,7 @@ bool GuestScheduler::TerminateThread(XThread* thread) {
     if (links.blocked || links.suspended) {
       // Termination overrides a wait or suspend. Dispatch it so it exits on
       // its own stack and the idle loop reclaims it.
-      Cpu& cpu = cpus_[links.cpu];
-      if (links.blocked) {
-        UnlinkLocked(cpu.blocked_head, cpu.blocked_tail, thread);
-      } else {
-        UnlinkLocked(cpu.suspended_head, cpu.suspended_tail, thread);
-      }
-      links.blocked = false;
-      links.suspended = false;
-      links.ready_next = nullptr;
+      UnlinkLocked(thread);
       links.queued = true;
       LinkReadyLocked(cpus_[links.cpu], thread, true);
       wake_cpu = links.cpu;
@@ -957,7 +827,7 @@ bool GuestScheduler::YieldExecution(bool quantum_end) {
   int cpu_index = t_current_cpu;
   Cpu& cpu = cpus_[cpu_index];
   // Anything RunLoop would act on before re-dispatching this fiber.
-  if (cpu.ready_summary.load(std::memory_order_relaxed) ||
+  if (xe_ready_queue_summary(&cpu.ready) ||
       self->thread_state()->context()->preempt_requested || links.preempted ||
       links.repoll_preempt ||
       links.terminate_pending.load(std::memory_order_relaxed) ||
@@ -1094,48 +964,76 @@ void GuestScheduler::IoWorkerLoop() {
   }
 }
 
-void GuestScheduler::StartPoolWorkerLocked() {
-  xe::threading::Thread::CreationParameters params;
-  auto thread =
-      xe::threading::Thread::Create(params, [this]() { IoPoolWorkerLoop(); });
-  thread->set_name(std::string("Guest I/O ") +
-                   std::to_string(io_pool_threads_.size()));
-  io_pool_threads_.push_back(std::move(thread));
-  io_started_.store(true);
+void GuestScheduler::DropCall(HostCall* call) {
+  if (call->drop) {
+    call->drop(call->context);
+  }
+}
+
+void GuestScheduler::DropPoolCalls() {
+  while (void* call = xe_call_ring_take(&io_pool_calls_)) {
+    DropCall(static_cast<HostCall*>(call));
+  }
+}
+
+void GuestScheduler::WakePoolWorker() {
+  const int idle = xe_call_ring_wake(&io_pool_calls_);
+  if (idle >= 0) {
+    io_pool_[idle].event->Set();
+    return;
+  }
+  // All that there are have a call that may take long.
+  const int index =
+      io_pool_count_.load(std::memory_order_relaxed) < kMaxIoPoolThreads
+          ? io_pool_count_.fetch_add(1)
+          : kMaxIoPoolThreads;
+  if (index >= kMaxIoPoolThreads) {
+    return;
+  }
+  IoPoolWorker& worker = io_pool_[index];
+  std::call_once(worker.once, [this, &worker, index]() {
+    worker.event = xe::threading::Event::CreateAutoResetEvent(false);
+    xe::threading::Thread::CreationParameters params;
+    worker.thread = xe::threading::Thread::Create(
+        params, [this, index]() { IoPoolWorkerLoop(index); });
+    char name[16];
+    std::snprintf(name, sizeof(name), "Guest I/O %d", index);
+    worker.thread->set_name(name);
+    io_started_.store(true);
+  });
 }
 
 bool GuestScheduler::EnqueuePoolCall(HostCall* call) {
-  {
-    std::lock_guard<std::mutex> lock(io_pool_lock_);
-    if (shutting_down_.load() || !io_pool_queue_.Push(call)) {
-      return false;
-    }
-    // Queued work counts as well as running work. In a burst every call can
-    // arrive before a worker has picked any up, and a busy count alone would
-    // see an idle pool and never grow it.
-    if (io_pool_busy_ + io_pool_queue_.count() > io_pool_threads_.size() &&
-        io_pool_threads_.size() < kMaxIoPoolThreads) {
-      StartPoolWorkerLocked();
-    }
+  if (shutting_down_.load() || !xe_call_ring_post(&io_pool_calls_, call)) {
+    return false;
   }
-  io_pool_cv_.notify_one();
+  WakePoolWorker();
+  if (shutting_down_.load()) {
+    // It may have come after the last look for what no worker is left to run.
+    DropPoolCalls();
+  }
   return true;
 }
 
-void GuestScheduler::IoPoolWorkerLoop() {
+void GuestScheduler::IoPoolWorkerLoop(int index) {
   Profiler::ThreadEnter("GuestScheduler IO Pool");
-  std::unique_lock<std::mutex> lock(io_pool_lock_);
   while (!shutting_down_.load()) {
-    HostCall* call;
-    if (!io_pool_queue_.Pop(&call)) {
-      io_pool_cv_.wait(lock);
-      continue;
+    void* call = xe_call_ring_take(&io_pool_calls_);
+    if (!call) {
+      xe_call_ring_sleep(&io_pool_calls_, index);
+      call = xe_call_ring_take(&io_pool_calls_);
+      if (!call && !shutting_down_.load()) {
+        xe::threading::Wait(io_pool_[index].event.get(), false);
+      }
+      const bool woken = !xe_call_ring_stay(&io_pool_calls_, index);
+      if (!call) {
+        continue;
+      }
+      if (woken) {
+        WakePoolWorker();
+      }
     }
-    ++io_pool_busy_;
-    lock.unlock();
-    RunBlockingCall(call);
-    lock.lock();
-    --io_pool_busy_;
+    RunBlockingCall(static_cast<HostCall*>(call));
   }
 }
 
@@ -1163,7 +1061,7 @@ void GuestScheduler::WakeAll() {
     std::lock_guard<std::mutex> lock(lock_);
     for (int i = 0; i < kMaxCpus; ++i) {
       Cpu& cpu = cpus_[i];
-      if (!cpu.blocked_head) {
+      if (!cpu.blocked.first) {
         continue;
       }
       cpu.repoll_now.store(true, std::memory_order_relaxed);
@@ -1205,13 +1103,13 @@ void GuestScheduler::WakeForSignal(const XObject* object) {
     // path keeps small.
     for (int i = 0; i < kMaxCpus; ++i) {
       Cpu& cpu = cpus_[i];
-      if (!cpu.blocked_head) {
+      if (!cpu.blocked.first) {
         continue;
       }
       bool any_watcher = false;
       int watcher_prio = 0;
-      for (XThread* t = cpu.blocked_head; t;
-           t = t->scheduler_links().ready_next) {
+      for (xe_ready_link* link = cpu.blocked.first; link; link = link->next) {
+        XThread* const t = ThreadOf(link);
         auto& links = t->scheduler_links();
         bool watches = t->cooperative_wait_object() == object;
         if (!watches) {
@@ -1330,7 +1228,6 @@ void GuestScheduler::BlockCurrentThread(uint64_t deadline_ms,
     links.repoll_preempt = false;
     links.unyielded_quanta = 0;
     links.cpu = cpu_index;
-    links.ready_next = nullptr;
     links.wait_gated = gated;
     links.wait_alertable = alertable;
     links.wait_interruptible = interruptible;
@@ -1339,7 +1236,7 @@ void GuestScheduler::BlockCurrentThread(uint64_t deadline_ms,
     // A wait consumes the slice.
     links.quantum_deadline_tick = 0;
     Cpu& cpu = cpus_[cpu_index];
-    LinkTailLocked(cpu.blocked_head, cpu.blocked_tail, self);
+    xe_ready_list_append(&cpu.blocked, &links.link);
     int prio = ClampPriority(self->priority());
     if (prio > cpu.max_blocked_prio) {
       cpu.max_blocked_prio = prio;
@@ -1382,13 +1279,12 @@ void GuestScheduler::RereadyBlocked(int cpu_index) {
     // it. Waiters re-readied below re-park through BlockCurrentThread, which
     // lowers it again before this CPU can sleep.
     uint64_t next_due = cpu.next_force_repoll_ms;
-    XThread* kept_head = nullptr;
-    XThread* kept_tail = nullptr;
     int kept_max_prio = -1;
-    XThread* t = cpu.blocked_head;
-    while (t) {
+    xe_ready_link* next;
+    for (xe_ready_link* link = cpu.blocked.first; link; link = next) {
+      next = link->next;
+      XThread* const t = ThreadOf(link);
       auto& links = t->scheduler_links();
-      XThread* next = links.ready_next;
       // Skip a gated waiter whose wait cannot have resolved yet.
       if (links.wait_gated && !force_all) {
         // Three gate kinds: a single object's epoch, a multi-wait's summed
@@ -1407,8 +1303,6 @@ void GuestScheduler::RereadyBlocked(int cpu_index) {
             !(links.wait_deadline_ms && now_ms >= links.wait_deadline_ms) &&
             !(links.wait_alertable && t->HasPendingUserApc()) &&
             !(links.wait_interruptible && t->HasDeliverableKernelApc())) {
-          links.ready_next = nullptr;
-          LinkTailLocked(kept_head, kept_tail, t);
           int prio = ClampPriority(t->priority());
           if (prio > kept_max_prio) {
             kept_max_prio = prio;
@@ -1420,10 +1314,10 @@ void GuestScheduler::RereadyBlocked(int cpu_index) {
             // APCs inserted without a WakeAll are only found by polling.
             next_due = now_ms + kPollBackoffMs;
           }
-          t = next;
           continue;
         }
       }
+      xe_ready_list_remove(&cpu.blocked, link);
       links.blocked = false;
       links.queued = true;
       // Its current guest CPU, not the one it blocked on, since
@@ -1434,13 +1328,11 @@ void GuestScheduler::RereadyBlocked(int cpu_index) {
       if (target != cpu_index) {
         wake_mask |= uint32_t(1) << target;
       }
-      t = next;
     }
-    cpu.blocked_head = kept_head;
-    cpu.blocked_tail = kept_tail;
     cpu.max_blocked_prio = kept_max_prio;
     cpu.next_timed_repoll_ms = next_due;
-    cpu.has_blocked.store(kept_head != nullptr, std::memory_order_relaxed);
+    cpu.has_blocked.store(cpu.blocked.first != nullptr,
+                          std::memory_order_relaxed);
   }
   // Wake any other dispatch thread that received a ready fiber (this one runs).
   for (int i = 0; i < kMaxCpus; ++i) {
@@ -1454,8 +1346,9 @@ void GuestScheduler::RereadyBlocked(int cpu_index) {
 void GuestScheduler::RunLoop(int cpu_index) {
   XE_DRAW_SCOPE(XE_DRAW_GUEST);
   t_current_cpu = cpu_index;
-  Profiler::ThreadEnter(
-      ("GuestScheduler CPU " + std::to_string(cpu_index)).c_str());
+  char name[24];
+  std::snprintf(name, sizeof(name), "GuestScheduler CPU %d", cpu_index);
+  Profiler::ThreadEnter(name);
   Cpu& cpu = cpus_[cpu_index];
   // Adopt this host thread's stack as this CPU's idle fiber.
   cpu.idle_fiber = xe::threading::Fiber::CreateFromThread();
@@ -1463,8 +1356,6 @@ void GuestScheduler::RunLoop(int cpu_index) {
 
   while (!shutting_down_.load()) {
     if (!xe_pause_gate_wait_index(pause_gate_, static_cast<unsigned>(cpu_index))) break;
-    if (cpu_index == 0) {
-    }
     // Re-poll blocked waiters on a timer even while other fibers run, or a
     // busy fiber that rarely waits would starve them. The timer runs at what
     // the parked waiters actually need, a wake skips it entirely.
@@ -1521,8 +1412,8 @@ void GuestScheduler::RunLoop(int cpu_index) {
     bool have_work;
     {
       std::lock_guard<std::mutex> lock(lock_);
-      have_blocked = cpu.blocked_head != nullptr;
-      have_work = cpu.ready_summary != 0 ||
+      have_blocked = cpu.blocked.first != nullptr;
+      have_work = xe_ready_queue_summary(&cpu.ready) != 0 ||
                   cpu.repoll_now.load(std::memory_order_relaxed);
     }
     if (have_work) {
@@ -1565,7 +1456,6 @@ void GuestScheduler::EnterBackgroundMode() {
   }
   uint32_t processors = kernel_state_->GetBackgroundProcessors();
   uint64_t now = Clock::host_tick_count_raw();
-  bool opened = false;
   std::lock_guard<std::mutex> lock(lock_);
   for (int i = 0; i < kMaxCpus; ++i) {
     if (!(processors & (uint32_t(1) << i))) {
@@ -1577,11 +1467,11 @@ void GuestScheduler::EnterBackgroundMode() {
     }
     cpu.background_until_tick = now + background_ticks_;
     cpu.background_next_tick = now + background_period_ticks_;
-    opened = true;
     // Bump a runner the window locks out so the band change lands now rather
     // than at its next slice end. Not a slice it ran out, so no decay.
     XThread* running = cpu.current_thread;
-    if (!running || !(cpu.ready_summary & kBackgroundReadyMask)) {
+    if (!running ||
+        !(xe_ready_queue_summary(&cpu.ready) & kBackgroundReadyMask)) {
       continue;
     }
     uint32_t running_bit = uint32_t(1) << ClampPriority(running->priority());
@@ -1589,8 +1479,6 @@ void GuestScheduler::EnterBackgroundMode() {
       running->scheduler_links().repoll_preempt = true;
       running->thread_state()->context()->preempt_requested = 1;
     }
-  }
-  if (opened) {
   }
 }
 
@@ -1635,18 +1523,22 @@ const char* CooperativeWaitKindName(uint8_t kind) {
 
 // "multi-any[4] handles=F8000030,F8000034,..." - the handles cross-reference
 // against the signal ring dumped alongside.
-std::string FormatWaitShape(const XThread::SchedulerLinks& links) {
-  std::string out = CooperativeWaitKindName(links.wait_kind);
-  if (!links.wait_handle_count) {
-    return out;
+const char* FormatWaitShape(const XThread::SchedulerLinks& links,
+                            char (&out)[128]) {
+  const uint32_t count = links.wait_handle_count;
+  const uint32_t shown = std::min(count, uint32_t(8));
+  int length = std::snprintf(out, sizeof(out), "%s",
+                             CooperativeWaitKindName(links.wait_kind));
+  if (count) {
+    length += std::snprintf(out + length, sizeof(out) - length,
+                            "[%u] handles=", unsigned(count));
   }
-  out += fmt::format("[{}] handles=", links.wait_handle_count);
-  uint32_t shown = links.wait_handle_count < 8 ? links.wait_handle_count : 8;
   for (uint32_t i = 0; i < shown; ++i) {
-    out += fmt::format("{}{:08X}", i ? "," : "", links.wait_handles[i]);
+    length += std::snprintf(out + length, sizeof(out) - length, "%s%08X",
+                            i ? "," : "", unsigned(links.wait_handles[i]));
   }
-  if (links.wait_handle_count > shown) {
-    out += ",...";
+  if (count > shown) {
+    std::snprintf(out + length, sizeof(out) - length, ",...");
   }
   return out;
 }
@@ -1672,18 +1564,21 @@ void GuestScheduler::ReportNoProgress() {
           ClampPriority(running->priority()),
           uint32_t(context->last_safepoint_pc), uint32_t(context->lr),
           uint32_t(kpcr->current_irql), uint32_t(context->preempt_requested),
-          cpu.ready_summary.load());
+          xe_ready_queue_summary(&cpu.ready));
     } else {
-      XELOGW("  CPU {} idle, ready_summary={:#x}", i, cpu.ready_summary.load());
+      XELOGW("  CPU {} idle, ready_summary={:#x}", i,
+             xe_ready_queue_summary(&cpu.ready));
     }
     // Parked fibers are the interesting half: the cycle is whatever they are
     // all waiting for.
     int listed = 0;
-    for (XThread* t = cpu.blocked_head; t && listed < 8;
-         t = t->scheduler_links().ready_next, ++listed) {
+    for (xe_ready_link* link = cpu.blocked.first; link && listed < 8;
+         link = link->next, ++listed) {
+      XThread* const t = ThreadOf(link);
       auto& links = t->scheduler_links();
       XObject* obj = t->cooperative_wait_object();
       auto* context = t->thread_state()->context();
+      char shape[128];
       int64_t due_in = links.wait_deadline_ms
                            ? int64_t(links.wait_deadline_ms) - int64_t(now_ms)
                            : -1;
@@ -1693,14 +1588,15 @@ void GuestScheduler::ReportNoProgress() {
           t->thread_id(), t->thread_name(),
           uint32_t(context->last_safepoint_pc), uint32_t(context->lr),
           WaitObjectKind(obj), static_cast<const void*>(obj),
-          FormatWaitShape(links), links.wait_gated ? 1 : 0,
+          FormatWaitShape(links, shape), links.wait_gated ? 1 : 0,
           links.wait_alertable ? 1 : 0, links.wait_epoch, due_in);
     }
     // Ready-but-not-running fibers matter too: a queue that never drains
     // means the CPU is rotating between the same few spinners.
     for (int prio = 31; prio >= 0; --prio) {
-      for (XThread* t = cpu.ready_head[prio]; t;
-           t = t->scheduler_links().ready_next) {
+      for (xe_ready_link* link = cpu.ready.levels[prio].first; link;
+           link = link->next) {
+        XThread* const t = ThreadOf(link);
         auto* context = t->thread_state()->context();
         XELOGW(
             "    ready   tid={:08X} '{}' last_safepoint={:08X} lr={:08X} "
@@ -1786,7 +1682,7 @@ void GuestScheduler::WatchdogLoop() {
           uint32_t(kpcr->current_irql), uint32_t(context->preempt_requested),
           running->scheduler_links().preempt_defers_irql,
           running->scheduler_links().preempt_defers_lock,
-          cpus_[i].ready_summary.load());
+          xe_ready_queue_summary(&cpus_[i].ready));
     }
   }
 }

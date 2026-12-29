@@ -169,25 +169,25 @@ bool SetTlsValue(TlsHandle handle, uintptr_t value);
 // only used by XboxkrnlModule::XboxkrnlModule
 class HighResolutionTimer {
   HighResolutionTimer(std::chrono::milliseconds interval,
-                      TimerQueueWaitItem::Callback callback, void* userdata)
-      : wait_item_(QueueTimerRecurring(
-            callback, userdata, TimerQueueWaitItem::clock::now(), interval)) {}
+                      TimerCallback callback, void* userdata)
+      : timer_(QueueTimerRecurring(callback, userdata, TimerClock::now(),
+                                   interval)) {}
 
  public:
-  ~HighResolutionTimer() { wait_item_->Disarm(); }
+  ~HighResolutionTimer() { timer_.Disarm(); }
 
   // Creates a new repeating timer with the given period.
   // The given function will be called back as close to the given period as
   // possible.
   static std::unique_ptr<HighResolutionTimer> CreateRepeating(
-      std::chrono::milliseconds period, TimerQueueWaitItem::Callback callback,
+      std::chrono::milliseconds period, TimerCallback callback,
       void* userdata) {
     return std::unique_ptr<HighResolutionTimer>(
         new HighResolutionTimer(period, callback, userdata));
   }
 
  private:
-  std::shared_ptr<TimerQueueWaitItem> wait_item_;
+  TimerRef timer_;
 };
 
 // Results for a WaitHandle operation.
@@ -351,46 +351,25 @@ class Mutant : public WaitHandle {
 // https://msdn.microsoft.com/en-us/library/windows/desktop/ms687012(v=vs.85).aspx
 class Timer : public WaitHandle {
  public:
-  // Make vtable entries for both so we can defer conversions and only do them
-  // if really necessary (let the calling code what clock it prefers). Windows
-  // kernel sync primitives will work with WinSystemClock while our own
-  // implementation works with steady_clock.
   using WClock_ = xe::chrono::WinSystemClock;
-  using GClock_ = std::chrono::steady_clock;  // generic
 
-  // Creates a timer whose state remains signaled until SetOnce() or
-  // SetRepeating() is called to establish a new due time.
+  // Creates a timer whose state remains signaled until Set() is
+  // called to establish a new due time.
   static std::unique_ptr<Timer> CreateManualResetTimer();
 
   // Creates a timer whose state remains signaled until a thread completes a
   // wait operation on the timer object.
   static std::unique_ptr<Timer> CreateSynchronizationTimer();
 
-  // Activates the specified waitable timer. When the due time arrives, the
-  // timer is signaled and the thread that set the timer calls the optional
-  // completion routine.
+  // Activates the timer. When the due time arrives, it is signaled and the
+  // optional callback is called on the timer queue's thread, which it must not
+  // hold up. With a period other than 0 it does so again each time that
+  // elapses, until the timer is canceled or set again.
   // Returns true on success.
-  virtual bool SetOnceAfter(xe::chrono::hundrednanoseconds rel_time,
-                            std::function<void()> opt_callback = nullptr) = 0;
-  virtual bool SetOnceAt(WClock_::time_point due_time,
-                         std::function<void()> opt_callback = nullptr) = 0;
-  virtual bool SetOnceAt(GClock_::time_point due_time,
-                         std::function<void()> opt_callback = nullptr) = 0;
-
-  // Activates the specified waitable timer. When the due time arrives, the
-  // timer is signaled and the thread that set the timer calls the optional
-  // completion routine. A periodic timer automatically reactivates each time
-  // the period elapses, until the timer is canceled or reset.
-  // Returns true on success.
-  virtual bool SetRepeatingAfter(
-      xe::chrono::hundrednanoseconds rel_time, std::chrono::milliseconds period,
-      std::function<void()> opt_callback = nullptr) = 0;
-  virtual bool SetRepeatingAt(WClock_::time_point due_time,
-                              std::chrono::milliseconds period,
-                              std::function<void()> opt_callback = nullptr) = 0;
-  virtual bool SetRepeatingAt(GClock_::time_point due_time,
-                              std::chrono::milliseconds period,
-                              std::function<void()> opt_callback = nullptr) = 0;
+  virtual bool Set(WClock_::time_point due_time,
+                   std::chrono::milliseconds period,
+                   TimerCallback callback = nullptr,
+                   void* userdata = nullptr) = 0;
 
   // Stops the timer before it can be set to the signaled state and cancels
   // outstanding callbacks. Threads performing a wait operation on the timer
@@ -468,12 +447,9 @@ class Thread : public WaitHandle {
   // process of a thread.
   virtual void set_affinity_mask(uint64_t new_affinity_mask) = 0;
 
-  // Adds a user-mode asynchronous procedure call request to the thread queue.
-  // When a user-mode APC is queued, the thread is not directed to call the APC
-  // function unless it is in an alertable state. After the thread is in an
-  // alertable state, the thread handles all pending APCs in first in, first out
-  // (FIFO) order, and the wait operation returns WaitResult::kUserCallback.
-  virtual void QueueUserCallback(std::function<void()> callback) = 0;
+  // Ends the thread's alertable wait, which returns WaitResult::kUserCallback.
+  // Elsewhere than on Windows it is a signal, which a wait may go on after.
+  virtual void InterruptAlertableWait() = 0;
 
   // Decrements a thread's suspend count. When the suspend count is decremented
   // to zero, the execution of the thread is resumed.

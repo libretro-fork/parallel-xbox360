@@ -11,7 +11,7 @@
 struct test_state {
   retro_atomic_int_t calls = 0;
   retro_eventcount_t changed;
-  std::shared_ptr<xe::threading::TimerQueueWaitItem> self;
+  xe::threading::TimerRef self;
 };
 
 static bool await_call(test_state *state, int wanted) {
@@ -32,7 +32,7 @@ static bool await_call(test_state *state, int wanted) {
 
 int main() {
   using namespace xe::threading;
-  using clock = TimerQueueWaitItem::clock;
+  using clock = TimerClock;
   test_state state;
   CHECK(retro_eventcount_init(&state.changed));
   auto retained = QueueTimerOnce([](void *) { CHECK(false); }, nullptr,
@@ -42,8 +42,8 @@ int main() {
   for (unsigned i = 0; i < 2000; ++i) {
     state.self = QueueTimerRecurring([](void *context) {
       test_state *value = static_cast<test_state *>(context);
-      value->self->Disarm();
-      value->self->Disarm();
+      value->self.Disarm();
+      value->self.Disarm();
       retro_atomic_fetch_add_int(&value->calls, 1);
       retro_eventcount_notify(&value->changed);
     }, &state, clock::now(), std::chrono::microseconds(1));
@@ -52,12 +52,12 @@ int main() {
     ResumeTimerQueueFromState();
     CHECK(await_call(&state, static_cast<int>(i + 1)));
     CHECK(PauseTimerQueueForState(2000000));
-    state.self->Disarm();
-    state.self.reset();
+    state.self.Disarm();
+    state.self = {};
   }
   ShutdownTimerQueue();
-  retained->Disarm();
-  retained.reset();
+  retained.Disarm();
+  retained = {};
   retro_eventcount_free(&state.changed);
   std::puts("PASS: 2000 timer pause/resume generations, self-cancel twice, shutdown paused and retained-item cancellation");
   return 0;

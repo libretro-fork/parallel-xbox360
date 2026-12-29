@@ -13,20 +13,18 @@
 #include "libretro/core_pause_gate.h"
 #include "libretro/core_io_mailbox.h"
 #include "libretro/core_address_table.h"
+#include "libretro/core_call_ring.h"
+#include "libretro/core_ready_list.h"
 #include "libretro/core_pointer_pool.h"
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
-#include "xenia/base/fifo.h"
 #include "xenia/base/threading.h"
 
 namespace xe {
@@ -227,22 +225,17 @@ class GuestScheduler {
 
   // Per-CPU dispatch state, each driven by its own host thread. Ready and
   // blocked fibers are intrusive FIFOs linked through
-  // XThread::scheduler_links().ready_next (a thread is in at most one list).
+  // XThread::scheduler_links().link (a thread is in at most one list).
   struct Cpu {
-    // Ready fibers by priority level, ready_summary flagging the non-empty
-    // levels so the highest ready priority is one bit scan away.
-    XThread* ready_head[32] = {};
-    XThread* ready_tail[32] = {};
-    std::atomic<uint32_t> ready_summary{0};
+    // Ready fibers by priority level. The summary is also read without lock_.
+    xe_ready_queue ready = {};
     // The fiber currently running on this CPU, for the preemption check.
     XThread* current_thread = nullptr;
     // Set under lock_ by a voluntary yield, so the next DequeueReady prefers
     // any other ready thread over the yielder, even a lower-priority one.
     XThread* yield_to_other = nullptr;
-    XThread* blocked_head = nullptr;
-    XThread* blocked_tail = nullptr;
-    XThread* suspended_head = nullptr;
-    XThread* suspended_tail = nullptr;
+    xe_ready_list blocked = {};
+    xe_ready_list suspended = {};
     XThread* exited_thread = nullptr;
     std::unique_ptr<xe::threading::Thread> host_thread;
     std::unique_ptr<xe::threading::Fiber> idle_fiber;
@@ -290,9 +283,6 @@ class GuestScheduler {
   void EnqueueReady(XThread* thread, int cpu_index,
                     bool yield_to_other = false);
   XThread* DequeueReady(int cpu_index);
-  // Highest-priority ready thread on |cpu| other than |except|, or null if
-  // |except| is the only ready thread. Used to honor a voluntary yield.
-  static XThread* HighestReadyExcept(const Cpu& cpu, XThread* except);
   void SwitchTo(XThread* next);
   void RereadyBlocked(int cpu_index);
   // Parks a thread whose suspend count is nonzero until Resume drops it.
@@ -309,17 +299,16 @@ class GuestScheduler {
   void IoWorkerLoop();
   // Queues a kConcurrent call, growing the pool when every worker is busy.
   bool EnqueuePoolCall(HostCall* call);
-  // Caller holds io_pool_lock_.
-  void StartPoolWorkerLocked();
-  void IoPoolWorkerLoop();
+  // Wakes one worker, or starts one with all of them at work.
+  void WakePoolWorker();
+  void IoPoolWorkerLoop(int index);
+  // Lets go of a call that no worker is left to run.
+  static void DropCall(HostCall* call);
+  void DropPoolCalls();
   // Runs one queued call. The record is not touched once the call is entered.
   void RunBlockingCall(HostCall* call);
-  // Unlinks |thread| from a singly-linked list (ready_next), fixing up tail.
-  static void UnlinkLocked(XThread*& head, XThread*& tail, XThread* thread);
-  // Appends to a singly-linked list (ready_next), fixing up tail.
-  static void LinkTailLocked(XThread*& head, XThread*& tail, XThread* thread);
-  // Prepends to a singly-linked list (ready_next), fixing up tail.
-  static void LinkHeadLocked(XThread*& head, XThread*& tail, XThread* thread);
+  // Takes |thread| out of the ready, blocked or suspended list it is in.
+  void UnlinkLocked(XThread* thread);
   // Links a thread into a CPU's ready list at its priority level, sets the
   // summary bit, and preempts the CPU's running fiber if outranked. Caller
   // holds lock_ and has set links.queued and links.cpu.
@@ -410,13 +399,15 @@ class GuestScheduler {
 
   // Pool for the calls a device lets overlap, grown on demand. The workers
   // sit blocked in a host read, so the bound is not a host core count.
-  static constexpr size_t kMaxIoPoolThreads = 4;
-  std::mutex io_pool_lock_;
-  std::condition_variable io_pool_cv_;
-  xe::Fifo<HostCall*> io_pool_queue_;
-  std::vector<std::unique_ptr<xe::threading::Thread>> io_pool_threads_;
-  // Pool workers currently inside a call, under io_pool_lock_.
-  size_t io_pool_busy_ = 0;
+  static constexpr int kMaxIoPoolThreads = 4;
+  struct IoPoolWorker {
+    std::once_flag once;
+    std::unique_ptr<xe::threading::Event> event;
+    std::unique_ptr<xe::threading::Thread> thread;
+  };
+  IoPoolWorker io_pool_[kMaxIoPoolThreads];
+  std::atomic<int> io_pool_count_{0};
+  xe_call_ring io_pool_calls_;
 };
 
 }  // namespace kernel

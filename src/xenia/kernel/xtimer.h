@@ -51,6 +51,8 @@ class XTimer : public XObject {
  private:
   // Callers must cancel the host timer first.
   void RemoveApc();
+  // On the timer queue's thread.
+  void Expire();
 
   std::unique_ptr<xe::threading::Timer> timer_;
   // Guest scheduler only. Set by the expiry callback, so a waiter it wakes
@@ -61,6 +63,14 @@ class XTimer : public XObject {
   // Reused across expiries like the KAPC a KTIMER embeds.
   uint32_t apc_ptr_ = 0;
   object_ref<XThread> apc_thread_;
+
+  // What an expiry does besides. Only changed while the host timer is not set.
+  uint32_t dpc_ = 0;
+  bool periodic_ = false;
+
+  // Of the timers there are, under a lock of their own.
+  XTimer* next_live_ = nullptr;
+  XTimer* previous_live_ = nullptr;
 };
 
 }  // namespace kernel

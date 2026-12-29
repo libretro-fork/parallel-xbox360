@@ -423,61 +423,13 @@ std::unique_ptr<Mutant> Mutant::Create(bool initial_owner) {
 
 class Win32Timer : public Win32Handle<Timer> {
   using WClock_ = Timer::WClock_;
-  using GClock_ = Timer::GClock_;
 
  public:
   explicit Win32Timer(HANDLE handle) : Win32Handle(handle) {}
   ~Win32Timer() { Cancel(); }
 
-  bool SetOnceAfter(xe::chrono::hundrednanoseconds rel_time,
-                    std::function<void()> opt_callback) override {
-    return SetOnceAt(WClock_::now() + rel_time, std::move(opt_callback));
-  }
-  bool SetOnceAt(GClock_::time_point due_time,
-                 std::function<void()> opt_callback) override {
-    return SetOnceAt(date::clock_cast<WClock_>(due_time),
-                     std::move(opt_callback));
-  }
-  bool SetOnceAt(WClock_::time_point due_time,
-                 std::function<void()> opt_callback) override {
-    return Set(due_time, std::chrono::milliseconds::zero(),
-               std::move(opt_callback));
-  }
-
-  bool SetRepeatingAfter(
-      xe::chrono::hundrednanoseconds rel_time, std::chrono::milliseconds period,
-      std::function<void()> opt_callback = nullptr) override {
-    return SetRepeatingAt(WClock_::now() + rel_time, period,
-                          std::move(opt_callback));
-  }
-  bool SetRepeatingAt(GClock_::time_point due_time,
-                      std::chrono::milliseconds period,
-                      std::function<void()> opt_callback = nullptr) override {
-    return SetRepeatingAt(date::clock_cast<WClock_>(due_time), period,
-                          std::move(opt_callback));
-  }
-  bool SetRepeatingAt(WClock_::time_point due_time,
-                      std::chrono::milliseconds period,
-                      std::function<void()> opt_callback) override {
-    return Set(due_time, period, std::move(opt_callback));
-  }
-
-  bool Cancel() override {
-    // Disarm outside mutex_, a running callback takes it to copy callback_.
-    std::shared_ptr<TimerQueueWaitItem> wait_item;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      wait_item = wait_item_;
-    }
-    if (wait_item) {
-      wait_item->Disarm();
-    }
-    return CancelWaitableTimer(handle_) ? true : false;
-  }
-
- private:
   bool Set(WClock_::time_point due_time, std::chrono::milliseconds period,
-           std::function<void()> opt_callback) {
+           TimerCallback callback, void* userdata) override {
     // The handle carries the signaled state, the timer queue delivers the
     // callback, an APC routine would need the arming thread to wait alertably.
     Cancel();
@@ -490,34 +442,29 @@ class Win32Timer : public Win32Handle<Timer> {
                           NULL, false)) {
       return false;
     }
-    if (opt_callback) {
-      callback_ = std::move(opt_callback);
-      auto due = date::clock_cast<GClock_>(due_time);
-      if (period.count()) {
-        wait_item_ = QueueTimerRecurring(&CompletionRoutine, this, due, period);
-      } else {
-        wait_item_ = QueueTimerOnce(&CompletionRoutine, this, due);
-      }
+    if (!callback) {
+      return true;
     }
-    return true;
+    timer_ = QueueTimerRecurring(
+        callback, userdata, date::clock_cast<TimerClock>(due_time), period);
+    return bool(timer_);
   }
 
-  static void CompletionRoutine(void* userdata) {
-    auto timer = static_cast<Win32Timer*>(userdata);
-    // As the callback may reset the timer, store local.
-    std::function<void()> callback;
+  bool Cancel() override {
+    // Disarmed outside mutex_, which a running callback that sets the timer
+    // again takes.
+    TimerRef timer;
     {
-      std::lock_guard<std::mutex> lock(timer->mutex_);
-      callback = timer->callback_;
+      std::lock_guard<std::mutex> lock(mutex_);
+      timer = timer_;
     }
-    if (callback) {
-      callback();
-    }
+    timer.Disarm();
+    return CancelWaitableTimer(handle_) ? true : false;
   }
 
+ private:
   std::mutex mutex_;
-  std::function<void()> callback_;
-  std::shared_ptr<TimerQueueWaitItem> wait_item_;
+  TimerRef timer_;
 };
 
 std::unique_ptr<Timer> Timer::CreateManualResetTimer() {
@@ -571,18 +518,8 @@ class Win32Thread : public Win32Handle<Thread> {
     SetThreadAffinityMask(handle_, new_affinity_mask);
   }
 
-  struct ApcData {
-    std::function<void()> callback;
-  };
-  static void NTAPI DispatchApc(ULONG_PTR parameter) {
-    auto apc_data = reinterpret_cast<ApcData*>(parameter);
-    apc_data->callback();
-    delete apc_data;
-  }
-
-  void QueueUserCallback(std::function<void()> callback) override {
-    auto apc_data = new ApcData({std::move(callback)});
-    QueueUserAPC(DispatchApc, handle_, reinterpret_cast<ULONG_PTR>(apc_data));
+  void InterruptAlertableWait() override {
+    QueueUserAPC([](ULONG_PTR) {}, handle_, 0);
   }
 
   bool Resume(uint32_t* out_previous_suspend_count = nullptr) override {

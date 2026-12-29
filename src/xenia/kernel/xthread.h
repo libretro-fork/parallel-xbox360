@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "libretro/core_ready_list.h"
 #include "xenia/base/mutex.h"
 #if !XE_PLATFORM_WIN32
 #include <condition_variable>
@@ -711,7 +712,7 @@ class XThread : public XObject, public cpu::Thread {
   // touched under its lock. Embedding them here keeps the queue operations
   // allocation-free. A thread is in at most one of the ready or blocked lists.
   struct SchedulerLinks {
-    XThread* ready_next = nullptr;  // link for the ready OR blocked list
+    xe_ready_link link = {};        // in the ready, blocked or suspended list
     int cpu = -1;                   // CPU owning the list we are on
     int queued_prio = 0;     // priority level of the ready list we are on
     bool queued = false;     // in the ready list
@@ -862,7 +863,7 @@ class XThread : public XObject, public cpu::Thread {
   std::unique_ptr<xe::threading::Fiber> fiber_;
   xe::threading::Fiber* active_fiber_ = nullptr;
   std::unique_ptr<UserMode> user_mode_;
-  SchedulerLinks scheduler_links_;
+  SchedulerLinks scheduler_links_{{nullptr, nullptr, this}};
   // Set by the first ReclaimExited so both terminal paths reclaim once.
   std::atomic<bool> self_reference_dropped_{false};
   // Owned by XObject::Enter/LeaveCooperativeWait.

@@ -435,9 +435,10 @@ from what is none.
 pulse with nobody run in between, a set and a reset at once, headers the title
 writes itself, a semaphore where an event was, a thread that ends with a read
 still pending, requests issued as soon as the last one's status is there, and critical
-sections that are entered before they are initialized. The last group has a name whose
+sections that are entered before they are initialized. The eighth group has a name whose
 first handle is closed, one object given twice to a wait, listeners that are closed, and
-procedure calls taken back before they run. A number after the test's name runs one group.
+procedure calls taken back before they run. The last two have timers that come due
+and are set again, and host calls with three of the I/O workers held up. A number after the test's name runs one group.
 
 `run_guest_music_tests.sh` and `.cmd` send the music player's messages as a title
 does, with silent songs and a sound device that takes blocks when it is let: lists,
@@ -474,6 +475,8 @@ of random control flow against following each on its own, and `core_edram_owners
 `core_edram_owners.h` against an owner for every tile. `run_render_target_collection_tests.sh`
 does so for the render target cache itself: what 40000 draws take from each other, the
 transfers they ask for, and depth that is kept.
+`core_ready_list_test.c` holds `core_ready_list.h` against plain arrays through 100000
+changes.
 `core_kernel_lists_test.c` holds `core_fifo.h`, `core_timer_heap.h`, `core_object_names.h`
 and `core_code_entries.h` against plain lists through 100000 random steps or more each.
 `core_code_lists_test.c` does the same for `core_address_map.h`, `core_code_ranges.h` and
@@ -1572,14 +1575,11 @@ Git into the test output directory and is absent from production. These are byte
 checks, not gameplay or throughput measurements.
 
 
-The timer admission replacement retains the existing deadline, recurring timer,
-cancellation and pause rules. Its C89 queue reserves caller-owned storage once,
-publishes a complete record once, and retires borrowed spans in batches. It does
-not claim that all active timer-list allocations or service locks are removed.
-
-`run_mpsc_records_tests.cmd/.sh` checks the C89 bounded admission queue:
-156,000 variable-span records, publication gaps, full capacity, counter wrap,
-stop/wake races and borrowed payload ownership. Linux enables ASan/UBSan.
+`run_scheduler_queue_tests.cmd/.sh` covers `core_timer_queue.h` and
+`core_call_ring.h`, under the address and the thread sanitizer: timers in the order
+they are due, repeated, ended by others and by themselves, 3000 added while the queue
+is paused, and some that outlive it; and calls of four threads to four workers, each
+run once, with three of the workers held up.
 `run_queue_services_tests.cmd/.sh` tests the actual timer service and frontend
 logging bridge: 1,024 queued cancellations, shutdown/reinitialization, concurrent
 borrowed warnings, bounded formatting and recursive callback rejection. Routine

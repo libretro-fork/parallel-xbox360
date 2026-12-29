@@ -845,7 +845,7 @@ template <>
 class PosixCondition<Timer> final : public PosixConditionBase {
  public:
   explicit PosixCondition(bool manual_reset)
-      : callback_(nullptr), signal_(false), manual_reset_(manual_reset) {}
+      : signal_(false), manual_reset_(manual_reset) {}
 
   ~PosixCondition() override { Cancel(); }
 
@@ -856,40 +856,28 @@ class PosixCondition<Timer> final : public PosixConditionBase {
     return true;
   }
 
-  void SetOnce(std::chrono::steady_clock::time_point due_time,
-               std::function<void()> opt_callback) {
+  bool Set(std::chrono::steady_clock::time_point due_time,
+           std::chrono::milliseconds period, TimerCallback callback,
+           void* userdata) {
     Cancel();
 
     std::lock_guard lock(mutex_);
 
-    callback_ = std::move(opt_callback);
+    callback_ = callback;
+    userdata_ = userdata;
     signal_ = false;
-    wait_item_ = QueueTimerOnce(&CompletionRoutine, this, due_time);
-  }
-
-  void SetRepeating(std::chrono::steady_clock::time_point due_time,
-                    std::chrono::milliseconds period,
-                    std::function<void()> opt_callback) {
-    Cancel();
-
-    std::lock_guard lock(mutex_);
-
-    callback_ = std::move(opt_callback);
-    signal_ = false;
-    wait_item_ =
-        QueueTimerRecurring(&CompletionRoutine, this, due_time, period);
+    timer_ = QueueTimerRecurring(&CompletionRoutine, this, due_time, period);
+    return bool(timer_);
   }
 
   void Cancel() {
     // Disarmed outside mutex_, which a running callback takes.
-    std::shared_ptr<TimerQueueWaitItem> wait_item;
+    TimerRef timer;
     {
       std::lock_guard lock(mutex_);
-      wait_item = wait_item_;
+      timer = timer_;
     }
-    if (wait_item) {
-      wait_item->Disarm();
-    }
+    timer.Disarm();
   }
 
   [[nodiscard]] void* native_handle() const override {
@@ -903,13 +891,15 @@ class PosixCondition<Timer> final : public PosixConditionBase {
     auto timer = static_cast<PosixCondition*>(userdata);
     timer->Signal();
     // As the callback may reset the timer, store local.
-    std::function<void()> callback;
+    TimerCallback callback;
+    void* callback_userdata;
     {
       std::lock_guard lock(timer->mutex_);
       callback = timer->callback_;
+      callback_userdata = timer->userdata_;
     }
     if (callback) {
-      callback();
+      callback(callback_userdata);
     }
   }
 
@@ -919,8 +909,9 @@ class PosixCondition<Timer> final : public PosixConditionBase {
       signal_ = false;
     }
   }
-  std::shared_ptr<TimerQueueWaitItem> wait_item_;
-  std::function<void()> callback_;
+  TimerRef timer_;
+  TimerCallback callback_ = nullptr;
+  void* userdata_ = nullptr;
   bool signal_;  // Protected by mutex_
   const bool manual_reset_;
 };
@@ -1289,10 +1280,8 @@ class PosixCondition<Thread> final : public PosixConditionBase {
 #endif
   }
 
-  void QueueUserCallback(std::function<void()> callback) {
+  void InterruptAlertableWait() {
     WaitStarted();
-    std::unique_lock lock(callback_mutex_);
-    user_callback_ = std::move(callback);
 #if XE_PLATFORM_MAC
     // No pthread_sigqueue on macOS, use pthread_kill (no si_value payload).
     pthread_kill(thread_, GetSystemSignal(SignalType::kThreadUserCallback));
@@ -1307,11 +1296,6 @@ class PosixCondition<Thread> final : public PosixConditionBase {
     pthread_sigqueue(thread_, GetSystemSignal(SignalType::kThreadUserCallback),
                      value);
 #endif
-  }
-
-  void CallUserCallback() const {
-    std::unique_lock lock(callback_mutex_);
-    user_callback_();
   }
 
   bool Resume(uint32_t* out_previous_suspend_count = nullptr) {
@@ -1477,9 +1461,7 @@ class PosixCondition<Thread> final : public PosixConditionBase {
   std::atomic<bool> joined_;
   SuspendGate suspend_gate_;
   mutable std::mutex state_mutex_;
-  mutable std::mutex callback_mutex_;
   mutable std::condition_variable state_signal_;
-  std::function<void()> user_callback_;
 #if XE_PLATFORM_ANDROID
   // Name accessible via name() on Android before API 26 which added
   // pthread_getname_np.
@@ -1673,45 +1655,14 @@ std::unique_ptr<Mutant> Mutant::Create(bool initial_owner) {
 }
 
 class PosixTimer final : public PosixConditionHandle<Timer> {
-  using WClock_ = WClock_;
-  using GClock_ = GClock_;
-
  public:
   explicit PosixTimer(bool manual_reset) : PosixConditionHandle(manual_reset) {}
   ~PosixTimer() override = default;
 
-  bool SetOnceAfter(xe::chrono::hundrednanoseconds rel_time,
-                    std::function<void()> opt_callback = nullptr) override {
-    return SetOnceAt(GClock_::now() + rel_time, std::move(opt_callback));
-  }
-  bool SetOnceAt(WClock_::time_point due_time,
-                 std::function<void()> opt_callback = nullptr) override {
-    return SetOnceAt(date::clock_cast<GClock_>(due_time),
-                     std::move(opt_callback));
-  };
-  bool SetOnceAt(GClock_::time_point due_time,
-                 std::function<void()> opt_callback = nullptr) override {
-    handle_.SetOnce(due_time, std::move(opt_callback));
-    return true;
-  }
-
-  bool SetRepeatingAfter(
-      xe::chrono::hundrednanoseconds rel_time, std::chrono::milliseconds period,
-      std::function<void()> opt_callback = nullptr) override {
-    return SetRepeatingAt(GClock_::now() + rel_time, period,
-                          std::move(opt_callback));
-  }
-  bool SetRepeatingAt(WClock_::time_point due_time,
-                      std::chrono::milliseconds period,
-                      std::function<void()> opt_callback = nullptr) override {
-    return SetRepeatingAt(date::clock_cast<GClock_>(due_time), period,
-                          std::move(opt_callback));
-  }
-  bool SetRepeatingAt(GClock_::time_point due_time,
-                      std::chrono::milliseconds period,
-                      std::function<void()> opt_callback = nullptr) override {
-    handle_.SetRepeating(due_time, period, std::move(opt_callback));
-    return true;
+  bool Set(WClock_::time_point due_time, std::chrono::milliseconds period,
+           TimerCallback callback, void* userdata) override {
+    return handle_.Set(date::clock_cast<TimerClock>(due_time), period, callback,
+                       userdata);
   }
   bool Cancel() override {
     handle_.Cancel();
@@ -1766,9 +1717,7 @@ class PosixThread final : public PosixConditionHandle<Thread> {
     handle_.set_priority(new_priority);
   }
 
-  void QueueUserCallback(std::function<void()> callback) override {
-    handle_.QueueUserCallback(std::move(callback));
-  }
+  void InterruptAlertableWait() override { handle_.InterruptAlertableWait(); }
 
   bool Resume(uint32_t* out_previous_suspend_count) override {
     return handle_.Resume(out_previous_suspend_count);
@@ -1939,23 +1888,9 @@ static void signal_handler(int signal, siginfo_t* info, void* /*context*/) {
       }
       current_thread_->WaitSuspended();
     } break;
-    case SignalType::kThreadUserCallback: {
-#if XE_PLATFORM_MAC
-      // macOS: no si_value payload when using pthread_kill.
-      if (alertable_state_ && current_thread_) {
-        auto& condition =
-            static_cast<PosixCondition<Thread>&>(current_thread_->condition());
-        condition.CallUserCallback();
-      }
-#else
-      assert_not_null(info->si_value.sival_ptr);
-      auto p_thread =
-          static_cast<PosixCondition<Thread>*>(info->si_value.sival_ptr);
-      if (alertable_state_) {
-        p_thread->CallUserCallback();
-      }
-#endif
-    } break;
+    case SignalType::kThreadUserCallback:
+      // That it came is all there is to it.
+      break;
 #if XE_PLATFORM_ANDROID
     case SignalType::kThreadTerminate: {
       pthread_exit(reinterpret_cast<void*>(-1));

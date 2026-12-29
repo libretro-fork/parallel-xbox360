@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A game's timers take no memory each time they are set and each time they come due, once there have been a few. It was up to three allocations for setting one and another for each time it expired.
+- A game never loses a timer. No more than 512 could be on their way to the thread that calls them, and one that found no room never came.
+- When a timer comes due, the game's own record of it is changed before a waiting thread wakes. A thread could still see it as set, or an old signal could come back after it was used.
+- The timer queue is C89 (`libretro/core_timer_queue.h`), and so are the guest scheduler's lists (`libretro/core_ready_list.h`). A thread is taken out of its list at once, where the list was walked to find it, and waiting threads that stay so are left where they are.
+- The workers that read files for the game take their calls from a ring without a lock (`libretro/core_call_ring.h`), which had a mutex and a condition variable.
 - The `cache:` drives are there again after a game starts another executable of its own. They have been missing since the emulator reports a failed restart instead of ending the process.
 - The functions of a game are found in C89 (`libretro/core_code_scan.h`), and nothing outside the image is read whatever its code and headers say. Each is marked in a bitmap, where a list held every call's target and was sorted; the helpers that save registers are found in one pass instead of three. In Dead or Alive 4 it finds the same 21,411 functions in about 60% of the time.
 - The threads that compile them before the game starts take them from a queue without a lock (`libretro/core_code_queue.h`).

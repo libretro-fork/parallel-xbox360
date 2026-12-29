@@ -1515,11 +1515,11 @@ uint32_t xeInsertQueueApcAndWake(XThread* thread, XAPC* apc, uint32_t arg1,
   if (!xeKeInsertQueueApc(apc, arg1, arg2, 0, context)) {
     return 0;
   }
-  // Awaken a sleeping alertable thread to process real apcs. A host thread gets
-  // a no-op user callback to break its wait, a fiber gets a scheduler poke so
+  // Awaken a sleeping alertable thread to process real apcs. A host thread has
+  // its wait broken, a fiber gets a scheduler poke so
   // its alertable poll re-runs.
   if (thread->thread()) {
-    thread->thread()->QueueUserCallback([]() {});
+    thread->thread()->InterruptAlertableWait();
   } else {
     context->kernel_state->guest_scheduler()->WakeAll();
   }

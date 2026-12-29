@@ -9,9 +9,7 @@
 
 #include "xenia/kernel/xtimer.h"
 
-#include <algorithm>
 #include <mutex>
-#include <vector>
 
 #include "xenia/base/logging.h"
 #include "xenia/base/mutex.h"
@@ -22,29 +20,31 @@
 namespace xe {
 namespace kernel {
 
-namespace {
-// Leaked so they outlive static destruction.
-std::mutex& LiveTimersLock() {
-  static auto* lock = new std::mutex;
+// The timers there are.
+static std::mutex& LiveTimersLock() {
+  // Leaked so it outlives static destruction.
+  static auto* const lock = new std::mutex;
   return *lock;
 }
-std::vector<XTimer*>& LiveTimers() {
-  static auto* timers = new std::vector<XTimer*>;
-  return *timers;
-}
-}  // namespace
+static XTimer* live_timers = nullptr;
 
 XTimer::XTimer(KernelState* kernel_state, bool host_object)
     : XObject(kernel_state, kObjectType, host_object) {
   std::lock_guard<std::mutex> lock(LiveTimersLock());
-  LiveTimers().push_back(this);
+  next_live_ = live_timers;
+  if (next_live_) {
+    next_live_->previous_live_ = this;
+  }
+  live_timers = this;
 }
 
 XTimer::~XTimer() {
   {
     std::lock_guard<std::mutex> lock(LiveTimersLock());
-    auto& timers = LiveTimers();
-    timers.erase(std::remove(timers.begin(), timers.end(), this), timers.end());
+    (previous_live_ ? previous_live_->next_live_ : live_timers) = next_live_;
+    if (next_live_) {
+      next_live_->previous_live_ = previous_live_;
+    }
   }
   if (timer_) {
     timer_->Cancel();
@@ -82,7 +82,7 @@ void XTimer::CancelAll() {
   // Global lock first, as ~XTimer is entered holding it.
   auto global_lock = xe::global_critical_region::AcquireDirect();
   std::lock_guard<std::mutex> lock(LiveTimersLock());
-  for (XTimer* timer : LiveTimers()) {
+  for (XTimer* timer = live_timers; timer; timer = timer->next_live_) {
     if (timer->timer_) {
       timer->Cancel();
     }
@@ -128,10 +128,6 @@ X_STATUS XTimer::SetTimer(int64_t due_time, uint32_t period_ms,
     signal_->Reset();
   }
 
-  // This callback will only be issued when the timer is fired.
-  // Capture values by value to avoid racing with a future SetTimer() call.
-  XThread* cb_thread = nullptr;
-  uint32_t cb_apc = 0;
   if (routine) {
     if (!apc_ptr_) {
       apc_ptr_ = memory()->SystemHeapAlloc(XAPC::kSize);
@@ -144,59 +140,15 @@ X_STATUS XTimer::SetTimer(int64_t due_time, uint32_t period_ms,
                                 apc_thread_->guest_object(),
                                 XAPC::kOwnedKernelRoutine, 0, routine, 1,
                                 routine_arg);
-    cb_thread = apc_thread_.get();
-    cb_apc = apc_ptr_;
   }
-  std::function<void()> callback = nullptr;
-  const uint32_t native = guest_object();
-  if (routine || signal_ || dpc || native) {
-    // Signal and unwait cooperative waiters, as the timer DPC does.
-    xe::threading::Event* signal = signal_.get();
-    const bool periodic = period_ms != 0;
-    callback = [this, signal, cb_thread, cb_apc, routine, routine_arg, dpc,
-                native, periodic]() {
-      if (signal) {
-        signal->Set();
-      }
-      if (native) {
-        // Signal the guest KTIMER. A one-shot expiry also leaves the timer
-        // queue.
-        auto header = memory()->TranslateVirtual<X_DISPATCH_HEADER*>(native);
-        header->signal_state = 1;
-        if (!periodic) {
-          header->inserted = 0;
-        }
-      }
-      if (dpc) {
-        // The time it expired at is the DPC's system arguments.
-        const uint64_t time = xe::Clock::QueryGuestSystemTime();
-        kernel_state()->QueueDpc(dpc, uint32_t(time), uint32_t(time >> 32));
-      }
-      if (cb_thread) {
-        // Queue APC to call back routine with (arg, low, high).
-        // It'll be executed on the thread that requested the timer.
-        uint64_t time = xe::Clock::QueryGuestSystemTime();
-        uint32_t time_low = static_cast<uint32_t>(time);
-        uint32_t time_high = static_cast<uint32_t>(time >> 32);
-        XELOGD(
-            "XTimer enqueuing timer callback to {:08X}({:08X}, {:08X}, "
-            "{:08X})",
-            routine, routine_arg, time_low, time_high);
-        cb_thread->InsertOwnedApc(cb_apc, time_low, time_high);
-      }
-      if (signal) {
-        WakeCooperativeWaiters();
-      }
-    };
-  }
-
-  bool result;
-  if (!period_ms) {
-    result = timer_->SetOnceAt(due_tp, std::move(callback));
-  } else {
-    result = timer_->SetRepeatingAt(
-        due_tp, std::chrono::milliseconds(period_ms), std::move(callback));
-  }
+  dpc_ = dpc;
+  periodic_ = period_ms != 0;
+  const bool expires = routine || signal_ || dpc || guest_object();
+  const bool result = timer_->Set(
+      due_tp, std::chrono::milliseconds(period_ms),
+      expires ? [](void* timer) { static_cast<XTimer*>(timer)->Expire(); }
+              : xe::threading::TimerCallback(nullptr),
+      this);
 
   if (resume) {
     XThread::SetLastError(X_ERROR_NOT_SUPPORTED);
@@ -204,6 +156,37 @@ X_STATUS XTimer::SetTimer(int64_t due_time, uint32_t period_ms,
   }
 
   return result ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
+}
+
+void XTimer::Expire() {
+  if (const uint32_t native = guest_object()) {
+    // Signal the guest KTIMER. A one-shot expiry also leaves the timer queue.
+    // Before anyone is woken, who may look at it or set it again.
+    auto header = memory()->TranslateVirtual<X_DISPATCH_HEADER*>(native);
+    header->signal_state = 1;
+    if (!periodic_) {
+      header->inserted = 0;
+    }
+  }
+  // Signal and unwait cooperative waiters, as the timer DPC does.
+  if (signal_) {
+    signal_->Set();
+  }
+  if (dpc_ || apc_thread_) {
+    // The time it expired at is the system arguments of either.
+    const uint64_t time = xe::Clock::QueryGuestSystemTime();
+    const uint32_t low = uint32_t(time), high = uint32_t(time >> 32);
+    if (dpc_) {
+      kernel_state()->QueueDpc(dpc_, low, high);
+    }
+    if (apc_thread_) {
+      // Its routine is executed on the thread that set the timer.
+      apc_thread_->InsertOwnedApc(apc_ptr_, low, high);
+    }
+  }
+  if (signal_) {
+    WakeCooperativeWaiters();
+  }
 }
 
 X_STATUS XTimer::Cancel() {

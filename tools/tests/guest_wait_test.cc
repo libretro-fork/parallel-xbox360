@@ -357,6 +357,64 @@ static void Lists() {
   }
 }
 
+// Timers as they come due, again and again, set anew, and taken back.
+static void Timers() {
+  const uint32_t timer = scratch + 0x200, at = scratch + 0x310;
+  for (uint32_t type = 0; type < 2; ++type) {
+    const bool manual = !type;
+    Call("KeInitializeTimerEx", {timer, type, 0});
+    CHECK(WaitObject(timer, at, 0) == kTimeout);
+    for (unsigned i = 0; i < 20; ++i) {
+      const uint64_t start = xe::Clock::QueryHostUptimeMillis();
+      CHECK(!Call("KeSetTimerEx", {timer, uint64_t(Ms(100000)), 0, 0}));
+      CHECK(Call("KeSetTimerEx", {timer, uint64_t(Ms(3)), 0, 0}) == 1);
+      CHECK(!WaitObject(timer, at, 10000));
+      CHECK(xe::Clock::QueryHostUptimeMillis() - start >= 2);
+      CHECK(WaitObject(timer, at, 0) == (manual ? 0 : kTimeout));
+      CHECK(!Call("KeCancelTimer", {timer}));
+    }
+    CHECK(!Call("KeSetTimerEx", {timer, uint64_t(Ms(20)), 0, 0}));
+    CHECK(Call("KeCancelTimer", {timer}) == 1);
+    CHECK(WaitObject(timer, at, 40) == kTimeout);
+    // One that is late starts at once.
+    CHECK(!Call("KeSetTimerEx", {timer, 0, 2, 0}));
+    for (unsigned i = 0; i < 20; ++i) CHECK(!WaitObject(timer, at, 10000));
+    CHECK(Call("KeCancelTimer", {timer}) == 1);
+  }
+}
+
+// Host calls that threads hand to the I/O workers. Three that take long hold up
+// none of the others.
+static void Posted() {
+  using Class = xe::kernel::GuestScheduler::BlockingCallClass;
+  auto* scheduler = emulator->kernel_state()->guest_scheduler();
+  const uint32_t at = scratch + 0x310;
+  std::atomic<unsigned> ran{0}, held{0};
+  std::atomic<bool> release{false};
+  const auto wait_for = [&](std::atomic<unsigned>& value, unsigned wanted) {
+    for (unsigned i = 0; value.load() != wanted; ++i) {
+      CHECK(i < 10000);
+      Sleep(at, 1);
+    }
+  };
+  for (unsigned i = 0; i < 3; ++i) {
+    scheduler->PostHostCall([&]() {
+      ++held;
+      while (!release.load()) xe::threading::Sleep(std::chrono::milliseconds(1));
+      --held;
+    }, Class::kConcurrent);
+  }
+  wait_for(held, 3);
+  for (unsigned i = 0; i < 1000; ++i) {
+    scheduler->PostHostCall([&]() { ++ran; }, i % 5 ? Class::kConcurrent : Class::kSerial);
+    if (i % 100 == 0) wait_for(ran, i + 1);
+  }
+  wait_for(ran, 1000);
+  CHECK(held.load() == 3);
+  release = true;
+  wait_for(held, 0);
+}
+
 static void Test(const fs::path&) {
   if (!group || group == 1) Signals();
   if (!group || group == 2) States();
@@ -366,6 +424,8 @@ static void Test(const fs::path&) {
   if (!group || group == 6) Again();
   if (!group || group == 7) Sections();
   if (!group || group == 8) Lists();
+  if (!group || group == 9) Timers();
+  if (!group || group == 10) Posted();
 }
 
 int main(int argc, char** argv) {

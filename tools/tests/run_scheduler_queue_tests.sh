@@ -1,0 +1,37 @@
+#!/bin/sh
+# The timer queue and the I/O workers' ring, each under both sanitizers.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$root"
+out=${TEST_BUILD_DIR:-build/tests/scheduler-queues}
+mkdir -p "$out"
+ext=
+libs=-pthread
+platform_flags=-D_GNU_SOURCE
+case $(uname -s) in
+  MINGW*|MSYS*|CYGWIN*)
+    ext=.exe; platform_flags=-D_WIN32_WINNT=0x0601; libs="-pthread -lwinmm" ;;
+esac
+common=third_party/libretro-common
+flags="$platform_flags -DHAVE_THREADS -DHAVE_THREAD_STORAGE -DRETRO_ATOMIC_FORCE_GCC_NEW -I. -I$common/include"
+for san in ${SANITIZER:--fsanitize=address,undefined -fsanitize=thread}; do
+  objects=
+  for file in rthreads/rthreads rthreads/retro_eventcount features/features_cpu \
+      compat/compat_strl compat/compat_posix_string compat/fopen_utf8 \
+      string/stdstring encodings/encoding_utf streams/file_stream \
+      vfs/vfs_implementation file/file_path file/file_path_io time/rtime string/rstrtod; do
+    object="$out/$(basename $file).o"
+    ${CC:-cc} -w -O1 -g $san $flags -c $common/$file.c -o "$object"
+    objects="$objects $object"
+  done
+  for name in core_timer_queue core_call_ring; do
+    more=
+    if [ $name = core_timer_queue ]; then
+      more="libretro/core_timer_queue.c libretro/core_pause_gate.c"
+    fi
+    ${CC:-cc} -std=c89 -pedantic -Werror=declaration-after-statement -Wno-long-long \
+     -Wall -Wextra -Werror -O1 -g $san $flags tools/tests/${name}_test.c $more \
+     $objects $libs -o "$out/$name$ext"
+    "$out/$name$ext"
+  done
+done
