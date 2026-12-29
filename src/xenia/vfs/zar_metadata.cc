@@ -84,8 +84,7 @@ uint32_t FindDefaultXex(xe_zar* reader,
 
 }  // namespace
 
-std::optional<XexMetadata> ExtractZarMetadata(
-    const std::filesystem::path& path) {
+std::optional<uint32_t> ReadZarTitleId(const std::filesystem::path& path) {
   std::unique_ptr<xe_zar, decltype(&xe_zar_close)> reader(xe_zar_open(xe::path_to_utf8(path).c_str()), &xe_zar_close);
   if (!reader) {
     return std::nullopt;
@@ -111,7 +110,7 @@ std::optional<XexMetadata> ExtractZarMetadata(
     auto* context = static_cast<ArchiveSource*>(opaque);
     return xe_zar_view(context->reader, context->node, offset, size);
   };
-  return ExtractXexMetadata(source);
+  return ReadXexTitleId(source);
 }
 
 }  // namespace vfs

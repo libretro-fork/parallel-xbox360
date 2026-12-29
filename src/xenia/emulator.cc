@@ -1466,11 +1466,11 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
   // A XeFu build calls into the modules it imports from without checking they
   // loaded.
   if (module->title_id() == kXeFuTitleId) {
-    const auto& missing = module->xex_module()->missing_import_libraries();
+    const auto& missing = module->xex_module()->missing_import_library();
     if (!missing.empty()) {
-      XELOGE("XeFu needs {} in {}", missing.front(),
+      XELOGE("XeFu needs {} in {}", missing,
              xe::path_to_utf8(path.parent_path()));
-      ReportMissingXeFuFile(missing.front());
+      ReportMissingXeFuFile(missing);
       return X_STATUS_DLL_NOT_FOUND;
     }
   }

@@ -110,7 +110,8 @@ class UserModule : public XModule {
                                xex2_header_keys key,
                                uint32_t* out_header_guest_ptr);
 
-  void Dump();
+  // Of its code, which patches go by.
+  void CalculateHash();
 
   bool Save(ByteStream* stream) override;
   static object_ref<UserModule> Restore(KernelState* kernel_state,
@@ -123,8 +124,6 @@ class UserModule : public XModule {
   bool is_attached_ = false;
 
  private:
-  void CalculateHash();
-
   std::string name_;
   std::string path_;
   std::optional<uint64_t> hash_ = std::nullopt;

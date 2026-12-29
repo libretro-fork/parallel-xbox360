@@ -19,8 +19,7 @@
 namespace xe {
 namespace vfs {
 
-std::optional<XexMetadata> ExtractZarMetadata(
-    const std::filesystem::path& path);
+std::optional<uint32_t> ReadZarTitleId(const std::filesystem::path& path);
 
 }  // namespace vfs
 }  // namespace xe

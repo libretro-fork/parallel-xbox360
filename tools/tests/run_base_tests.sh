@@ -205,6 +205,11 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
 "$out/title-files"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
+  tools/tests/core_patch_file_test.c third_party/libretro-common/encodings/encoding_utf.c \
+  third_party/libretro-common/compat/compat_strl.c -o "$out/patch-file"
+"$out/patch-file" libretro/data/patches/*.toml
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
   tools/tests/core_edram_owners_test.c -o "$out/edram-owners"
 "$out/edram-owners"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \

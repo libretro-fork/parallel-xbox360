@@ -10,8 +10,7 @@
 #ifndef XENIA_KERNEL_KERNEL_MODULE_H_
 #define XENIA_KERNEL_KERNEL_MODULE_H_
 
-#include <map>
-
+#include "libretro/core_address_map.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/xmodule.h"
 
@@ -49,7 +48,8 @@ class KernelModule : public XModule {
   uint32_t guest_trampoline_next_ = 0;  // Next free entry to be generated.
   uint32_t guest_trampoline_size_ = 0;
   cpu::RawModule* guest_trampoline_module_ = nullptr;
-  std::map<uint16_t, uint32_t> guest_trampoline_map_;
+  // Their addresses by ordinal.
+  xe_address_map guest_trampolines_ = {};
 
   xe::global_critical_region global_critical_region_;
 

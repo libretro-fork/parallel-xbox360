@@ -10,8 +10,7 @@
 #ifndef XENIA_CPU_EXPORT_RESOLVER_H_
 #define XENIA_CPU_EXPORT_RESOLVER_H_
 
-#include <string>
-#include <vector>
+#include <string_view>
 
 #include "xenia/base/math.h"
 #include "xenia/cpu/ppc/ppc_context.h"
@@ -116,50 +115,32 @@ class Export {
                                                  : Type::kFunction;
   }
 };
+// The exports of a kernel module by their ordinals, null where it has none.
+// Static, so all null before anything puts one in.
+using ExportTable = Export* [4096];
+
 class ExportResolver {
  public:
-  class Table {
-   public:
-    Table(const std::string_view module_name,
-          const std::vector<Export*>* exports);
-
-    const std::string& module_name() const { return module_name_; }
-    const std::vector<Export*>& exports_by_ordinal() const {
-      return *exports_by_ordinal_;
-    }
-    const std::vector<Export*>& exports_by_name() const {
-      return exports_by_name_;
-    }
-
-   private:
-    std::string module_name_;
-    const std::vector<Export*>* exports_by_ordinal_ = nullptr;
-    std::vector<Export*> exports_by_name_;
-  };
-
-  ExportResolver();
-  ~ExportResolver();
-
-  void RegisterTable(const std::string_view module_name,
-                     const std::vector<Export*>* exports);
-  const std::vector<Table>& tables() const { return tables_; }
-  const std::vector<Export*>& all_exports_by_name() const {
-    return all_exports_by_name_;
-  }
+  // The name and the table stay the caller's.
+  void RegisterTable(const char* module_name, ExportTable& exports);
 
   Export* GetExportByOrdinal(const std::string_view module_name,
-                             uint16_t ordinal);
+                             uint16_t ordinal) const;
+  // One of any module, for tests. It looks through all of them.
+  Export* FindExport(const std::string_view name) const;
 
   void SetVariableMapping(const std::string_view module_name, uint16_t ordinal,
                           uint32_t value);
-  void SetFunctionMapping(const std::string_view module_name, uint16_t ordinal,
-                          xe_kernel_export_shim_fn shim);
-  void SetFunctionMapping(const std::string_view module_name, uint16_t ordinal,
-                          ExportTrampoline trampoline);
 
  private:
-  std::vector<Table> tables_;
-  std::vector<Export*> all_exports_by_name_;
+  struct Table {
+    // Without its extension.
+    std::string_view module_name;
+    ExportTable* exports;
+  };
+  // The kernel, XAM and the debug monitor.
+  Table tables_[4];
+  uint32_t table_count_ = 0;
 };
 
 }  // namespace cpu

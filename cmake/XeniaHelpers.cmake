@@ -192,7 +192,7 @@ endfunction()
 # Packs every file in source_dir into a zlib-compressed concat blob and
 # embeds it as a single byte array in embedded_bundle_<namespace>.{h,cc}.
 # Symbols: xe::embedded_bundle_<ns>::kBundleData / kBundleSize. Decompress
-# at runtime with EmbeddedBundle (xenia/patcher). Re-run cmake configure
+# at runtime with xe_decompress_alloc (xenia/patcher). Re-run cmake configure
 # after adding/changing assets.
 #
 # The native C89 generator prepares the patch bundle during configuration.

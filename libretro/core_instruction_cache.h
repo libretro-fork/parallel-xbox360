@@ -44,6 +44,14 @@ static INLINE int xe_ic_directory(const char *path) {
   flags = XE_IC_STAT(path, NULL);
   return (flags & RETRO_VFS_STAT_IS_VALID) && (flags & RETRO_VFS_STAT_IS_DIRECTORY);
 }
+/* The SHA-1 of a module's code as xe_ic_path takes it. */
+static INLINE void xe_ic_hash(const uint8_t digest[20], char hash[41]) {
+  static const char digits[] = "0123456789abcdef";
+  unsigned i;
+  for (i = 0; i < 40; ++i)
+    hash[i] = digits[(digest[i / 2] >> (i & 1 ? 0 : 4)) & 15];
+  hash[40] = 0;
+}
 /* The frontend already creates cache_root. Native common VFS is deliberate:
  * MappedMemory::Open maps a native pathname, not an arbitrary frontend VFS file.
  * Keep directory preparation and the mapping on the same backing storage. */

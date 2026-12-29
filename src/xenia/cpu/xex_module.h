@@ -11,7 +11,10 @@
 #define XENIA_CPU_XEX_MODULE_H_
 
 #include "libretro/core_instruction_flags.h"
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <span>
 #include <string>
 #include <vector>
 #include "libretro/core_byte_storage.h"
@@ -58,32 +61,25 @@ struct XexInfoCache {
   /*
         for every 4-byte aligned address, records a 4 byte set of flags.
   */
-  std::unique_ptr<MappedMemory> executable_addr_flags_;
-
-  void Init(class XexModule*);
   InfoCacheFlags* LookupFlags(unsigned offset) {
-    if (!executable_addr_flags_) return nullptr;
-    return reinterpret_cast<InfoCacheFlags*>(xe_ic_slot(executable_addr_flags_->data(),
-        executable_addr_flags_->size(), offset));
+    return reinterpret_cast<InfoCacheFlags*>(xe_ic_slot(flags_, size_, offset));
   }
+  // For the code with that SHA-1.
+  void Init(class XexModule*, const uint8_t (&digest)[20]);
+
+ private:
+  std::unique_ptr<MappedMemory> OpenFile(class XexModule*,
+                                         const uint8_t (&digest)[20]) const;
+
+  // In the file, or in memory where there can be no file.
+  uint8_t* flags_ = nullptr;
+  size_t size_ = 0;
+  std::unique_ptr<MappedMemory> file_;
+  std::unique_ptr<uint8_t, decltype(&std::free)> memory_{nullptr, &std::free};
 };
 
 class XexModule : public xe::cpu::Module {
  public:
-  struct ImportLibraryFn {
-   public:
-    uint32_t ordinal;
-    uint32_t value_address;
-    uint32_t thunk_address;
-  };
-  struct ImportLibrary {
-   public:
-    std::string name;
-    uint32_t id;
-    xe_xex2_version_t version;
-    xe_xex2_version_t min_version;
-    std::vector<ImportLibraryFn> imports;
-  };
   struct SecurityInfoContext {
     const char* rsa_signature;
     const char* aes_key;
@@ -127,13 +123,10 @@ class XexModule : public xe::cpu::Module {
             heap->heap_size() - (base_address_ - heap->heap_base()), &total)) return 0;
     return total;
   }
-  const std::vector<ImportLibrary>* import_libraries() const {
-    return &import_libs_;
-  }
-  // The modules it imports from that failed to load, whose imports are left
-  // unresolved.
-  const std::vector<std::string>& missing_import_libraries() const {
-    return missing_import_libs_;
+  // The first module it imports from that failed to load, whose imports are
+  // left unresolved, or empty.
+  const std::string& missing_import_library() const {
+    return missing_import_lib_;
   }
 
   const xex2_opt_execution_info* opt_execution_info() const {
@@ -148,9 +141,8 @@ class XexModule : public xe::cpu::Module {
     return retval;
   }
 
-  std::vector<uint32_t> opt_alternate_title_ids() const {
-    return opt_alternate_title_ids_;
-  }
+  // Of other titles whose content it may use.
+  std::span<const xe::be<uint32_t>> alternate_title_ids() const;
 
   const uint32_t base_address() const { return base_address_; }
   const bool is_dev_kit() const { return is_dev_kit_; }
@@ -261,13 +253,8 @@ class XexModule : public xe::cpu::Module {
   xe_byte_storage xexp_data_mem_{};   // Owned patch payload.
   xe_byte_storage image_scratch_{};   // Reused across key retries, freed after Load.
 
-  std::vector<ImportLibrary>
-      import_libs_;  // pre-loaded import libraries for ease of use
-  std::vector<std::string> missing_import_libs_;
+  std::string missing_import_lib_;
   xe_pe_sections pe_sections_{};
-
-  // XEX_HEADER_ALTERNATE_TITLE_IDS loaded into a safe std::vector
-  std::vector<uint32_t> opt_alternate_title_ids_;
 
   uint8_t session_key_[0x10];
   bool is_dev_kit_ = false;
@@ -284,8 +271,6 @@ class XexModule : public xe::cpu::Module {
   XexFormat xex_format_ = kFormatUnknown;
   SecurityInfoContext security_info_ = {};
 
-  uint8_t image_sha_bytes_[20];
-  std::string image_sha_str_;
   XexInfoCache info_cache_;
   bool code_writable_ = false;
 };

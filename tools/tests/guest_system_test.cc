@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "guest_export_harness.h"
+#include "xenia/patcher/patcher.h"
 #include "libretro/libretro_gamedb.h"
 #include "xenia/base/cvar.h"
 #include "xenia/cpu/xex_module.h"
@@ -278,6 +279,50 @@ static void TestCbc() {
   CHECK(!std::memcmp(At(out), At(text), 16) && At(out)[16] == 0xA5);
 }
 
+// The patches of a title: what the core has of them as they are selected, and
+// what the user has beside those. Only of this title and this executable.
+static void TestPatches(const fs::path& box) {
+  using xe::patcher::PatchFile;
+  const fs::path folder = box / "patches";
+  fs::create_directories(folder);
+  const uint32_t at = scratch + 0x4000;
+  const auto text = [&](const char* hash, uint32_t offset, const char* enabled, const char* more = "") {
+    char out[512];
+    std::snprintf(out, sizeof(out),
+        "title_name = \"T\"\ntitle_id = \"4D5307E6\"\nhash = \"%s\"\n[[patch]]\nname = \"P\"\nis_enabled = %s\n%s\n"
+        "[[patch.be32]]\naddress = 0x%08X\nvalue = 0x12345678\n[[patch.u16string]]\naddress = 0x%08X\nvalue = \"AB\"\n",
+        hash, enabled, more, at + offset, at + offset + 4);
+    return std::string(out);
+  };
+  const auto has = [&](uint32_t offset) {
+    const bool patched = Get32(at + offset) == 0x12345678 && Get32(at + offset + 4) == 0x00410042;
+    CHECK(patched || (!Get32(at + offset) && !Get32(at + offset + 4)));
+    return patched;
+  };
+  const auto put = [&](const char* name, const std::string& content) { std::ofstream(folder / name) << content; };
+  put("4D5307E6 - on.patch.toml", text("AB", 0x00, "true"));
+  put("4D5307E6 - off.patch.toml", text("AB", 0x10, "false"));
+  put("4D5307E6 - other.patch.toml", text("AC", 0x20, "true"));
+  put("4D5307E6 - bad.patch.toml", text("AB", 0x30, "true") + "[[patch");
+  put("4D5307E6 - nowhere.patch.toml", text("AB", 0x40, "true") + "[[patch.be32]]\naddress = 0x10\nvalue = 1\n");
+  put("4D5307E6 - mine.patch.toml", text("AB", 0x50, "true"));
+  put("notes.toml", text("AB", 0x60, "true"));
+  std::memset(At(at), 0, 0x100);
+  xe::patcher::Patcher patcher(folder);
+  // The core's own is not read from the folder, whatever is there.
+  patcher.SetSelected({{"4D5307E6 - mine.patch.toml", text("AB", 0x70, "false"), {true}},
+                       {"4D5307E6 - his.patch.toml", text("AB", 0x80, "true"), {false}},
+                       {"4D5307E6 - its.patch.toml", text("AB", 0x90, "true"), {}}});
+  CHECK(!patcher.ApplyPatchesForTitle(emulator->memory(), 0x4D5307E6, std::nullopt));
+  CHECK(!patcher.ApplyPatchesForTitle(emulator->memory(), 0x4D5307E7, 0xAB));
+  for (uint32_t offset = 0; offset < 0x100; offset += 0x10) CHECK(!has(offset));
+  CHECK(!patcher.ApplyPatchesForTitle(emulator->memory(), 0x4D5307E6, 0xAB));
+  for (uint32_t offset = 0; offset < 0x100; offset += 0x10)
+    CHECK(has(offset) == (offset == 0 || offset == 0x40 || offset == 0x70 || offset == 0x90));
+  put("4D5307E6 - mod.patch.toml", text("AB", 0xA0, "true", "writable_code = true"));
+  CHECK(patcher.ApplyPatchesForTitle(emulator->memory(), 0x4D5307E6, 0xAB) && has(0xA0));
+}
+
 static void Test(const fs::path& box) {
   TestModules(box);
   TestLinks();
@@ -289,11 +334,12 @@ static void Test(const fs::path& box) {
   TestInfo();
   TestTitleSettings(box);
   TestCbc();
+  TestPatches(box);
 }
 
 int main() {
   cvars::console_type = 1;  // a test kit, which has the debug module
   return RunGuestTest("guest_system_test", "box:", "box", Test,
-      "PASS: images, links, objects, debug memory, waits and arguments that are none",
+      "PASS: images, links, objects, debug memory, patches, waits and arguments that are none",
       {"header.xex", "cut.xex", "small.xex"});
 }

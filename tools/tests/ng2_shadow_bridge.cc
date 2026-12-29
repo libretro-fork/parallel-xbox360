@@ -1,7 +1,6 @@
 /* Typed access to the actual bundled patch registry; checks are C89. */
 #include "libretro/libretro_gamedb.h"
-#include "xenia/patcher/patch_db.h"
-#include <algorithm>
+#include "libretro/core_patch_file.h"
 #include <cstring>
 extern "C" int xe_ng2_shadow_query(uint32_t title,uint64_t hash,
     char* key,size_t capacity,uint32_t* words,unsigned* enabled) {
@@ -15,18 +14,25 @@ extern "C" int xe_ng2_shadow_query(uint32_t title,uint64_t hash,
   if (!selected)return 0;
   if (!key || !words || !enabled || selected->key.size()>=capacity)return -1;
   unsigned matches=0;
-  for (const auto& file:xe::patcher::EnumerateBundledPatchesForTitle(title)) {
-    if (std::find(file.entry.hashes.begin(),file.entry.hashes.end(),hash)==file.entry.hashes.end())continue;
-    for (const auto& patch:file.entry.patch_info) {
-      if (patch.patch_name!="Hi-res Shadows")continue;
-      if (++matches!=1 || patch.patch_data.size()!=2)return -1;
-      for (unsigned i=0;i<2;++i) {
-        const auto& data=patch.patch_data[i];
-        if (data.data.patch_data.size()!=4)return -1;
-        const uint8_t* p=data.data.patch_data.data();
-        words[i*2]=data.address;
+  for (const auto& file:xe::patcher::BundledPatchFiles(title)) {
+    xe_patch_file head;
+    xe_patch patch;
+    uint32_t count=0;
+    if (!xe_patch_file_open(&head,file.text.data(),file.text.size()))return -1;
+    if (!xe_patch_file_has_hash(&head,hash))continue;
+    while (xe_patch_next(&head.toml,&count,&patch)) {
+      xe_patch_write write;
+      if (std::string_view(patch.name.text,patch.name.size)!="Hi-res Shadows")continue;
+      if (++matches!=1)return -1;
+      unsigned i=0;
+      while (xe_patch_next_write(&patch.writes,&write)) {
+        uint8_t p[64];
+        if (i==2 || xe_patch_write_bytes(&write,p,sizeof(p))!=4)return -1;
+        words[i*2]=write.address;
         words[i*2+1]=(uint32_t(p[0])<<24)|(uint32_t(p[1])<<16)|(uint32_t(p[2])<<8)|p[3];
+        ++i;
       }
+      if (i!=2)return -1;
     }
   }
   if (matches!=1)return -1;

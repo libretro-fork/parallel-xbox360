@@ -19,9 +19,8 @@
 namespace xe {
 namespace vfs {
 
-std::optional<XexMetadata> ExtractIsoMetadata(
-    const std::filesystem::path& path);
-std::optional<XexMetadata> ExtractIsoMetadata(const uint8_t* data, size_t size);
+std::optional<uint32_t> ReadIsoTitleId(const std::filesystem::path& path);
+std::optional<uint32_t> ReadIsoTitleId(const uint8_t* data, size_t size);
 
 }  // namespace vfs
 }  // namespace xe

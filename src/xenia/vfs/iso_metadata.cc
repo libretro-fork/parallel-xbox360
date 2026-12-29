@@ -15,8 +15,7 @@
 namespace xe {
 namespace vfs {
 
-std::optional<XexMetadata> ExtractIsoMetadata(const uint8_t* data,
-                                              size_t size) {
+std::optional<uint32_t> ReadIsoTitleId(const uint8_t* data, size_t size) {
   // Find the game partition.
   auto partition = GdfxFindPartition(data, size);
   if (!partition) {
@@ -34,19 +33,17 @@ std::optional<XexMetadata> ExtractIsoMetadata(const uint8_t* data,
     return std::nullopt;
   }
 
-  // Extract XEX metadata from the file data.
-  return ExtractXexMetadata(data + location->offset, location->length);
+  return ReadXexTitleId(data + location->offset, location->length);
 }
 
-std::optional<XexMetadata> ExtractIsoMetadata(
-    const std::filesystem::path& path) {
+std::optional<uint32_t> ReadIsoTitleId(const std::filesystem::path& path) {
   // Memory-map the ISO for efficient access.
   auto mmap = xe::MappedMemory::Open(path, xe::MappedMemory::Mode::kRead);
   if (!mmap) {
     return std::nullopt;
   }
 
-  return ExtractIsoMetadata(mmap->data(), mmap->size());
+  return ReadIsoTitleId(mmap->data(), mmap->size());
 }
 
 }  // namespace vfs

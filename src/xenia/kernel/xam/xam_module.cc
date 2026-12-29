@@ -30,14 +30,11 @@ XamModule::XamModule(Emulator* emulator, KernelState* kernel_state)
 #undef XE_MODULE_EXPORT_GROUP
 }
 
-static auto& get_xam_exports() {
-  static std::vector<xe::cpu::Export*> xam_exports(4096);
-  return xam_exports;
-}
+// Filled as the exports are declared, before anything runs.
+static xe::cpu::ExportTable xam_exports;
 
 xe::cpu::Export* RegisterExport_xam(xe::cpu::Export* export_entry) {
-  auto& xam_exports = get_xam_exports();
-  assert_true(export_entry->ordinal < xam_exports.size());
+  assert_true(export_entry->ordinal < xe::countof(xam_exports));
   xam_exports[export_entry->ordinal] = export_entry;
   return export_entry;
 }
@@ -49,17 +46,16 @@ static constexpr xe::cpu::Export xam_export_table[] = {
 #include "xenia/kernel/util/export_table_post.inc"
 void XamModule::RegisterExportTable(xe::cpu::ExportResolver* export_resolver) {
   assert_not_null(export_resolver);
-  auto& xam_exports = get_xam_exports();
 
   for (size_t i = 0; i < xe::countof(xam_export_table); ++i) {
     auto& export_entry = xam_export_table[i];
-    assert_true(export_entry.ordinal < xam_exports.size());
+    assert_true(export_entry.ordinal < xe::countof(xam_exports));
     if (!xam_exports[export_entry.ordinal]) {
       xam_exports[export_entry.ordinal] =
           const_cast<xe::cpu::Export*>(&export_entry);
     }
   }
-  export_resolver->RegisterTable("xam.xex", &get_xam_exports());
+  export_resolver->RegisterTable("xam.xex", xam_exports);
 }
 
 XamModule::~XamModule() {}

@@ -44,7 +44,6 @@
 #include "xenia/cpu/ppc/ppc_decode_data.h"
 #include "xenia/cpu/ppc/ppc_instr.h"
 
-DECLARE_bool(disable_context_promotion);
 
 static constexpr uint8_t xe_xex1_retail_key[16] = {
     0xA2, 0x6C, 0x10, 0xF7, 0x1F, 0xD9, 0x35, 0xE9,
@@ -125,6 +124,22 @@ const PESection* XexModule::GetPESection(const char* name) {
     if (!strcmp(pe_sections_.data[i].name, name)) return pe_sections_.data + i;
   }
   return nullptr;
+}
+
+std::span<const xe::be<uint32_t>> XexModule::alternate_title_ids() const {
+  xex2_opt_generic_u32* ids = nullptr;
+  if (!xex_header() || !GetOptHeader(XEX_HEADER_ALTERNATE_TITLE_IDS, &ids)) {
+    return {};
+  }
+  // The size is the file's, and counts itself.
+  const auto* at = reinterpret_cast<const uint8_t*>(ids);
+  const size_t left = at < xex_header_mem_.data + xex_header_mem_.size
+                          ? xex_header_mem_.data + xex_header_mem_.size - at
+                          : 0;
+  if (left < 4 || ids->size < 4) {
+    return {};
+  }
+  return {ids->values, (std::min(left, size_t(ids->size)) - 4) / 4};
 }
 
 bool XexModule::OpenNamedExports(xe_xex_names* out_names) const {
@@ -786,16 +801,6 @@ bool XexModule::LoadContinue() {
     return false;
   }
 
-  // Parse any "unsafe" headers into safer variants
-  xex2_opt_generic_u32* alternate_titleids;
-  if (GetOptHeader(xex2_header_keys::XEX_HEADER_ALTERNATE_TITLE_IDS,
-                   &alternate_titleids)) {
-    auto count = alternate_titleids->count();
-    for (uint32_t i = 0; i < count; i++) {
-      opt_alternate_title_ids_.push_back(alternate_titleids->values[i]);
-    }
-  }
-
   // Scan and find the low/high addresses.
   // All code sections are continuous, so this should be easy.
   // could use a source for the above information
@@ -886,7 +891,9 @@ bool XexModule::LoadContinue() {
           // Its name can differ from the import's.
           library_name = module->path();
         } else {
-          missing_import_libs_.push_back(library_name);
+          if (missing_import_lib_.empty()) {
+            missing_import_lib_ = library_name;
+          }
         }
       }
 
@@ -936,18 +943,11 @@ void XexModule::KeepCodeWritable() {
 }
 
 void XexModule::Precompile() {
-  unsigned high_code = this->high_address_ - this->low_address_;
-
-  SHA1Digest(memory()->TranslateVirtual(this->low_address_), high_code,
-             image_sha_bytes_);
-
-  image_sha_str_.clear();
-  for (unsigned i = 0; i < sizeof(image_sha_bytes_); ++i) {
-    image_sha_str_ += fmt::format("{:02X}", image_sha_bytes_[i]);
-  }
-
-  if (image_sha_str_.size() != sizeof(image_sha_bytes_) * 2) {
-    XELOGE("XEX hash is the wrong length!");
+  // Of the code with its patches. A module of data only has none.
+  uint8_t digest[20] = {};
+  if (low_address_ < high_address_) {
+    SHA1Digest(memory()->TranslateVirtual(low_address_),
+               high_address_ - low_address_, digest);
   }
 
   // Find __savegprlr_* and __restgprlr_* and the others.
@@ -956,7 +956,7 @@ void XexModule::Precompile() {
     return;
   }
 
-  info_cache_.Init(this);
+  info_cache_.Init(this, digest);
   // Emulator::CompleteLaunch compiles the executable after plugins patch it.
   if (!is_executable()) {
     PrecompileDiscoveredFunctions();
@@ -992,12 +992,6 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
   auto user_module = kernel_state_->GetModule(name);
 
   auto base_name = utf8::find_base_name_from_guest_path(name);
-
-  ImportLibrary library_info;
-  library_info.name = base_name;
-  library_info.id = library->id;
-  library_info.version.value = library->version().value;
-  library_info.min_version.value = library->version_min().value;
 
   // Imports are stored as {import descriptor, thunk addr, import desc, ...}
   // Even thunks have an import descriptor (albeit unused/useless)
@@ -1039,11 +1033,6 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
     if (record_type == 0) {
       // Variable.
 
-      ImportLibraryFn import_info;
-      import_info.ordinal = ordinal;
-      import_info.value_address = record_addr;
-      library_info.imports.push_back(import_info);
-
       import_name.Append("__imp__");
       if (kernel_export) {
         import_name.Append(kernel_export->name);
@@ -1083,13 +1072,6 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
       var_info->set_status(Symbol::Status::kDefined);
     } else if (record_type == 1) {
       // Thunk.
-      if (library_info.imports.size() > 0) {
-        auto& prev_import =
-            library_info.imports[library_info.imports.size() - 1];
-        assert_true(prev_import.ordinal == ordinal);
-        prev_import.thunk_address = record_addr;
-      }
-
       if (kernel_export) {
         import_name.Append(kernel_export->name);
       } else {
@@ -1163,8 +1145,6 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
     }
   }
 
-  import_libs_.push_back(library_info);
-
   return true;
 }
 
@@ -1200,28 +1180,54 @@ std::unique_ptr<Function> XexModule::CreateFunction(uint32_t address) {
   return std::unique_ptr<Function>(
       processor_->backend()->CreateGuestFunction(this, address));
 }
-void XexInfoCache::Init(XexModule* xexmod) {
+void XexInfoCache::Init(XexModule* xexmod, const uint8_t (&digest)[20]) {
+  // Before compiled code can borrow the addresses of flags.
+  flags_ = nullptr;
+  file_.reset();
+  memory_.reset();
+  if (!xexmod->kernel_state_ ||
+      !xe_ic_size(xexmod->low_address_, xexmod->high_address_, &size_)) {
+    return;
+  }
+  file_ = OpenFile(xexmod, digest);
+  if (file_) {
+    flags_ = file_->data();
+    return;
+  }
+  // They are only worth less without the file: a title's longjmp is found by
+  // them, and they keep a store to a register from faulting each time.
+  memory_.reset(static_cast<uint8_t*>(std::calloc(1, size_)));
+  flags_ = memory_.get();
+}
+
+std::unique_ptr<MappedMemory> XexInfoCache::OpenFile(
+    XexModule* xexmod, const uint8_t (&digest)[20]) const {
+  char hash[41];
   char path[4096];
-  size_t size;
   int fresh;
   uint32_t stored;
-  // Initialization runs before compiled code can borrow mapped flag addresses.
-  if (cvars::disable_context_promotion) return;
-  executable_addr_flags_.reset();
-  if (!xexmod || !xexmod->kernel_state_ ||
-      !xe_ic_size(xexmod->low_address_, xexmod->high_address_, &size)) return;
-  const std::string root = xe::path_to_utf8(xexmod->kernel_state_->emulator()->cache_root());
-  if (!xe_ic_path(root.c_str(), xexmod->image_sha_str_.c_str(), path, sizeof(path)) ||
-      !xe_ic_prepare(path, size, CURRENT_INFOCACHE_VERSION, &fresh)) return;
+  xe_ic_hash(digest, hash);
+  const std::string root =
+      xe::path_to_utf8(xexmod->kernel_state_->emulator()->cache_root());
+  if (!xe_ic_path(root.c_str(), hash, path, sizeof(path)) ||
+      !xe_ic_prepare(path, size_, CURRENT_INFOCACHE_VERSION, &fresh)) {
+    return nullptr;
+  }
   auto mapping = MappedMemory::Open(xe::to_path(std::string_view(path)),
-      MappedMemory::Mode::kReadWrite, 0, size);
-  if (!mapping || !mapping->data() || mapping->size() != size ||
-      !xe_ic_slot(mapping->data(), size, 0)) return;
+                                    MappedMemory::Mode::kReadWrite, 0, size_);
+  if (!mapping || !mapping->data() || mapping->size() != size_ ||
+      !xe_ic_slot(mapping->data(), size_, 0)) {
+    return nullptr;
+  }
   std::memcpy(&stored, mapping->data(), sizeof(stored));
-  if (!fresh && stored != CURRENT_INFOCACHE_VERSION) return;
-  if (fresh && !xe_ic_initialize(mapping->data(), size, CURRENT_INFOCACHE_VERSION)) return;
-  executable_addr_flags_ = std::move(mapping);
+  if (fresh
+          ? !xe_ic_initialize(mapping->data(), size_, CURRENT_INFOCACHE_VERSION)
+          : stored != CURRENT_INFOCACHE_VERSION) {
+    return nullptr;
+  }
+  return mapping;
 }
+
 InfoCacheFlags* XexModule::GetInstructionAddressFlags(uint32_t guest_addr) {
   uint32_t offset;
   if (!loaded_ || !xe_ic_address(low_address_, high_address_, guest_addr, &offset)) return nullptr;

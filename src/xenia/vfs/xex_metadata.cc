@@ -9,132 +9,23 @@
 
 #include "xenia/vfs/xex_metadata.h"
 
-#include <cstring>
 #include <memory>
-#include <new>
-#include <stdexcept>
 
-#include "third_party/fmt/include/fmt/format.h"
 #include "libretro/core_file.h"
 #include "xenia/base/filesystem.h"
 
 namespace xe {
 namespace vfs {
 
-std::string XexVersion::ToString() const {
-  return fmt::format("{}.{}.{}.{}", major, minor, build, qfe);
-}
-
-uint32_t XexVersion::value() const {
-  // xex2_version bit layout: major:4, minor:4, build:16, qfe:8
-  return (uint32_t(major & 0xF) << 28) | (uint32_t(minor & 0xF) << 24) |
-         (uint32_t(build) << 8) | uint32_t(qfe);
-}
-
-XexVersion XexVersion::FromValue(uint32_t value) {
-  XexVersion v;
-  v.major = (value >> 28) & 0xF;
-  v.minor = (value >> 24) & 0xF;
-  v.build = (value >> 8) & 0xFFFF;
-  v.qfe = value & 0xFF;
-  return v;
-}
-toml::table XexMetadata::ToToml() const {
-  toml::table root;
-
-  toml::table module_table;
-  module_table.insert("name", module_name);
-  switch (format) {
-    case XexFormat::kXex1:
-      module_table.insert("format", "XEX1");
-      break;
-    case XexFormat::kXex2:
-      module_table.insert("format", "XEX2");
-      break;
-    default:
-      module_table.insert("format", "unknown");
-      break;
-  }
-  root.insert("module", std::move(module_table));
-
-  toml::table exec_table;
-  exec_table.insert("title_id", fmt::format("{:08X}", title_id));
-  exec_table.insert("media_id", fmt::format("{:08X}", media_id));
-  exec_table.insert("savegame_id", fmt::format("{:08X}", savegame_id));
-  exec_table.insert("version", version.ToString());
-  exec_table.insert("base_version", base_version.ToString());
-  exec_table.insert("disc_number", static_cast<int64_t>(disc_number));
-  exec_table.insert("disc_count", static_cast<int64_t>(disc_count));
-  root.insert("execution_info", std::move(exec_table));
-
-  if (ratings.present) {
-    toml::table ratings_table;
-    if (ratings.esrb != 0xFF) {
-      ratings_table.insert("esrb", static_cast<int64_t>(ratings.esrb));
-    }
-    if (ratings.pegi != 0xFF) {
-      ratings_table.insert("pegi", static_cast<int64_t>(ratings.pegi));
-    }
-    if (ratings.cero != 0xFF) {
-      ratings_table.insert("cero", static_cast<int64_t>(ratings.cero));
-    }
-    if (ratings.usk != 0xFF) {
-      ratings_table.insert("usk", static_cast<int64_t>(ratings.usk));
-    }
-    if (ratings.oflc_au != 0xFF) {
-      ratings_table.insert("oflc_au", static_cast<int64_t>(ratings.oflc_au));
-    }
-    if (ratings.oflc_nz != 0xFF) {
-      ratings_table.insert("oflc_nz", static_cast<int64_t>(ratings.oflc_nz));
-    }
-    if (!ratings_table.empty()) {
-      root.insert("ratings", std::move(ratings_table));
-    }
-  }
-
-  return root;
-}
-
-std::optional<XexMetadata> ExtractXexMetadata(const xe_xex_source& source) {
+std::optional<uint32_t> ReadXexTitleId(const xe_xex_source& source) {
   xe_xex_metadata parsed;
-  if (!xe_xex_parse(&source, &parsed)) return std::nullopt;
-  try {
-    XexMetadata m;
-    m.format = parsed.format == 1 ? XexFormat::kXex1 : XexFormat::kXex2;
-    m.title_id = parsed.title_id;
-    m.media_id = parsed.media_id;
-    m.savegame_id = parsed.savegame_id;
-    m.version = XexVersion::FromValue(parsed.version);
-    m.base_version = XexVersion::FromValue(parsed.base_version);
-    m.disc_number = parsed.disc_number;
-    m.disc_count = parsed.disc_count;
-    m.ratings.present = parsed.ratings_present != 0;
-    m.ratings.esrb = parsed.esrb;
-    m.ratings.pegi = parsed.pegi;
-    m.ratings.cero = parsed.cero;
-    m.ratings.usk = parsed.usk;
-    m.ratings.oflc_au = parsed.oflc_au;
-    m.ratings.oflc_nz = parsed.oflc_nz;
-    if (parsed.name_size) {
-      const uint8_t* name = source.view ? source.view(source.context,
-          parsed.name_offset, parsed.name_size) : nullptr;
-      if (name) {
-        m.module_name.assign(reinterpret_cast<const char*>(name), parsed.name_size);
-      } else {
-        m.module_name.resize(parsed.name_size);
-        if (!source.read || !source.read(source.context, parsed.name_offset,
-            m.module_name.data(), parsed.name_size)) return std::nullopt;
-      }
-    }
-    return m;
-  } catch (const std::bad_alloc&) {
-    return std::nullopt;
-  } catch (const std::length_error&) {
+  if (!xe_xex_parse(&source, &parsed)) {
     return std::nullopt;
   }
+  return parsed.title_id;
 }
 
-std::optional<XexMetadata> ExtractXexMetadata(const uint8_t* data, size_t size) {
+std::optional<uint32_t> ReadXexTitleId(const uint8_t* data, size_t size) {
   if (!data) return std::nullopt;
   xe_xex_source source = {};
   source.context = const_cast<uint8_t*>(data);
@@ -142,10 +33,10 @@ std::optional<XexMetadata> ExtractXexMetadata(const uint8_t* data, size_t size) 
   source.view = [](void* context, uint64_t offset, size_t) -> const uint8_t* {
     return static_cast<const uint8_t*>(context) + size_t(offset);
   };
-  return ExtractXexMetadata(source);
+  return ReadXexTitleId(source);
 }
 
-std::optional<XexMetadata> ExtractXexMetadata(const std::filesystem::path& path) {
+std::optional<uint32_t> ReadXexTitleId(const std::filesystem::path& path) {
   std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
       xe_file_open(xe::path_to_utf8(path).c_str()), &xe_file_close);
   if (!file) return std::nullopt;
@@ -158,7 +49,7 @@ std::optional<XexMetadata> ExtractXexMetadata(const std::filesystem::path& path)
   source.view = [](void* context, uint64_t offset, size_t size) {
     return xe_file_view(static_cast<xe_file*>(context), offset, size);
   };
-  return ExtractXexMetadata(source);
+  return ReadXexTitleId(source);
 }
 
 }  // namespace vfs

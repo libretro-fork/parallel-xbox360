@@ -53,7 +53,7 @@ INCLUDE_DIRS := $(GEN) $(GEN)/generated \
  . src libretro third_party third_party/fmt/include \
  third_party/stb \
  third_party/libretro-common/include third_party/mspack \
- third_party/asio/include third_party/tomlplusplus/include third_party/llvm/include \
+ third_party/asio/include third_party/llvm/include \
  third_party/Vulkan-Headers/include third_party/SPIRV-Headers/include third_party/aes_128 \
  third_party/zarchive/include
 

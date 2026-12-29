@@ -32,9 +32,7 @@ inline void (*prepare_files)(const fs::path& box);    // what is more than an "x
 
 inline uint64_t Call64(const char* name, std::initializer_list<uint64_t> args) {
   auto* context = xe::kernel::XThread::GetCurrentThread()->thread_state()->context();
-  const xe::cpu::Export* target = nullptr;
-  for (auto* e : emulator->export_resolver()->all_exports_by_name())
-    if (!std::strcmp(e->name, name)) target = e;
+  const xe::cpu::Export* target = emulator->export_resolver()->FindExport(name);
   if (!target) std::fprintf(stderr, "no export %s\n", name);
   CHECK(target && args.size() <= 10);
   // Past eight, arguments are on the stack.

@@ -199,6 +199,10 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\title-files-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_patch_file_test.c third_party/libretro-common/encodings/encoding_utf.c third_party/libretro-common/compat/compat_strl.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\patch-file-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\patch-file-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_edram_owners_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\edram-owners-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\edram-owners-check.exe

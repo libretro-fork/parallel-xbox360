@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+#include "xenia/patcher/patcher.h"
+
 namespace gamedb {
 
 // xenia_framerate_unlock.txt in root, written from the copy inside the core
@@ -32,27 +34,16 @@ struct PatchOption {
   std::string key;    // core option key, stable across patch updates
   std::string label;  // the patch's name
   std::string info;   // its description and author
-  size_t file;        // index into patch_files()
-  size_t index;       // the patch's index in that file
+  size_t file;        // its file, in which they are in order
   bool default_on;
 };
 const std::vector<PatchOption> &find_patches(uint32_t title_id,
                                              std::optional<uint64_t> hash);
 const std::vector<PatchOption> &patches();
 void forget_patches();
-// Writes each matched patch file to patches_dir with is_enabled set from
-// enabled(option)
-template <typename F>
-void write_patch_files(const std::filesystem::path &patches_dir, F enabled);
-void write_patch_files_impl(const std::filesystem::path &patches_dir,
-                            const std::vector<bool> &values);
-
-template <typename F>
-void write_patch_files(const std::filesystem::path &patches_dir, F enabled) {
-  std::vector<bool> values;
-  for (const auto &option : patches()) values.push_back(enabled(option));
-  write_patch_files_impl(patches_dir, values);
-}
+// The files of those patches, each of them on or off as enabled(option) says
+std::vector<xe::patcher::PatchFile> selected_patches(
+    bool (*enabled)(const PatchOption &));
 
 }  // namespace gamedb
 

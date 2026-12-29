@@ -1,5 +1,5 @@
-/* libretro/core_name_rules.h: the names and patch file lines the core
- * recognizes without a regular expression. */
+/* libretro/core_name_rules.h: the names the core recognizes
+ * without a regular expression. */
 #include <stdio.h>
 #include <string.h>
 
@@ -15,18 +15,6 @@ static int failures;
   } while (0)
 
 #define S(text) text, sizeof(text) - 1
-
-/* The line with its value switched, or "" if it has none to switch. */
-static const char *switched(const char *line, const char *value) {
-  static char out[128];
-  size_t length, at = xe_rule_patch_enabled_value(line, strlen(line), &length);
-  out[0] = 0;
-  if (!at) return out;
-  memcpy(out, line, at);
-  strcpy(out + at, value);
-  strcat(out, line + at + length);
-  return out;
-}
 
 int main(void) {
   /* Directory names that are numbers. */
@@ -62,40 +50,7 @@ int main(void) {
   CHECK(!xe_rule_patch_file_name(S("4D5307E6 - Halo 3.toml")));
   CHECK(!xe_rule_patch_file_name(S(".patch.toml")));
 
-  /* Lines. */
-  CHECK(xe_rule_patch_line(S("[[patch]]")) == XE_PATCH_LINE_PATCH);
-  CHECK(xe_rule_patch_line(S("  [[patch]] \r")) == XE_PATCH_LINE_PATCH);
-  CHECK(xe_rule_patch_line(S("[[patch]] x")) == XE_PATCH_LINE_OTHER);
-  CHECK(xe_rule_patch_line(S("[[other]]")) == XE_PATCH_LINE_OTHER);
-  CHECK(xe_rule_patch_line(S("[section]")) == XE_PATCH_LINE_SECTION);
-  CHECK(xe_rule_patch_line(S("\t[a.b]\r")) == XE_PATCH_LINE_SECTION);
-  CHECK(xe_rule_patch_line(S("[]")) == XE_PATCH_LINE_OTHER);
-  CHECK(xe_rule_patch_line(S("[a]b]")) == XE_PATCH_LINE_OTHER);
-  CHECK(xe_rule_patch_line(S("# is_enabled = true")) == XE_PATCH_LINE_COMMENT);
-  CHECK(xe_rule_patch_line(S("   #")) == XE_PATCH_LINE_COMMENT);
-  CHECK(xe_rule_patch_line(S("is_enabled = true")) ==
-        XE_PATCH_LINE_IS_ENABLED);
-  CHECK(xe_rule_patch_line(S("    is_enabled=false # off\r")) ==
-        XE_PATCH_LINE_IS_ENABLED);
-  CHECK(xe_rule_patch_line(S("is_enabled = maybe")) ==
-        XE_PATCH_LINE_IS_ENABLED);
-  CHECK(xe_rule_patch_line(S("is_enabled =")) == XE_PATCH_LINE_OTHER);
-  CHECK(xe_rule_patch_line(S("is_enabled =\r")) == XE_PATCH_LINE_OTHER);
-  CHECK(xe_rule_patch_line(S("is_enabled")) == XE_PATCH_LINE_OTHER);
-  CHECK(xe_rule_patch_line(S("is_enable = true")) == XE_PATCH_LINE_OTHER);
-  CHECK(xe_rule_patch_line(S("name = \"is_enabled = true\"")) ==
-        XE_PATCH_LINE_OTHER);
-  CHECK(xe_rule_patch_line(S("")) == XE_PATCH_LINE_OTHER);
-
-  /* Only the value changes. */
-  CHECK(!strcmp(switched("is_enabled = true", "false"), "is_enabled = false"));
-  CHECK(!strcmp(switched("    is_enabled=false # off\r", "true"),
-                "    is_enabled=true # off\r"));
-  CHECK(!strcmp(switched("is_enabled = maybe", "true"), ""));
-  CHECK(!strcmp(switched("is_enabled = true\nmore", "false"), ""));
-  CHECK(!strcmp(switched("enabled = true", "false"), ""));
-
   if (failures) return 1;
-  printf("PASS: hex names, gamertags, patch file names and patch lines\n");
+  printf("PASS: hex names, gamertags and patch file names\n");
   return 0;
 }

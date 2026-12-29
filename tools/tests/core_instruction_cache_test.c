@@ -42,6 +42,7 @@ static int64_t test_truncate(libretro_vfs_implementation_file *f, int64_t n) {
 extern int xe_test_ic_mapping(const char *, size_t);
 #endif
 int main(int argc, char **argv) {
+  uint8_t digest[20];
   union { uint32_t align; uint8_t bytes[264]; } map;
   char path[4096], invalid[41];
   const char *hash="0123456789abcdef0123456789abcdef01234567";
@@ -75,6 +76,10 @@ int main(int argc, char **argv) {
   memset(map.bytes+256,0,8);
   CHECK(!xe_ic_initialize(map.bytes+1,263,4));
   CHECK(xe_ic_path(argv[1],hash,path,sizeof(path)));
+  /* Of a digest with every digit. */
+  for(i=0;i<20;++i) digest[i]=(uint8_t)(i*0x1f+0xab);
+  xe_ic_hash(digest,invalid);
+  CHECK(!memcmp(invalid,"abcae908",8) && xe_ic_path(argv[1],invalid,path,sizeof(path)));
   memcpy(invalid,hash,41); invalid[9]='/';
   CHECK(!xe_ic_path(argv[1],invalid,path,sizeof(path)));
   CHECK(!xe_ic_path(argv[1],hash,path,10));

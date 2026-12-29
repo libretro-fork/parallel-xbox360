@@ -56,7 +56,7 @@ dword_result_t XamContentAggregateCreateEnumerator_entry(qword_t xuid,
                                              : kCurrentlyRunningTitleId};
     auto exe_module = kernel_state()->GetExecutableModule();
     if (exe_module && exe_module->xex_module()) {
-      const auto& alt_ids = exe_module->xex_module()->opt_alternate_title_ids();
+      const auto alt_ids = exe_module->xex_module()->alternate_title_ids();
       std::ranges::copy(alt_ids, std::back_inserter(title_ids));
     }
 

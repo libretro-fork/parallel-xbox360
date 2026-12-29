@@ -1033,14 +1033,14 @@ static void publish_core_options(void) {
         upscaler_show_options();
 }
 
-// Each patch file of the game, as bundled, with is_enabled from its option,
-// into system/Xenia-Edge/patches, where Xenia reads them at boot
-static void write_patch_files(void) {
-    gamedb::write_patch_files(xenia_root_dir() / "patches",
+// The game's patches as their options have them, which Xenia applies when it
+// boots
+static void select_patches(void) {
+    xenia_emulator->patcher()->SetSelected(gamedb::selected_patches(
         [](const gamedb::PatchOption &p) {
             const char *v = opt_get(p.key.c_str());
             return v ? strcmp(v, "enabled") == 0 : p.default_on;
-        });
+        }));
 }
 
 static void apply_core_options(void) {
@@ -1334,11 +1334,6 @@ static void apply_core_options(void) {
     // =================================================================
     // Per-game data
     // =================================================================
-
-    // Patch Manager: a change is written to the game's patch file at once,
-    // and Xenia applies it at the next boot
-    if (!gamedb::patches().empty() && game_loaded)
-        write_patch_files();
 }
 
 /* ================================================================== */
@@ -1873,8 +1868,7 @@ static bool xenia_setup_and_launch(const char *path) {
                 const bool had = !gamedb::patches().empty();
                 if (!gamedb::find_patches(title_id, hash).empty() || had)
                     publish_core_options();
-                if (!gamedb::patches().empty())
-                    write_patch_files();
+                select_patches();
             };
         status = xenia_launch_path_seh(xe::to_path(std::string_view(path)));
 
@@ -2364,9 +2358,6 @@ static void launch_game(void) {
 }
 
 RETRO_API void retro_unload_game(void) {
-    // The game's patch files as its options leave them (NNshi)
-    if (!gamedb::patches().empty())
-        write_patch_files();
     disc::release();
     xenia_shutdown();
     xe_libretro_notice_clear();

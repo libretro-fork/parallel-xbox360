@@ -426,17 +426,6 @@ Function* Processor::ResolveFunction(uint32_t address) {
       auto function = module ? LookupFunction(module, address) : nullptr;
       const bool defined = function && DemandFunction(function);
 
-      if (defined) {
-        // only add it to the list of resolved functions if resolving succeeded
-        auto xexmod = dynamic_cast<XexModule*>(module);
-        if (xexmod) {
-          auto addr_flags = xexmod->GetInstructionAddressFlags(address);
-          if (addr_flags) {
-            xe_ic_flags_set(addr_flags, XE_IC_FLAG_RESOLVED);
-          }
-        }
-      }
-
       // A sweep must not land between the check and the publish, nor find
       // dynamic code ready before its pieces are recorded.
       auto global_lock = global_critical_region_.Acquire();

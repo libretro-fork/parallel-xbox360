@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- `setjmp` and `longjmp` in a game work again, and stores to hardware registers are compiled as such the next time a game is started. What the recompiler remembers of a game's instructions goes into a file named after the hash of its code, and the name was made in upper case where only lower case was taken, so there was never a file and nothing was remembered. Without a writable folder it is now kept in memory.
+- The patches chosen in the Patch Manager are applied straight from the core. They were written into `system/Xenia-Edge/patches` at every start and exit and read back from there, so where that folder could not be written there were none. Patch files of your own in it are read as before; one with the name of a file the core has for the game is not, and was overwritten before.
+- A patch file with an error, or without a value where one belongs, no longer ends the core, and a write to where the game has no memory is left out. Patches of type `u16string` write the console's byte order.
+- Patch files are read by `libretro/core_patch_file.h` (C89) where their text lies, and toml++ is gone. All 501 files that come with the core give the same writes as with it (`tools/tests/core_patch_file_test.c`).
+- A call into the kernel no longer asks whether to log it, which release builds never do. The listing of a module that was made at every start and never shown is gone, with the names of all its flags and ratings. Together with toml++ this makes the code 0.9 MB smaller on Linux and 1.8 MB on Windows.
+- The exports of the kernel are in plain arrays that need no allocation and no sorting at start. The other titles whose content a game may use are read as far as its header goes.
 - Game data that comes with a download is used when it is newer than the game's own. Its texts were taken only when they were older. Data of another game in the same download is left alone, and a game without data of its own no longer keeps that of the one before it.
 - A game without title data no longer crashes the core when it asks for a text or its own name, or when a download brings such data.
 - The files of a profile are written once when a game starts, and after that only when something in them changed. A start wrote both of them four or five times, and every setting a game stored wrote both again. If one cannot be written, the next change tries again.

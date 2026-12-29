@@ -104,9 +104,8 @@ uint32_t KernelModule::GetProcAddressByOrdinal(uint16_t ordinal) {
       auto global_lock = global_critical_region_.Acquire();
 
       // See if the function has been generated already.
-      auto item = guest_trampoline_map_.find(ordinal);
-      if (item != guest_trampoline_map_.end()) {
-        return item->second;
+      if (void* known = xe_address_map_find(&guest_trampolines_, ordinal)) {
+        return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(known));
       }
 
       cpu::GuestFunction::ExternHandler handler = nullptr;
@@ -122,7 +121,8 @@ uint32_t KernelModule::GetProcAddressByOrdinal(uint16_t ordinal) {
              export_entry->name, guest_addr);
 
       // Register the function in our map.
-      guest_trampoline_map_.emplace(ordinal, guest_addr);
+      xe_address_map_set(&guest_trampolines_, ordinal,
+                         reinterpret_cast<void*>(uintptr_t(guest_addr)));
       return guest_addr;
     } else {
       // Not implemented.

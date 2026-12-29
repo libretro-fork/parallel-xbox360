@@ -231,8 +231,7 @@ mutable and const closures included. `core_text_test.c` covers `xe_utf8_trim`
 and `xe_utf8_next_line`.
 
 `core_name_rules_test.c` covers `core_name_rules.h`: hexadecimal directory
-names by length and case, gamertags, patch file names, each kind of patch
-file line, and switching an `is_enabled` value with the rest of its line kept.
+names by length and case, gamertags and patch file names.
 
 `core_input_slots_test.c` covers `core_input_slots.h`: a slot's connection is
 news only when it changes, and the dead zone over a quarter of the stick's
@@ -467,7 +466,8 @@ and `core_code_entries.h` against plain lists through 100000 random steps or mor
 `core_user_pages.h`, and `core_file_names_test.c` for `core_name_index.h`,
 `core_path_links.h` and `core_source_map.h`. `core_title_files_test.c` puts 30000 entries
 into a `core_gpd.h`, writes it and reads it back, and reads a `core_spa.h` cut at every
-length and with every bit of it turned. `run_guest_code_tests.sh` runs 600 functions that are written over
+length and with every bit of it turned. `core_patch_file_test.c` does so with a patch file,
+and has every kind of value, files with errors, and all patch files of the core. `run_guest_code_tests.sh` runs 600 functions that are written over
 under either of two names of their memory, by blocks and by single instructions, and reads
 and writes through a user mode page table of 4 KB and 64 KB pages.
 `run_shared_memory_watch_tests.sh` has watches taken back while another thread writes to
@@ -1537,7 +1537,7 @@ for raw samples, compiler/host conditions, reproduction and limitations.
 metadata result. Compile the C89 metadata test with `XE_XEX_CPP_BRIDGE`, link
 the bridge and production `src/xenia/vfs/xex_metadata.cc`, and define
 `FMT_HEADER_ONLY` or link fmt. The bridge verifies mapped-memory and exact-read
-projection into the final metadata/string, including an embedded NUL. Linux
+projection into the title id. Linux
 function sections plus linker garbage collection allow testing these overloads
 without the unused native-path adapter and filesystem dependency graph.
 

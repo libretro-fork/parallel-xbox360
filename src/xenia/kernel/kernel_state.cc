@@ -752,7 +752,7 @@ X_RESULT KernelState::FinishLoadingUserModule(
   if (XFAILED(result)) {
     return result;
   }
-  module->Dump();
+  module->CalculateHash();
   if (before_title_patches) {
     before_title_patches(module->title_id(), module->hash());
   }

@@ -394,6 +394,7 @@ inline Memory* kernel_memory() { return kernel_state()->memory(); }
 
 namespace shim {
 
+#if XE_ENABLE_VERBOSE_LOGGING
 inline void AppendParam(StringBuffer* string_buffer, int_t param) {
   string_buffer->AppendFormat("{}", int32_t(param));
 }
@@ -485,12 +486,15 @@ void AppendParam(StringBuffer* string_buffer, pointer_t<T> param) {
   string_buffer->AppendHexUInt32(param.guest_address());
 }
 
+#endif
+
 enum class KernelModuleId {
   xboxkrnl,
   xam,
   xbdm,
 };
 
+#if XE_ENABLE_VERBOSE_LOGGING
 template <size_t I = 0, typename... Ps>
   requires(I == sizeof...(Ps))
 void AppendKernelCallParams(StringBuffer& string_buffer,
@@ -529,6 +533,7 @@ XE_NOALIAS void PrintKernelCall(cpu::Export* export_entry,
                                string_buffer.to_string_view(), LogSrc::Kernel);
   }
 }
+#endif
 /*
         todo: need faster string formatting/concatenation (all arguments are
    always turned into strings except if kHighFrequency)
@@ -565,6 +570,7 @@ struct ExportRegistrerHelper {
         // The make_tuple order is undefined per the C++ standard and
         // cause inconsitencies between msvc and clang.
         std::tuple<Ps...> params = {Ps(init)...};
+#if XE_ENABLE_VERBOSE_LOGGING
         if (TAGS & xe::cpu::ExportTag::kLog &&
             !(TAGS & xe::cpu::ExportTag::kHighFrequency)) {
           const LogLevel needed_level =
@@ -575,28 +581,7 @@ struct ExportRegistrerHelper {
             PrintKernelCall(export_entry, params);
           }
         }
-        if constexpr (std::is_void<R>::value) {
-          KernelTrampoline(fn, std::forward<std::tuple<Ps...>>(params),
-                           std::make_index_sequence<sizeof...(Ps)>());
-        } else {
-          auto result =
-              KernelTrampoline(fn, std::forward<std::tuple<Ps...>>(params),
-                               std::make_index_sequence<sizeof...(Ps)>());
-          result.Store(ppc_context);
-          if (TAGS &
-              (xe::cpu::ExportTag::kLog | xe::cpu::ExportTag::kLogResult)) {
-            // TODO(benvanik): log result.
-          }
-        }
-      }
-    };
-    struct Y {
-      static void Trampoline(PPCContext* ppc_context) {
-        Param::Init init = {
-            ppc_context,
-            0,
-        };
-        std::tuple<Ps...> params = {Ps(init)...};
+#endif
         if constexpr (std::is_void<R>::value) {
           KernelTrampoline(fn, std::forward<std::tuple<Ps...>>(params),
                            std::make_index_sequence<sizeof...(Ps)>());

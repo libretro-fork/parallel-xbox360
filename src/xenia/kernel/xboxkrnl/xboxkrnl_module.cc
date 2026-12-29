@@ -149,14 +149,11 @@ XboxkrnlModule::XboxkrnlModule(Emulator* emulator, KernelState* kernel_state)
 #undef EXPORT_KVAR
 }
 
-static auto& get_xboxkrnl_exports() {
-  static std::vector<xe::cpu::Export*> xboxkrnl_exports(4096);
-  return xboxkrnl_exports;
-}
+// Filled as the exports are declared, before anything runs.
+static xe::cpu::ExportTable xboxkrnl_exports;
 
 xe::cpu::Export* RegisterExport_xboxkrnl(xe::cpu::Export* export_entry) {
-  auto& xboxkrnl_exports = get_xboxkrnl_exports();
-  assert_true(export_entry->ordinal < xboxkrnl_exports.size());
+  assert_true(export_entry->ordinal < xe::countof(xboxkrnl_exports));
   xboxkrnl_exports[export_entry->ordinal] = export_entry;
   return export_entry;
 }
@@ -171,15 +168,14 @@ void XboxkrnlModule::RegisterExportTable(
 #include "xenia/kernel/xboxkrnl/xboxkrnl_table.inc"
   };
 #include "xenia/kernel/util/export_table_post.inc"
-  auto& xboxkrnl_exports = get_xboxkrnl_exports();
   for (size_t i = 0; i < xe::countof(xboxkrnl_export_table); ++i) {
     auto& export_entry = xboxkrnl_export_table[i];
-    assert_true(export_entry.ordinal < xboxkrnl_exports.size());
+    assert_true(export_entry.ordinal < xe::countof(xboxkrnl_exports));
     if (!xboxkrnl_exports[export_entry.ordinal]) {
       xboxkrnl_exports[export_entry.ordinal] = &export_entry;
     }
   }
-  export_resolver->RegisterTable("xboxkrnl.exe", &xboxkrnl_exports);
+  export_resolver->RegisterTable("xboxkrnl.exe", xboxkrnl_exports);
 }
 
 XboxkrnlModule::~XboxkrnlModule() { xeMmForgetSegmentArrays(); }

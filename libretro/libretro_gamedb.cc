@@ -5,7 +5,6 @@
 
 #include "libretro_gamedb.h"
 
-#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -13,9 +12,10 @@
 #include "libretro/core_utf8.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/utf8.h"
 #include "xenia/kernel/xconfig.h"
-#include "xenia/patcher/patch_db.h"
-#include "xenia/patcher/patch_file_editor.h"
+#include "xenia/xbox.h"
+#include "libretro/core_patch_file.h"
 #include "xenia/vfs/iso_metadata.h"
 #include "xenia/vfs/stfs_metadata.h"
 #include "xenia/vfs/xbe_metadata.h"
@@ -49,70 +49,56 @@ void install_files(const fs::path &root) {
           xenia_libretro_framerate_unlock_size);
 }
 
-// By the ISO, XEX, STFS, ZAR or XBE header, as the extension says.
-static uint32_t title_id_by_extension(const fs::path &game_path) {
-  std::string ext = xe::path_to_utf8(game_path.extension());
-  std::transform(ext.begin(), ext.end(), ext.begin(),
-                 [](unsigned char c) { return std::tolower(c); });
-
-  uint32_t title_id = 0;
-
-  if (ext == ".iso") {
-    if (auto metadata = xe::vfs::ExtractIsoMetadata(game_path)) {
-      title_id = metadata->title_id;
-    } else if (auto xbe = xe::vfs::ExtractXbeMetadata(game_path)) {
-      // An original Xbox disc.
-      title_id = xbe->title_id;
-    }
-  } else if (ext == ".xbe") {
-    if (auto metadata = xe::vfs::ExtractXbeMetadata(game_path)) {
-      title_id = metadata->title_id;
-    }
-  } else if (ext == ".zar") {
-    if (auto metadata = xe::vfs::ExtractZarMetadata(game_path)) {
-      title_id = metadata->title_id;
-    }
-  } else if (ext == ".xex") {
-    if (auto metadata = xe::vfs::ExtractXexMetadata(game_path)) {
-      title_id = metadata->title_id;
-    }
-  } else {
-    // Unknown extension: every kind.
-    if (auto metadata = xe::vfs::ExtractStfsMetadata(game_path)) {
-      title_id = metadata->title_id;
-      // An Xbox Original package is configured as the game its executable
-      // names, as the library lists it, or not at all.
-      if (metadata->content_type == uint32_t(xe::XContentType::kXboxTitle)) {
-        const auto xbe = xe::vfs::ExtractXbeMetadata(game_path);
-        title_id = xbe ? xbe->title_id : 0;
-      }
-    } else if (auto metadata = xe::vfs::ExtractXexMetadata(game_path)) {
-      title_id = metadata->title_id;
-    } else if (auto metadata = xe::vfs::ExtractZarMetadata(game_path)) {
-      title_id = metadata->title_id;
-    } else if (auto metadata = xe::vfs::ExtractIsoMetadata(game_path)) {
-      title_id = metadata->title_id;
-    } else if (auto metadata = xe::vfs::ExtractXbeMetadata(game_path)) {
-      // An original Xbox disc, which launches whatever its extension.
-      title_id = metadata->title_id;
-    }
-  }
-  return title_id;
+// Of each kind of file a game comes in, or 0.
+static uint32_t of_iso(const fs::path &game) {
+  return xe::vfs::ReadIsoTitleId(game).value_or(0);
+}
+static uint32_t of_xex(const fs::path &game) {
+  return xe::vfs::ReadXexTitleId(game).value_or(0);
+}
+static uint32_t of_zar(const fs::path &game) {
+  return xe::vfs::ReadZarTitleId(game).value_or(0);
+}
+// An original Xbox game: an executable, a disc or a package.
+static uint32_t of_xbe(const fs::path &game) {
+  const auto xbe = xe::vfs::ExtractXbeMetadata(game);
+  return xbe ? xbe->title_id : 0;
+}
+static uint32_t of_package(const fs::path &game) {
+  const auto package = xe::vfs::ExtractStfsMetadata(game);
+  if (!package) return 0;
+  // An Xbox Original package is configured as the game its executable names,
+  // as the library lists it, or not at all.
+  return package->content_type == uint32_t(xe::XContentType::kXboxTitle)
+             ? of_xbe(game)
+             : package->title_id;
 }
 
 static uint32_t find_title_id(const fs::path &game) {
   std::error_code ec;
   if (!fs::exists(game, ec)) return 0;
-  if (uint32_t title_id = title_id_by_extension(game)) return title_id;
-  // It goes by the extension, and an XBLA package renamed to .xex (to get
-  // past RetroArch's file filter) is read as an XEX and gives nothing: every
-  // kind then, whatever the name (Minecraft, NNshi)
-  if (auto m = xe::vfs::ExtractStfsMetadata(game)) return m->title_id;
-  if (auto m = xe::vfs::ExtractXexMetadata(game)) return m->title_id;
-  if (auto m = xe::vfs::ExtractZarMetadata(game)) return m->title_id;
-  if (auto m = xe::vfs::ExtractIsoMetadata(game)) return m->title_id;
-  if (auto m = xe::vfs::ExtractXbeMetadata(game)) return m->title_id;
-  return 0;
+  const std::string ext = xe::path_to_utf8(game.extension());
+  const auto is = [&ext](const char *other) {
+    return xe::utf8::equal_case(ext, other);
+  };
+  uint32_t title_id = 0;
+  if (is(".iso")) {
+    title_id = of_iso(game);
+  } else if (is(".xbe")) {
+    title_id = of_xbe(game);
+  } else if (is(".zar")) {
+    title_id = of_zar(game);
+  } else if (is(".xex")) {
+    title_id = of_xex(game);
+  }
+  // Any other name, or one that is wrong, as that of an XBLA package renamed
+  // to .xex to get past RetroArch's file filter: every kind then (Minecraft,
+  // NNshi)
+  for (const auto read : {of_package, of_xex, of_zar, of_iso, of_xbe}) {
+    if (title_id) break;
+    title_id = read(game);
+  }
+  return title_id;
 }
 
 uint32_t title_id_of(const fs::path &game) {
@@ -162,16 +148,28 @@ Unlock unlock_for(const fs::path &root, uint32_t title_id) {
 
 // ---- Patch Manager --------------------------------------------------------
 
-static std::vector<xe::patcher::PatchSourceFile> s_files;
+static std::vector<xe::patcher::PatchFile> s_files;
 static std::vector<PatchOption> s_options;
 
-static uint32_t fnv1a(const char *text, size_t size, uint32_t h) {
-  size_t i;
-  for (i = 0; i < size; ++i) {
-    h ^= (unsigned char)text[i];
+static uint32_t fnv1a(const std::string &text, uint32_t h) {
+  for (const char c : text) {
+    h ^= (unsigned char)c;
     h *= 16777619u;
   }
   return h;
+}
+
+static std::string text_of(const xe_toml_value &value) {
+  std::string text(value.size, '\0');
+  text.resize(xe_toml_string(&value, text.data(), text.size()));
+  return text;
+}
+
+// The file's name between "<title id> - " and ".patch.toml".
+static std::string display_name(const std::string &file) {
+  const size_t dash = file.find(" - ");
+  const size_t start = dash == std::string::npos ? 0 : dash + 3;
+  return file.substr(start, file.rfind(".patch.toml") - start);
 }
 
 const std::vector<PatchOption> &patches() { return s_options; }
@@ -184,38 +182,36 @@ void forget_patches() {
 const std::vector<PatchOption> &find_patches(uint32_t title_id,
                                              std::optional<uint64_t> hash) {
   forget_patches();
-  for (auto &file : xe::patcher::EnumerateBundledPatchesForTitle(title_id)) {
-    const auto &hashes = file.entry.hashes;
-    if (hash && std::find(hashes.begin(), hashes.end(), *hash) == hashes.end())
-      continue;
-    s_files.push_back(std::move(file));
-  }
+  s_files = xe::patcher::BundledPatchFiles(title_id);
+  std::erase_if(s_files, [hash](const xe::patcher::PatchFile &file) {
+    xe_patch_file head;
+    return !xe_patch_file_open(&head, file.text.data(), file.text.size()) ||
+           (hash && !xe_patch_file_has_hash(&head, *hash));
+  });
   for (size_t f = 0; f < s_files.size(); ++f) {
-    // As the editor reads them, which is the order SetEnabled counts in
-    xe::patcher::PatchFileEditor editor(s_files[f].toml_content, fs::path());
-    const auto &list = editor.patches();
-    for (size_t i = 0; i < list.size(); ++i) {
+    const std::string &file_name = s_files[f].name;
+    xe_patch_file head;
+    xe_patch patch;
+    uint32_t count = 0;
+    xe_patch_file_open(&head, s_files[f].text.data(), s_files[f].text.size());
+    while (xe_patch_next(&head.toml, &count, &patch)) {
       PatchOption option;
       char key[64];
+      const std::string author = text_of(patch.author);
+      option.label = text_of(patch.name);
       // Keyed by file and patch name, so an update that adds or reorders
       // patches keeps each one's setting
       // "zpatch": sorted after every other option in the .opt file (NNshi)
-      uint32_t hash = fnv1a(s_files[f].filename.data(),
-                            s_files[f].filename.size(), 2166136261u);
-      hash = fnv1a("/", 1, hash);
-      hash = fnv1a(list[i].name.data(), list[i].name.size(), hash);
-      snprintf(key, sizeof(key), "xenia_zpatch_%08x", hash);
+      snprintf(key, sizeof(key), "xenia_zpatch_%08x",
+               fnv1a(option.label, fnv1a("/", fnv1a(file_name, 2166136261u))));
       option.key = key;
-      option.label = list[i].name;
       if (s_files.size() > 1)
-        option.label = xe::patcher::PatchDisplayName(s_files[f]) + ": " +
-                       option.label;
-      option.info = list[i].description;
-      if (!list[i].author.empty())
-        option.info += (option.info.empty() ? "By " : " By ") + list[i].author;
+        option.label = display_name(file_name) + ": " + option.label;
+      option.info = text_of(patch.description);
+      if (!author.empty())
+        option.info += (option.info.empty() ? "By " : " By ") + author;
       option.file = f;
-      option.index = i;
-      option.default_on = list[i].is_enabled;
+      option.default_on = patch.enabled;
       s_options.push_back(std::move(option));
     }
   }
@@ -225,16 +221,12 @@ const std::vector<PatchOption> &find_patches(uint32_t title_id,
   return s_options;
 }
 
-void write_patch_files_impl(const fs::path &patches_dir,
-                            const std::vector<bool> &values) {
-  for (size_t f = 0; f < s_files.size(); ++f) {
-    xe::patcher::PatchFileEditor editor(s_files[f].toml_content,
-                                        patches_dir / s_files[f].filename);
-    for (size_t o = 0; o < s_options.size() && o < values.size(); ++o) {
-      if (s_options[o].file != f) continue;
-      editor.SetEnabled(s_options[o].index, values[o]);
-    }
-  }
+std::vector<xe::patcher::PatchFile> selected_patches(
+    bool (*enabled)(const PatchOption &)) {
+  std::vector<xe::patcher::PatchFile> files = s_files;
+  for (const PatchOption &option : s_options)
+    files[option.file].enabled.push_back(enabled(option));
+  return files;
 }
 
 }  // namespace gamedb

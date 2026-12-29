@@ -354,3 +354,10 @@ src/xenia/kernel/xam/achievement_backends
 src/xenia/kernel/xam/achievement_manager.cc
 src/xenia/kernel/xam/achievement_manager.h
 src/xenia/kernel/xam/xdbf/xdbf_io.cc
+src/xenia/base/embedded_bundle.cc
+src/xenia/base/embedded_bundle.h
+src/xenia/patcher/patch_db.cc
+src/xenia/patcher/patch_db.h
+src/xenia/patcher/patch_file_editor.cc
+src/xenia/patcher/patch_file_editor.h
+third_party/tomlplusplus
