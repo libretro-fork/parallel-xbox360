@@ -9,6 +9,9 @@
 
 #include "xenia/cpu/raw_module.h"
 
+#include <memory>
+
+#include "libretro/core_file.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/string.h"
@@ -25,12 +28,12 @@ RawModule::~RawModule() {}
 
 bool RawModule::LoadFile(uint32_t base_address,
                          const std::filesystem::path& path) {
-  FILE* file = xe::filesystem::OpenFile(path, "rb");
-  if (!file) {
+  std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
+      xe_file_open(xe::path_to_utf8(path).c_str()), &xe_file_close);
+  if (!file || xe_file_size(file.get()) > UINT32_MAX) {
     return false;
   }
-  const uint32_t file_length =
-      static_cast<uint32_t>(std::filesystem::file_size(path));
+  const uint32_t file_length = static_cast<uint32_t>(xe_file_size(file.get()));
 
   // Allocate memory.
   // Since we have no real heap just load it wherever.
@@ -40,16 +43,13 @@ bool RawModule::LoadFile(uint32_t base_address,
       !heap->AllocFixed(base_address_, file_length, 0,
                         kMemoryAllocationReserve | kMemoryAllocationCommit,
                         kMemoryProtectRead | kMemoryProtectWrite)) {
-    fclose(file);
     return false;
   }
 
   uint8_t* p = memory_->TranslateVirtual(base_address_);
 
   // Read into memory: all of it, or the module is not loaded.
-  const bool read = !file_length || fread(p, file_length, 1, file) == 1;
-  fclose(file);
-  if (!read) {
+  if (file_length && !xe_file_read(file.get(), 0, p, file_length)) {
     heap->Release(base_address_);
     return false;
   }

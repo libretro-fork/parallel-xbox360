@@ -508,6 +508,10 @@ of random control flow against following each on its own, and `core_edram_owners
 `core_edram_owners.h` against an owner for every tile. `run_render_target_collection_tests.sh`
 does so for the render target cache itself: what 40000 draws take from each other, the
 transfers they ask for, and depth that is kept.
+`core_host_file_test.c` makes, writes, cuts, renames and removes files and
+directories: offsets past 4 GB, a file that can only be added to, times one at
+a time, names that are not ASCII, a file renamed over another while it is open,
+and what is there no more or not empty.
 `core_dir_list_test.c` lists a directory it makes: order, sizes, times, links and 400
 long names. `core_ready_list_test.c` holds `core_ready_list.h` against plain arrays through 100000
 changes.

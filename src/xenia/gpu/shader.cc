@@ -77,12 +77,9 @@ void Shader::Translation::Dump(const std::filesystem::path& base_path,
       target_path / fmt::format("shader_{:016X}_{:016X}.{}.bin.{}",
                                 shader().ucode_data_hash(), modification(),
                                 path_prefix, type_extension);
-  FILE* binary_file = filesystem::OpenFile(binary_path, "wb");
-  if (binary_file) {
-    fwrite(translated_binary_.data(), sizeof(*translated_binary_.data()),
-           translated_binary_.size(), binary_file);
-    fclose(binary_file);
-  }
+  filesystem::WriteAllBytes(
+      binary_path, translated_binary_.data(),
+      sizeof(*translated_binary_.data()) * translated_binary_.size());
 }
 
 Shader::Translation* Shader::GetOrCreateTranslation(uint64_t modification,
@@ -135,23 +132,15 @@ std::pair<std::filesystem::path, std::filesystem::path> Shader::DumpUcode(
   std::filesystem::path binary_path =
       target_path / fmt::format("shader_{:016X}.ucode.bin.{}",
                                 ucode_data_hash(), type_extension);
-  FILE* binary_file = filesystem::OpenFile(binary_path, "wb");
-  if (binary_file) {
-    fwrite(ucode_data().data(), sizeof(*ucode_data().data()),
-           ucode_data().size(), binary_file);
-    fclose(binary_file);
-  }
+  filesystem::WriteAllBytes(binary_path, ucode_data().data(),
+                            sizeof(*ucode_data().data()) * ucode_data().size());
 
   std::filesystem::path disasm_path;
   if (is_ucode_analyzed()) {
     disasm_path = target_path / fmt::format("shader_{:016X}.ucode.{}",
                                             ucode_data_hash(), type_extension);
-    FILE* disasm_file = filesystem::OpenFile(disasm_path, "w");
-    if (disasm_file) {
-      fwrite(ucode_disassembly().data(), sizeof(*ucode_disassembly().data()),
-             ucode_disassembly().size(), disasm_file);
-      fclose(disasm_file);
-    }
+    filesystem::WriteAllBytes(disasm_path, ucode_disassembly().data(),
+                              ucode_disassembly().size());
   }
 
   return std::make_pair(std::move(binary_path), std::move(disasm_path));

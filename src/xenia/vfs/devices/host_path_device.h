@@ -50,18 +50,21 @@ class HostPathDevice : public Device {
 
  protected:
   friend class HostPathEntry;
-  std::filesystem::path host_path() const { return host_path_; }
+  // In UTF-8.
+  const std::string& host_path() const { return host_path_; }
 
  private:
   // The directories being walked, so that one a link leads back to ends it.
   struct Ancestor {
     const Ancestor* above;
-    std::filesystem::path path;
+    uint64_t id[2];
   };
-  void PopulateEntry(HostPathEntry* parent_entry, const Ancestor* above);
+  // |path| is the entry's on the host, and is as it was when this returns.
+  void PopulateEntry(HostPathEntry* parent_entry, std::string& path,
+                     const Ancestor* above);
 
   std::string name_;
-  std::filesystem::path host_path_;
+  std::string host_path_;
   std::unique_ptr<Entry> root_entry_;
   bool read_only_;
   bool collapse_content_packages_;

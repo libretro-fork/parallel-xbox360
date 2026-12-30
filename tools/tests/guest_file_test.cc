@@ -2,6 +2,8 @@
  * guest code or frontend. */
 #include "guest_export_harness.h"
 #include "xenia/base/clock.h"
+#include "xenia/base/filesystem.h"
+#include "xenia/vfs/devices/host_path_entry.h"
 #include <fstream>
 #include <iterator>
 #include <thread>
@@ -231,6 +233,44 @@ static void TestGone(const fs::path& box) {
   CHECK(file && !SetDelete(file, true) && !Call("NtClose", {file}) && !fs::exists(box / "fought"));
 }
 
+// What was on the host before, as the content partition shows it: a package of
+// one file is that file, and a link that leads back is not followed again.
+static void TestListed(const fs::path& box) {
+  const fs::path tree = box.parent_path() / "tree";
+  fs::create_directories(tree / "TITLE" / "00000001" / "save");
+  fs::create_directories(tree / "TITLE" / "deep" / "er");
+  std::ofstream(tree / "TITLE" / "00000001" / "save" / "payload.bin", std::ios::binary) << "saved";
+  std::ofstream(tree / "TITLE" / "deep" / "er" / "file", std::ios::binary) << "found";
+#ifndef _WIN32
+  fs::create_directory_symlink("../..", tree / "TITLE" / "deep" / "back");
+#endif
+  auto device = std::make_unique<xe::vfs::HostPathDevice>("\\Device\\Tree", tree, false, true);
+  CHECK(device->Initialize());
+  auto* file_system = emulator->file_system();
+  file_system->RegisterDevice(std::move(device));
+  file_system->RegisterSymbolicLink("tree:", "\\Device\\Tree");
+  auto* save = file_system->ResolvePath("tree:\\TITLE\\00000001\\save");
+  CHECK(save && !(save->attributes() & xe::vfs::kFileAttributeDirectory) && save->size() > 0xA000);
+  CHECK(static_cast<xe::vfs::HostPathEntry*>(save)->host_path() ==
+        xe::path_to_utf8(tree / "TITLE" / "00000001" / "save" / "payload.bin"));
+  uint32_t file = Open("tree:\\TITLE\\00000001\\save");
+  CHECK(file && Read(file, 10, 0) == "saved" && !Call("NtClose", {file}));
+  // Renamed, it is its directory that is.
+  CHECK(!file_system->RenameEntry(save, nullptr, "tree:\\TITLE\\00000001\\other", false));
+  CHECK(Host(tree / "TITLE" / "00000001" / "other" / "payload.bin") == "saved");
+  // And so where one above it is, with nothing below told of it.
+  CHECK(!file_system->RenameEntry(file_system->ResolvePath("tree:\\TITLE"), nullptr, "tree:\\NAME", false));
+  file = Open("tree:\\NAME\\00000001\\other");
+  CHECK(file && Read(file, 10, 0) == "saved" && !Write(file, "S", 0) && !Call("NtClose", {file}));
+  CHECK(Host(tree / "NAME" / "00000001" / "other" / "payload.bin") == "Saved");
+  file = Open("tree:\\NAME\\deep\\er\\file");
+  CHECK(file && Read(file, 10, 0) == "found" && !Call("NtClose", {file}));
+#ifndef _WIN32
+  auto* back = file_system->ResolvePath("tree:\\NAME\\deep\\back");
+  CHECK(back && back->children().empty());
+#endif
+}
+
 static void Test(const fs::path& box) {
   TestGone(box);
   TestOpenFiles(box);
@@ -339,6 +379,6 @@ static void Test(const fs::path& box) {
 }
 
 int main() {
-  return RunGuestTest("guest_file_test", "cache:", "outer/box", Test,
+  return RunGuestTest("guest_file_test", "cache:", "outer/box", [](const fs::path& box) { Test(box); TestListed(box); },
       "PASS: file positions, offsets, lengths, renames, completion waits and handles that are none");
 }

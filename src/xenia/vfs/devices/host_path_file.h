@@ -10,9 +10,7 @@
 #ifndef XENIA_VFS_DEVICES_HOST_PATH_FILE_H_
 #define XENIA_VFS_DEVICES_HOST_PATH_FILE_H_
 
-#include <string>
-
-#include "xenia/base/filesystem.h"
+#include "libretro/core_host_file.h"
 #include "xenia/vfs/file.h"
 
 namespace xe {
@@ -23,7 +21,7 @@ class HostPathEntry;
 class HostPathFile : public File {
  public:
   HostPathFile(uint32_t file_access, HostPathEntry* entry,
-               std::unique_ptr<xe::filesystem::FileHandle> file_handle);
+               const xe_host_file& host);
   ~HostPathFile() override;
 
   void Destroy() override;
@@ -36,7 +34,7 @@ class HostPathFile : public File {
   X_STATUS SetTimes(uint64_t create, uint64_t access, uint64_t write) override;
 
  private:
-  std::unique_ptr<xe::filesystem::FileHandle> file_handle_;
+  xe_host_file host_;
 };
 
 }  // namespace vfs

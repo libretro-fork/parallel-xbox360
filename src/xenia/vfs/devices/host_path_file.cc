@@ -16,10 +16,9 @@
 namespace xe {
 namespace vfs {
 
-HostPathFile::HostPathFile(
-    uint32_t file_access, HostPathEntry* entry,
-    std::unique_ptr<xe::filesystem::FileHandle> file_handle)
-    : File(file_access, entry), file_handle_(std::move(file_handle)) {}
+HostPathFile::HostPathFile(uint32_t file_access, HostPathEntry* entry,
+                           const xe_host_file& host)
+    : File(file_access, entry), host_(host) {}
 
 HostPathFile::~HostPathFile() = default;
 
@@ -27,7 +26,7 @@ void HostPathFile::Destroy() {
   Entry* const entry = entry_;
   // The host's handle goes first: Windows keeps a deleted name until then,
   // and closing one can take a while.
-  file_handle_.reset();
+  xe_host_file_close(&host_);
   auto global_lock = xe::global_critical_region::AcquireDirect();
   delete this;
   entry->FilesClosed();
@@ -46,7 +45,8 @@ X_STATUS HostPathFile::ReadSync(std::span<uint8_t> buffer, size_t byte_offset,
     *out_bytes_read = 0;
     return X_STATUS_END_OF_FILE;
   }
-  if (file_handle_->Read(byte_offset, buffer.data(), length, out_bytes_read)) {
+  if (xe_host_file_read(&host_, byte_offset, buffer.data(), length,
+                        out_bytes_read)) {
     return X_STATUS_SUCCESS;
   } else {
     return X_STATUS_END_OF_FILE;
@@ -61,8 +61,8 @@ X_STATUS HostPathFile::WriteSync(std::span<const uint8_t> buffer,
     return X_STATUS_ACCESS_DENIED;
   }
 
-  if (file_handle_->Write(byte_offset, buffer.data(), buffer.size(),
-                          out_bytes_written)) {
+  if (xe_host_file_write(&host_, byte_offset, buffer.data(), buffer.size(),
+                         out_bytes_written)) {
     static_cast<HostPathEntry*>(entry_)->Written(byte_offset +
                                                  *out_bytes_written);
     return X_STATUS_SUCCESS;
@@ -77,7 +77,7 @@ X_STATUS HostPathFile::SetLength(size_t length) {
     return X_STATUS_ACCESS_DENIED;
   }
 
-  if (file_handle_->SetLength(length)) {
+  if (xe_host_file_set_length(&host_, length)) {
     static_cast<HostPathEntry*>(entry_)->SetSize(length);
     return X_STATUS_SUCCESS;
   } else {
@@ -94,7 +94,7 @@ X_STATUS HostPathFile::SetTimes(uint64_t create, uint64_t access,
   access = xe_file_time_kept(access);
   write = xe_file_time_kept(write);
   // Through this handle: a host can stamp a file when one that wrote closes.
-  if (!file_handle_->SetTimes(create, access, write)) {
+  if (!xe_host_file_set_times(&host_, create, access, write)) {
     return X_STATUS_UNSUCCESSFUL;
   }
   static_cast<HostPathEntry*>(entry_)->TimesSet(create, access, write);

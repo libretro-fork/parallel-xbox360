@@ -598,7 +598,7 @@ static void LaunchTitle(std::string path, std::string_view d_drive_path,
         kernel_state()->ExitToDashboard();
         return;
       }
-      host_path = host_entry->host_path();
+      host_path = xe::to_path(std::string_view(host_entry->host_path()));
       launch_path = "";
     } else if (host_path.extension() == ".xex") {
       host_path.remove_filename();

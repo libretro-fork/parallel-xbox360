@@ -563,14 +563,15 @@ X_RESULT ContentManager::GetContentThumbnail(
 
   auto package_path = ResolvePackagePath(xuid, data);
   auto thumb_path = package_path / vfs::kPackageThumbnailFileName;
-  std::error_code ec;
-  const auto file_len = std::filesystem::file_size(thumb_path, ec);
-  if (ec) {
+  std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
+      xe_file_open(xe::path_to_utf8(thumb_path).c_str()), &xe_file_close);
+  if (!file) {
+    std::error_code ec;
     return std::filesystem::exists(package_path, ec) ? X_ERROR_FILE_NOT_FOUND
                                                      : X_ERROR_PATH_NOT_FOUND;
   }
-  const uint32_t size =
-      file_len > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(file_len);
+  const uint32_t size = static_cast<uint32_t>(
+      std::min<uint64_t>(xe_file_size(file.get()), UINT32_MAX));
   *out_size = size;
   if (!out) {
     // Only the size was asked for.
@@ -579,15 +580,11 @@ X_RESULT ContentManager::GetContentThumbnail(
   if (capacity < size) {
     return X_ERROR_INSUFFICIENT_BUFFER;
   }
-  auto file = xe::filesystem::OpenFile(thumb_path, "rb");
-  if (!file) {
-    *out_size = 0;
-    return X_ERROR_FILE_NOT_FOUND;
-  }
   // Read into the caller's memory, and as long as what was read: no bytes
   // that never came.
-  *out_size = static_cast<uint32_t>(fread(out, 1, size, file));
-  fclose(file);
+  size_t read = 0;
+  xe_file_read_transfer(file.get(), 0, out, size, &read);
+  *out_size = static_cast<uint32_t>(read);
   return X_ERROR_SUCCESS;
 }
 
@@ -606,14 +603,10 @@ X_RESULT ContentManager::SetContentThumbnail(
   auto package_path = ResolvePackagePath(xuid, data);
   std::error_code ec;
   if (std::filesystem::exists(package_path, ec)) {
-    auto thumb_path = package_path / vfs::kPackageThumbnailFileName;
-    auto file = xe::filesystem::OpenFile(thumb_path, "wb");
-    if (!file) {
-      return X_ERROR_ACCESS_DENIED;
-    }
-    const bool written = fwrite(bytes, 1, size, file) == size;
-    fclose(file);
-    return written ? X_ERROR_SUCCESS : X_ERROR_ACCESS_DENIED;
+    return xe::filesystem::WriteAllBytes(
+               package_path / vfs::kPackageThumbnailFileName, bytes, size)
+               ? X_ERROR_SUCCESS
+               : X_ERROR_ACCESS_DENIED;
   } else {
     return X_ERROR_PATH_NOT_FOUND;
   }

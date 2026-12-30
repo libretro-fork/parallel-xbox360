@@ -23,16 +23,19 @@ class HostPathDevice;
 
 class HostPathEntry : public Entry {
  public:
-  HostPathEntry(Device* device, Entry* parent, const std::string_view path,
-                const std::filesystem::path& host_path);
+  HostPathEntry(Device* device, Entry* parent, const std::string_view path);
   ~HostPathEntry() override;
 
   static HostPathEntry* Create(Device* device, Entry* parent,
-                               const std::filesystem::path& full_path,
                                const std::string_view name,
                                const xe_file_facts& facts);
 
-  std::filesystem::path host_path() const { return host_path_; }
+  // Where the host has it, in UTF-8: the device's path, and from there on the
+  // entry's own.
+  std::string host_path() const;
+  // Adds a path on a device, or a name, to one on the host.
+  static void AppendToHostPath(std::string& host_path,
+                               const std::string_view path);
 
   X_STATUS Open(uint32_t desired_access, File** out_file) override;
 
@@ -67,15 +70,14 @@ class HostPathEntry : public Entry {
                                              uint32_t attributes) override;
   bool DeleteEntryInternal(Entry* entry) override;
   bool RenameEntryInternal(Entry* parent, const std::string_view name) override;
-  void ParentMoved() override;
   void Closed() override;
 
-  // Not a path, which has a list of its parts as well.
-  std::filesystem::path::string_type host_path_;
-  // When set, size_ is a synthesized value (e.g. an STFS container size for a
-  // collapsed content package) and update() must not overwrite it with the
-  // backing file's real size.
-  bool reported_size_fixed_ = false;
+  // The path on the host of the entry's name there, which is the directory of
+  // one with a payload.
+  std::string HostNamePath() const;
+  // The one file of a content package that is shown as that file. Its size_ is
+  // that of a container then, which update() leaves alone.
+  std::string payload_;
   void CutToSize();
   // Emptied, with the bytes there were still in the host's file past size_:
   // FATX gives a file that grows again the clusters it had, uncleared, and

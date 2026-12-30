@@ -55,29 +55,5 @@ bool WriteAllBytes(const std::filesystem::path& path, const void* data,
                                int64_t(size));
 }
 
-bool CreateParentFolder(const std::filesystem::path& path) {
-  if (path.has_parent_path()) {
-    auto parent_path = path.parent_path();
-    std::error_code ec;
-    if (!std::filesystem::exists(parent_path, ec)) {
-      return std::filesystem::create_directories(parent_path, ec);
-    }
-  }
-  return true;
-}
-
-std::error_code CreateFolder(const std::filesystem::path& path) {
-  std::error_code ec;
-  if (std::filesystem::exists(path, ec)) {
-    return {};
-  }
-
-  if (std::filesystem::create_directories(path, ec)) {
-    return {};
-  }
-
-  return ec;
-}
-
 }  // namespace filesystem
 }  // namespace xe

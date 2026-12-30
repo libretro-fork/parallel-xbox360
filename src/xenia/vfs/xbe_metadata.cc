@@ -14,6 +14,7 @@
 #include <functional>
 #include <span>
 
+#include "libretro/core_file.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/mapped_memory.h"
 #include "xenia/base/memory.h"
@@ -162,19 +163,15 @@ std::optional<XbeMetadata> ExtractXbeMetadata(
     const std::filesystem::path& path) {
   uint32_t magic = 0;
   {
-    auto file = xe::filesystem::FileHandle::OpenExisting(
-        path, xe::filesystem::FileAccess::kGenericRead);
-    size_t bytes_read = 0;
-    if (!file || !file->Read(0, &magic, sizeof(magic), &bytes_read) ||
-        bytes_read != sizeof(magic)) {
+    std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
+        xe_file_open(xe::path_to_utf8(path).c_str()), &xe_file_close);
+    if (!file || !xe_file_read(file.get(), 0, &magic, sizeof(magic))) {
       return std::nullopt;
     }
     if (magic == kXbeSignature) {
-      auto* handle = file.get();
-      return ParseXbe([handle](size_t offset, std::span<uint8_t> buffer) {
-        size_t read = 0;
-        return handle->Read(offset, buffer.data(), buffer.size(), &read) &&
-               read == buffer.size();
+      return ParseXbe([&file](size_t offset, std::span<uint8_t> buffer) {
+        return xe_file_read(file.get(), offset, buffer.data(), buffer.size()) !=
+               0;
       });
     }
   }

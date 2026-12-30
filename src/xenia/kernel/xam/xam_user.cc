@@ -9,7 +9,9 @@
 
 #include <ranges>
 
+#include "libretro/core_host_file.h"
 #include "libretro/core_user_data.h"
+#include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
@@ -962,39 +964,24 @@ dword_result_t XamWriteGamerTile_entry(
 
     const auto gamerpic_small_png = spa->GetIcon(small_tile_id);
 
-    const std::error_code ec =
-        xe::filesystem::CreateFolder(gamer_pictures_storage_path);
-
+    int there = 0;
+    const std::string folder = xe::path_to_utf8(gamer_pictures_storage_path);
     // Written anew: a picture awarded twice was appended to itself.
-    FILE* big_gamerpic_file = xe::filesystem::OpenFile(big_gamerpic_path, "wb");
-    FILE* small_gamerpic_file =
-        xe::filesystem::OpenFile(small_gamerpic_path, "wb");
-
-    X_RESULT result = X_ERROR_SUCCESS;
-
-    if (ec || !big_gamerpic_file || !small_gamerpic_file) {
-      if (big_gamerpic_file) {
-        fclose(big_gamerpic_file);
-      }
-      if (small_gamerpic_file) {
-        fclose(small_gamerpic_file);
-      }
+    if ((!xe_host_make_directory(folder.c_str(), &there) && !there) ||
+        !xe::filesystem::WriteAllBytes(big_gamerpic_path,
+                                       gamerpic_big_png.data(),
+                                       gamerpic_big_png.size()) ||
+        !xe::filesystem::WriteAllBytes(small_gamerpic_path,
+                                       gamerpic_small_png.data(),
+                                       gamerpic_small_png.size())) {
       extended_error = X_E_FUNCTION_FAILED;
       return X_ERROR_FUNCTION_FAILED;
     }
 
-    fwrite(gamerpic_big_png.data(), 1, gamerpic_big_png.size(),
-           big_gamerpic_file);
-    fclose(big_gamerpic_file);
-
-    fwrite(gamerpic_small_png.data(), 1, gamerpic_small_png.size(),
-           small_gamerpic_file);
-    fclose(small_gamerpic_file);
-
     XELOGI("Player: {} Unlocked Gamerpic: {}", user->name(),
            big_gamerpic_filename);
 
-    return result;
+    return X_ERROR_SUCCESS;
   };
 
   if (!overlapped_ptr) {

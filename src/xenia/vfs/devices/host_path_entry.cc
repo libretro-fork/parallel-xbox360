@@ -9,6 +9,9 @@
 
 #include "xenia/vfs/devices/host_path_entry.h"
 
+#include <algorithm>
+
+#include "libretro/core_host_file.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/mapped_memory.h"
@@ -23,18 +26,48 @@ namespace xe {
 namespace vfs {
 
 HostPathEntry::HostPathEntry(Device* device, Entry* parent,
-                             const std::string_view path,
-                             const std::filesystem::path& host_path)
-    : Entry(device, parent, path), host_path_(host_path.native()) {}
+                             const std::string_view path)
+    : Entry(device, parent, path) {}
 
 HostPathEntry::~HostPathEntry() { CutToSize(); }
 
+void HostPathEntry::AppendToHostPath(std::string& host_path,
+                                     const std::string_view path) {
+  if (path.empty()) {
+    return;
+  }
+  if (!host_path.empty() && host_path.back() != '/' &&
+      host_path.back() != char(kPathSeparator)) {
+    host_path.push_back(char(kPathSeparator));
+  }
+  const size_t start = host_path.size();
+  host_path.append(path);
+#if !XE_PLATFORM_WIN32
+  std::replace(host_path.begin() + start, host_path.end(),
+               char(kGuestPathSeparator), char(kPathSeparator));
+#endif
+}
+
+std::string HostPathEntry::HostNamePath() const {
+  const std::string& root = static_cast<HostPathDevice*>(device_)->host_path();
+  std::string result;
+  result.reserve(root.size() + path().size() + payload_.size() + 2);
+  result = root;
+  AppendToHostPath(result, path());
+  return result;
+}
+
+std::string HostPathEntry::host_path() const {
+  std::string result = HostNamePath();
+  AppendToHostPath(result, payload_);
+  return result;
+}
+
 HostPathEntry* HostPathEntry::Create(Device* device, Entry* parent,
-                                     const std::filesystem::path& full_path,
                                      const std::string_view name,
                                      const xe_file_facts& facts) {
   const ChildPath path(parent, name);
-  auto entry = new HostPathEntry(device, parent, path, full_path);
+  auto entry = new HostPathEntry(device, parent, path);
 
   entry->create_timestamp_ = facts.created;
   entry->access_timestamp_ = facts.accessed;
@@ -64,68 +97,47 @@ X_STATUS HostPathEntry::Open(uint32_t desired_access, File** out_file) {
   if (!is_read_only()) {
     host_access |= FileAccess::kFileWriteAttributes;
   }
-  auto file_handle =
-      xe::filesystem::FileHandle::OpenExisting(host_path_, host_access);
-  if (!file_handle) {
+  xe_host_file file;
+  if (!xe_host_file_open(&file, host_path().c_str(), host_access)) {
     // TODO(benvanik): pick correct response.
     return X_STATUS_NO_SUCH_FILE;
   }
-  *out_file = new HostPathFile(desired_access, this, std::move(file_handle));
+  *out_file = new HostPathFile(desired_access, this, file);
   return X_STATUS_SUCCESS;
 }
 
 std::unique_ptr<MappedMemory> HostPathEntry::OpenMapped(MappedMemory::Mode mode,
                                                         size_t offset,
                                                         size_t length) {
-  return MappedMemory::Open(host_path_, mode, offset, length);
+  return MappedMemory::Open(xe::to_path(std::string_view(host_path())), mode,
+                            offset, length);
 }
 
 std::unique_ptr<Entry> HostPathEntry::CreateEntryInternal(
     const std::string_view name, uint32_t attributes) {
-  const auto full_path = host_path() / xe::to_path(name);
-  if (attributes & kFileAttributeDirectory) {
-    std::error_code ec;
-    if (!std::filesystem::create_directories(full_path, ec)) {
-      return nullptr;
-    }
-  } else {
-    auto file = xe::filesystem::OpenFile(full_path, "wb");
-    if (!file) {
-      return nullptr;
-    }
-    fclose(file);
-  }
+  std::string full_path = host_path();
+  AppendToHostPath(full_path, name);
+  const bool made = (attributes & kFileAttributeDirectory)
+                        ? xe_host_make_directory(full_path.c_str(), nullptr)
+                        : xe_host_make_file(full_path.c_str());
   xe_file_facts facts;
-  if (!xe_file_facts_read(xe::path_to_utf8(full_path).c_str(), &facts)) {
+  if (!made || !xe_file_facts_read(full_path.c_str(), &facts)) {
     return nullptr;
   }
   return std::unique_ptr<Entry>(
-      HostPathEntry::Create(device_, this, full_path, name, facts));
+      HostPathEntry::Create(device_, this, name, facts));
 }
 
 bool HostPathEntry::DeleteEntryInternal(Entry* entry) {
-  const auto full_path = host_path() / xe::to_path(entry->name());
-  std::error_code ec;  // avoid exception on remove/remove_all failure
-  if (entry->attributes() & kFileAttributeDirectory) {
-    // One that is empty, or is not there any more.
-    std::filesystem::remove(full_path, ec);
-    return !ec;
-  } else {
-    // Skip directories, they we're handled above.
-    if (std::filesystem::is_directory(full_path, ec)) {
-      return false;
-    }
-
-    if (std::filesystem::exists(full_path, ec)) {
-      const auto result = std::filesystem::remove(full_path, ec);
-      if (ec) {
-        XELOGE("{}: Cannot remove file entry. File: {} Error: {}", __func__,
-               full_path, ec.message());
-        return false;
-      }
-    }
-    return true;
+  std::string full_path = host_path();
+  AppendToHostPath(full_path, entry->name());
+  const bool gone = (entry->attributes() & kFileAttributeDirectory)
+                        ? xe_host_remove_directory(full_path.c_str())
+                        : xe_host_remove_file(full_path.c_str());
+  if (!gone) {
+    XELOGE("{}: the host does not remove {}", __func__, full_path);
   }
+  return gone;
 }
 
 bool HostPathEntry::RenameEntryInternal(Entry* parent,
@@ -134,36 +146,19 @@ bool HostPathEntry::RenameEntryInternal(Entry* parent,
     return false;
   }
   // A content package shown as its one file is that file's directory.
-  const std::filesystem::path from =
-      reported_size_fixed_ ? host_path().parent_path() : host_path();
-  const std::filesystem::path to =
-      static_cast<HostPathEntry*>(parent)->host_path() / xe::to_path(name);
-  std::error_code ec;
-  std::filesystem::rename(from, to, ec);
-  if (ec) {
-    XELOGE("Failed to rename '{}' to '{}': {}", xe::path_to_utf8(from),
-           xe::path_to_utf8(to), ec.message());
+  const std::string from = HostNamePath();
+  std::string to = static_cast<HostPathEntry*>(parent)->host_path();
+  AppendToHostPath(to, name);
+  if (!xe_host_rename(from.c_str(), to.c_str())) {
+    XELOGE("Failed to rename '{}' to '{}'", from, to);
     return false;
   }
-  host_path_ =
-      (reported_size_fixed_ ? to / host_path().filename() : to).native();
   return true;
-}
-
-void HostPathEntry::ParentMoved() {
-  std::filesystem::path moved =
-      static_cast<HostPathEntry*>(parent_)->host_path();
-  const std::filesystem::path from = host_path();
-  if (reported_size_fixed_) {
-    moved /= from.parent_path().filename();
-  }
-  host_path_ = (moved / from.filename()).native();
-  Entry::ParentMoved();
 }
 
 void HostPathEntry::update() {
   xe_file_facts facts;
-  if (!xe_file_facts_read(xe::path_to_utf8(host_path()).c_str(), &facts)) {
+  if (!xe_file_facts_read(host_path().c_str(), &facts)) {
     return;
   }
   // Creation time never changes, and posix reports st_ctime here, which
@@ -171,28 +166,25 @@ void HostPathEntry::update() {
   access_timestamp_ = facts.accessed;
   write_timestamp_ = facts.written;
   // A synthesized size, such as a collapsed package container, must stand.
-  if (!facts.directory && !reported_size_fixed_ && !overwritten_) {
+  if (!facts.directory && payload_.empty() && !overwritten_) {
     size_ = size_t(facts.size);
     allocation_size_ = xe::round_up(size_, device()->bytes_per_sector());
   }
 }
 
 bool HostPathEntry::IsGone() const {
-  std::error_code ec;
-  return !std::filesystem::exists(host_path_, ec) && !ec;
+  return !xe_host_exists(host_path().c_str());
 }
 
 bool HostPathEntry::Overwrite() {
   auto global_lock = global_critical_region_.Acquire();
   if (is_read_only() || (attributes_ & kFileAttributeDirectory) ||
-      reported_size_fixed_) {
+      !payload_.empty()) {
     return false;
   }
   if (open_files()) {
     // Somebody reads or writes it: the bytes go now.
-    std::error_code ec;
-    std::filesystem::resize_file(host_path_, 0, ec);
-    if (ec) {
+    if (!xe_host_resize(host_path().c_str(), 0)) {
       return false;
     }
   } else {
@@ -205,7 +197,7 @@ bool HostPathEntry::Overwrite() {
 void HostPathEntry::SetSize(size_t size) {
   auto global_lock = global_critical_region_.Acquire();
   written_ = true;
-  if (reported_size_fixed_) {
+  if (!payload_.empty()) {
     return;
   }
   size_ = size;
@@ -240,13 +232,11 @@ void HostPathEntry::CutToSize() {
     return;
   }
   overwritten_ = false;
-  std::error_code ec;
-  if (std::filesystem::file_size(host_path_, ec) != size_ && !ec) {
-    std::filesystem::resize_file(host_path_, size_, ec);
-  }
-  if (ec && ec != std::errc::no_such_file_or_directory) {
-    XELOGE("{}: Cannot cut {} to its size: {}", __func__,
-           xe::path_to_utf8(host_path()), ec.message());
+  const std::string path = host_path();
+  xe_file_facts facts;
+  if (xe_file_facts_read(path.c_str(), &facts) && !facts.directory &&
+      facts.size != size_ && !xe_host_resize(path.c_str(), size_)) {
+    XELOGE("{}: Cannot cut {} to its size", __func__, path);
   }
 }
 
@@ -260,9 +250,8 @@ void HostPathEntry::Closed() {
 }
 
 bool HostPathEntry::IsEmptyFolder() const {
-  std::error_code ec;
-  const bool empty = std::filesystem::is_empty(host_path_, ec);
-  return ec ? Entry::IsEmptyFolder() : empty;
+  const int empty = xe_host_directory_empty(host_path().c_str());
+  return empty < 0 ? Entry::IsEmptyFolder() : empty != 0;
 }
 
 }  // namespace vfs
