@@ -51,7 +51,9 @@ using namespace xe::literals;
 uint32_t next_xthread_id_ = 0;
 
 XThread::XThread(KernelState* kernel_state)
-    : XObject(kernel_state, kObjectType), guest_thread_(true) {}
+    : XObject(kernel_state, kObjectType), guest_thread_(true) {
+  xe_waitable_init_event(&resumed_, false, false);
+}
 
 XThread::XThread(KernelState* kernel_state, uint32_t stack_size,
                  uint32_t xapi_thread_startup, uint32_t start_address,
@@ -62,6 +64,7 @@ XThread::XThread(KernelState* kernel_state, uint32_t stack_size,
       thread_id_(++next_xthread_id_),
       guest_thread_(guest_thread),
       main_thread_(main_thread) {
+  xe_waitable_init_event(&resumed_, false, false);
   creation_params_.stack_size = stack_size;
   creation_params_.xapi_thread_startup = xapi_thread_startup;
   creation_params_.start_address = start_address;
@@ -1265,23 +1268,18 @@ X_STATUS XThread::Resume(uint32_t* out_suspend_count) {
     return X_STATUS_UNSUCCESSFUL;
   }
 #else
-  // Use mutex to protect suspend_count access and coordinate with SelfSuspend.
-  bool should_resume_host = false;
-  {
-    std::lock_guard<std::mutex> lock(suspend_mutex_);
-    uint8_t previous = guest_thread->suspend_count;
-    if (previous > 0) {
-      guest_thread->suspend_count--;
-    }
-    if (out_suspend_count) {
-      *out_suspend_count = previous;
-    }
-    should_resume_host = (guest_thread->suspend_count == 0);
-    suspend_cv_.notify_all();
+  auto* count =
+      reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count);
+  uint8_t previous = count->load();
+  while (previous > 0 && !count->compare_exchange_weak(
+                             previous, static_cast<uint8_t>(previous - 1))) {
   }
-
-  // Try to resume host thread if fully resumed (for non-self-suspended case).
-  if (should_resume_host) {
+  if (out_suspend_count) {
+    *out_suspend_count = previous;
+  }
+  // It waits in SelfSuspend, or is suspended on the host.
+  if (previous <= 1) {
+    xe_waitable_set(&resumed_);
     thread_->Resume(&unused_host_suspend_count);
   }
   return X_STATUS_SUCCESS;
@@ -1340,11 +1338,13 @@ uint32_t XThread::SelfSuspend() {
     Suspend(&previous);
     return previous;
   }
-  std::unique_lock<std::mutex> lock(suspend_mutex_);
-  uint32_t previous = guest_thread->suspend_count;
-  guest_thread->suspend_count++;
-  suspend_cv_.wait(
-      lock, [guest_thread]() { return guest_thread->suspend_count == 0; });
+  auto* count =
+      reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count);
+  const uint32_t previous = count->fetch_add(1);
+  // One left over from before only has it look once more.
+  while (count->load()) {
+    xe_waitable_wait(&resumed_, -1);
+  }
   return previous;
 }
 #endif  // !XE_PLATFORM_WIN32

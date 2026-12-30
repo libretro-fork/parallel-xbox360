@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A host thread that is suspended and resumed just as it starts, or as it suspends itself, goes on. Outside Windows the signal's handler could take what the wait under it was to be woken with, and the thread stood still for good. Host waits without locks made that far more likely.
+- Requests the system completes some time later no longer hold up anything. Each was slept for, 25 milliseconds, on the thread that also runs the procedure calls of timers, so ten of them kept a timer's waiting for a quarter of a second, and the tenth took as long. Each is complete 25 milliseconds after it was made now, and procedure calls run at once.
+- The queues of procedure calls (`libretro/core_dpc_queue.h`, in C89) and the list of a file's completion ports take no lock, and a queued call takes no memory once a few have been made.
 - The core's events, semaphores, timers and threads take no lock outside Windows, and what waits for them sleeps (`libretro/core_waitable.h`, in C89). Each was a mutex and a condition variable, and all that waited for one of several things shared another.
   - A thread that waits for one of several looks when something is signalled. It looked a thousand times a second, as the media player's did for as long as music played.
   - A signal and the answer from another thread take 0.7 microseconds on the machine they were measured on, where they took 24.

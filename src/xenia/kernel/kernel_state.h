@@ -12,12 +12,12 @@
 
 #include <atomic>
 #include <bitset>
-#include <condition_variable>
 #include <functional>
 #include <optional>
 #include <mutex>
 #include <vector>
 
+#include "libretro/core_dpc_queue.h"
 #include "libretro/core_pointer_pool.h"
 #include "xenia/base/bit_map.h"
 #include "xenia/base/fifo.h"
@@ -177,6 +177,9 @@ class KernelState {
     virtual X_RESULT RunRequest(uint32_t& extended_error, uint32_t& length) = 0;
     virtual void AfterRequest() = 0;
     uint32_t overlapped_ptr = 0;
+    struct Link : xe_later {
+      DeferredOverlapped* request;
+    } link;
   };
 
  public:
@@ -296,6 +299,8 @@ class KernelState {
 
   // Gracefully stops the dispatch thread. Call before force-terminating
   // threads to avoid corrupting the CV it's blocked on.
+  // Once a title is there. What is queued before that waits for it.
+  void StartDispatchThread();
   void ShutdownDispatchThread();
 
   void RegisterThread(XThread* thread);
@@ -320,8 +325,8 @@ class KernelState {
                                      uint32_t extended_error, uint32_t length);
 
   // Runs |run|, an X_RESULT(uint32_t& extended_error, uint32_t& length), on
-  // the dispatch thread, and completes the request with what it says. |after|
-  // runs when the title can see that.
+  // the dispatch thread some time from now, and completes the request with what
+  // it says. |after| runs when the title can see that.
   template <typename Run, typename After = void (*)()>
   void CompleteOverlappedDeferredEx(
       Run run, uint32_t overlapped_ptr, After after = [] {}) {
@@ -453,26 +458,20 @@ class KernelState {
   object_ref<XHostThread> dispatch_thread_;
   // Must be guarded by the global critical region.
   util::NativeList dpc_list_;
-  // Guards the dispatch queue, which a timer expiry pushes to while a timer
-  // cancel holding the global lock can be waiting for it.
-  std::mutex dispatch_mutex_;
-  std::condition_variable dispatch_cond_;
-  // A KDPC that has not started, or else an overlapped request to complete.
-  struct Dispatch {
-    uint32_t dpc_ptr;
-    uint32_t arg1;
-    uint32_t arg2;
-    DeferredOverlapped* overlapped;
-  };
-  xe::Fifo<Dispatch> dispatch_queue_;
-  void RunDispatch(const Dispatch& dispatch);
+  // What the dispatch thread runs: KDPCs at once, and overlapped requests when
+  // each is due. A timer expiry queues to it on the host's timer thread.
+  std::unique_ptr<xe::threading::Event> dispatch_event_;
+  xe_dpc_queue dispatch_dpcs_;
+  xe_later_queue dispatch_requests_;
+  void RunDispatchThread();
+  void RunDispatchDpc(uint32_t dpc_ptr, uint32_t arg1, uint32_t arg2);
+  void RunOverlapped(std::unique_ptr<DeferredOverlapped> request);
   void DeferOverlapped(std::unique_ptr<DeferredOverlapped> request,
                        uint32_t overlapped_ptr);
 
   // DPCs queued to each guest processor and the thread that runs them there.
   struct ProcessorDpcs {
-    std::mutex lock;
-    xe::Fifo<uint32_t> queue;
+    xe_dpc_queue queue;
     object_ref<XEvent> event;
     object_ref<XHostThread> thread;
     std::atomic<bool> started{false};

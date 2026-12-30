@@ -15,6 +15,7 @@
 
 #include <retro_atomic.h>
 #include "xenia/base/clock.h"
+#include "xenia/base/fifo.h"
 #include "xenia/base/math.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/profiling.h"
@@ -1836,15 +1837,16 @@ void KeInitializeDpc_entry(pointer_t<XDPC> dpc, lpvoid_t routine,
 DECLARE_XBOXKRNL_EXPORT2(KeInitializeDpc, kThreading, kImplemented, kSketchy);
 
 // DPCs queued while a DPC routine runs, with the guest thread running it, as
-// {thread id, DPC}. They run after it returns, as the console drains its DPC
+// {DPC, thread id}. They run after it returns, as the console drains its DPC
 // queue, instead of nesting. Guarded with the global lock.
-static std::vector<std::pair<uint32_t, uint32_t>> deferred_dpcs;
+struct DeferredDpc {
+  uint32_t dpc_ptr;
+  uint32_t thread_id;
+};
+static xe::Fifo<DeferredDpc> deferred_dpcs;
 
 static bool IsDeferredDpc(uint32_t dpc_ptr) {
-  return std::find_if(deferred_dpcs.begin(), deferred_dpcs.end(),
-                      [dpc_ptr](const auto& deferred) {
-                        return deferred.second == dpc_ptr;
-                      }) != deferred_dpcs.end();
+  return deferred_dpcs.Find(dpc_ptr) != deferred_dpcs.count();
 }
 
 // Runs a DPC on the calling thread. One targeted at another processor
@@ -1867,7 +1869,9 @@ void xeRunDpc(PPCContext* ctx, uint32_t dpc_ptr, uint32_t arg1, uint32_t arg2) {
 
 void xeForgetDeferredDpcs() {
   auto global_lock = xe::global_critical_region::AcquireDirect();
-  deferred_dpcs.clear();
+  while (deferred_dpcs.count()) {
+    deferred_dpcs.Remove(0);
+  }
 }
 
 void xeRunDeferredDpcs(PPCContext* ctx) {
@@ -1875,15 +1879,16 @@ void xeRunDeferredDpcs(PPCContext* ctx) {
     uint32_t dpc_ptr;
     {
       auto global_lock = xe::global_critical_region::AcquireDirect();
-      auto it = std::find_if(deferred_dpcs.begin(), deferred_dpcs.end(),
-                             [ctx](const auto& deferred) {
-                               return deferred.first == ctx->thread_id;
-                             });
-      if (it == deferred_dpcs.end()) {
+      uint32_t index = 0;
+      while (index < deferred_dpcs.count() &&
+             deferred_dpcs[index].thread_id != ctx->thread_id) {
+        ++index;
+      }
+      if (index == deferred_dpcs.count()) {
         return;
       }
-      dpc_ptr = it->second;
-      deferred_dpcs.erase(it);
+      dpc_ptr = deferred_dpcs[index].dpc_ptr;
+      deferred_dpcs.Remove(index);
     }
     auto dpc = kernel_memory()->TranslateVirtual<XDPC*>(dpc_ptr);
     xeRunDpc(ctx, dpc_ptr, dpc->arg1, dpc->arg2);
@@ -1944,8 +1949,9 @@ dword_result_t KeInsertQueueDpc_entry(pointer_t<XDPC> dpc, dword_t arg1,
       // for the running one to return. A routine that queues itself again
       // would otherwise recurse until the host stack overflows.
       if (kpcr->prcb_data.dpc_active) {
-        deferred_dpcs.emplace_back(ppc_context->thread_id, dpc.guest_address());
-        return 1;
+        return deferred_dpcs.Push({dpc.guest_address(), ppc_context->thread_id})
+                   ? 1
+                   : 0;
       }
 
       DPCImpersonationScope dpc_scope{};
@@ -1976,12 +1982,9 @@ dword_result_t KeRemoveQueueDpc_entry(pointer_t<XDPC> dpc) {
   if (kernel_state()->RemoveProcessorDpc(dpc.guest_address())) {
     result = true;
   }
-  for (auto it = deferred_dpcs.begin(); it != deferred_dpcs.end(); ++it) {
-    if (it->second == dpc.guest_address()) {
-      deferred_dpcs.erase(it);
-      result = true;
-      break;
-    }
+  if (IsDeferredDpc(dpc.guest_address())) {
+    deferred_dpcs.Remove(deferred_dpcs.Find(dpc.guest_address()));
+    result = true;
   }
 
   return result ? 1 : 0;

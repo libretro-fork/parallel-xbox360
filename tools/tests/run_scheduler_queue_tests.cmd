@@ -11,6 +11,10 @@ cl %FLAGS% tools\tests\core_waitable_test.c libretro\core_waitable.c /Fo"%OUT%\\
 if errorlevel 1 goto fail
 "%OUT%\waitable.exe"
 if errorlevel 1 goto fail
+cl %FLAGS% tools\tests\core_dpc_queue_test.c libretro\core_dpc_queue.c /Fo"%OUT%\\" /Fe"%OUT%\dpc.exe" /link %LIBS%
+if errorlevel 1 goto fail
+"%OUT%\dpc.exe"
+if errorlevel 1 goto fail
 cl %FLAGS% tools\tests\core_timer_queue_test.c libretro\core_timer_queue.c libretro\core_pause_gate.c /Fo"%OUT%\\" /Fe"%OUT%\timer.exe" /link %LIBS%
 if errorlevel 1 goto fail
 "%OUT%\timer.exe"

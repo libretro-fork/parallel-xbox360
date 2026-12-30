@@ -18,7 +18,6 @@
 #include "libretro/core_ready_list.h"
 #include "xenia/base/mutex.h"
 #if !XE_PLATFORM_WIN32
-#include <condition_variable>
 #include <csignal>
 #include <mutex>
 #endif
@@ -843,11 +842,8 @@ class XThread : public XObject, public cpu::Thread {
   int32_t base_priority_ = 0;  // priority floor — decay never goes below this
   int32_t boost_amount_ = 0;   // accumulated priority boost above base
 
-#if !XE_PLATFORM_WIN32
-  // Condition variable for thread self-suspension.
-  std::mutex suspend_mutex_;
-  std::condition_variable suspend_cv_;
-#endif
+  // Signalled when the last suspension is taken back, for SelfSuspend.
+  xe_waitable resumed_;
 
   // Reentry mechanism for fiber-based stack switching.
   // On Linux, C++ exceptions are used instead of setjmp/longjmp so that

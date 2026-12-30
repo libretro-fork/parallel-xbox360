@@ -131,6 +131,33 @@ static void TestThreads() {
     CHECK(ran == i + 1);
   }
 
+  // Suspended and resumed while it starts, and while it suspends itself.
+  for (int i = 0; i < 6000; ++i) {
+    Thread::CreationParameters params;
+    params.stack_size = 256 * 1024;
+    params.create_suspended = i % 3 == 0;
+    std::atomic<bool> suspends{false}, back{false};
+    auto thread = Thread::Create(params, [&] {
+      if (i % 3 == 2) {
+        suspends = true;
+        CHECK(Thread::GetCurrentThread()->Suspend());
+        back = true;
+      }
+    });
+    if (params.create_suspended) CHECK(thread->Resume());
+    if (i % 3 == 2) {
+      while (!suspends) MaybeYield();
+      while (!back) {
+        if (thread->Resume() && !back && thread->Suspend()) thread->Resume();
+      }
+    } else {
+      for (int j = 0; j < 3; ++j) {
+        if (thread->Suspend()) thread->Resume();
+      }
+    }
+    CHECK(!Waits(thread.get(), 5000));
+  }
+
   // One that is suspended stands still, wherever it is.
   std::atomic<bool> stop{false};
   std::atomic<uint32_t> turns{0};

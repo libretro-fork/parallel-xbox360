@@ -35,7 +35,7 @@ XFile::XFile(KernelState* kernel_state, vfs::File* file, bool synchronous,
   assert_not_null(async_event_);
 }
 
-XFile::XFile() : XObject(kObjectType), completion_port_lock_() {
+XFile::XFile() : XObject(kObjectType) {
   async_event_ = threading::Event::CreateManualResetEvent(false);
   assert_not_null(async_event_);
 }
@@ -43,6 +43,9 @@ XFile::XFile() : XObject(kObjectType), completion_port_lock_() {
 XFile::~XFile() {
   // TODO(benvanik): signal that the file is closing?
   async_event_->Set();
+  for (CompletionPort* port = completion_ports_.load(); port;) {
+    delete std::exchange(port, port->next);
+  }
   // A handle whose file was gone when its state was restored has none.
   if (file_) {
     file_->Destroy();
@@ -473,17 +476,21 @@ X_STATUS XFile::Rename(vfs::Entry* root_entry, const std::string_view path,
 
 void XFile::RegisterIOCompletionPort(uint32_t key,
                                      object_ref<XIOCompletion> port) {
-  std::lock_guard<std::mutex> lock(completion_port_lock_);
-
-  // Setting the same port again changes its key: it is told once of each
-  // request.
-  for (auto& registered : completion_ports_) {
-    if (registered.second.get() == port.get()) {
-      registered.first = key;
-      return;
+  auto added = std::unique_ptr<CompletionPort>(
+      new CompletionPort{nullptr, {key}, std::move(port)});
+  CompletionPort* first = completion_ports_.load();
+  do {
+    // Setting the same port again changes its key: it is told once of each
+    // request.
+    for (CompletionPort* known = first; known; known = known->next) {
+      if (known->port.get() == added->port.get()) {
+        known->key = key;
+        return;
+      }
     }
-  }
-  completion_ports_.push_back({key, port});
+    added->next = first;
+  } while (!completion_ports_.compare_exchange_weak(first, added.get()));
+  added.release();
 }
 
 bool XFile::Save(ByteStream* stream) {
@@ -550,11 +557,10 @@ void XFile::NotifyCompletion(X_STATUS status, uint32_t num_bytes,
 
 void XFile::NotifyIOCompletionPorts(
     XIOCompletion::IONotification& notification) {
-  std::lock_guard<std::mutex> lock(completion_port_lock_);
-
-  for (const auto& port : completion_ports_) {
-    notification.key_context = port.first;
-    port.second->QueueNotification(notification);
+  for (CompletionPort* known = completion_ports_.load(); known;
+       known = known->next) {
+    notification.key_context = known->key;
+    known->port->QueueNotification(notification);
   }
 }
 

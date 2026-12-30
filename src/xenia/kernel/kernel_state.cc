@@ -37,6 +37,7 @@
 #include "xenia/kernel/xthread.h"
 #include "xenia/kernel/xtimer.h"
 
+#include <features/features_cpu.h>
 #include <lrc_hash.h>
 
 DEFINE_bool(apply_title_update, true, "Apply title updates.", "Kernel");
@@ -47,7 +48,7 @@ namespace kernel {
 void (*before_title_patches)(uint32_t title_id,
                              std::optional<uint64_t> hash) = nullptr;
 
-constexpr std::chrono::milliseconds kDeferredOverlappedDelayMillis(25);
+constexpr int64_t kDeferredOverlappedDelayUs = 25000;
 // The root a title finds its update at.
 constexpr std::string_view kUpdateRoot = "UPDATE";
 
@@ -66,6 +67,13 @@ KernelState::KernelState(Emulator* emulator)
       kernel_trampoline_group_(emulator->processor()->backend()) {
   assert_null(shared_kernel_state_);
   xe_pointer_pool_init(&idle_io_events_);
+  dispatch_event_ = xe::threading::Event::CreateAutoResetEvent(false);
+  if (!dispatch_event_) throw std::bad_alloc();
+  xe_dpc_queue_init(&dispatch_dpcs_);
+  xe_later_queue_init(&dispatch_requests_);
+  for (auto& dpcs : processor_dpcs_) {
+    xe_dpc_queue_init(&dpcs.queue);
+  }
   shared_kernel_state_ = this;
   processor_ = emulator->processor();
   file_system_ = emulator->file_system();
@@ -126,8 +134,10 @@ KernelState::~KernelState() {
     }
   }
 
-  for (Dispatch dispatch; dispatch_queue_.Pop(&dispatch);) {
-    delete dispatch.overlapped;
+  int64_t wait_us;
+  while (xe_later* item =
+             xe_later_queue_pop(&dispatch_requests_, INT64_MAX, &wait_us)) {
+    delete static_cast<DeferredOverlapped::Link*>(item)->request;
   }
 
   // Delete all objects.
@@ -136,6 +146,10 @@ KernelState::~KernelState() {
 
   xam_state_.reset();
   xe_net_watcher_release(socket_watcher_);
+  xe_dpc_queue_free(&dispatch_dpcs_);
+  for (auto& dpcs : processor_dpcs_) {
+    xe_dpc_queue_free(&dpcs.queue);
+  }
 
   assert_true(shared_kernel_state_ == this);
   shared_kernel_state_ = nullptr;
@@ -234,11 +248,8 @@ void KernelState::ReleaseIoEvent(object_ref<XEvent> event) {
 
 void KernelState::ShutdownDispatchThread() {
   if (dispatch_thread_running_) {
-    {
-      std::lock_guard lock(dispatch_mutex_);
-      dispatch_thread_running_ = false;
-    }
-    dispatch_cond_.notify_all();
+    dispatch_thread_running_ = false;
+    dispatch_event_->Set();
     dispatch_thread_->Wait(0, 0, 0, nullptr);
   }
 }
@@ -617,29 +628,16 @@ void KernelState::SetExecutableModule(object_ref<UserModule> module) {
   // Initialize file I/O hooks for XMP volume title-specific patches.
   InitXmpVolumePatch();
 
-  // Spin up deferred dispatch worker.
-  // TODO(benvanik): move someplace more appropriate (out of ctor, but around
-  // here).
+  StartDispatchThread();
+}
+
+void KernelState::StartDispatchThread() {
   if (!dispatch_thread_running_) {
     dispatch_thread_running_ = true;
     dispatch_thread_ = object_ref<XHostThread>(new XHostThread(
         this, 128 * 1024, 0,
         [this]() {
-
-          while (true) {
-            Dispatch dispatch;
-            {
-              std::unique_lock lock(dispatch_mutex_);
-              dispatch_cond_.wait(lock, [this]() {
-                return dispatch_queue_.count() || !dispatch_thread_running_;
-              });
-              if (!dispatch_thread_running_) {
-                break;
-              }
-              dispatch_queue_.Pop(&dispatch);
-            }
-            RunDispatch(dispatch);
-          }
+          RunDispatchThread();
           return 0;
         },
         GetSystemProcess()));  // don't think an equivalent exists on real hw
@@ -1165,37 +1163,49 @@ void KernelState::DeferOverlapped(std::unique_ptr<DeferredOverlapped> request,
     }
   }
   request->overlapped_ptr = overlapped_ptr;
-  const Dispatch dispatch = {0, 0, 0, request.release()};
-  bool queued;
-  {
-    std::lock_guard lock(dispatch_mutex_);
-    queued = dispatch_queue_.Push(dispatch);
-  }
-  if (queued) {
-    dispatch_cond_.notify_all();
-  } else {
-    // No memory for one more of them, and the title waits for this.
-    RunDispatch(dispatch);
+  request->link.request = request.get();
+  // 5454082B infinitely loads free roam in netplay without the delay.
+  xe_later_queue_push(
+      &dispatch_requests_, &request.release()->link,
+      cpu_features_get_time_usec() + kDeferredOverlappedDelayUs);
+  dispatch_event_->Set();
+}
+
+void KernelState::RunDispatchThread() {
+  while (dispatch_thread_running_) {
+    uint32_t dpc_ptr, arg1, arg2;
+    while (xe_dpc_queue_pop(&dispatch_dpcs_, &dpc_ptr, &arg1, &arg2)) {
+      RunDispatchDpc(dpc_ptr, arg1, arg2);
+    }
+    int64_t wait_us;
+    if (xe_later* item = xe_later_queue_pop(
+            &dispatch_requests_, cpu_features_get_time_usec(), &wait_us)) {
+      RunOverlapped(std::unique_ptr<DeferredOverlapped>(
+          static_cast<DeferredOverlapped::Link*>(item)->request));
+      continue;
+    }
+    // Until the next is due, or something is queued.
+    xe::threading::Wait(
+        dispatch_event_.get(), false,
+        wait_us < 0 ? std::chrono::milliseconds::max()
+                    : std::chrono::milliseconds((wait_us + 999) / 1000));
   }
 }
 
-void KernelState::RunDispatch(const Dispatch& dispatch) {
-  if (dispatch.dpc_ptr) {
-    auto context = XThread::GetCurrentThread()->thread_state()->context();
-    DPCImpersonationScope dpc_scope{};
-    BeginDPCImpersonation(context, dpc_scope);
-    xboxkrnl::xeRunDpc(context, dispatch.dpc_ptr, dispatch.arg1, dispatch.arg2);
-    EndDPCImpersonation(context, dpc_scope);
-    return;
-  }
-  std::unique_ptr<DeferredOverlapped> overlapped(dispatch.overlapped);
-  // 5454082B infinitely loads free roam in netplay without sleep.
-  xe::threading::Sleep(kDeferredOverlappedDelayMillis);
+void KernelState::RunDispatchDpc(uint32_t dpc_ptr, uint32_t arg1,
+                                 uint32_t arg2) {
+  auto context = XThread::GetCurrentThread()->thread_state()->context();
+  DPCImpersonationScope dpc_scope{};
+  BeginDPCImpersonation(context, dpc_scope);
+  xboxkrnl::xeRunDpc(context, dpc_ptr, arg1, arg2);
+  EndDPCImpersonation(context, dpc_scope);
+}
+
+void KernelState::RunOverlapped(std::unique_ptr<DeferredOverlapped> request) {
   uint32_t extended_error = 0, length = 0;
-  const X_RESULT result = overlapped->RunRequest(extended_error, length);
-  CompleteOverlappedEx(overlapped->overlapped_ptr, result, extended_error,
-                       length);
-  overlapped->AfterRequest();
+  const X_RESULT result = request->RunRequest(extended_error, length);
+  CompleteOverlappedEx(request->overlapped_ptr, result, extended_error, length);
+  request->AfterRequest();
 }
 
 bool KernelState::Save(ByteStream* stream) {
@@ -1357,14 +1367,9 @@ void KernelState::QueueDpc(uint32_t dpc_ptr, uint32_t arg1, uint32_t arg2) {
     QueueProcessorDpc(desired_cpu - 1, dpc_ptr, arg1, arg2);
     return;
   }
-  {
-    std::lock_guard lock(dispatch_mutex_);
-    if (dispatch_queue_.Find(dpc_ptr) != dispatch_queue_.count()) {
-      return;
-    }
-    dispatch_queue_.Push({dpc_ptr, arg1, arg2, nullptr});
+  if (xe_dpc_queue_push(&dispatch_dpcs_, dpc_ptr, arg1, arg2)) {
+    dispatch_event_->Set();
   }
-  dispatch_cond_.notify_all();
 }
 
 void KernelState::StartProcessorDpcThread(uint8_t cpu) {
@@ -1399,16 +1404,13 @@ void KernelState::StartProcessorDpcThread(uint8_t cpu) {
 bool KernelState::QueueProcessorDpc(uint8_t cpu, uint32_t dpc_ptr,
                                     uint32_t arg1, uint32_t arg2) {
   auto& dpcs = processor_dpcs_[cpu];
-  {
-    std::lock_guard lock(dpcs.lock);
-    if (dpcs.queue.Find(dpc_ptr) != dpcs.queue.count() ||
-        !dpcs.queue.Push(dpc_ptr)) {
-      return false;
-    }
-    auto dpc = memory()->TranslateVirtual<XDPC*>(dpc_ptr);
-    dpc->arg1 = arg1;
-    dpc->arg2 = arg2;
+  if (!xe_dpc_queue_push(&dpcs.queue, dpc_ptr, arg1, arg2)) {
+    return false;
   }
+  // For the title to see. The routine is given those that were queued.
+  auto dpc = memory()->TranslateVirtual<XDPC*>(dpc_ptr);
+  dpc->arg1 = arg1;
+  dpc->arg2 = arg2;
   dpcs.event->Set(0, false);
   return true;
 }
@@ -1418,16 +1420,12 @@ bool KernelState::IsProcessorDpcQueued(uint8_t cpu, uint32_t dpc_ptr) {
   if (!dpcs.started.load(std::memory_order_acquire)) {
     return false;
   }
-  std::lock_guard lock(dpcs.lock);
-  return dpcs.queue.Find(dpc_ptr) != dpcs.queue.count();
+  return xe_dpc_queue_has(&dpcs.queue, dpc_ptr) != 0;
 }
 
 bool KernelState::RemoveProcessorDpc(uint32_t dpc_ptr) {
   for (auto& dpcs : processor_dpcs_) {
-    std::lock_guard lock(dpcs.lock);
-    const uint32_t index = dpcs.queue.Find(dpc_ptr);
-    if (index != dpcs.queue.count()) {
-      dpcs.queue.Remove(index);
+    if (xe_dpc_queue_remove(&dpcs.queue, dpc_ptr)) {
       return true;
     }
   }
@@ -1441,19 +1439,9 @@ void KernelState::RunProcessorDpcs(uint8_t cpu) {
     dpcs.event->Wait(0, 0, 0, nullptr);
     DPCImpersonationScope dpc_scope{};
     BeginDPCImpersonation(context, dpc_scope);
-    while (true) {
-      // Its arguments are taken as it leaves the queue, so KeInsertQueueDpc
-      // may queue it again before it runs.
-      uint32_t dpc_ptr, arg1, arg2;
-      {
-        std::lock_guard lock(dpcs.lock);
-        if (!dpcs.queue.Pop(&dpc_ptr)) {
-          break;
-        }
-        auto dpc = memory()->TranslateVirtual<XDPC*>(dpc_ptr);
-        arg1 = dpc->arg1;
-        arg2 = dpc->arg2;
-      }
+    // KeInsertQueueDpc may queue one again before it runs.
+    uint32_t dpc_ptr, arg1, arg2;
+    while (xe_dpc_queue_pop(&dpcs.queue, &dpc_ptr, &arg1, &arg2)) {
       xboxkrnl::xeRunDpc(context, dpc_ptr, arg1, arg2);
     }
     EndDPCImpersonation(context, dpc_scope);
@@ -1461,13 +1449,7 @@ void KernelState::RunProcessorDpcs(uint8_t cpu) {
 }
 
 bool KernelState::RemoveDpc(uint32_t dpc_ptr) {
-  std::lock_guard lock(dispatch_mutex_);
-  const uint32_t index = dispatch_queue_.Find(dpc_ptr);
-  if (index == dispatch_queue_.count()) {
-    return false;
-  }
-  dispatch_queue_.Remove(index);
-  return true;
+  return xe_dpc_queue_remove(&dispatch_dpcs_, dpc_ptr) != 0;
 }
 
 void KernelState::EmulateCPInterruptDPC(uint32_t interrupt_callback,

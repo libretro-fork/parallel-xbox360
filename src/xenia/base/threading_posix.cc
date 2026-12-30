@@ -374,6 +374,22 @@ class SuspendGate {
 #endif
 };
 
+// Keeps the suspend signal from the calling thread. One that comes meanwhile
+// is handled after.
+class SuspendSignalBlocked {
+ public:
+  SuspendSignalBlocked() {
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, GetSystemSignal(SignalType::kThreadSuspend));
+    pthread_sigmask(SIG_BLOCK, &signals, &before_);
+  }
+  ~SuspendSignalBlocked() { pthread_sigmask(SIG_SETMASK, &before_, nullptr); }
+
+ private:
+  sigset_t before_;
+};
+
 class PosixThread;
 
 // What the wait handles here hand out as their native ones.
@@ -657,6 +673,7 @@ class PosixThread final : public PosixHandle<Thread> {
     }
     if (pthread_self() == thread_) {
       // No signal to oneself either.
+      SuspendSignalBlocked blocked;
       WaitSuspended();
       return true;
     }
@@ -700,7 +717,9 @@ class PosixThread final : public PosixHandle<Thread> {
 #endif
   }
 
-  /// Runs in the signal handler: only SuspendGate may block here.
+  /// Runs in the signal handler: only SuspendGate may block here. Elsewhere it
+  /// is for a thread that has the signal blocked: the handler would take what
+  /// Resume leaves at the gate, and the wait under it would not end.
   void WaitSuspended() {
     // SIGUSR1 does not queue, so a spare token is possible: re-check the count.
     while (state_.load(std::memory_order_acquire) >= kSuspendedOnce) {
@@ -1059,10 +1078,14 @@ void* PosixThread::ThreadStartRoutine(void* parameter) {
 #if XE_PLATFORM_LINUX
   thread->tid_ = static_cast<pid_t>(syscall(SYS_gettid));
 #endif
-  thread->state_.fetch_or(kStarted);
-  xe_waitable_set(&thread->started_);
-  // Returns at once when it was not made suspended or is resumed by now.
-  thread->WaitSuspended();
+  {
+    // From here on it can be suspended.
+    SuspendSignalBlocked blocked;
+    thread->state_.fetch_or(kStarted);
+    xe_waitable_set(&thread->started_);
+    // Returns at once when it was not made suspended or is resumed by now.
+    thread->WaitSuspended();
+  }
 
   try {
     start_routine();

@@ -245,8 +245,14 @@ class XFile : public XObject {
   std::unique_ptr<threading::Event> async_event_ = nullptr;
 
   mutable std::mutex file_lock_;
-  std::mutex completion_port_lock_;
-  std::vector<std::pair<uint32_t, object_ref<XIOCompletion>>> completion_ports_;
+  // Told of each request, from any thread. One that is in the list stays there
+  // for as long as the file does.
+  struct CompletionPort {
+    CompletionPort* next;
+    std::atomic<uint32_t> key;
+    object_ref<XIOCompletion> port;
+  };
+  std::atomic<CompletionPort*> completion_ports_{nullptr};
 
   // TODO(benvanik): create flags, open state, etc.
 

@@ -357,6 +357,83 @@ static void Lists() {
   }
 }
 
+// Requests are each complete some time after they were made, and not after one
+// another. Nothing else waits for them: they were slept for on the thread that
+// runs timers' procedure calls.
+static void DeferredRequests() {
+  auto* kernel = emulator->kernel_state();
+  const uint32_t dpc = scratch + 0x400, first = scratch + 0x2000, count = 20;
+  std::memset(At(dpc), 0, 0x20);
+  std::memset(At(first), 0, count * 0x20);
+  std::atomic<uint32_t> done{0}, in_order{0};
+  std::atomic<bool> dpc_ran{false};
+  const uint64_t start = xe::Clock::QueryHostUptimeMillis();
+  for (uint32_t i = 0; i < count; ++i) {
+    kernel->CompleteOverlappedDeferredEx(
+        [&, i](uint32_t& extended, uint32_t& length) -> xe::X_RESULT {
+          if (!i) dpc_ran = !kernel->RemoveDpc(dpc);
+          in_order += done == i;
+          extended = length = i;
+          return 0;
+        },
+        first + i * 0x20, [&] { ++done; });
+  }
+  kernel->StartDispatchThread();
+  xe::threading::Sleep(std::chrono::milliseconds(5));
+  kernel->QueueDpc(dpc, 1, 2);
+  CHECK(Get32(first) == 997 && !done);
+  while (done < count) {
+    CHECK(xe::Clock::QueryHostUptimeMillis() - start < 5000);
+    xe::threading::Sleep(std::chrono::milliseconds(1));
+  }
+  const uint64_t took = xe::Clock::QueryHostUptimeMillis() - start;
+  CHECK(took >= 24 && took < 400);
+  CHECK(dpc_ran && in_order == count);
+  for (uint32_t i = 0; i < count; ++i)
+    CHECK(!Get32(first + i * 0x20) && Get32(first + i * 0x20 + 4) == i);
+  // One that is not when the kernel ends.
+  kernel->CompleteOverlappedDeferredEx(
+      [](uint32_t&, uint32_t&) -> xe::X_RESULT { return 0; }, first);
+}
+
+// A thread of its own that suspends itself goes on when it is resumed as often
+// as it was suspended.
+static void SelfSuspended() {
+#ifndef _WIN32
+  const uint32_t rounds = 300;
+  std::atomic<uint32_t> passed{0};
+  xe::kernel::XThread* self = nullptr;
+  std::atomic<bool> there{false};
+  auto thread = xe::kernel::object_ref<xe::kernel::XHostThread>(new xe::kernel::XHostThread(
+      emulator->kernel_state(), 128 * 1024, 0, [&]() {
+        self = xe::kernel::XThread::GetCurrentThread();
+        there = true;
+        for (uint32_t i = 0; i < rounds; ++i) {
+          CHECK(!self->SelfSuspend());
+          ++passed;
+        }
+        return 0;
+      }, emulator->kernel_state()->GetSystemProcess()));
+  CHECK(thread->Create() == X_STATUS_SUCCESS);
+  while (!there) xe::threading::MaybeYield();
+  auto* count = reinterpret_cast<std::atomic_uint8_t*>(
+      &thread->guest_object<xe::kernel::X_KTHREAD>()->suspend_count);
+  for (uint32_t i = 0; i < rounds; ++i) {
+    while (!*count) xe::threading::MaybeYield();
+    uint32_t before = 9;
+    if (i % 3 == 0) {
+      CHECK(count->fetch_add(1) == 1);
+      CHECK(thread->Resume(&before) == X_STATUS_SUCCESS && before == 2);
+      if (i % 30 == 0) xe::threading::Sleep(std::chrono::milliseconds(2));
+      CHECK(passed == i);
+    }
+    CHECK(thread->Resume(&before) == X_STATUS_SUCCESS && before == 1);
+  }
+  xe::threading::Wait(thread->thread(), false);
+  CHECK(passed == rounds);
+#endif
+}
+
 // Timers as they come due, again and again, set anew, and taken back.
 static void Timers() {
   const uint32_t timer = scratch + 0x200, at = scratch + 0x310;
@@ -426,6 +503,8 @@ static void Test(const fs::path&) {
   if (!group || group == 8) Lists();
   if (!group || group == 9) Timers();
   if (!group || group == 10) Posted();
+  if (!group || group == 11) DeferredRequests();
+  if (!group || group == 12) SelfSuspended();
 }
 
 int main(int argc, char** argv) {

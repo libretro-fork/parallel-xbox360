@@ -286,10 +286,17 @@ events that are freed as soon as the wait is over, and waiters that have to
 sleep and not look again meanwhile. On Linux 400 threads are cancelled in a
 wait.
 
+`core_dpc_queue_test.c`, run by the same scripts, covers `core_dpc_queue.h`:
+procedure calls queued once, in order and with their first arguments, taken
+back and queued again, three threads that queue and take back while a fourth
+runs them, where every one queued ends once, and things due later.
+`run_guest_wait_tests.sh` has twenty deferred requests at once with a
+procedure call behind them.
+
 `host_thread_test.cc`, run by `run_host_thread_tests.sh` under both
 sanitizers, covers `xe::threading` as the platform has it: wait handles,
 timers set and gone while they run, and threads that are made suspended,
-suspended anywhere, waited for and ended in a wait. With `MEASURE=1` it
+suspended as they start, as they suspend themselves and anywhere else, waited for and ended in a wait. With `MEASURE=1` it
 prints what a signal takes. `CXX` may be MinGW's, with `RUN` to run it.
 
 `core_net_socket_test.c`, run by `run_net_socket_tests.sh` and `.cmd` under
