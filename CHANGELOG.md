@@ -4,6 +4,15 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A title's sockets are the host's own, in C89 (`libretro/core_net_host.h`, `core_net_socket.h`), and the vendored asio library is gone. What a title sees of it:
+  - `WSAEventSelect` signals its event for each arrival, once the title has read the last. It did so for the first alone, and a title that waits on the event never heard of the second. The thread that waits for these starts with the first event selected.
+  - What is done to a stream socket before it connects stays: the port it is bound to, and its options. Connecting made another host socket, which had neither.
+  - A connect that does not wait says `WSAEWOULDBLOCK`, as Winsock does. Outside Windows it said `WSAEINPROGRESS`.
+  - A send that waits sends all of it, and a receive with `MSG_WAITALL` waits for all of it, also on a guest thread that shares its host thread.
+  - A datagram longer than its reader's buffer is `WSAEMSGSIZE` on every host, where Linux and others said nothing of what was lost.
+  - A socket that is bound to any port gets one of its own. With the address reuse the core turned on for every socket, Linux could give it one that another socket had.
+  - Closing a socket while another thread uses it is safe. The host socket's number could be another's by then.
+  - Waiting no longer switches the host socket to non-blocking and back, two calls to the host each time.
 - A file that one thread opens or asks about while another deletes or replaces it is kept until that is done. It could be gone from memory in between, which ended the process.
 - Opening a file asks the host once. It asked if the file was there first, every time. Only when it cannot be opened is that looked at, and a file that another program took away is made again if the game wanted that.
 - Reading at the end of a file says so on every host. On Linux and others it was a read of nothing that went well.

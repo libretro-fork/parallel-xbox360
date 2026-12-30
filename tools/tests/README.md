@@ -278,6 +278,17 @@ one, of one digit, with leading zeros, digits of all ones) against a power
 taken a bit at a time by doubling, adding and subtracting, which shares no
 code with the division under test.
 
+`core_net_socket_test.c`, run by `run_net_socket_tests.sh` and `.cmd` under
+both sanitizers, covers `core_net_host.c` and `core_net_socket.c` on the
+loopback. Of the first: a call with nothing to do yet, datagrams in pieces and
+too long for their reader, a full stream, one whose reader is gone, which must
+not end the process, and a connection nobody answers. Of the second: one
+signal for each arrival and none before the last was read, room to write once
+there was none, accepting, connecting and being refused, the end of a
+connection behind data that is still unread, a hundred sockets at once, 300
+sockets closed while three threads use them, and a stop with sockets open.
+Every event's reference has to come back.
+
 `core_net_select_test.c` covers `core_net_select.h`. Guest sets are read
 with counts of 65 and of all ones, which must give 64 handles and write
 nothing past them, with a handle of all ones ending a list, and are written
@@ -493,7 +504,7 @@ and writes through a user mode page table of 4 KB and 64 KB pages.
 the memory, with the core's `SharedMemory`.
 
 `run_guest_xam_tests.sh` and `.cmd` do the same for XAM and for the thread and wait
-exports: streams and datagrams on the loopback, waits, tasks, threads that cannot be
+exports: sockets on the loopback, on a host thread and on a fiber, waits, tasks, threads that cannot be
 made and what they leave behind, texts, devices, title data, achievements and when the
 files of a profile are written, and null pointers. The three share
 `guest_export_harness.h`, which sets the kernel up, runs a test on a guest thread and
@@ -913,16 +924,6 @@ validator only. Clang and MSVC generators pass both shader validations; the
 The primitive accepts 1D, 2D, 3D, cube and 2D-array views; execution coverage in
 this fixture is 2D. The live texture stage adds guest coordinate/face conversion, half-texel offsets, signed/gamma treatment, sampler policies and register writes.
 ## Windows GNU compiler and ABI checks
-
-`core_socket_unload_module.cc` exercises the production socket I/O service with
-a pending UDP wait and a wrapper retained until DLL detach. The C89
-`core_socket_unload_test.c` checks 64 shutdown/unload cycles, completion cleanup,
-and actual module removal. `core_socket_worker_test.c` checks 128 cancellation,
-join and retirement rounds, including reentrant removal. Compile its C driver
-and `libretro/core_socket_worker.c` as C89 with `HAVE_THREADS`, linking the
-owned common thread/eventcount implementations. The old static MinGW runner
-reproduces a DLL-unload hang; run that negative control only in a supervised
-test child with a timeout. These tests do not boot a title.
 
 The following fixtures are authored in MSVC-compatible C89. They can also be
 compiled with MinGW-w64 GCC using `-std=c89 -Wall -Wextra -Werror`.

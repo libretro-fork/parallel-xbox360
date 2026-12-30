@@ -10,15 +10,11 @@
 #ifndef XENIA_KERNEL_XSOCKET_H_
 #define XENIA_KERNEL_XSOCKET_H_
 
-// Asio must be included before Windows headers to avoid macro conflicts
-#include <asio.hpp>
-#include "xenia/kernel/socket_io_context.h"
-
 #include <atomic>
 #include <cstring>
-#include <optional>
 
 #include "libretro/core_net_options.h"
+#include "libretro/core_net_socket.h"
 #include "xenia/base/byte_order.h"
 #include "xenia/kernel/blocking_io_call.h"
 #include "xenia/kernel/xobject.h"
@@ -35,25 +31,6 @@ enum class X_WSAError : uint32_t {
   X_WSAENOTSOCK = 0x2736,
   X_WSAEMSGSIZE = 0x2738,
   X_WSAHOST_NOT_FOUND = 0x2AF9,
-};
-
-struct XSOCKADDR {
-  xe::be<uint16_t> address_family;
-  char sa_data[14];
-};
-static_assert_size(XSOCKADDR, 0x10);
-
-struct N_XSOCKADDR {
-  N_XSOCKADDR() {}
-  N_XSOCKADDR(const XSOCKADDR* other) { *this = *other; }
-  N_XSOCKADDR& operator=(const XSOCKADDR& other) {
-    address_family = other.address_family;
-    std::memcpy(sa_data, other.sa_data, xe::countof(sa_data));
-    return *this;
-  }
-
-  uint16_t address_family;
-  char sa_data[14];
 };
 
 struct XSOCKADDR_IN {
@@ -115,8 +92,7 @@ class XSocket : public XObject {
   XSocket(KernelState* kernel_state);
   ~XSocket();
 
-  // Returns the native socket handle for use with select() etc.
-  // Returns -1 if socket is not initialized.
+  // The host socket, for select() to wait on, or -1 for one that is closed.
   uint64_t native_handle();
   uint16_t bound_port() const { return bound_port_; }
 
@@ -131,12 +107,12 @@ class XSocket : public XObject {
                      uint32_t optlen);
   X_STATUS IOControl(uint32_t cmd, uint8_t* arg_ptr);
 
-  X_STATUS Connect(N_XSOCKADDR* name, int name_len);
-  X_STATUS Bind(N_XSOCKADDR_IN* name, int name_len);
+  X_STATUS Connect(const N_XSOCKADDR_IN& name);
+  X_STATUS Bind(const N_XSOCKADDR_IN& name);
   X_STATUS Listen(int backlog);
   X_STATUS GetSockName(N_XSOCKADDR_IN* name);
   X_STATUS GetPeerName(N_XSOCKADDR_IN* name);
-  object_ref<XSocket> Accept(N_XSOCKADDR* name, int* name_len);
+  object_ref<XSocket> Accept(N_XSOCKADDR_IN* name);
   int Shutdown(int how);
 
   int Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags);
@@ -144,102 +120,68 @@ class XSocket : public XObject {
 
   int RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                N_XSOCKADDR_IN* from, uint32_t* from_len);
-  int SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_IN* to,
-             uint32_t to_len);
+  int SendTo(const uint8_t* buf, uint32_t buf_len, uint32_t flags,
+             const N_XSOCKADDR_IN* to);
   // One datagram or stream write from several pieces, sent from where they
   // are: nothing is put together first. At most kMaxGatherSpans.
-  struct ConstSpan {
-    const uint8_t* data;
-    uint32_t size;
-  };
-  static constexpr uint32_t kMaxGatherSpans = 16;
+  static constexpr uint32_t kMaxGatherSpans = XE_NET_MAX_SPANS;
   // Whether what is sent is a stream of bytes, which may go out in parts,
   // and not datagrams, each of which is one send.
-  bool is_stream() const { return bool(tcp_socket_); }
-  int SendTo(const ConstSpan* spans, uint32_t span_count, uint32_t flags,
-             N_XSOCKADDR_IN* to, uint32_t to_len);
+  bool is_stream() const { return type_ == X_SOCK_STREAM; }
+  int SendTo(const xe_net_span* spans, uint32_t span_count, uint32_t flags,
+             const N_XSOCKADDR_IN* to);
 
-  // Associates the socket with an XEvent signaled on readiness for any of the
-  // requested Winsock FD_* flags. flags == 0 detaches.
+  // Has |event| signalled for the requested Winsock FD_* flags, each time one
+  // of them is news. No flags ends it.
   int WSAEventSelect(object_ref<XEvent> event, uint32_t flags);
 
   uint32_t GetLastWSAError() const;
 
-  struct packet {
-    // These values are in network byte order.
-    xe::be<uint16_t> src_port;
-    xe::be<uint32_t> src_ip;
-
-    uint16_t data_len;
-    uint8_t data[1];
-  };
-
  private:
-  // Private constructor for accepted sockets
-  XSocket(KernelState* kernel_state, asio::ip::tcp::socket socket);
-
-  // Retry shape for RunCooperatively. A connect reports progress through error
-  // codes a transfer never sees, and receive and send pick different guest
-  // timeouts.
+  // Which of the guest's timeouts bounds a call. Winsock applies neither to a
+  // connect.
   enum class RetryMode { kReceive, kSend, kConnect };
 
-  // Runs |attempt| so the guest still sees a blocking call while the host
-  // thread stays free. On a fiber the socket goes non-blocking and we park
-  // between attempts, otherwise |attempt| just runs once.
-  void RunCooperatively(asio::error_code& ec, RetryMode mode,
-                        BlockingIoCall attempt);
+  // Runs |attempt|, which does what it can at once and returns 0 or a Winsock
+  // error, until it no longer has to wait, unless the title chose not to
+  // wait. A fiber parks between attempts and leaves its host thread to the
+  // others; any other thread waits on the host socket. The socket is in use
+  // only during an attempt, so another thread may close it at any time.
+  uint32_t Run(RetryMode mode, BlockingIoCall attempt, uint32_t* error);
   template <typename Fn>
-  void RunCooperatively(asio::error_code& ec, RetryMode mode, Fn&& attempt) {
-    RunCooperatively(ec, mode, BlockingIoCall::Borrow(attempt));
+  uint32_t Run(RetryMode mode, Fn&& attempt) {
+    uint32_t error = 0;
+    auto call = [&]() { error = attempt(); };
+    return Run(mode, BlockingIoCall::Borrow(call), &error);
   }
-  void SetHostNonBlocking(bool enable);
-  // Reads the local or remote address into xenia's own layout. Some hosts lay
-  // sockaddr_in out differently.
+  // Keeps |error| for GetLastWSAError and tells whether it was one.
+  bool Fails(uint32_t error);
   X_STATUS QueryName(bool peer, N_XSOCKADDR_IN* name);
-  // False, with the error set, for a socket that is closed, or that has no
-  // data to give or take.
-  bool CheckOpen();
+  // False, with the error set, for a stream that has no other side.
   bool CheckData();
+  int ReceiveFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
+                  xe_net_address* from);
 
-  void RegisterAsyncIo();
-  std::shared_ptr<SocketIoContext> socket_io_;
-  xe_socket_link io_link_{};
+  xe_net_watcher* watcher_;
+  xe_net_socket socket_;
 
-  // Socket storage - either TCP or UDP
-  std::optional<asio::ip::tcp::socket> tcp_socket_;
-  std::optional<asio::ip::udp::socket> udp_socket_;
-
-  // Acceptor for listening TCP sockets (created when Listen() is called)
-  std::optional<asio::ip::tcp::acceptor> acceptor_;
-
-  AddressFamily af_;    // Address family
-  Type type_;           // Type (DGRAM/Stream/etc)
-  Protocol proto_;      // Protocol (TCP/UDP/etc)
+  AddressFamily af_ = X_AF_INET;
+  Type type_ = X_SOCK_STREAM;
+  Protocol proto_ = X_IPPROTO_TCP;
   bool secure_ = true;  // Secure socket (encryption enabled)
 
-  bool bound_ = false;  // Explicitly bound to an IP address?
-  uint16_t bound_port_ = 0;
+  std::atomic<bool> bound_{false};  // to an address of the title's choice
+  std::atomic<uint16_t> bound_port_{0};
 
-  bool broadcast_socket_ = false;
+  // The guest's own FIONBIO or WSAEventSelect. The host socket never waits.
+  std::atomic<bool> guest_non_blocking_{false};
+  // It ended its own sends, which is another error than a peer that is gone.
+  std::atomic<bool> send_ended_{false};
+  // SO_RCVTIMEO / SO_SNDTIMEO in ms, 0 for none.
+  std::atomic<uint32_t> recv_timeout_ms_{0};
+  std::atomic<uint32_t> send_timeout_ms_{0};
 
-  // The guest's own FIONBIO/WSAEventSelect choice, tracked separately from the
-  // socket's live flag because RunCooperatively toggles that one itself.
-  bool guest_non_blocking_ = false;
-  // Cooperative operations in flight, so the last one out restores blocking.
-  std::atomic<uint32_t> cooperative_io_depth_{0};
-  // SO_RCVTIMEO / SO_SNDTIMEO in ms, 0 for none. Enforced by RunCooperatively,
-  // since the host option has no effect on a non-blocking socket.
-  uint32_t recv_timeout_ms_ = 0;
-  uint32_t send_timeout_ms_ = 0;
-
-  // Last error code for this socket
-  mutable uint32_t last_error_ = 0;
-
-  std::unique_ptr<xe::threading::Event> event_;
-
-  std::mutex select_mutex_;
-  object_ref<XEvent> selected_event_;
-  uint32_t selected_event_flags_ = 0;
+  std::atomic<uint32_t> last_error_{0};
 };
 
 }  // namespace kernel

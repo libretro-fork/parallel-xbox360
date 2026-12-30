@@ -178,7 +178,9 @@ A title's file requests are resolved by `libretro/core_file_request.h`: where an
 
 An XEX image has one address it can be at. `XexModule::AllocImage` frees what is in the way there, logs it, and leaves the rest of the heap alone. A range a title names is checked with `Memory::QueryRangeAccess` before the core writes to it for the title; it is no access for a range that wraps or leaves its heap.
 
-Between Winsock and the host's sockets stand `libretro/core_net_options.h`, for options and message flags, `core_net_select.h`, for sets, and `core_net_buffers.h`, for gathered buffers, addresses as text and waits in milliseconds. `XSocket` sets its last error on every failure, and the exports hand it to the title.
+A guest socket's host socket is made and used by `libretro/core_net_host.c`: non-blocking always, with Winsock's error numbers and habits on every host. `XSocket::Run` turns that into a call that waits, for a title that wants one. `libretro/core_net_socket.c` counts who is using a socket, so that one closed by another thread goes when the last has left, and has the one thread that waits for the events titles select with `WSAEventSelect`. That thread starts with the first of them. Neither file takes a lock.
+
+Between Winsock and the host's sockets also stand `libretro/core_net_options.h`, for options and message flags, `core_net_select.h`, for sets, and `core_net_buffers.h`, for gathered buffers, addresses as text and waits in milliseconds. `XSocket` sets its last error on every failure, and the exports hand it to the title.
 
 What a loaded module exports is read by `libretro/core_xex_exports.h`, by name from the PE directory and by ordinal from the XEX's own table, never outside the image. `XexModule::OpenNamedExports` gives the names to whoever wants to list them.
 

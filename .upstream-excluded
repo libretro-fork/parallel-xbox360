@@ -362,3 +362,6 @@ src/xenia/patcher/patch_file_editor.cc
 src/xenia/patcher/patch_file_editor.h
 third_party/tomlplusplus
 src/xenia/base/string_key.h
+third_party/asio
+src/xenia/base/socket.h
+src/xenia/base/socket_win.cc

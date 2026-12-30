@@ -43,19 +43,6 @@ add_library(aes_128 STATIC
 target_include_directories(aes_128 PUBLIC aes_128)
 
 # ==============================================================================
-# asio (header-only)
-# ==============================================================================
-add_library(asio INTERFACE)
-target_include_directories(asio INTERFACE asio/include)
-target_compile_definitions(asio INTERFACE
-  ASIO_STANDALONE
-  ASIO_NO_DEPRECATED
-)
-if(WIN32)
-  target_compile_definitions(asio INTERFACE _WIN32_WINNT=0x0A00)
-endif()
-
-# ==============================================================================
 # dxbc
 # ==============================================================================
 add_library(dxbc STATIC

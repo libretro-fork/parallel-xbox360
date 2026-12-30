@@ -40,6 +40,8 @@
 #include "xenia/kernel/xevent.h"
 #include "xenia/vfs/virtual_file_system.h"
 
+typedef struct xe_net_watcher xe_net_watcher;
+
 namespace xe {
 class ByteStream;
 class Emulator;
@@ -51,7 +53,6 @@ class Processor;
 namespace xe {
 namespace kernel {
 
-class SocketIoContext;
 
 constexpr fourcc_t kKernelSaveSignature = make_fourcc("KR02");
 
@@ -198,7 +199,8 @@ class KernelState {
   xam::XamState* xam_state() const { return xam_state_.get(); }
 
   GuestScheduler* guest_scheduler() const { return guest_scheduler_.get(); }
-  const std::shared_ptr<SocketIoContext>& socket_io_context() const { return socket_io_context_; }
+  // Signals the events that titles select for their sockets.
+  xe_net_watcher* socket_watcher() const { return socket_watcher_; }
 
   // Wake boost for a completed file request, NT's IO_DISK_INCREMENT.
   static constexpr uint32_t kIoDiskIncrement = 1;
@@ -494,8 +496,7 @@ class KernelState {
   uint32_t GuestObjectType(XObject::Type type) const;
   uint32_t GetKernelGuestGlobals() const { return kernel_guest_globals_; }
  private:
-  std::shared_ptr<SocketIoContext> socket_io_context_;
-
+  xe_net_watcher* socket_watcher_ = nullptr;
 };
 
 }  // namespace kernel

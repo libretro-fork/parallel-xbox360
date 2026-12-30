@@ -9,262 +9,136 @@
 
 #include "xenia/kernel/xsocket.h"
 
-#include <array>
+#include <algorithm>
 #include <cstring>
 
+#include "libretro/core_net_host.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
-#include "xenia/base/platform.h"
-#include "xenia/base/threading.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
-#include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xthread.h"
 
 namespace xe {
 namespace kernel {
 
-// asio error_code -> Winsock WSAE* code. Guests look up by Winsock value;
-// returning raw POSIX errno makes recoverable errors look fatal (e.g. COD4
-// MP treats unrecognized recvfrom error as a hard init failure).
-uint32_t AsioErrorToWSAError(const asio::error_code& ec) {
-  if (!ec) {
-    return 0;
+namespace {
+
+// How long a thread that is no fiber waits before it looks whether the socket
+// was closed.
+constexpr int kWaitSliceMs = 20;
+
+// A use of the host socket, which stays while there is one.
+class Use {
+ public:
+  explicit Use(xe_net_socket* socket)
+      : socket_(xe_net_socket_enter(socket) ? socket : nullptr) {}
+  Use(const Use&) = delete;
+  Use& operator=(const Use&) = delete;
+  ~Use() {
+    if (socket_) {
+      xe_net_socket_leave(socket_);
+    }
   }
-  if (ec == asio::error::would_block || ec == asio::error::try_again) {
-    return 10035;  // WSAEWOULDBLOCK
-  }
-  if (ec == asio::error::in_progress) {
-    return 10036;  // WSAEINPROGRESS
-  }
-  if (ec == asio::error::already_started) {
-    return 10037;  // WSAEALREADY
-  }
-  if (ec == asio::error::not_socket) {
-    return 10038;  // WSAENOTSOCK
-  }
-  if (ec == asio::error::message_size) {
-    return 10040;  // WSAEMSGSIZE
-  }
-  if (ec == asio::error::no_protocol_option) {
-    return 10042;  // WSAENOPROTOOPT
-  }
-  if (ec == asio::error::address_family_not_supported) {
-    return 10047;  // WSAEAFNOSUPPORT
-  }
-  if (ec == asio::error::address_in_use) {
-    return 10048;  // WSAEADDRINUSE
-  }
-  if (ec == asio::error::network_down) {
-    return 10050;  // WSAENETDOWN
-  }
-  if (ec == asio::error::network_unreachable) {
-    return 10051;  // WSAENETUNREACH
-  }
-  if (ec == asio::error::network_reset) {
-    return 10052;  // WSAENETRESET
-  }
-  if (ec == asio::error::connection_aborted) {
-    return 10053;  // WSAECONNABORTED
-  }
-  if (ec == asio::error::connection_reset) {
-    return 10054;  // WSAECONNRESET
-  }
-  if (ec == asio::error::no_buffer_space) {
-    return 10055;  // WSAENOBUFS
-  }
-  if (ec == asio::error::already_connected) {
-    return 10056;  // WSAEISCONN
-  }
-  if (ec == asio::error::not_connected) {
-    return 10057;  // WSAENOTCONN
-  }
-  if (ec == asio::error::shut_down) {
-    return 10058;  // WSAESHUTDOWN
-  }
-  if (ec == asio::error::timed_out) {
-    return 10060;  // WSAETIMEDOUT
-  }
-  if (ec == asio::error::connection_refused) {
-    return 10061;  // WSAECONNREFUSED
-  }
-  if (ec == asio::error::host_unreachable) {
-    return 10065;  // WSAEHOSTUNREACH
-  }
-  if (ec == asio::error::access_denied) {
-    return 10013;  // WSAEACCES
-  }
-  if (ec == asio::error::fault) {
-    return 10014;  // WSAEFAULT
-  }
-  if (ec == asio::error::invalid_argument) {
-    return 10022;  // WSAEINVAL
-  }
-  if (ec == asio::error::operation_aborted) {
-    return 995;  // WSA_OPERATION_ABORTED
-  }
-  if (ec == asio::error::interrupted) {
-    return 10004;  // WSAEINTR
-  }
-  return static_cast<uint32_t>(ec.value());
+  explicit operator bool() const { return socket_ != nullptr; }
+
+ private:
+  xe_net_socket* socket_;
+};
+
+xe_net_address ToHost(const N_XSOCKADDR_IN& name) {
+  xe_net_address address;
+  address.ip = name.sin_addr;
+  address.port = name.sin_port;
+  return address;
 }
+
+void FromHost(N_XSOCKADDR_IN* name, const xe_net_address& address) {
+  name->sin_family = XSocket::X_AF_INET;
+  name->sin_port = address.port;
+  name->sin_addr = address.ip;
+  std::memset(name->x_sin_zero, 0, sizeof(name->x_sin_zero));
+}
+
+}  // namespace
 
 XSocket::XSocket(KernelState* kernel_state)
     : XObject(kernel_state, kObjectType),
-      socket_io_(kernel_state ? kernel_state->socket_io_context() : nullptr) {
-  RegisterAsyncIo();
-}
-
-XSocket::XSocket(KernelState* kernel_state, asio::ip::tcp::socket socket)
-    : XObject(kernel_state, kObjectType),
-      socket_io_(kernel_state ? kernel_state->socket_io_context() : nullptr),
-      tcp_socket_(std::move(socket)) {
-  RegisterAsyncIo();
-  af_ = AddressFamily::X_AF_INET;
-  type_ = Type::X_SOCK_STREAM;
-  proto_ = Protocol::X_IPPROTO_TCP;
+      watcher_(kernel_state->socket_watcher()) {
+  xe_net_watcher_hold(watcher_);
+  xe_net_socket_init(&socket_);
 }
 
 XSocket::~XSocket() {
-  if (socket_io_) socket_io_->Unregister(&io_link_);
   Close();
-}
-
-void XSocket::RegisterAsyncIo() {
-  if (!socket_io_) return;
-  socket_io_->Register(&io_link_, this,
-      [](void* object) { static_cast<XSocket*>(object)->Close(); },
-      [](void* object) {
-        auto* socket = static_cast<XSocket*>(object);
-        socket->selected_event_flags_ = 0;
-        socket->selected_event_.reset();
-      });
+  xe_net_watcher_release(watcher_);
 }
 
 uint64_t XSocket::native_handle() {
-  if (tcp_socket_ && tcp_socket_->is_open()) {
-    return static_cast<uint64_t>(tcp_socket_->native_handle());
+  Use use(&socket_);
+  return use ? socket_.handle : static_cast<uint64_t>(-1);
+}
+
+bool XSocket::Fails(uint32_t error) {
+  if (error) {
+    last_error_ = error;
   }
-  if (udp_socket_ && udp_socket_->is_open()) {
-    return static_cast<uint64_t>(udp_socket_->native_handle());
-  }
-  if (acceptor_ && acceptor_->is_open()) {
-    return static_cast<uint64_t>(acceptor_->native_handle());
-  }
-  return static_cast<uint64_t>(-1);
+  return error != 0;
 }
 
 X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
-  if (!io_link_.linked) return X_STATUS_UNSUCCESSFUL;
   af_ = af;
   type_ = type;
+  // X_IPPROTO_VDP is a layer on top of UDP.
   proto_ = proto;
-
-  if (proto == Protocol::X_IPPROTO_VDP) {
-    // VDP is a layer on top of UDP.
-    proto = Protocol::X_IPPROTO_UDP;
-  }
-
-  asio::error_code ec;
-
-  if (type == Type::X_SOCK_STREAM) {
-    // Use an acceptor for TCP — it supports bind, listen, and accept natively.
-    // If Connect() is called later, we transition to a tcp_socket at that
-    // point.
-    acceptor_.emplace(socket_io_->get());
-    acceptor_->open(asio::ip::tcp::v4(), ec);
-  } else if (type == Type::X_SOCK_DGRAM) {
-    udp_socket_.emplace(socket_io_->get());
-    udp_socket_->open(asio::ip::udp::v4(), ec);
-  } else {
+  if (type != X_SOCK_STREAM && type != X_SOCK_DGRAM) {
     last_error_ = 10044;  // WSAESOCKTNOSUPPORT
     return X_STATUS_INVALID_PARAMETER;
   }
-
-  if (ec) {
-    last_error_ = AsioErrorToWSAError(ec);
+  uint64_t handle;
+  if (Fails(xe_net_host_open(is_stream(), &handle))) {
     return X_STATUS_UNSUCCESSFUL;
   }
-
-  // Allow port reuse so that in-process relaunches can rebind ports
-  // immediately without waiting for TIME_WAIT to expire.  Duplicate active
-  // binds are caught by the object-table check in Bind() instead.
-  int reuse = 1;
-  setsockopt(static_cast<int>(native_handle()), SOL_SOCKET, SO_REUSEADDR,
-             reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-
+  xe_net_socket_adopt(&socket_, handle, is_stream(), XE_NET_IDLE);
   return X_STATUS_SUCCESS;
 }
 
 X_STATUS XSocket::Close() {
-  asio::error_code ec;
-
-  if (tcp_socket_) {
-    if (tcp_socket_->is_open()) {
-      tcp_socket_->shutdown(asio::socket_base::shutdown_both, ec);
-      tcp_socket_->close(ec);
-    }
-    tcp_socket_.reset();
-  }
-
-  if (udp_socket_) {
-    if (udp_socket_->is_open()) {
-      udp_socket_->close(ec);
-    }
-    udp_socket_.reset();
-  }
-
-  if (acceptor_) {
-    if (acceptor_->is_open()) {
-      acceptor_->close(ec);
-    }
-    acceptor_.reset();
-  }
-
+  bound_ = false;
+  xe_net_socket_close(&socket_);
   return X_STATUS_SUCCESS;
 }
 
 // Options go through libretro/core_net_options.h, which gives the host each
-// one in the host's own shape. They went to the host as the guest's
-// numbers and big-endian bytes: a buffer size of 64 KiB became 256 bytes,
-// Winsock's option numbers named other options outside Windows, and a
-// linger or a timeout was the wrong size there and failed.
+// one in the host's own shape.
 X_STATUS XSocket::OptionStatus(int result, const xe_net_option_note& note) {
   if (!result) {
     return X_STATUS_SUCCESS;
   }
-  last_error_ = result == XE_NET_HOST_ERROR
-                    ? AsioErrorToWSAError(asio::error_code(
-                          note.host_error, asio::error::get_system_category()))
-                    : uint32_t(result);
+  last_error_ = result == XE_NET_HOST_ERROR ? xe_net_wsa_error(note.host_error)
+                                            : uint32_t(result);
   return X_STATUS_UNSUCCESSFUL;
 }
 
 X_STATUS XSocket::GetOption(uint32_t level, uint32_t optname, void* optval_ptr,
                             uint32_t* optlen) {
-  if (!CheckOpen()) {
-    return X_STATUS_INVALID_HANDLE;
-  }
-  const uint64_t handle = native_handle();
-  if (handle == static_cast<uint64_t>(-1)) {
+  Use use(&socket_);
+  if (!use) {
+    last_error_ = XE_NET_WSAENOTSOCK;
     return X_STATUS_INVALID_HANDLE;
   }
 
   xe_net_option_note note;
   auto value = static_cast<uint8_t*>(optval_ptr);
   const int result =
-      xe_net_option_get(handle, level, optname, value, optlen,
+      xe_net_option_get(socket_.handle, level, optname, value, optlen,
                         send_timeout_ms_, recv_timeout_ms_, &note);
   if (!result && level == XE_NET_LEVEL_SOCKET && optname == XE_NET_SO_ERROR) {
     // The host's error number, as the guest's.
-    const int host_error = int(xe_net_option_be32(value));
-    xe_net_option_put_be32(
-        value, host_error
-                   ? AsioErrorToWSAError(asio::error_code(
-                         host_error, asio::error::get_system_category()))
-                   : 0);
+    xe_net_option_put_be32(value,
+                           xe_net_wsa_error(int(xe_net_option_be32(value))));
   }
   return OptionStatus(result, note);
 }
@@ -277,21 +151,19 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
     return X_STATUS_SUCCESS;
   }
 
-  if (!CheckOpen()) {
-    return X_STATUS_INVALID_HANDLE;
-  }
-  const uint64_t handle = native_handle();
-  if (handle == static_cast<uint64_t>(-1)) {
+  Use use(&socket_);
+  if (!use) {
+    last_error_ = XE_NET_WSAENOTSOCK;
     return X_STATUS_INVALID_HANDLE;
   }
 
   xe_net_option_note note;
   const int result =
-      xe_net_option_set(handle, level, optname,
+      xe_net_option_set(socket_.handle, level, optname,
                         static_cast<const uint8_t*>(optval_ptr), optlen, &note);
   if (result) {
     const X_STATUS status = OptionStatus(result, note);
-    XELOGE("XSocket::SetOption: failed with error {:08X}", last_error_);
+    XELOGE("XSocket::SetOption: failed with error {:08X}", last_error_.load());
     return status;
   }
   if (!note.known) {
@@ -299,11 +171,7 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
            level, optname);
   }
 
-  if (level == 0xFFFF && optname == 0x0020) {
-    broadcast_socket_ = true;
-  }
-  // Kept here too: a guest thread that shares its host thread is timed by
-  // RunCooperatively, the host's own timeout applying to blocking calls.
+  // The host's own apply to sockets that wait, which none here does.
   if (note.sets_receive_timeout) {
     recv_timeout_ms_ = note.timeout_ms;
   } else if (note.sets_send_timeout) {
@@ -313,26 +181,24 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr,
   return X_STATUS_SUCCESS;
 }
 
-bool XSocket::CheckOpen() {
-  if (tcp_socket_ || udp_socket_ || acceptor_) {
-    return true;
-  }
-  last_error_ = uint32_t(X_WSAError::X_WSAENOTSOCK);
-  return false;
-}
-
 bool XSocket::CheckData() {
-  if (tcp_socket_ || udp_socket_) {
+  if (!is_stream()) {
     return true;
   }
-  // A stream that never connected has nothing to read or write.
-  last_error_ =
-      acceptor_ ? 10057 /* WSAENOTCONN */ : uint32_t(X_WSAError::X_WSAENOTSOCK);
+  const int phase = retro_atomic_load_acquire_int(&socket_.phase);
+  if (phase == XE_NET_CONNECTING || phase == XE_NET_CONNECTED) {
+    return true;
+  }
+  // Closed, or a stream that never connected and has nothing to read or write.
+  Use use(&socket_);
+  last_error_ = use ? XE_NET_WSAENOTCONN : XE_NET_WSAENOTSOCK;
   return false;
 }
 
 X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
-  if (!CheckOpen()) {
+  Use use(&socket_);
+  if (!use) {
+    last_error_ = XE_NET_WSAENOTSOCK;
     return X_STATUS_INVALID_HANDLE;
   }
   if (!arg_ptr) {
@@ -340,189 +206,127 @@ X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
     return X_STATUS_INVALID_PARAMETER;
   }
 
-  asio::error_code ec;
-
   // FIONBIO - set non-blocking mode
   if (cmd == 0x8004667E) {
-    uint32_t value = xe::load_and_swap<uint32_t>(arg_ptr);
-    bool non_blocking = (value != 0);
-
-    if (acceptor_) {
-      acceptor_->non_blocking(non_blocking, ec);
-    } else if (tcp_socket_) {
-      tcp_socket_->non_blocking(non_blocking, ec);
-    } else if (udp_socket_) {
-      udp_socket_->non_blocking(non_blocking, ec);
-    }
-
-    if (ec) {
-      last_error_ = AsioErrorToWSAError(ec);
-      return X_STATUS_UNSUCCESSFUL;
-    }
-    guest_non_blocking_ = non_blocking;
+    guest_non_blocking_ = xe::load_and_swap<uint32_t>(arg_ptr) != 0;
     return X_STATUS_SUCCESS;
   }
 
   // FIONREAD - get bytes available
   if (cmd == 0x4004667F) {
-    size_t available = 0;
-    if (tcp_socket_) {
-      available = tcp_socket_->available(ec);
-    } else if (udp_socket_) {
-      available = udp_socket_->available(ec);
-    }
-
-    if (ec) {
-      last_error_ = AsioErrorToWSAError(ec);
+    uint32_t available = 0;
+    // Hosts differ in what they say of one that listens.
+    if (retro_atomic_load_acquire_int(&socket_.phase) != XE_NET_LISTENING &&
+        Fails(xe_net_host_available(socket_.handle, &available))) {
       return X_STATUS_UNSUCCESSFUL;
     }
-
-    // In the guest's byte order: stored in the host's, 100 bytes waiting
-    // read as 0x64000000.
-    xe::store_and_swap<uint32_t>(arg_ptr, static_cast<uint32_t>(available));
+    xe::store_and_swap<uint32_t>(arg_ptr, available);
     return X_STATUS_SUCCESS;
   }
 
   XELOGE("XSocket::IOControl: unsupported command {:08X}", cmd);
-  last_error_ = 10045;  // WSAEOPNOTSUPP
+  last_error_ = XE_NET_WSAEOPNOTSUPP;
   return X_STATUS_INVALID_PARAMETER;
 }
 
-void XSocket::SetHostNonBlocking(bool enable) {
-  asio::error_code ec;
-  if (acceptor_) {
-    acceptor_->non_blocking(enable, ec);
-  } else if (tcp_socket_) {
-    tcp_socket_->non_blocking(enable, ec);
-  } else if (udp_socket_) {
-    udp_socket_->non_blocking(enable, ec);
-  }
-}
-
-void XSocket::RunCooperatively(asio::error_code& ec, RetryMode mode,
-                               BlockingIoCall attempt) {
+uint32_t XSocket::Run(RetryMode mode, BlockingIoCall attempt, uint32_t* error) {
   XThread* self = XThread::GetCurrentFiberThread();
-  if (!self || guest_non_blocking_) {
-    attempt();
-    return;
-  }
-
-  // Enforced here because the host option only applies in blocking mode.
-  // Connect is left unbounded, Winsock not applying SO_SNDTIMEO to it.
   uint32_t timeout_ms = 0;
   if (mode == RetryMode::kReceive) {
     timeout_ms = recv_timeout_ms_;
   } else if (mode == RetryMode::kSend) {
     timeout_ms = send_timeout_ms_;
   }
-  uint64_t deadline_ms =
+  const uint64_t deadline_ms =
       timeout_ms ? Clock::QueryHostUptimeMillis() + timeout_ms : 0;
-
-  if (cooperative_io_depth_.fetch_add(1) == 0) {
-    SetHostNonBlocking(true);
-  }
-  auto* scheduler = self->kernel_state()->guest_scheduler();
-  while (true) {
-    attempt();
-    bool retry = ec == asio::error::would_block || ec == asio::error::try_again;
-    if (mode == RetryMode::kConnect) {
-      // A retried connect reports success by refusing to connect twice.
-      if (ec == asio::error::already_connected) {
-        ec.clear();
-        break;
+  for (bool waited = false;; waited = true) {
+    {
+      Use use(&socket_);
+      if (!use) {
+        // Closed by another thread while this one waited, or before.
+        return waited ? XE_NET_WSAEINTR : XE_NET_WSAENOTSOCK;
       }
-      retry = retry || ec == asio::error::in_progress ||
-              ec == asio::error::already_started;
+      attempt();
+      if (*error != XE_NET_WSAEWOULDBLOCK || guest_non_blocking_) {
+        return *error;
+      }
+      uint64_t now_ms = 0;
+      if (deadline_ms) {
+        now_ms = Clock::QueryHostUptimeMillis();
+        if (now_ms >= deadline_ms) {
+          return XE_NET_WSAETIMEDOUT;
+        }
+      }
+      if (!self) {
+        xe_net_host_wait(socket_.handle, mode != RetryMode::kReceive,
+                         deadline_ms ? int(std::min<uint64_t>(
+                                           deadline_ms - now_ms, kWaitSliceMs))
+                                     : kWaitSliceMs);
+      }
     }
-    if (!retry) {
-      break;
+    if (self) {
+      self->kernel_state()->guest_scheduler()->BlockCurrentThread();
     }
-    if (deadline_ms && Clock::QueryHostUptimeMillis() >= deadline_ms) {
-      // What a blocking socket reports when its SO_*TIMEO expires.
-      ec = asio::error::timed_out;
-      break;
-    }
-    scheduler->BlockCurrentThread();
-  }
-  if (cooperative_io_depth_.fetch_sub(1) == 1) {
-    SetHostNonBlocking(false);
   }
 }
 
-X_STATUS XSocket::Connect(N_XSOCKADDR* name, int name_len) {
-  if (!CheckOpen()) {
-    return X_STATUS_INVALID_HANDLE;
-  }
-
-  auto* addr_in = reinterpret_cast<N_XSOCKADDR_IN*>(name);
-  asio::ip::address_v4 addr(addr_in->sin_addr);
-  uint16_t port = addr_in->sin_port;
-
-  asio::error_code ec;
-
-  if (acceptor_) {
-    // Transition from acceptor to tcp_socket for client connection.
-    // The acceptor was created in Initialize() before we knew whether this
-    // socket would listen or connect.
-    acceptor_->close(ec);
-    acceptor_.reset();
-
-    tcp_socket_.emplace(socket_io_->get());
-    tcp_socket_->open(asio::ip::tcp::v4(), ec);
-    if (ec) {
-      last_error_ = AsioErrorToWSAError(ec);
-      return X_STATUS_UNSUCCESSFUL;
+X_STATUS XSocket::Connect(const N_XSOCKADDR_IN& name) {
+  const xe_net_address address = ToHost(name);
+  bool under_way = false;
+  const uint32_t error = Run(RetryMode::kConnect, [&]() -> uint32_t {
+    uint32_t result;
+    if (under_way) {
+      result = xe_net_host_connected(socket_.handle);
+    } else {
+      result = xe_net_host_connect(socket_.handle, &address);
+      // One that was started without waiting is now waited for.
+      if (result == XE_NET_WSAEALREADY && !guest_non_blocking_) {
+        result = XE_NET_WSAEWOULDBLOCK;
+      }
+      under_way = result == XE_NET_WSAEWOULDBLOCK;
+      if (is_stream() && (under_way || !result)) {
+        xe_net_socket_set_phase(&socket_, XE_NET_CONNECTING);
+      }
     }
-
-    asio::ip::tcp::endpoint endpoint(addr, port);
-    RunCooperatively(ec, RetryMode::kConnect,
-                     [&]() { tcp_socket_->connect(endpoint, ec); });
-  } else if (tcp_socket_) {
-    asio::ip::tcp::endpoint endpoint(addr, port);
-    RunCooperatively(ec, RetryMode::kConnect,
-                     [&]() { tcp_socket_->connect(endpoint, ec); });
-  } else if (udp_socket_) {
-    asio::ip::udp::endpoint endpoint(addr, port);
-    udp_socket_->connect(endpoint, ec);
-  }
-
-  if (ec) {
-    last_error_ = AsioErrorToWSAError(ec);
-    return X_STATUS_UNSUCCESSFUL;
-  }
-
-  return X_STATUS_SUCCESS;
+    if (is_stream()) {
+      if (!result) {
+        xe_net_socket_set_phase(&socket_, XE_NET_CONNECTED);
+      } else if (under_way && result != XE_NET_WSAEWOULDBLOCK) {
+        // It can be tried again.
+        xe_net_socket_set_phase(&socket_, XE_NET_IDLE);
+      }
+    }
+    return result;
+  });
+  return Fails(error) ? X_STATUS_UNSUCCESSFUL : X_STATUS_SUCCESS;
 }
 
-X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
-  if (!CheckOpen()) {
+X_STATUS XSocket::Bind(const N_XSOCKADDR_IN& name) {
+  Use use(&socket_);
+  if (!use) {
+    last_error_ = XE_NET_WSAENOTSOCK;
     return X_STATUS_INVALID_HANDLE;
   }
 
+  xe_net_address address = ToHost(name);
   // On Linux and Windows (when running under Wine), ports < 1024 require root
   // privileges. Remap to port + 10000 to avoid privilege issues.
-  // Note: N_XSOCKADDR_IN uses xe::be<> which auto-converts to/from host endian.
-  const uint16_t original_port = static_cast<uint16_t>(name->sin_port);
-  if (original_port < 1024 && original_port != 0) {
-    uint16_t new_port = original_port + 10000;
-    name->sin_port = new_port;
+  if (address.port < 1024 && address.port != 0) {
     XELOGW("XSocket::Bind: port {} requires privileges, remapping to port {}",
-           original_port, new_port);
+           address.port, address.port + 10000);
+    address.port += 10000;
   }
-
-  asio::ip::address_v4 addr(name->sin_addr);
-  uint16_t port = name->sin_port;
 
   // Reject duplicate active binds (Xbox 360 behaviour).  SO_REUSEADDR is set
   // on the OS socket for TIME_WAIT reclaiming, but games expect a second bind
   // to the same port to fail with WSAEADDRINUSE.  Query the kernel's live
   // object table so the check is naturally correct across in-process relaunches
   // (Shutdown destroys the old object table).
-  if (port != 0) {
+  if (address.port != 0) {
     auto sockets =
         kernel_state()->object_table()->GetObjectsByType<XSocket>(kObjectType);
     for (auto& s : sockets) {
-      if (s.get() != this && s->bound_ && s->bound_port_ == port &&
+      if (s.get() != this && s->bound_ && s->bound_port_ == address.port &&
           s->type_ == type_) {
         last_error_ = 10048;  // WSAEADDRINUSE
         return X_STATUS_UNSUCCESSFUL;
@@ -530,102 +334,57 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
     }
   }
 
-  asio::error_code ec;
-
-  if (acceptor_) {
-    asio::ip::tcp::endpoint endpoint(addr, port);
-    acceptor_->bind(endpoint, ec);
-  } else if (tcp_socket_) {
-    asio::ip::tcp::endpoint endpoint(addr, port);
-    tcp_socket_->bind(endpoint, ec);
-  } else if (udp_socket_) {
-    asio::ip::udp::endpoint endpoint(addr, port);
-    udp_socket_->bind(endpoint, ec);
-  }
-
-  if (ec) {
-    last_error_ = AsioErrorToWSAError(ec);
+  if (Fails(xe_net_host_bind(socket_.handle, &address))) {
     return X_STATUS_UNSUCCESSFUL;
   }
-
+  // The port it got, where any would do.
+  xe_net_host_name(socket_.handle, false, &address);
+  bound_port_ = address.port;
   bound_ = true;
-
-  // Get the actual bound port (important when binding to port 0)
-  if (acceptor_) {
-    bound_port_ = acceptor_->local_endpoint(ec).port();
-  } else if (tcp_socket_) {
-    bound_port_ = tcp_socket_->local_endpoint(ec).port();
-  } else if (udp_socket_) {
-    bound_port_ = udp_socket_->local_endpoint(ec).port();
-  }
-
-  if (ec) {
-    bound_port_ = port;
-  }
-
   return X_STATUS_SUCCESS;
 }
 
 X_STATUS XSocket::Listen(int backlog) {
-  if (!acceptor_) {
-    if (CheckOpen()) {
-      last_error_ = 10045;  // WSAEOPNOTSUPP
-    }
+  Use use(&socket_);
+  if (!use) {
+    last_error_ = XE_NET_WSAENOTSOCK;
     return X_STATUS_INVALID_HANDLE;
   }
-
-  asio::error_code ec;
-
-  acceptor_->listen(backlog, ec);
-  if (ec) {
-    last_error_ = AsioErrorToWSAError(ec);
+  if (!is_stream()) {
+    last_error_ = XE_NET_WSAEOPNOTSUPP;
+    return X_STATUS_INVALID_HANDLE;
+  }
+  if (Fails(xe_net_host_listen(socket_.handle, backlog))) {
     return X_STATUS_UNSUCCESSFUL;
   }
-
+  xe_net_socket_set_phase(&socket_, XE_NET_LISTENING);
   return X_STATUS_SUCCESS;
 }
 
-object_ref<XSocket> XSocket::Accept(N_XSOCKADDR* name, int* name_len) {
-  if (!acceptor_) {
-    if (CheckOpen()) {
-      last_error_ = 10045;  // WSAEOPNOTSUPP
-    }
+object_ref<XSocket> XSocket::Accept(N_XSOCKADDR_IN* name) {
+  if (!is_stream()) {
+    last_error_ = XE_NET_WSAEOPNOTSUPP;
     return nullptr;
   }
 
-  asio::error_code ec;
-
-  // Accept a new connection
-  asio::ip::tcp::socket new_socket(socket_io_->get());
-  asio::ip::tcp::endpoint peer_endpoint;
-  RunCooperatively(ec, RetryMode::kReceive,
-                   [&]() { acceptor_->accept(new_socket, peer_endpoint, ec); });
-
-  if (ec) {
-    last_error_ = AsioErrorToWSAError(ec);
-    // The address is 16 bytes whatever length came with it.
-    if (name) {
-      std::memset(name, 0, sizeof(*name));
-    }
-    *name_len = 0;
+  uint64_t handle = 0;
+  xe_net_address peer;
+  const uint32_t error = Run(RetryMode::kReceive, [&]() {
+    const uint32_t result = xe_net_host_accept(socket_.handle, &handle, &peer);
+    xe_net_socket_rearm(&socket_, XE_NET_FD_ACCEPT);
+    return result;
+  });
+  if (Fails(error)) {
     return nullptr;
   }
+  FromHost(name, peer);
 
-  // Fill in the client address
-  if (name && *name_len >= static_cast<int>(sizeof(sockaddr_in))) {
-    sockaddr_in* addr = reinterpret_cast<sockaddr_in*>(name);
-    addr->sin_family = AF_INET;
-    addr->sin_port = htons(peer_endpoint.port());
-    addr->sin_addr.s_addr = htonl(peer_endpoint.address().to_v4().to_uint());
-    std::memset(reinterpret_cast<char*>(addr) + 8, 0, 8);  // Zero sin_zero
-  }
-  *name_len = sizeof(sockaddr_in);
-
-  // Create a kernel object to represent the new socket
-  auto socket =
-      object_ref<XSocket>(new XSocket(kernel_state_, std::move(new_socket)));
-  socket->bound_ = true;
-
+  auto socket = object_ref<XSocket>(new XSocket(kernel_state_));
+  xe_net_socket_adopt(&socket->socket_, handle, true, XE_NET_CONNECTED);
+  // It is what the one that listened is, as with Winsock.
+  socket->guest_non_blocking_ = guest_non_blocking_.load();
+  socket->recv_timeout_ms_ = recv_timeout_ms_.load();
+  socket->send_timeout_ms_ = send_timeout_ms_.load();
   return socket;
 }
 
@@ -633,308 +392,172 @@ int XSocket::Shutdown(int how) {
   if (!CheckData()) {
     return -1;
   }
-
-  asio::error_code ec;
-  asio::socket_base::shutdown_type shutdown_type;
-
-  switch (how) {
-    case 0:
-      shutdown_type = asio::socket_base::shutdown_receive;
-      break;
-    case 1:
-      shutdown_type = asio::socket_base::shutdown_send;
-      break;
-    case 2:
-    default:
-      shutdown_type = asio::socket_base::shutdown_both;
-      break;
-  }
-
-  if (tcp_socket_) {
-    tcp_socket_->shutdown(shutdown_type, ec);
-  }
-  // UDP sockets don't support shutdown (connectionless protocol)
-
-  if (ec) {
-    last_error_ = AsioErrorToWSAError(ec);
+  Use use(&socket_);
+  if (!use) {
+    last_error_ = XE_NET_WSAENOTSOCK;
     return -1;
   }
-
+  // There is no connection to end with datagrams.
+  if (is_stream()) {
+    if (Fails(xe_net_host_shutdown(socket_.handle, how))) {
+      return -1;
+    }
+    if (how != 0) {
+      send_ended_ = true;
+    }
+  }
   return 0;
 }
 
-// A peer that closed the connection is 0 bytes to a title, and no error.
-static void ClearEndOfStream(asio::error_code& ec) {
-  if (ec == asio::error::eof) {
-    ec.clear();
-  }
-}
-
-int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
+int XSocket::ReceiveFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
+                         xe_net_address* from) {
   if (!CheckData()) {
     return -1;
   }
-
-  const int host_flags = xe_net_message_flags(flags);
-  asio::error_code ec;
-  size_t bytes_received = 0;
-
-  if (udp_socket_) {
-    RunCooperatively(ec, RetryMode::kReceive, [&]() {
-      bytes_received =
-          udp_socket_->receive(asio::buffer(buf, buf_len), host_flags, ec);
+  // The host's flag for this is for sockets that wait.
+  constexpr uint32_t kPeek = 0x2, kWaitAll = 0x8;
+  const bool all = is_stream() && !guest_non_blocking_ && (flags & kWaitAll) &&
+                   !(flags & kPeek);
+  uint32_t received = 0;
+  uint32_t error;
+  while (true) {
+    uint32_t part = 0;
+    error = Run(RetryMode::kReceive, [&]() {
+      const uint32_t result =
+          xe_net_host_receive(socket_.handle, is_stream(), buf + received,
+                              buf_len - received, flags, from, &part);
+      // What is left is news again. A connection that ended is not.
+      if (result || part || !is_stream()) {
+        xe_net_socket_rearm(&socket_,
+                            XE_NET_FD_READ | XE_NET_FD_OOB | XE_NET_FD_CLOSE);
+      }
+      return result;
     });
-  } else if (tcp_socket_) {
-    RunCooperatively(ec, RetryMode::kReceive, [&]() {
-      bytes_received =
-          tcp_socket_->receive(asio::buffer(buf, buf_len), host_flags, ec);
-    });
-    ClearEndOfStream(ec);
+    received += part;
+    if (error || !part || !all || received == buf_len) {
+      break;
+    }
   }
-
-  if (ec) {
-    last_error_ = AsioErrorToWSAError(ec);
+  if (error && !(all && received)) {
+    last_error_ = error;
     return -1;
   }
+  return static_cast<int>(received);
+}
 
-  return static_cast<int>(bytes_received);
+int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
+  return ReceiveFrom(buf, buf_len, flags, nullptr);
 }
 
 int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                       N_XSOCKADDR_IN* from, uint32_t* from_len) {
-  if (!CheckData()) {
-    return -1;
-  }
-
-  const int host_flags = xe_net_message_flags(flags);
-  asio::error_code ec;
-  size_t bytes_received = 0;
-
-  if (udp_socket_) {
-    asio::ip::udp::endpoint sender_endpoint;
-    RunCooperatively(ec, RetryMode::kReceive, [&]() {
-      bytes_received = udp_socket_->receive_from(asio::buffer(buf, buf_len),
-                                                 sender_endpoint, host_flags, ec);
-    });
-
-    if (!ec && from) {
-      from->sin_family = AF_INET;
-      from->sin_addr = sender_endpoint.address().to_v4().to_uint();
-      from->sin_port = sender_endpoint.port();
-      std::memset(from->x_sin_zero, 0, sizeof(from->x_sin_zero));
+  xe_net_address address = {};
+  const int received = ReceiveFrom(buf, buf_len, flags, &address);
+  // A stream has one other side and does not say it again.
+  if (!is_stream() && received >= 0) {
+    if (from) {
+      FromHost(from, address);
     }
     if (from_len) {
       *from_len = sizeof(N_XSOCKADDR_IN);
     }
-  } else if (tcp_socket_) {
-    RunCooperatively(ec, RetryMode::kReceive, [&]() {
-      bytes_received =
-          tcp_socket_->receive(asio::buffer(buf, buf_len), host_flags, ec);
-    });
-    ClearEndOfStream(ec);
   }
-
-  if (ec) {
-    last_error_ = AsioErrorToWSAError(ec);
-    return -1;
-  }
-
-  return static_cast<int>(bytes_received);
+  return received;
 }
 
 int XSocket::Send(const uint8_t* buf, uint32_t buf_len, uint32_t flags) {
-  if (!CheckData()) {
-    return -1;
-  }
-
-  const int host_flags = xe_net_message_flags(flags);
-  asio::error_code ec;
-  size_t bytes_sent = 0;
-
-  if (udp_socket_) {
-    RunCooperatively(ec, RetryMode::kSend, [&]() {
-      bytes_sent =
-          udp_socket_->send(asio::buffer(buf, buf_len), host_flags, ec);
-    });
-  } else if (tcp_socket_) {
-    RunCooperatively(ec, RetryMode::kSend, [&]() {
-      bytes_sent =
-          tcp_socket_->send(asio::buffer(buf, buf_len), host_flags, ec);
-    });
-  }
-
-  if (ec) {
-    last_error_ = AsioErrorToWSAError(ec);
-    return -1;
-  }
-
-  return static_cast<int>(bytes_sent);
+  return SendTo(buf, buf_len, flags, nullptr);
 }
 
-int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
-                    N_XSOCKADDR_IN* to, uint32_t to_len) {
-  const ConstSpan span = {buf, buf_len};
-  return SendTo(&span, 1, flags, to, to_len);
+int XSocket::SendTo(const uint8_t* buf, uint32_t buf_len, uint32_t flags,
+                    const N_XSOCKADDR_IN* to) {
+  const xe_net_span span = {buf, buf_len};
+  return SendTo(&span, 1, flags, to);
 }
 
-int XSocket::SendTo(const ConstSpan* spans, uint32_t span_count,
-                    uint32_t flags, N_XSOCKADDR_IN* to, uint32_t to_len) {
+int XSocket::SendTo(const xe_net_span* spans, uint32_t span_count,
+                    uint32_t flags, const N_XSOCKADDR_IN* to) {
   if (!CheckData()) {
     return -1;
   }
   if (!spans || span_count > kMaxGatherSpans) {
-    last_error_ = 10014;  // WSAEFAULT
+    last_error_ = uint32_t(X_WSAError::X_WSAEFAULT);
     return -1;
   }
-  // (unused entries are empty buffers)
-  std::array<asio::const_buffer, kMaxGatherSpans> buffers;
-  for (uint32_t i = 0; i < span_count; ++i) {
-    buffers[i] = asio::const_buffer(spans[i].data, spans[i].size);
+  xe_net_span left[kMaxGatherSpans];
+  std::copy_n(spans, span_count, left);
+  xe_net_address address;
+  if (to) {
+    address = ToHost(*to);
   }
 
-  const int host_flags = xe_net_message_flags(flags);
-  asio::error_code ec;
-  size_t bytes_sent = 0;
-
-  if (udp_socket_) {
-    if (to) {
-      asio::ip::address_v4 addr(to->sin_addr);
-      uint16_t port = to->sin_port;
-      asio::ip::udp::endpoint endpoint(addr, port);
-
-      RunCooperatively(ec, RetryMode::kSend, [&]() {
-        bytes_sent = udp_socket_->send_to(buffers, endpoint, host_flags, ec);
-      });
-    } else {
-      // Send to connected endpoint
-      RunCooperatively(ec, RetryMode::kSend, [&]() {
-        bytes_sent = udp_socket_->send(buffers, host_flags, ec);
-      });
-    }
-  } else if (tcp_socket_) {
-    RunCooperatively(ec, RetryMode::kSend, [&]() {
-      bytes_sent = tcp_socket_->send(buffers, host_flags, ec);
+  uint64_t sent = 0;
+  uint32_t first = 0;
+  uint32_t error;
+  while (true) {
+    uint32_t part = 0;
+    error = Run(RetryMode::kSend, [&]() {
+      const uint32_t result = xe_net_host_send(
+          socket_.handle, is_stream(), left + first, span_count - first, flags,
+          to ? &address : nullptr, &part);
+      if (result == XE_NET_WSAEWOULDBLOCK) {
+        xe_net_socket_rearm(&socket_, XE_NET_FD_WRITE);
+      }
+      return result;
     });
+    sent += part;
+    // A stream takes what it has room for, and a title that waits is told of
+    // the send once all of it is out.
+    if (error || !is_stream() || guest_non_blocking_) {
+      break;
+    }
+    while (first < span_count && part >= left[first].size) {
+      part -= left[first++].size;
+    }
+    if (first == span_count) {
+      break;
+    }
+    left[first].data += part;
+    left[first].size -= part;
   }
 
-  if (ec) {
-    last_error_ = AsioErrorToWSAError(ec);
+  if (error && !sent) {
+    if (send_ended_ && error != XE_NET_WSAENOTSOCK) {
+      error = XE_NET_WSAESHUTDOWN;
+    }
+    last_error_ = error;
     return -1;
   }
-
-  return static_cast<int>(bytes_sent);
+  return static_cast<int>(std::min<uint64_t>(sent, INT32_MAX));
 }
-
-// Winsock FD_* flags split into asio wait_read / wait_write groups.
-namespace {
-constexpr uint32_t kFD_READ = 1;
-constexpr uint32_t kFD_WRITE = 2;
-constexpr uint32_t kFD_OOB = 4;
-constexpr uint32_t kFD_ACCEPT = 8;
-constexpr uint32_t kFD_CONNECT = 16;
-constexpr uint32_t kFD_CLOSE = 32;
-constexpr uint32_t kReadEvents = kFD_READ | kFD_ACCEPT | kFD_CLOSE | kFD_OOB;
-constexpr uint32_t kWriteEvents = kFD_WRITE | kFD_CONNECT;
-}  // namespace
 
 int XSocket::WSAEventSelect(object_ref<XEvent> event, uint32_t flags) {
-  if (!tcp_socket_ && !udp_socket_ && !acceptor_) {
-    last_error_ = uint32_t(X_WSAError::X_WSAENOTSOCK);
+  Use use(&socket_);
+  if (!use) {
+    last_error_ = XE_NET_WSAENOTSOCK;
     return -1;
   }
-
-  asio::error_code ec;
-
-  // WSAEventSelect implicitly sets the socket to non-blocking.
-  if (acceptor_) {
-    acceptor_->non_blocking(true, ec);
-  } else if (tcp_socket_) {
-    tcp_socket_->non_blocking(true, ec);
-  } else if (udp_socket_) {
-    udp_socket_->non_blocking(true, ec);
-  }
+  // Winsock's makes the socket one that does not wait.
   guest_non_blocking_ = true;
-
-  std::lock_guard<std::mutex> lock(select_mutex_);
-
-  // Cancel pending waits from any prior selection.
-  if (selected_event_) {
-    asio::error_code cancel_ec;
-    if (acceptor_) {
-      acceptor_->cancel(cancel_ec);
-    } else if (tcp_socket_) {
-      tcp_socket_->cancel(cancel_ec);
-    } else if (udp_socket_) {
-      udp_socket_->cancel(cancel_ec);
-    }
+  // The watcher takes over the reference.
+  if (Fails(xe_net_socket_select(&socket_, watcher_, event.release(),
+                                 int(flags & XE_NET_FD_ALL)))) {
+    return -1;
   }
-
-  selected_event_ = std::move(event);
-  selected_event_flags_ = flags;
-
-  if (flags == 0 || !selected_event_) {
-    return 0;
-  }
-
-  const bool want_read = (flags & kReadEvents) != 0;
-  const bool want_write = (flags & kWriteEvents) != 0;
-
-  // Socket destruction cancels its wait; only the completion event is retained.
-  auto handler = [ev = selected_event_](const asio::error_code& wait_ec) {
-    if (wait_ec) {
-      return;  // cancelled or socket closed
-    }
-    ev->Set(0, false);
-  };
-
-  if (want_read) {
-    if (acceptor_) {
-      acceptor_->async_wait(asio::socket_base::wait_read, handler);
-    } else if (tcp_socket_) {
-      tcp_socket_->async_wait(asio::socket_base::wait_read, handler);
-    } else if (udp_socket_) {
-      udp_socket_->async_wait(asio::socket_base::wait_read, handler);
-    }
-  }
-  if (want_write) {
-    if (acceptor_) {
-      acceptor_->async_wait(asio::socket_base::wait_write, handler);
-    } else if (tcp_socket_) {
-      tcp_socket_->async_wait(asio::socket_base::wait_write, handler);
-    } else if (udp_socket_) {
-      udp_socket_->async_wait(asio::socket_base::wait_write, handler);
-    }
-  }
-
   return 0;
 }
+
 X_STATUS XSocket::QueryName(bool peer, N_XSOCKADDR_IN* name) {
-  auto handle = native_handle();
-  if (handle == static_cast<uint64_t>(-1)) {
-    last_error_ = AsioErrorToWSAError(asio::error::not_socket);
+  Use use(&socket_);
+  if (!use) {
+    last_error_ = XE_NET_WSAENOTSOCK;
     return X_STATUS_INVALID_HANDLE;
   }
-
-  sockaddr_in host_name = {};
-  socklen_t len = sizeof(host_name);
-  auto host_address = reinterpret_cast<sockaddr*>(&host_name);
-  int result = peer ? getpeername(static_cast<int>(handle), host_address, &len)
-                    : getsockname(static_cast<int>(handle), host_address, &len);
-  if (result == -1) {
-#if XE_PLATFORM_WIN32
-    const int host_error = WSAGetLastError();
-#else
-    const int host_error = errno;
-#endif  // XE_PLATFORM_WIN32
-    last_error_ = AsioErrorToWSAError(
-        asio::error_code(host_error, asio::error::get_system_category()));
+  xe_net_address address;
+  if (Fails(xe_net_host_name(socket_.handle, peer, &address))) {
     return X_STATUS_UNSUCCESSFUL;
   }
-
-  name->sin_family = host_name.sin_family;
-  name->sin_port = ntohs(host_name.sin_port);
-  name->sin_addr = ntohl(host_name.sin_addr.s_addr);
-  std::memset(name->x_sin_zero, 0, sizeof(name->x_sin_zero));
+  FromHost(name, address);
   return X_STATUS_SUCCESS;
 }
 

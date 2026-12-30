@@ -11,15 +11,6 @@
 
 #include "xenia/base/logging.h"
 
-#include <asio.hpp>
-
-struct XONLINE_SERVICE_INFO {
-  xe::be<uint32_t> id;
-  in_addr ip;
-  xe::be<uint16_t> port;
-  xe::be<uint16_t> reserved;
-};
-
 namespace xe {
 namespace kernel {
 namespace xam {

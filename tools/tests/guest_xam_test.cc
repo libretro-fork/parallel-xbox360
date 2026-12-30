@@ -2,9 +2,14 @@
  * on the loopback, waits, tasks, texts and arguments that are none. */
 #include "guest_export_harness.h"
 #include "libretro/core_gpd.h"
+#include "libretro/core_net_host.h"
 #include "libretro/core_spa.h"
 #include "xenia/base/clock.h"
 #include "xenia/kernel/xam/xam_state.h"
+#include <algorithm>
+#include <atomic>
+#include <thread>
+#include <vector>
 
 static uint32_t LastError() { return Call("NetDll_WSAGetLastError", {}); }
 static uint32_t Size(xe::kernel::XObject::Type type) {
@@ -102,6 +107,150 @@ static void TestDatagrams() {
   CHECK(Call("NetDll_socket", {1, 2, 7, 0}) == none && LastError() == 10044);
   CHECK(Size(xe::kernel::XObject::Type::Socket) == before);
   CHECK(Call("NetDll_recv", {1, a, data, 16, 0}) == none && LastError() == 10038);
+}
+
+// What was a socket's own before it connected stays so, a title that does not
+// wait is told as Winsock tells it, and one that waits gets all it asked for.
+static void TestConnections() {
+  const uint32_t none = 0xFFFFFFFF, data = scratch + 0x1000, sized = 0x400000;
+  const uint32_t server = Call("NetDll_socket", {1, 2, 1, 6}), client = Call("NetDll_socket", {1, 2, 1, 6});
+  CHECK(!Call("NetDll_bind", {1, server, Loopback(0), 16}) && !Call("NetDll_listen", {1, server, 4}));
+  CHECK(!Call("NetDll_bind", {1, client, Loopback(0), 16}));
+  const uint32_t own = Port(client);
+  Put32(scratch + 0x70, 1);
+  CHECK(!Call("NetDll_setsockopt", {1, client, 6, 1, scratch + 0x70, 4}));
+  SetNonBlocking(client);
+  const uint32_t begun = Call("NetDll_connect", {1, client, Loopback(Port(server)), 16});
+  CHECK(!begun || LastError() == 10035);
+  Put32(scratch + 0x74, 16);
+  const uint32_t peer = Call("NetDll_accept", {1, server, scratch + 0x90, scratch + 0x74});
+  CHECK(peer != none && Get32(scratch + 0x90) == (2u << 16 | own) && Get32(scratch + 0x94) == 0x7F000001);
+  CHECK(Port(client) == own);
+  Put32(scratch + 0x70, 0); Put32(scratch + 0x74, 4);
+  CHECK(!Call("NetDll_getsockopt", {1, client, 6, 1, scratch + 0x70, scratch + 0x74}) && Get32(scratch + 0x70));
+  // Waits as long as it was told to, and no longer.
+  Put32(scratch + 0x70, 60);
+  CHECK(!Call("NetDll_setsockopt", {1, peer, 0xFFFF, 0x1006, scratch + 0x70, 4}));
+  const uint64_t start = xe::Clock::QueryHostUptimeMillis();
+  CHECK(Call("NetDll_recv", {1, peer, data, 16, 0}) == none && LastError() == 10060);
+  CHECK(xe::Clock::QueryHostUptimeMillis() - start >= 59);
+  CHECK(!Call("NetDll_closesocket", {1, client}) && !Call("NetDll_closesocket", {1, peer}));
+
+  // A send that waits is a whole one, and so is a receive that asks for all.
+  const uint32_t bulk = emulator->memory()->SystemHeapAlloc(sized);
+  CHECK(bulk);
+  for (uint32_t i = 0; i < sized; i += 4) Put32(bulk + i, i * 2654435761u);
+  xe_net_address name = {0x7F000001, uint16_t(Port(server))};
+  std::thread other([name, bulk]() {
+    uint64_t s;
+    CHECK(!xe_net_host_open(1, &s));
+    const uint32_t error = xe_net_host_connect(s, &name);
+    CHECK(!error || error == XE_NET_WSAEWOULDBLOCK);
+    CHECK(xe_net_host_wait(s, 1, 5000) && !xe_net_host_connected(s));
+    std::vector<uint8_t> got(sized);
+    for (uint32_t at = 0, part; at < sized; at += part) {
+      CHECK(xe_net_host_wait(s, 0, 5000));
+      CHECK(!xe_net_host_receive(s, 1, got.data() + at, std::min(sized - at, 30000u), 0, nullptr, &part) && part);
+    }
+    CHECK(!std::memcmp(got.data(), At(bulk), sized));
+    for (uint32_t at = 0; at < 9; at += 3) {
+      const xe_net_span span = {reinterpret_cast<const uint8_t*>("abcdefghi") + at, 3};
+      uint32_t sent;
+      CHECK(!xe_net_host_send(s, 1, &span, 1, 0, nullptr, &sent) && sent == 3);
+      xe::threading::Sleep(std::chrono::milliseconds(20));
+    }
+    xe_net_host_close(s);
+  });
+  const uint32_t reader = Call("NetDll_accept", {1, server, 0, 0});
+  CHECK(reader != none && Call("NetDll_send", {1, reader, bulk, sized, 0}) == sized);
+  CHECK(Call("NetDll_recv", {1, reader, data, 8, 8}) == 8 && !std::memcmp(At(data), "abcdefgh", 8));
+  // As much as there was, when there is no more to come.
+  CHECK(Call("NetDll_recv", {1, reader, data, 8, 8}) == 1 && !Call("NetDll_recv", {1, reader, data, 8, 8}));
+  other.join();
+  CHECK(!Call("NetDll_shutdown", {1, reader, 1}));
+  CHECK(Call("NetDll_send", {1, reader, data, 8, 0}) == none && LastError() == 10058);
+  emulator->memory()->SystemHeapFree(bulk);
+  CHECK(!Call("NetDll_closesocket", {1, reader}));
+  // Nobody listens any more, which it waits to hear.
+  const uint32_t port = Port(server), late = Call("NetDll_socket", {1, 2, 1, 6});
+  CHECK(!Call("NetDll_closesocket", {1, server}));
+  CHECK(Call("NetDll_connect", {1, late, Loopback(port), 16}) == none && LastError() == 10061);
+  CHECK(Call("NetDll_recv", {1, late, data, 16, 0}) == none && LastError() == 10057);
+  CHECK(!Call("NetDll_closesocket", {1, late}));
+}
+
+// WSAEventSelect tells of each arrival, where it told of the first.
+static void TestSocketEvents() {
+  const uint32_t none = 0xFFFFFFFF, data = scratch + 0x1000, events = Size(xe::kernel::XObject::Type::Event);
+  const uint32_t a = Call("NetDll_socket", {1, 2, 2, 17}), b = Call("NetDll_socket", {1, 2, 2, 17});
+  const uint32_t event = Call("NetDll_WSACreateEvent", {});
+  CHECK(!Call("NetDll_bind", {1, a, Loopback(0), 16}) && !Call("NetDll_bind", {1, b, Loopback(0), 16}));
+  const uint32_t port = Port(b);
+  CHECK(Call("NetDll_WSAEventSelect", {1, a, 0x1234, 1}) == none && LastError() == 10038);
+  CHECK(!Call("NetDll_WSAEventSelect", {1, b, event, 1}));
+  Put32(scratch + 0x40, event);
+  for (unsigned i = 0; i < 5; ++i) {
+    CHECK(Call("NetDll_WSAWaitForMultipleEvents", {1, scratch + 0x40, 0, 10, 0}) == 0x102);
+    CHECK(Call("NetDll_recv", {1, b, data, 16, 0}) == none && LastError() == 10035);
+    CHECK(Call("NetDll_sendto", {1, a, data, 12, 0, Loopback(port), 16}) == 12);
+    CHECK(!Call("NetDll_WSAWaitForMultipleEvents", {1, scratch + 0x40, 0, 5000, 0}));
+    CHECK(Call("NetDll_WSAResetEvent", {event}));
+    // One too long for its reader is an error, and gone.
+    if (i % 2) CHECK(Call("NetDll_recv", {1, b, data, 4, 0}) == none && LastError() == 10040);
+    else CHECK(Call("NetDll_recv", {1, b, data, 16, 0}) == 12);
+  }
+  CHECK(!Call("NetDll_WSAEventSelect", {1, b, 0, 0}));
+  CHECK(Call("NetDll_sendto", {1, a, data, 12, 0, Loopback(port), 16}) == 12);
+  CHECK(Call("NetDll_WSAWaitForMultipleEvents", {1, scratch + 0x40, 0, 30, 0}) == 0x102);
+  // One that is closed with its event selected lets go of it.
+  CHECK(!Call("NetDll_WSAEventSelect", {1, a, event, 3}));
+  CHECK(!Call("NetDll_closesocket", {1, a}) && !Call("NetDll_closesocket", {1, b}));
+  CHECK(Call("NetDll_WSACloseEvent", {event}));
+  for (unsigned i = 0; i < 5000 && Size(xe::kernel::XObject::Type::Event) != events; ++i)
+    xe::threading::Sleep(std::chrono::milliseconds(1));
+  CHECK(Size(xe::kernel::XObject::Type::Event) == events);
+
+  std::strcpy(reinterpret_cast<char*>(At(data)), "127.0.0.1");
+  CHECK(!Call("NetDll_XNetDnsLookup", {1, data, 0, scratch + 0x40}));
+  const uint32_t found = Get32(scratch + 0x40);
+  CHECK(found && !Get32(found) && Get32(found + 4) == 1 && Get32(found + 8) == 0x7F000001);
+  CHECK(!Call("NetDll_XNetDnsRelease", {1, found}));
+}
+
+static void TestSockets() {
+  TestStreams();
+  TestDatagrams();
+  TestConnections();
+  TestSocketEvents();
+}
+
+// The same on a thread that shares its host thread, which a call that waits
+// has to leave to the others: one of them counts meanwhile.
+static void TestSocketsOnFiber() {
+  std::atomic<bool> done{false};
+  uint32_t turns = 0;
+  const auto start = [](std::function<int()> run) {
+    auto thread = xe::kernel::object_ref<xe::kernel::XHostThread>(new xe::kernel::XHostThread(
+        emulator->kernel_state(), 256 * 1024, 0x01000000, std::move(run),
+        emulator->kernel_state()->GetSystemProcess(), true));
+    CHECK(thread->Create() == X_STATUS_SUCCESS);
+    return thread;
+  };
+  auto sockets = start([&]() {
+    CHECK(xe::kernel::XThread::GetCurrentFiberThread());
+    TestSockets();
+    done = true;
+    return 0;
+  });
+  auto counter = start([&]() {
+    for (; !done; ++turns) emulator->kernel_state()->guest_scheduler()->BlockCurrentThread();
+    return 0;
+  });
+  for (unsigned i = 0; i < 60000 && !done; ++i) xe::threading::Sleep(std::chrono::milliseconds(1));
+  CHECK(done);
+  for (auto* thread : {sockets.get(), counter.get()})
+    CHECK(thread->Wait(3, 1, 0, nullptr) == X_STATUS_SUCCESS);
+  CHECK(turns > 100);
 }
 
 static void TestNetwork() {
@@ -433,8 +582,8 @@ static void TestAudio() {
 }
 
 static void Test(const fs::path& box) {
-  TestStreams();
-  TestDatagrams();
+  TestSockets();
+  TestSocketsOnFiber();
   TestNetwork();
   TestWaits();
   TestThreads();

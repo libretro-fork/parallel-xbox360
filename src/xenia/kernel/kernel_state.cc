@@ -7,13 +7,12 @@
  ******************************************************************************
  */
 
-#include "xenia/kernel/socket_io_context.h"
-
 #include <algorithm>
 #include <atomic>
 #include <ranges>
 
 #include "libretro/core_completion_pair.h"
+#include "libretro/core_net_socket.h"
 #include "xenia/kernel/kernel_state.h"
 #if defined(XENIA_LIBRETRO)
 #include "libretro/core_events.h"
@@ -34,6 +33,7 @@
 #include "xenia/kernel/xmodule.h"
 #include "xenia/kernel/xnotifylistener.h"
 #include "xenia/kernel/xobject.h"
+#include "xenia/kernel/xsocket.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/kernel/xtimer.h"
 
@@ -69,7 +69,10 @@ KernelState::KernelState(Emulator* emulator)
   shared_kernel_state_ = this;
   processor_ = emulator->processor();
   file_system_ = emulator->file_system();
-  socket_io_context_ = std::make_shared<SocketIoContext>();
+  socket_watcher_ = xe_net_watcher_new(
+      [](void* event) { static_cast<XEvent*>(event)->Set(0, false); },
+      [](void* event) { static_cast<XEvent*>(event)->Release(); });
+  if (!socket_watcher_) throw std::bad_alloc();
   xam_state_ = std::make_unique<xam::XamState>(emulator, this);
   guest_scheduler_ = std::make_unique<GuestScheduler>(this);
   smc_ = std::make_unique<SystemManagementController>();
@@ -100,8 +103,12 @@ KernelState::~KernelState() {
   guest_scheduler_->Shutdown();
   // Guest code may have re-armed one since.
   XTimer::CancelAll();
-  socket_io_context_->Shutdown();
-  XELOGI("KernelState: socket I/O stopped");
+  // The sockets the title left open, and the events they hold, which need the
+  // rest of the kernel to go.
+  for (auto& socket : object_table_.GetObjectsByType<XSocket>()) {
+    socket->Close();
+  }
+  xe_net_watcher_stop(socket_watcher_);
   for (auto& dpcs : processor_dpcs_) {
     dpcs.thread.reset();
     dpcs.event.reset();
@@ -128,7 +135,7 @@ KernelState::~KernelState() {
   xboxkrnl::xeForgetDeferredDpcs();
 
   xam_state_.reset();
-  socket_io_context_.reset();
+  xe_net_watcher_release(socket_watcher_);
 
   assert_true(shared_kernel_state_ == this);
   shared_kernel_state_ = nullptr;

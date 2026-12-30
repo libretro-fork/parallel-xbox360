@@ -41,6 +41,8 @@
 
 #include <algorithm>
 
+#include <compat/strl.h>
+
 #include "libretro/core_net_buffers.h"
 #include "libretro/core_net_select.h"
 
@@ -391,16 +393,16 @@ dword_result_t NetDll_WSASendTo_entry(
   // came to.
   int sent = 0;
   if (num_buffers <= XSocket::kMaxGatherSpans) {
-    XSocket::ConstSpan spans[XSocket::kMaxGatherSpans];
+    xe_net_span spans[XSocket::kMaxGatherSpans];
     for (uint32_t i = 0; i < num_buffers; i++) {
       spans[i].data = kernel_memory()->TranslateVirtual(
           xe_net_buffer_address(guest_buffers, i));
       spans[i].size = xe_net_buffer_length(guest_buffers, i);
     }
-    sent = socket->SendTo(spans, num_buffers, flags, to, to_len);
+    sent = socket->SendTo(spans, num_buffers, flags, to);
   } else if (socket->is_stream()) {
     for (uint32_t first = 0; first < num_buffers;) {
-      XSocket::ConstSpan spans[XSocket::kMaxGatherSpans];
+      xe_net_span spans[XSocket::kMaxGatherSpans];
       const uint32_t count =
           std::min<uint32_t>(num_buffers - first, XSocket::kMaxGatherSpans);
       size_t wanted = 0;
@@ -410,7 +412,7 @@ dword_result_t NetDll_WSASendTo_entry(
         spans[i].size = xe_net_buffer_length(guest_buffers, first + i);
         wanted += spans[i].size;
       }
-      const int part = socket->SendTo(spans, count, flags, to, to_len);
+      const int part = socket->SendTo(spans, count, flags, to);
       if (part < 0) {
         // What went out before the failure is still reported as sent.
         if (!sent) {
@@ -440,7 +442,7 @@ dword_result_t NetDll_WSASendTo_entry(
                   length);
       offset += length;
     }
-    sent = socket->SendTo(combined.data(), combined_size, flags, to, to_len);
+    sent = socket->SendTo(combined.data(), combined_size, flags, to);
   }
   if (sent < 0) {
     // Reported: the call returned 0 whatever became of the send.
@@ -655,25 +657,15 @@ dword_result_t NetDll_XNetGetEthernetLinkStatus_entry(dword_t caller) {
 DECLARE_XAM_EXPORT1(NetDll_XNetGetEthernetLinkStatus, kNetworking, kStub);
 
 // Fills |dns| with the IPv4 addresses |host| resolves to.
-static void ResolveDnsHost(const std::string& host, XNDNS* dns) {
-  asio::error_code ec;
-  asio::io_context io;
-  asio::ip::tcp::resolver resolver(io);
-  auto results = resolver.resolve(host, "", ec);
-  if (ec) {
-    return;
+static void ResolveDnsHost(const char* host, XNDNS* dns) {
+  uint32_t ips[8];
+  static_assert(sizeof(ips) == sizeof(dns->aina));
+  const unsigned count = xe_net_host_resolve(host, ips, 8);
+  for (unsigned i = 0; i < count; ++i) {
+    dns->aina[i].s_addr = htonl(ips[i]);
   }
-  for (const auto& entry : results) {
-    if (dns->cina >= xe::countof(dns->aina)) {
-      break;
-    }
-    auto address = entry.endpoint().address();
-    if (address.is_v4()) {
-      dns->aina[dns->cina].s_addr = htonl(address.to_v4().to_uint());
-      dns->cina = dns->cina + 1;
-    }
-  }
-  if (dns->cina) {
+  dns->cina = count;
+  if (count) {
     dns->status = 0;
   }
 }
@@ -684,8 +676,11 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
   if (pdns) {
     XNDNS result = {};
     result.status = int32_t(X_WSAError::X_WSAHOST_NOT_FOUND);
-    if (host) {
-      const std::string name(host.value());
+    // The title's text, which it may change meanwhile. No host's name is
+    // longer.
+    char name[256];
+    if (host && strlcpy(name, static_cast<const char*>(host), sizeof(name)) <
+                    sizeof(name)) {
       // A lookup blocks for as long as the resolver takes. On a fiber it runs
       // on an I/O worker so the other fibers on this host thread keep running.
       if (GuestScheduler::CurrentThreadOffloadsBlockingCalls()) {
@@ -693,11 +688,7 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
         std::atomic<bool> done{false};
         scheduler->PostHostCall(
             [&name, &result, &done]() {
-              // The fiber waits for |done| however the lookup ends.
-              try {
-                ResolveDnsHost(name, &result);
-              } catch (...) {
-              }
+              ResolveDnsHost(name, &result);
               done.store(true, std::memory_order_release);
             },
             GuestScheduler::BlockingCallClass::kConcurrent);
@@ -984,7 +975,7 @@ dword_result_t NetDll_bind_entry(dword_t caller, dword_t socket_handle,
       "NetDll_bind: calling socket->Bind, family={}, port={:04X}, addr={:08X}",
       native_name.sin_family, uint16_t(native_name.sin_port),
       uint32_t(native_name.sin_addr));
-  X_STATUS status = socket->Bind(&native_name, namelen);
+  X_STATUS status = socket->Bind(native_name);
   if (XFAILED(status)) {
     XThread::SetLastError(socket->GetLastWSAError());
     XELOGE("NetDll_bind: failed with error {:08X}", socket->GetLastWSAError());
@@ -997,7 +988,7 @@ dword_result_t NetDll_bind_entry(dword_t caller, dword_t socket_handle,
 DECLARE_XAM_EXPORT1(NetDll_bind, kNetworking, kImplemented);
 
 dword_result_t NetDll_connect_entry(dword_t caller, dword_t socket_handle,
-                                    pointer_t<XSOCKADDR> name,
+                                    pointer_t<XSOCKADDR_IN> name,
                                     dword_t namelen) {
   auto socket =
       kernel_state()->object_table()->LookupObject<XSocket>(socket_handle);
@@ -1010,8 +1001,7 @@ dword_result_t NetDll_connect_entry(dword_t caller, dword_t socket_handle,
     XThread::SetLastError(uint32_t(X_WSAError::X_WSAEFAULT));
     return -1;
   }
-  N_XSOCKADDR native_name(name);
-  X_STATUS status = socket->Connect(&native_name, namelen);
+  X_STATUS status = socket->Connect(N_XSOCKADDR_IN(name));
   if (XFAILED(status)) {
     XThread::SetLastError(socket->GetLastWSAError());
     return -1;
@@ -1041,7 +1031,7 @@ dword_result_t NetDll_listen_entry(dword_t caller, dword_t socket_handle,
 DECLARE_XAM_EXPORT1(NetDll_listen, kNetworking, kImplemented);
 
 dword_result_t NetDll_accept_entry(dword_t caller, dword_t socket_handle,
-                                   pointer_t<XSOCKADDR> addr_ptr,
+                                   pointer_t<XSOCKADDR_IN> addr_ptr,
                                    lpdword_t addrlen_ptr) {
   auto socket =
       kernel_state()->object_table()->LookupObject<XSocket>(socket_handle);
@@ -1056,18 +1046,17 @@ dword_result_t NetDll_accept_entry(dword_t caller, dword_t socket_handle,
   const bool wants_address = addr_ptr && addrlen_ptr;
   const unsigned address_bytes =
       wants_address ? xe_net_address_bytes(*addrlen_ptr) : 0;
-  N_XSOCKADDR native_addr = {};
-  int native_len = sizeof(native_addr);
-  auto new_socket = socket->Accept(&native_addr, &native_len);
+  N_XSOCKADDR_IN native_addr;
+  auto new_socket = socket->Accept(&native_addr);
   if (new_socket) {
     if (wants_address) {
-      XSOCKADDR guest_addr;
-      guest_addr.address_family = native_addr.address_family;
-      std::memcpy(guest_addr.sa_data, native_addr.sa_data,
-                  sizeof(guest_addr.sa_data));
-      std::memcpy(static_cast<XSOCKADDR*>(addr_ptr), &guest_addr,
+      XSOCKADDR_IN guest_addr = {};
+      guest_addr.sin_family = native_addr.sin_family;
+      guest_addr.sin_port = native_addr.sin_port;
+      guest_addr.sin_addr = native_addr.sin_addr;
+      std::memcpy(static_cast<XSOCKADDR_IN*>(addr_ptr), &guest_addr,
                   address_bytes);
-      *addrlen_ptr = native_len;
+      *addrlen_ptr = sizeof(guest_addr);
     }
 
     return new_socket->handle();
@@ -1309,8 +1298,8 @@ dword_result_t NetDll_sendto_entry(dword_t caller, dword_t socket_handle,
   if (to_ptr) {
     native_to = *to_ptr;
   }
-  int ret = socket->SendTo(buf_ptr, buf_len, flags,
-                           to_ptr ? &native_to : nullptr, to_len);
+  int ret =
+      socket->SendTo(buf_ptr, buf_len, flags, to_ptr ? &native_to : nullptr);
   if (ret < 0) {
     XThread::SetLastError(socket->GetLastWSAError());
   }

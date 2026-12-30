@@ -15,7 +15,6 @@ and nested sample dependencies were omitted.
 | `third_party/Vulkan-Headers` | `8864cdc896bbc2a9b6eb36b3218fc9ef57908d77` |
 | `third_party/VulkanMemoryAllocator` | `1d8f600fd424278486eade7ed3e877c99f0846b1` |
 | `third_party/aes_128` | `7e3ac3bb6b478187472b4ac6f1698eb203e8e90b` |
-| `third_party/asio` | `55684d42ac00021b4c31ba8571aca414c863ead5` |
 | `third_party/boost_context/context` | `d2142b69252150dafb5f6569b7eb9a42312a92a3` |
 | `third_party/date` | `f94b8f36c6180be0021876c4a397a054fe50c6f2` |
 | `third_party/fmt` | `407c905e45ad75fc29bf0f9bb7c5c2fd3475976f` |
