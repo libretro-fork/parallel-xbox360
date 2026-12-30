@@ -19,7 +19,6 @@
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
-#include "xenia/base/threading.h"
 
 namespace xe {
 
@@ -95,8 +94,6 @@ void InitializeAndroidAppFromMainThread(int32_t api_level,
     }
   }
 
-  // Logging uses threading.
-  xe::threading::AndroidInitialize();
 
   xe::filesystem::AndroidInitialize();
 
@@ -129,7 +126,6 @@ void ShutdownAndroidAppFromMainThread() {
 
   xe::filesystem::AndroidShutdown();
 
-  xe::threading::AndroidShutdown();
 
   if (android_application_context_) {
     android_main_thread_jni_env_->DeleteGlobalRef(android_application_context_);

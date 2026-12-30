@@ -115,8 +115,13 @@ static void set_name(HANDLE thread, const std::string_view name) {
     auto func =
         (SetThreadDescriptionFn)GetProcAddress(kernel, "SetThreadDescription");
     if (func) {
-      auto u16name = xe::to_utf16(name);
-      func(thread, reinterpret_cast<PCWSTR>(u16name.c_str()));
+      // Cut short at a length none here comes near.
+      wchar_t text[64];
+      const int length =
+          MultiByteToWideChar(CP_UTF8, 0, name.data(),
+                              int(std::min<size_t>(name.size(), 63)), text, 63);
+      text[length] = 0;
+      func(thread, text);
     }
   }
 #if defined(_MSC_VER)
@@ -404,23 +409,6 @@ std::unique_ptr<Semaphore> Semaphore::Create(int initial_count,
   }
 }
 
-class Win32Mutant : public Win32Handle<Mutant> {
- public:
-  explicit Win32Mutant(HANDLE handle) : Win32Handle(handle) {}
-  ~Win32Mutant() = default;
-  bool Release() override { return ReleaseMutex(handle_) ? true : false; }
-};
-
-std::unique_ptr<Mutant> Mutant::Create(bool initial_owner) {
-  HANDLE handle = CreateMutex(nullptr, initial_owner ? true : false, nullptr);
-  if (handle) {
-    return std::make_unique<Win32Mutant>(handle);
-  } else {
-    LOG_LASTERROR();
-    return nullptr;
-  }
-}
-
 class Win32Timer : public Win32Handle<Timer> {
   using WClock_ = Timer::WClock_;
 
@@ -492,13 +480,8 @@ class Win32Thread : public Win32Handle<Thread> {
   explicit Win32Thread(HANDLE handle) : Win32Handle(handle) {}
   ~Win32Thread() = default;
 
-  void set_name(std::string name) override {
-    // this can actually happen in some debug builds
-    if (&name == nullptr) {
-      return;
-    }
+  void set_name(std::string_view name) override {
     xe::threading::set_name(handle_, name);
-    Thread::set_name(name);
   }
 
   int32_t priority() override { return GetThreadPriority(handle_); }

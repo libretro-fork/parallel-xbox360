@@ -1,5 +1,5 @@
 #!/bin/sh
-# The timer queue and the I/O workers' ring, each under both sanitizers.
+# The wait objects, the timer queue and the I/O workers' ring, each under both sanitizers.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
@@ -24,8 +24,9 @@ for san in ${SANITIZER:--fsanitize=address,undefined -fsanitize=thread}; do
     ${CC:-cc} -w -O1 -g $san $flags -c $common/$file.c -o "$object"
     objects="$objects $object"
   done
-  for name in core_timer_queue core_call_ring; do
+  for name in core_waitable core_timer_queue core_call_ring; do
     more=
+    if [ $name = core_waitable ]; then more=libretro/core_waitable.c; fi
     if [ $name = core_timer_queue ]; then
       more="libretro/core_timer_queue.c libretro/core_pause_gate.c"
     fi

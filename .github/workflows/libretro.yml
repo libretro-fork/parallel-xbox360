@@ -166,6 +166,7 @@ jobs:
           python3 tools/tests/check_draw_event_sites.py
           sh tools/tests/run_draw_contract_tests.sh
           sh tools/tests/run_scheduler_queue_tests.sh
+          sh tools/tests/run_host_thread_tests.sh
           sh tools/tests/run_net_socket_tests.sh
           PLATFORM=linux-$(uname -m) sh tools/tests/run_queue_services_tests.sh
           sh tools/tests/run_cache_writer_tests.sh

@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The core's events, semaphores, timers and threads take no lock outside Windows, and what waits for them sleeps (`libretro/core_waitable.h`, in C89). Each was a mutex and a condition variable, and all that waited for one of several things shared another.
+  - A thread that waits for one of several looks when something is signalled. It looked a thousand times a second, as the media player's did for as long as music played.
+  - A signal and the answer from another thread take 0.7 microseconds on the machine they were measured on, where they took 24.
+  - A wait for all of several things changes none of them until it has all. It holds no lock over them meanwhile.
+- A thread's stack for signal handlers is unknown to the host before it is freed. A signal at the very end of a thread could run on freed memory.
 - A title's sockets are the host's own, in C89 (`libretro/core_net_host.h`, `core_net_socket.h`), and the vendored asio library is gone. What a title sees of it:
   - `WSAEventSelect` signals its event for each arrival, once the title has read the last. It did so for the first alone, and a title that waits on the event never heard of the second. The thread that waits for these starts with the first event selected.
   - What is done to a stream socket before it connects stays: the port it is bound to, and its options. Connecting made another host socket, which had neither.

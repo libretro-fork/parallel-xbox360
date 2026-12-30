@@ -278,6 +278,20 @@ one, of one digit, with leading zeros, digits of all ones) against a power
 taken a bit at a time by doubling, adding and subtracting, which shares no
 code with the division under test.
 
+`core_waitable_test.c`, run by `run_scheduler_queue_tests.sh` and `.cmd`,
+covers `core_waitable.h`: events and semaphores waited for alone, any of
+several and all of several, two threads that take turns, 30,000 releases for
+four waiters of both kinds, a table where each guest needs two forks at once,
+events that are freed as soon as the wait is over, and waiters that have to
+sleep and not look again meanwhile. On Linux 400 threads are cancelled in a
+wait.
+
+`host_thread_test.cc`, run by `run_host_thread_tests.sh` under both
+sanitizers, covers `xe::threading` as the platform has it: wait handles,
+timers set and gone while they run, and threads that are made suspended,
+suspended anywhere, waited for and ended in a wait. With `MEASURE=1` it
+prints what a signal takes. `CXX` may be MinGW's, with `RUN` to run it.
+
 `core_net_socket_test.c`, run by `run_net_socket_tests.sh` and `.cmd` under
 both sanitizers, covers `core_net_host.c` and `core_net_socket.c` on the
 loopback. Of the first: a call with nothing to do yet, datagrams in pieces and

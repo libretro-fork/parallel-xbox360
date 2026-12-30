@@ -14,16 +14,17 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "libretro/core_waitable.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/chrono.h"
 #include "xenia/base/literals.h"
@@ -35,69 +36,19 @@ namespace threading {
 
 using namespace xe::literals;
 
-#if XE_PLATFORM_ANDROID
-void AndroidInitialize();
-void AndroidShutdown();
-#endif
-
-// This is more like an Event with self-reset when returning from Wait()
+// An event that resets itself when Wait() or TryWait() returns, for one waiter.
+// Whoever waited may destroy it at once.
 class Fence {
  public:
-  Fence() : signal_state_(0) {}
+  Fence() { xe_waitable_init_event(&signal_, false, false); }
 
-  void Signal() {
-    std::unique_lock<std::mutex> lock(mutex_);
-    signal_state_ |= SIGMASK_;
-    cond_.notify_all();
-  }
-
-  // Consumes a pending signal and returns true, or returns false. For a single
-  // waiter, since it does not track the waiter count Wait() coordinates on.
-  bool TryWait() {
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (!(signal_state_ & SIGMASK_)) {
-      return false;
-    }
-    // Only the signal. The low bits count threads inside Wait(), and clearing
-    // those would strand one and trip Wait()'s count assert on the next Signal.
-    signal_state_ &= ~SIGMASK_;
-    return true;
-  }
-
-  // Wait for the Fence to be signaled. Clears the signal on return.
-  void Wait() {
-    std::unique_lock<std::mutex> lock(mutex_);
-    assert_true((signal_state_ & ~SIGMASK_) < (SIGMASK_ - 1) &&
-                "Too many threads?");
-
-    // keep local copy to minimize loads
-    auto signal_state = ++signal_state_;
-    for (; !(signal_state & SIGMASK_); signal_state = signal_state_) {
-      cond_.wait(lock);
-    }
-
-    // We can't just clear the signal as other threads may not have read it yet
-    assert_true((signal_state & ~SIGMASK_) > 0);  // wait_count > 0
-    if (signal_state == (1 | SIGMASK_)) {         // wait_count == 1
-      // Last one out turn off the lights
-      signal_state_ = 0;
-    } else {
-      // Oops, another thread is still waiting, set the new count and keep the
-      // signal.
-      signal_state_ = --signal_state;
-    }
-  }
+  void Signal() { xe_waitable_set(&signal_); }
+  // Consumes a pending signal and returns true, or returns false.
+  bool TryWait() { return xe_waitable_try(&signal_) != 0; }
+  void Wait() { xe_waitable_wait(&signal_, -1); }
 
  private:
-  using state_t_ = uint_fast32_t;
-  static constexpr state_t_ SIGMASK_ = state_t_(1)
-                                       << (sizeof(state_t_) * 8 - 1);
-
-  std::mutex mutex_;
-  std::condition_variable cond_;
-  // Use the highest bit (sign bit) as the signal flag and the rest to count
-  // waiting threads. Protected by mutex_.
-  state_t_ signal_state_;
+  xe_waitable signal_;
 };
 
 // Returns the total number of logical processors in the host system.
@@ -334,19 +285,6 @@ class Semaphore : public WaitHandle {
   virtual bool Release(int release_count, int* out_previous_count) = 0;
 };
 
-// Models a Win32-like mutant (mutex) object.
-// https://msdn.microsoft.com/en-us/library/windows/desktop/ms682411(v=vs.85).aspx
-class Mutant : public WaitHandle {
- public:
-  // Creates a new mutant object, initially owned by the calling thread if
-  // specified.
-  static std::unique_ptr<Mutant> Create(bool initial_owner);
-
-  // Releases ownership of the specified mutex object.
-  // Returns false if the calling thread does not own the mutant object.
-  virtual bool Release() = 0;
-};
-
 // Models a Win32-like timer object.
 // https://msdn.microsoft.com/en-us/library/windows/desktop/ms687012(v=vs.85).aspx
 class Timer : public WaitHandle {
@@ -423,11 +361,8 @@ class Thread : public WaitHandle {
   // Returns the ID of the thread.
   virtual uint32_t system_id() const = 0;
 
-  // Returns the current name of the thread, if previously specified.
-  const std::string& name() const { return name_; }
-
-  // Sets the name of the thread, used in debugging and logging.
-  virtual void set_name(std::string name) { name_ = std::move(name); }
+  // Names the thread for debuggers and the host's own lists.
+  virtual void set_name(std::string_view name) = 0;
 
   // Returns the current priority value for the thread.
   virtual int32_t priority() = 0;
@@ -463,9 +398,6 @@ class Thread : public WaitHandle {
   // The state of the thread object becomes signaled, releasing any other
   // threads that had been waiting for the thread to terminate.
   virtual void Terminate(int exit_code) = 0;
-
- protected:
-  std::string name_;
 };
 
 // A stackful cooperative fiber: an independent call stack + register context
