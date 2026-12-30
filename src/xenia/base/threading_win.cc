@@ -10,7 +10,6 @@
 #include <winternl.h>
 
 #include "xenia/base/assert.h"
-#include "xenia/base/chrono_steady_cast.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform_win.h"
 #include "xenia/base/thread_object.h"
@@ -173,25 +172,24 @@ void NanoSleep(int64_t ns) {
 }
 void SyncMemory() { MemoryBarrier(); }
 
-void Sleep(std::chrono::microseconds duration) {
-  if (duration.count() < 100) {
-    MaybeYield();
-  } else {
-    ::Sleep(static_cast<DWORD>(duration.count() / 1000));
-  }
+// As Windows has it: no longer than it can say, and only kForever has no end.
+static DWORD WaitTime(uint64_t ms) {
+  return ms == kForever ? INFINITE
+                        : DWORD(std::min<uint64_t>(ms, INFINITE - 1));
 }
 
-void PreciseSleep(std::chrono::nanoseconds duration) {
-  // NtDelayExecution already has 100ns resolution; the overshoot this exists
-  // to correct is an ARM64-Linux scheduler problem.
-  NanoSleep(duration.count());
+void SleepUs(uint64_t us) {
+  if (us < 100) {
+    MaybeYield();
+  } else {
+    ::Sleep(WaitTime(us / 1000));
+  }
 }
 
 void NanoSleepPrecise(int64_t ns) { NanoSleep(ns); }
 
-SleepResult AlertableSleep(std::chrono::microseconds duration) {
-  if (SleepEx(static_cast<DWORD>(duration.count() / 1000), true) ==
-      WAIT_IO_COMPLETION) {
+SleepResult AlertableSleep(uint64_t ms) {
+  if (SleepEx(WaitTime(ms), true) == WAIT_IO_COMPLETION) {
     return SleepResult::kAlerted;
   }
   return SleepResult::kSuccess;
@@ -227,10 +225,10 @@ class Win32Handle : public T {
 };
 
 WaitResult Wait(WaitHandle* wait_handle, bool is_alertable,
-                std::chrono::milliseconds timeout) {
+                uint64_t timeout_ms) {
   HANDLE handle = wait_handle->native_handle();
   DWORD result;
-  DWORD timeout_dw = DWORD(timeout.count());
+  DWORD timeout_dw = WaitTime(timeout_ms);
   BOOL bAlertable = is_alertable ? true : false;
   // todo: we might actually be able to use NtWaitForSingleObject even if its
   // alertable, just need to study whether
@@ -266,12 +264,12 @@ WaitResult Wait(WaitHandle* wait_handle, bool is_alertable,
 
 WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal,
                          WaitHandle* wait_handle_to_wait_on, bool is_alertable,
-                         std::chrono::milliseconds timeout) {
+                         uint64_t timeout_ms) {
   HANDLE handle_to_signal = wait_handle_to_signal->native_handle();
   HANDLE handle_to_wait_on = wait_handle_to_wait_on->native_handle();
   DWORD result =
       SignalObjectAndWait(handle_to_signal, handle_to_wait_on,
-                          DWORD(timeout.count()), is_alertable ? true : false);
+                          WaitTime(timeout_ms), is_alertable ? true : false);
   switch (result) {
     case WAIT_OBJECT_0:
       return WaitResult::kSuccess;
@@ -290,7 +288,7 @@ WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal,
 std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[],
                                            size_t wait_handle_count,
                                            bool wait_all, bool is_alertable,
-                                           std::chrono::milliseconds timeout) {
+                                           uint64_t timeout_ms) {
   xenia_assert(wait_handle_count <= 64);
   HANDLE handles[64];
 
@@ -299,7 +297,7 @@ std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[],
   }
   DWORD result = WaitForMultipleObjectsEx(
       static_cast<DWORD>(wait_handle_count), handles, wait_all ? true : false,
-      DWORD(timeout.count()), is_alertable ? true : false);
+      WaitTime(timeout_ms), is_alertable ? true : false);
   if (result >= WAIT_OBJECT_0 && result < WAIT_OBJECT_0 + wait_handle_count) {
     return std::pair<WaitResult, size_t>(WaitResult::kSuccess,
                                          result - WAIT_OBJECT_0);
@@ -410,31 +408,30 @@ std::unique_ptr<Semaphore> Semaphore::Create(int initial_count,
 }
 
 class Win32Timer : public Win32Handle<Timer> {
-  using WClock_ = Timer::WClock_;
-
  public:
   explicit Win32Timer(HANDLE handle) : Win32Handle(handle) {}
   ~Win32Timer() { Cancel(); }
 
-  bool Set(WClock_::time_point due_time, std::chrono::milliseconds period,
-           TimerCallback callback, void* userdata) override {
+  bool Set(uint64_t delay, uint32_t period_ms, TimerCallback callback,
+           void* userdata) override {
     // The handle carries the signaled state, the timer queue delivers the
     // callback, an APC routine would need the arming thread to wait alertably.
     Cancel();
     std::lock_guard<std::mutex> lock(mutex_);
-    LARGE_INTEGER due_time_li;
-    // SetWaitableTimer treats a negative due time as relative.
-    due_time_li.QuadPart =
-        std::max(due_time.time_since_epoch().count(), WClock_::rep(0));
-    if (!SetWaitableTimer(handle_, &due_time_li, int32_t(period.count()), NULL,
-                          NULL, false)) {
+    LARGE_INTEGER due_time;
+    // Below 0 it is from now, so setting the host's date moves none.
+    due_time.QuadPart = -int64_t(std::min<uint64_t>(delay, INT64_MAX));
+    if (!SetWaitableTimer(handle_, &due_time, int32_t(period_ms), NULL, NULL,
+                          false)) {
       return false;
     }
     if (!callback) {
       return true;
     }
-    timer_ = QueueTimerRecurring(
-        callback, userdata, date::clock_cast<TimerClock>(due_time), period);
+    // Rounded up, so that none is early.
+    timer_ =
+        QueueTimer(callback, userdata, int64_t(delay / 10 + (delay % 10 != 0)),
+                   int64_t(period_ms) * 1000);
     return bool(timer_);
   }
 

@@ -12,6 +12,7 @@
 #include <ranges>
 
 #include "libretro/core_completion_pair.h"
+#include "libretro/core_clock.h"
 #include "libretro/core_net_socket.h"
 #include "xenia/kernel/kernel_state.h"
 #if defined(XENIA_LIBRETRO)
@@ -1187,8 +1188,7 @@ void KernelState::RunDispatchThread() {
     // Until the next is due, or something is queued.
     xe::threading::Wait(
         dispatch_event_.get(), false,
-        wait_us < 0 ? std::chrono::milliseconds::max()
-                    : std::chrono::milliseconds((wait_us + 999) / 1000));
+        wait_us < 0 ? xe::threading::kForever : (wait_us + 999) / 1000);
   }
 }
 
@@ -1261,11 +1261,11 @@ bool KernelState::Save(ByteStream* stream) {
 void KernelState::UpdateKeTimestampBundle() {
   X_TIME_STAMP_BUNDLE* lpKeTimeStampBundle =
       memory_->TranslateVirtual<X_TIME_STAMP_BUNDLE*>(ke_timestamp_bundle_ptr_);
-  uint32_t uptime_ms = Clock::QueryGuestUptimeMillis();
+  uint32_t uptime_ms = xe_guest_uptime_ms();
   xe::store_and_swap<uint64_t>(&lpKeTimeStampBundle->interrupt_time,
-                               Clock::QueryGuestInterruptTime());
+                               xe_guest_interrupt_time());
   xe::store_and_swap<uint64_t>(&lpKeTimeStampBundle->system_time,
-                               Clock::QueryGuestSystemTime());
+                               xe_guest_system_time());
   xe::store_and_swap<uint32_t>(&lpKeTimeStampBundle->tick_count, uptime_ms);
 }
 
@@ -1743,18 +1743,18 @@ void KernelState::InitializeKernelGuestGlobals() {
       memory_->TranslateVirtual<X_TIME_STAMP_BUNDLE*>(pKeTimeStampBundle);
 
   xe::store_and_swap<uint64_t>(&lpKeTimeStampBundle->interrupt_time,
-                               Clock::QueryGuestInterruptTime());
+                               xe_guest_interrupt_time());
   xe::store_and_swap<uint64_t>(&lpKeTimeStampBundle->system_time,
-                               Clock::QueryGuestSystemTime());
+                               xe_guest_system_time());
   xe::store_and_swap<uint32_t>(&lpKeTimeStampBundle->tick_count,
-                               Clock::QueryGuestUptimeMillis());
+                               xe_guest_uptime_ms());
   xe::store_and_swap<uint32_t>(&lpKeTimeStampBundle->padding, 0);
 
   ke_timestamp_bundle_ptr_ = pKeTimeStampBundle;
 
   // Start the update timer
   timestamp_timer_ = xe::threading::HighResolutionTimer::CreateRepeating(
-      std::chrono::milliseconds(1),
+      1,
       [](void* context) {
         static_cast<KernelState*>(context)->UpdateKeTimestampBundle();
       },

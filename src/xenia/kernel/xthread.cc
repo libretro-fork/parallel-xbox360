@@ -22,7 +22,7 @@
 #include "libretro/core_state_wait.h"
 #include "xenia/cpu/function.h"
 #include "xenia/cpu/export_resolver.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/profiling.h"
@@ -282,7 +282,7 @@ void XThread::InitializeGuestObject() {
   guest_thread->msr_mask = 0xFDFFD7FF;
   guest_thread->process = process_info_block_address;
   guest_thread->stack_alloc_base = this->stack_base_;
-  guest_thread->create_time = Clock::QueryGuestSystemTime();
+  guest_thread->create_time = xe_guest_system_time();
   guest_thread->timer_list.flink_ptr = thread_guest_ptr + 324;
   guest_thread->timer_list.blink_ptr = thread_guest_ptr + 324;
   guest_thread->thread_id = this->thread_id_;
@@ -899,8 +899,9 @@ void XThread::ActivateRestored() {
   if (!thread_state_) return;
   if (restored_wait_kind_ == XE_STATE_WAIT_DELAY && !restored_wait_deadline_ms_) {
     const xe_state_wait wait = {restored_wait_kind_, restored_wait_remaining_ms_};
-    if (!xe_state_wait_rebase(&wait, Clock::QueryHostUptimeMillis(),
-                              &restored_wait_deadline_ms_)) return;
+    if (!xe_state_wait_rebase(&wait, xe_clock_ms(),
+                              &restored_wait_deadline_ms_))
+      return;
   }
   X_KPCR* pcr = memory()->TranslateVirtual<X_KPCR*>(pcr_address_);
   pcr->host_stash = reinterpret_cast<uint64_t>(thread_state_->context());
@@ -1365,24 +1366,10 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
   const bool restored = restored_wait_kind_ == XE_STATE_WAIT_DELAY;
   const uint64_t restored_deadline = restored_wait_deadline_ms_;
   restored_wait_kind_ = XE_STATE_WAIT_NONE;
-  int64_t timeout_ticks = interval;
-  uint32_t timeout_ms;
-  if (restored) {
-    const uint64_t now = Clock::QueryHostUptimeMillis();
-    timeout_ms = static_cast<uint32_t>(restored_deadline > now ? restored_deadline - now : 0);
-  } else if (timeout_ticks > 0) {
-    // Absolute time, based on January 1, 1601.
-    // TODO(benvanik): convert time to relative time.
-    assert_always();
-    timeout_ms = 0;
-  } else if (timeout_ticks < 0) {
-    // Relative time.
-    timeout_ms = static_cast<uint32_t>(xe_state_relative_millis(timeout_ticks));
-  } else {
-    timeout_ms = 0;
-  }
-
-  if (!restored) timeout_ms = Clock::ScaleGuestDurationMillis(timeout_ms);
+  const uint64_t now = xe_clock_ms();
+  const uint64_t timeout_ms =
+      restored ? (restored_deadline > now ? restored_deadline - now : 0)
+               : xe_guest_wait_ms(int64_t(interval), xe_guest_system_time());
 
   if (fiber_) {
     // Cooperative path: yield/park the fiber instead of sleeping the dispatch
@@ -1394,9 +1381,10 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
       scheduler->YieldExecution(false);
       return X_STATUS_SUCCESS;
     }
-    uint64_t deadline = restored ? restored_deadline : Clock::QueryHostUptimeMillis() + timeout_ms;
+    uint64_t deadline =
+        restored ? restored_deadline : xe_clock_ms() + timeout_ms;
     set_cooperative_wait_shape(CooperativeWaitKind::kDelay, nullptr, 0);
-    while (Clock::QueryHostUptimeMillis() < deadline) {
+    while (xe_clock_ms() < deadline) {
       // A kernel APC runs during the delay, which then goes on.
       if (HasDeliverableKernelApc()) {
         clear_cooperative_wait_shape();
@@ -1418,11 +1406,11 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
   }
 
   if (alertable) {
-    const uint64_t deadline = Clock::QueryHostUptimeMillis() + timeout_ms;
+    const uint64_t deadline = xe_clock_ms() + timeout_ms;
     while (true) {
-      const uint64_t now = Clock::QueryHostUptimeMillis();
-      auto result = xe::threading::AlertableSleep(
-          std::chrono::milliseconds(deadline > now ? deadline - now : 0));
+      const uint64_t now = xe_clock_ms();
+      auto result =
+          xe::threading::AlertableSleep(deadline > now ? deadline - now : 0);
       if (result != xe::threading::SleepResult::kAlerted) {
         return X_STATUS_SUCCESS;
       }
@@ -1443,7 +1431,7 @@ X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
         xe::threading::MaybeYield();
       }
     } else {
-      xe::threading::Sleep(std::chrono::milliseconds(timeout_ms));
+      xe::threading::SleepMs(timeout_ms);
     }
   }
 
@@ -1504,8 +1492,10 @@ bool XThread::Save(ByteStream* stream) {
   if (restored_wait_kind_ == XE_STATE_WAIT_DELAY) {
     wait.kind = restored_wait_kind_;
     wait.remaining_ms = restored_wait_remaining_ms_;
-    if (restored_wait_deadline_ms_ && !xe_state_wait_capture_delay(&wait,
-          Clock::QueryHostUptimeMillis(), restored_wait_deadline_ms_)) return false;
+    if (restored_wait_deadline_ms_ &&
+        !xe_state_wait_capture_delay(&wait, xe_clock_ms(),
+                                     restored_wait_deadline_ms_))
+      return false;
   }
   if (fiber_) {
     // The controller must have all dispatch CPUs acknowledged and all borrowed
@@ -1523,8 +1513,9 @@ bool XThread::Save(ByteStream* stream) {
             !scheduler_links_.wait_gated || HasDeliverableKernelApc()) return false;
         if (context->checkpoint_export_pc == UINT32_MAX ||
             restartable_delay_export_pc_ != context->checkpoint_export_pc) return false;
-        if (!xe_state_wait_capture_delay(&wait, Clock::QueryHostUptimeMillis(),
-              scheduler_links_.wait_deadline_ms)) return false;
+        if (!xe_state_wait_capture_delay(&wait, xe_clock_ms(),
+                                         scheduler_links_.wait_deadline_ms))
+          return false;
         pc = context->checkpoint_export_pc;
       }
       if (!pc) return false;

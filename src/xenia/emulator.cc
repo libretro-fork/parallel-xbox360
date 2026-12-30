@@ -23,7 +23,7 @@
 #include "xenia/apu/audio_system.h"
 #include "xenia/base/assert.h"
 #include "libretro/core_file_probe.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/debugging.h"
 #include "xenia/base/exception_handler.h"
@@ -222,13 +222,8 @@ X_STATUS Emulator::Setup(bool require_cpu_backend,
     input_driver_factory_ = input_driver_factory;
   }
 
-  // Initialize clock.
-  // 360 uses a 50MHz clock.
-  Clock::set_guest_tick_frequency(50000000);
-  // We could reset this with save state data/constant value to help replays.
-  Clock::SetGuestSystemTime(Clock::QueryHostSystemTime());
-  // This can be adjusted dynamically, as well.
-  Clock::set_guest_time_scalar(1.0);
+  // The guest's time starts here.
+  xe_guest_clock_start(xe_clock_system_time());
 
   // Before we can set thread affinity we must enable the process to use all
   // logical processors.

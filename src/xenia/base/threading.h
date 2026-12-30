@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <climits>
 #include <cstdint>
 #include <functional>
@@ -26,7 +25,6 @@
 
 #include "libretro/core_waitable.h"
 #include "xenia/base/assert.h"
-#include "xenia/base/chrono.h"
 #include "xenia/base/literals.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/threading_timer_queue.h"
@@ -74,20 +72,13 @@ void MaybeYield();
 void SyncMemory();
 
 // Sleeps the current thread for at least as long as the given duration.
-void Sleep(std::chrono::microseconds duration);
 void NanoSleep(int64_t ns);
-// Sleeps on the ARM64 generic-timer event stream (<=100us quantization, core
-// parked) where available, a plain sleep otherwise. For guest-visible delays on
-// a latency-critical path, where wakeup overshoot extends guest frame time.
-void PreciseSleep(std::chrono::nanoseconds duration);
+void SleepUs(uint64_t us);
+inline void SleepMs(uint64_t ms) { SleepUs(ms * 1000); }
 // Like NanoSleep but trades a brief busy-wait tail for sub-millisecond
 // precision. Use only where wake-up jitter would miss a frame budget; the
 // spin costs CPU.
 void NanoSleepPrecise(int64_t ns);
-template <typename Rep, typename Period>
-void Sleep(std::chrono::duration<Rep, Period> duration) {
-  Sleep(std::chrono::duration_cast<std::chrono::microseconds>(duration));
-}
 
 enum class SleepResult {
   kSuccess,
@@ -97,12 +88,7 @@ enum class SleepResult {
 // The thread is put in an alertable state and may wake to dispatch user
 // callbacks. If this happens the sleep returns early with
 // SleepResult::kAlerted.
-SleepResult AlertableSleep(std::chrono::microseconds duration);
-template <typename Rep, typename Period>
-SleepResult AlertableSleep(std::chrono::duration<Rep, Period> duration) {
-  return AlertableSleep(
-      std::chrono::duration_cast<std::chrono::microseconds>(duration));
-}
+SleepResult AlertableSleep(uint64_t ms);
 
 typedef uint32_t TlsHandle;
 constexpr TlsHandle kInvalidTlsHandle = UINT_MAX;
@@ -115,14 +101,13 @@ bool SetTlsValue(TlsHandle handle, uintptr_t value);
 // A high-resolution timer capable of firing at millisecond-precision. All
 // timers created in this way are executed in the same thread so callbacks must
 // be kept short or else all timers will be impacted. This is a simplified
-// wrapper around QueueTimerRecurring which automatically cancels the timer on
+// wrapper around QueueTimer which automatically cancels the timer on
 // destruction.
 // only used by XboxkrnlModule::XboxkrnlModule
 class HighResolutionTimer {
-  HighResolutionTimer(std::chrono::milliseconds interval,
-                      TimerCallback callback, void* userdata)
-      : timer_(QueueTimerRecurring(callback, userdata, TimerClock::now(),
-                                   interval)) {}
+  HighResolutionTimer(uint32_t period_ms, TimerCallback callback,
+                      void* userdata)
+      : timer_(QueueTimer(callback, userdata, 0, int64_t(period_ms) * 1000)) {}
 
  public:
   ~HighResolutionTimer() { timer_.Disarm(); }
@@ -131,10 +116,9 @@ class HighResolutionTimer {
   // The given function will be called back as close to the given period as
   // possible.
   static std::unique_ptr<HighResolutionTimer> CreateRepeating(
-      std::chrono::milliseconds period, TimerCallback callback,
-      void* userdata) {
+      uint32_t period_ms, TimerCallback callback, void* userdata) {
     return std::unique_ptr<HighResolutionTimer>(
-        new HighResolutionTimer(period, callback, userdata));
+        new HighResolutionTimer(period_ms, callback, userdata));
   }
 
  private:
@@ -175,52 +159,53 @@ class WaitHandle {
   WaitHandle() = default;
 };
 
+// As a time to wait: until it is over.
+constexpr uint64_t kForever = UINT64_MAX;
+
 // Waits until the wait handle is in the signaled state, an alert triggers and
 // a user callback is queued to the thread, or the timeout interval elapses.
-// If timeout is zero the call will return immediately instead of waiting and
-// if the timeout is max() the wait will not time out.
-WaitResult Wait(
-    WaitHandle* wait_handle, bool is_alertable,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
+// If the timeout is zero the call will return immediately instead of waiting
+// and if the timeout is kForever the wait will not time out.
+WaitResult Wait(WaitHandle* wait_handle, bool is_alertable,
+                uint64_t timeout_ms = kForever);
 
 // Signals one object and waits on another object as a single operation.
 // Waits until the wait handle is in the signaled state, an alert triggers and
 // a user callback is queued to the thread, or the timeout interval elapses.
-// If timeout is zero the call will return immediately instead of waiting and
-// if the timeout is max() the wait will not time out.
-WaitResult SignalAndWait(
-    WaitHandle* wait_handle_to_signal, WaitHandle* wait_handle_to_wait_on,
-    bool is_alertable,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
+// If the timeout is zero the call will return immediately instead of waiting
+// and if the timeout is kForever the wait will not time out.
+WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal,
+                         WaitHandle* wait_handle_to_wait_on, bool is_alertable,
+                         uint64_t timeout_ms = kForever);
 
-std::pair<WaitResult, size_t> WaitMultiple(
-    WaitHandle* wait_handles[], size_t wait_handle_count, bool wait_all,
-    bool is_alertable,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds::max());
+std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[],
+                                           size_t wait_handle_count,
+                                           bool wait_all, bool is_alertable,
+                                           uint64_t timeout_ms = kForever);
 
 // Waits until all of the specified objects are in the signaled state, a
 // user callback is queued to the thread, or the time-out interval elapses.
-// If timeout is zero the call will return immediately instead of waiting and
-// if the timeout is max() the wait will not time out.
-inline WaitResult WaitAll(
-    WaitHandle* wait_handles[], size_t wait_handle_count, bool is_alertable,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds::max()) {
+// If the timeout is zero the call will return immediately instead of waiting
+// and if the timeout is kForever the wait will not time out.
+inline WaitResult WaitAll(WaitHandle* wait_handles[], size_t wait_handle_count,
+                          bool is_alertable, uint64_t timeout_ms = kForever) {
   return WaitMultiple(wait_handles, wait_handle_count, true, is_alertable,
-                      timeout)
+                      timeout_ms)
       .first;
 }
 
 // Waits until any of the specified objects are in the signaled state, a
 // user callback is queued to the thread, or the time-out interval elapses.
-// If timeout is zero the call will return immediately instead of waiting and
-// if the timeout is max() the wait will not time out.
-// The second argument of the return tuple indicates which wait handle caused
-// the wait to be satisfied or abandoned.
-inline std::pair<WaitResult, size_t> WaitAny(
-    WaitHandle* wait_handles[], size_t wait_handle_count, bool is_alertable,
-    std::chrono::milliseconds timeout = std::chrono::milliseconds::max()) {
+// If the timeout is zero the call will return immediately instead of waiting
+// and if the timeout is kForever the wait will not time out. The second
+// argument of the return tuple indicates which wait handle caused the wait to
+// be satisfied or abandoned.
+inline std::pair<WaitResult, size_t> WaitAny(WaitHandle* wait_handles[],
+                                             size_t wait_handle_count,
+                                             bool is_alertable,
+                                             uint64_t timeout_ms = kForever) {
   return WaitMultiple(wait_handles, wait_handle_count, false, is_alertable,
-                      timeout);
+                      timeout_ms);
 }
 struct EventInfo {
   uint32_t type;
@@ -289,8 +274,6 @@ class Semaphore : public WaitHandle {
 // https://msdn.microsoft.com/en-us/library/windows/desktop/ms687012(v=vs.85).aspx
 class Timer : public WaitHandle {
  public:
-  using WClock_ = xe::chrono::WinSystemClock;
-
   // Creates a timer whose state remains signaled until Set() is
   // called to establish a new due time.
   static std::unique_ptr<Timer> CreateManualResetTimer();
@@ -299,13 +282,12 @@ class Timer : public WaitHandle {
   // wait operation on the timer object.
   static std::unique_ptr<Timer> CreateSynchronizationTimer();
 
-  // Activates the timer. When the due time arrives, it is signaled and the
+  // Activates the timer. After |delay| of 100 ns each, it is signaled and the
   // optional callback is called on the timer queue's thread, which it must not
   // hold up. With a period other than 0 it does so again each time that
   // elapses, until the timer is canceled or set again.
   // Returns true on success.
-  virtual bool Set(WClock_::time_point due_time,
-                   std::chrono::milliseconds period,
+  virtual bool Set(uint64_t delay, uint32_t period_ms,
                    TimerCallback callback = nullptr,
                    void* userdata = nullptr) = 0;
 

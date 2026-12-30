@@ -10,7 +10,6 @@
 #include "xenia/base/threading.h"
 
 #include "xenia/base/assert.h"
-#include "xenia/base/chrono_steady_cast.h"
 #include "xenia/base/platform.h"
 #include "libretro/core_waitable.h"
 #include "xenia/base/threading_timer_queue.h"
@@ -72,14 +71,6 @@
 
 namespace xe {
 namespace threading {
-
-template <typename _Rep, typename _Period>
-timespec DurationToTimeSpec(std::chrono::duration<_Rep, _Period> duration) {
-  auto nanoseconds =
-      std::chrono::duration_cast<std::chrono::nanoseconds>(duration);
-  auto div = ldiv(nanoseconds.count(), 1000000000L);
-  return timespec{div.quot, div.rem};
-}
 
 // Thread interruption is done using user-defined signals
 // This implementation uses the SIGRTMAX - SIGRTMIN to signal to a thread
@@ -187,26 +178,17 @@ static void SleepFor(timespec rqtp) {
   } while (ret == -1 && errno == EINTR);
 }
 
-void Sleep(std::chrono::microseconds duration) {
-  SleepFor(DurationToTimeSpec(duration));
+void SleepUs(uint64_t us) {
+  SleepFor({static_cast<time_t>(us / 1000000),
+            static_cast<long>(us % 1000000 * 1000)});
 }
 
 void NanoSleep(int64_t duration) {
-  // Sleep(microseconds) would truncate a sub-microsecond request to zero.
   if (duration <= 0) {
     return;
   }
   SleepFor({static_cast<time_t>(duration / 1000000000LL),
             static_cast<long>(duration % 1000000000LL)});
-}
-
-void PreciseSleep(std::chrono::nanoseconds duration) {
-  if (duration.count() <= 0) {
-    return;
-  }
-#if defined(__aarch64__) && defined(__linux__)
-#endif
-  Sleep(std::chrono::duration_cast<std::chrono::microseconds>(duration));
 }
 
 void NanoSleepPrecise(int64_t ns) {
@@ -240,8 +222,8 @@ void NanoSleepPrecise(int64_t ns) {
 }
 
 // TODO(bwrsandman) Implement by allowing alert interrupts from IO operations
-SleepResult AlertableSleep(std::chrono::microseconds duration) {
-  Sleep(duration);
+SleepResult AlertableSleep(uint64_t ms) {
+  SleepMs(ms);
   return SleepResult::kSuccess;
 }
 
@@ -405,11 +387,8 @@ static PosixWaitable* WaitableOf(const WaitHandle* handle) {
 }
 
 // -1 for as long as it takes.
-static int64_t WaitTime(std::chrono::milliseconds timeout) {
-  if (timeout == std::chrono::milliseconds::max()) {
-    return -1;
-  }
-  return std::max<int64_t>(timeout.count(), 0);
+static int64_t WaitTime(uint64_t timeout_ms) {
+  return timeout_ms > uint64_t(INT64_MAX) ? -1 : int64_t(timeout_ms);
 }
 
 template <typename T>
@@ -876,12 +855,12 @@ static void AfterWait(PosixWaitable* handle) {
 }
 
 WaitResult Wait(WaitHandle* wait_handle, bool is_alertable,
-                std::chrono::milliseconds timeout) {
+                uint64_t timeout_ms) {
   if (!wait_handle) {
     return WaitResult::kFailed;
   }
   PosixWaitable* handle = WaitableOf(wait_handle);
-  const int result = xe_waitable_wait(&handle->waitable, WaitTime(timeout));
+  const int result = xe_waitable_wait(&handle->waitable, WaitTime(timeout_ms));
   if (result == XE_WAIT_DONE) {
     AfterWait(handle);
   }
@@ -890,7 +869,7 @@ WaitResult Wait(WaitHandle* wait_handle, bool is_alertable,
 
 WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal,
                          WaitHandle* wait_handle_to_wait_on, bool is_alertable,
-                         std::chrono::milliseconds timeout) {
+                         uint64_t timeout_ms) {
   if (!wait_handle_to_signal || !wait_handle_to_wait_on) {
     return WaitResult::kFailed;
   }
@@ -902,13 +881,13 @@ WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal,
   } else if (!signal->thread) {
     xe_waitable_set(&signal->waitable);
   }
-  return Wait(wait_handle_to_wait_on, is_alertable, timeout);
+  return Wait(wait_handle_to_wait_on, is_alertable, timeout_ms);
 }
 
 std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[],
                                            size_t wait_handle_count,
                                            bool wait_all, bool is_alertable,
-                                           std::chrono::milliseconds timeout) {
+                                           uint64_t timeout_ms) {
   if (!wait_handle_count || wait_handle_count > XE_WAITABLE_MOST) {
     return std::make_pair(WaitResult::kFailed, size_t(0));
   }
@@ -920,8 +899,9 @@ std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[],
     list[i] = &WaitableOf(wait_handles[i])->waitable;
   }
   unsigned index;
-  const int result = xe_waitable_wait_many(list, unsigned(wait_handle_count),
-                                           wait_all, WaitTime(timeout), &index);
+  const int result =
+      xe_waitable_wait_many(list, unsigned(wait_handle_count), wait_all,
+                            WaitTime(timeout_ms), &index);
   if (result == XE_WAIT_DONE) {
     for (size_t i = wait_all ? 0 : index;
          i < (wait_all ? wait_handle_count : index + 1); ++i) {
@@ -944,10 +924,9 @@ class PosixEvent final : public PosixHandle<Event> {
     return result;
   }
   void Pulse() override {
-    using namespace std::chrono_literals;
     Set();
     MaybeYield();
-    Sleep(10us);
+    SleepUs(10);
     Reset();
   }
 };
@@ -990,6 +969,11 @@ std::unique_ptr<Semaphore> Semaphore::Create(int initial_count,
   return std::make_unique<PosixSemaphore>(initial_count, maximum_count);
 }
 
+// Rounded up, so that none is early.
+static int64_t TimerDelay(uint64_t delay) {
+  return int64_t(delay / 10 + (delay % 10 != 0));
+}
+
 // Set and Cancel are for one thread at a time. The timer queue's calls are
 // over when Disarm returns, so they never meet either.
 class PosixTimer final : public PosixHandle<Timer> {
@@ -999,14 +983,14 @@ class PosixTimer final : public PosixHandle<Timer> {
   }
   ~PosixTimer() override { timer_.Disarm(); }
 
-  bool Set(WClock_::time_point due_time, std::chrono::milliseconds period,
-           TimerCallback callback, void* userdata) override {
+  bool Set(uint64_t delay, uint32_t period_ms, TimerCallback callback,
+           void* userdata) override {
     timer_.Disarm();
     callback_ = callback;
     userdata_ = userdata;
     xe_waitable_reset(&handle_.waitable);
-    timer_ = QueueTimerRecurring(
-        &Expired, this, date::clock_cast<TimerClock>(due_time), period);
+    timer_ = QueueTimer(&Expired, this, TimerDelay(delay),
+                        int64_t(period_ms) * 1000);
     return bool(timer_);
   }
   bool Cancel() override {

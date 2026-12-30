@@ -6,9 +6,6 @@ int main(void)
 {
    xe_state_wait wait = {0, 0};
    uint64_t deadline;
-   CHECK(xe_state_relative_millis(-10000) == 1);
-   CHECK(xe_state_relative_millis(-1) == 0);
-   CHECK(xe_state_relative_millis(INT64_MIN) == (((uint64_t)214748 << 32) + 1566804069UL));
    CHECK(xe_state_wait_valid(&wait));
    CHECK(xe_state_wait_capture_delay(&wait, 100, 350));
    CHECK(wait.kind == XE_STATE_WAIT_DELAY && wait.remaining_ms == 250);

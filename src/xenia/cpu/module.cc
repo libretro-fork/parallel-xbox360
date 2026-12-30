@@ -67,7 +67,7 @@ void Symbol::WaitWhile(Status busy) const {
   SymbolStatusEvents& events = symbol_status_events();
   if (!events.ready) {
     // No eventcount to be had: polled, as before it.
-    xe::threading::Sleep(std::chrono::microseconds(100));
+    xe::threading::SleepUs(100);
     return;
   }
   const int key = retro_eventcount_prepare_wait(&events.settled);

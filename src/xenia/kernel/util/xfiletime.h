@@ -11,7 +11,6 @@
 #define XENIA_KERNEL_UTIL_XFILETIME_H_
 
 #include "xenia/base/byte_order.h"
-#include "xenia/base/chrono.h"
 
 namespace xe {
 namespace kernel {
@@ -31,22 +30,6 @@ struct X_FILETIME {
   X_FILETIME(uint64_t filetime) {
     high_part = static_cast<uint32_t>(filetime >> 32);
     low_part = static_cast<uint32_t>(filetime);
-  }
-
-  X_FILETIME(std::time_t time) {
-    const auto file_time =
-        chrono::WinSystemClock::to_file_time(chrono::WinSystemClock::from_sys(
-            std::chrono::system_clock::from_time_t(time)));
-
-    high_part = static_cast<uint32_t>(file_time >> 32);
-    low_part = static_cast<uint32_t>(file_time);
-  }
-
-  chrono::WinSystemClock::time_point to_time_point() const {
-    const uint64_t filetime =
-        (static_cast<uint64_t>(high_part) << 32) | low_part;
-
-    return chrono::WinSystemClock::from_file_time(filetime);
   }
 
   bool is_valid() const {

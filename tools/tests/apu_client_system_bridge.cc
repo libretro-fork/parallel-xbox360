@@ -94,6 +94,6 @@ extern "C" void *xe_apu_legacy_credit_new(void) {return xe::threading::Semaphore
 extern "C" void xe_apu_legacy_credit_free(void *p) {delete static_cast<xe::threading::Semaphore*>(p);}
 extern "C" int xe_apu_legacy_credit_step(void *p) {
   xe::threading::Semaphore *semaphore=static_cast<xe::threading::Semaphore*>(p);
-  return xe::threading::Wait(semaphore,false,std::chrono::milliseconds(0))==xe::threading::WaitResult::kSuccess &&
+  return xe::threading::Wait(semaphore,false,0)==xe::threading::WaitResult::kSuccess &&
       semaphore->Release(1,nullptr);
 }

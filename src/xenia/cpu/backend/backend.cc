@@ -8,9 +8,9 @@
  */
 
 #include "xenia/cpu/backend/backend.h"
+#include "libretro/core_clock.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstring>
 #include <string>
 
@@ -50,13 +50,13 @@ void LookAtIdleTurn(void* raw_context) {
   struct Look {
     const void* context;
     bool compare_next;
-    std::chrono::steady_clock::time_point time;
+    uint64_t time;
     uint64_t registers[32];
     uint8_t frame[256];
   };
   static thread_local Look last;
   // Work takes longer, a turn of waiting a fraction of it.
-  constexpr std::chrono::microseconds kLongestTurn(5);
+  constexpr uint64_t kLongestTurn = 5000;
 
   auto* context = reinterpret_cast<ppc::PPCContext_s*>(raw_context);
   static_assert(sizeof(last.registers) == sizeof(context->r));
@@ -65,7 +65,7 @@ void LookAtIdleTurn(void* raw_context) {
   const size_t frame_size =
       std::min<size_t>(sizeof(last.frame), 0x1000 - (stack_pointer & 0xFFF));
   const auto* frame = context->TranslateVirtual<const uint8_t*>(stack_pointer);
-  const auto time = std::chrono::steady_clock::now();
+  const uint64_t time = xe_clock_ns();
   const bool known = last.context == context;
   if (known && time - last.time < kLongestTurn * hir::kIdleTurnsBetweenOffers &&
       !std::memcmp(last.registers, context->r, sizeof(last.registers)) &&
@@ -73,7 +73,7 @@ void LookAtIdleTurn(void* raw_context) {
     context->idle_turns = uint8_t(-hir::kIdleTurnsBetweenOffers);
     last.compare_next = false;
     idle_turn_handler(raw_context);
-    last.time = std::chrono::steady_clock::now();
+    last.time = xe_clock_ns();
     return;
   }
   if (known && last.compare_next) {

@@ -8,6 +8,7 @@
  */
 
 #include "libretro/core_draw_stats.h"
+#include "libretro/core_clock.h"
 #include "xenia/gpu/vulkan/vulkan_pipeline_cache.h"
 
 #include <chrono>
@@ -924,7 +925,6 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(
       }
     }
     if (should_translate) {
-      std::chrono::steady_clock::time_point spirv_gen_start;
       if (!translator.TranslateAnalyzedShader(translation)) {
         XELOGE("Shader {:016X} translation failed; marking as ignored",
                shader.ucode_data_hash());
@@ -948,7 +948,7 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(
 
 void VulkanPipelineCache::TranslateShadersForStorage(
     const StoredTranslations& translations_needed, bool edram_fsi_used) {
-  uint64_t translation_start = xe::Clock::QueryHostTickCount();
+  uint64_t translation_start = xe_clock_ns();
 
   struct TranslationItem { VulkanShader* shader; uint64_t modification; };
   if (!translations_needed.count()) return;
@@ -1028,8 +1028,7 @@ void VulkanPipelineCache::TranslateShadersForStorage(
   RunBulkWork(work, thread_count, translate_function, "Shader Translation");
 
   XELOGI("Translated {} shaders in {} ms", xe_bulk_work_completed(&work),
-         (xe::Clock::QueryHostTickCount() - translation_start) * 1000 /
-             xe::Clock::QueryHostTickFrequency());
+         (xe_clock_ns() - translation_start) / 1000000);
 }
 
 void VulkanPipelineCache::WritePipelineRenderTargetDescription(
@@ -2181,7 +2180,6 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
 
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
-  std::chrono::steady_clock::time_point pso_create_start;
   VkPipeline pipeline;
   VkResult result = XE_DRAW_CALL((fragment_shader_override != VK_NULL_HANDLE || vertex_shader_override != VK_NULL_HANDLE ? XE_DRAW_PLACEHOLDER : XE_DRAW_GUEST_PIPELINE), XE_DRAW_GRAPHICS_PSO, dfn.vkCreateGraphicsPipelines(
       device, vk_pipeline_cache_, 1, &pipeline_create_info, nullptr, &pipeline));
@@ -2385,7 +2383,7 @@ void VulkanPipelineCache::InitializeShaderStorage(
   // Create pipelines from stored descriptions.
   const size_t pipeline_record_count = xe_file_records_count(pipeline_stored_descriptions.get());
   if (pipeline_record_count != 0) {
-    uint64_t pipeline_creation_start = xe::Clock::QueryHostTickCount();
+    uint64_t pipeline_creation_start = xe_clock_ns();
 
     size_t pipelines_created = 0;
     size_t pipelines_already_exist = 0;
@@ -2558,10 +2556,8 @@ void VulkanPipelineCache::InitializeShaderStorage(
     }
 
     XELOGI("Pipeline cache: {} created, {} already exist, {} total in {} ms",
-           pipelines_created, pipelines_already_exist,
-           pipeline_record_count,
-           (xe::Clock::QueryHostTickCount() - pipeline_creation_start) * 1000 /
-               xe::Clock::QueryHostTickFrequency());
+           pipelines_created, pipelines_already_exist, pipeline_record_count,
+           (xe_clock_ns() - pipeline_creation_start) / 1000000);
 
     if (pipelines_vs_not_found || pipelines_vs_translation_missing ||
         pipelines_ps_not_found || pipelines_ps_translation_missing ||

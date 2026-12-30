@@ -10,16 +10,12 @@
 #ifndef XENIA_BASE_THREADING_TIMER_QUEUE_H_
 #define XENIA_BASE_THREADING_TIMER_QUEUE_H_
 
-#include <chrono>
-
 #include "libretro/core_timer_queue.h"
 
 // The one timer queue there is, made when it is first used. What it does is in
 // libretro/core_timer_queue.h.
 
 namespace xe::threading {
-
-using TimerClock = std::chrono::steady_clock;
 
 // Called after timer users stop, before a core DLL is unloaded.
 void ShutdownTimerQueue();
@@ -59,16 +55,10 @@ class TimerRef {
 
 using TimerCallback = void (*)(void* userdata);
 
-// None without memory.
-TimerRef QueueTimerOnce(TimerCallback callback, void* userdata,
-                        TimerClock::time_point due);
-
-// Callback is first executed at due, then again repeatedly after interval
-// passes (unless interval == 0). The first callback will be scheduled at
-// `max(now() - interval, due)` to mitigate callback flooding.
-TimerRef QueueTimerRecurring(TimerCallback callback, void* userdata,
-                             TimerClock::time_point due,
-                             TimerClock::duration interval);
+// Calls back in |delay_us|, then every |interval_us| unless that is 0. See
+// xe_timer_queue_add. None without memory.
+TimerRef QueueTimer(TimerCallback callback, void* userdata, int64_t delay_us,
+                    int64_t interval_us = 0);
 }  // namespace xe::threading
 
 #endif

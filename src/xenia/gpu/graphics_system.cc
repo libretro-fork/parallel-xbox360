@@ -12,7 +12,7 @@
 #include <retro_atomic.h>
 
 #include "xenia/base/byte_stream.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/filesystem.h"
 #include <cstring>
@@ -207,7 +207,7 @@ uint32_t GraphicsSystem::ReadRegister(uint32_t addr) {
       uint64_t period = uint64_t(retro_atomic_load_acquire_64(&vblank_period_ticks_));
       if (!period) {
         // Pre-first-vblank bootstrap: assume the configured rate.
-        period = Clock::guest_tick_frequency() / vblank_hz;
+        period = XE_GUEST_TICKS_PER_SECOND / vblank_hz;
         if (!period) {
           return 0;
         }
@@ -217,7 +217,7 @@ uint32_t GraphicsSystem::ReadRegister(uint32_t addr) {
       if (!last) {
         return 0;
       }
-      const uint64_t now = Clock::QueryGuestTickCount();
+      const uint64_t now = xe_guest_ticks();
       uint64_t delta = (now > last) ? (now - last) : 0;
       if (delta >= period) {
         // Reader outran the next vblank (stall, paused, etc.); park on the
@@ -288,7 +288,7 @@ void GraphicsSystem::MarkVblank() {
 
   // Capture vblank cadence so D1MODE_V_COUNTER tracks the actual rate
   // (50Hz, 60Hz, or the frontend target refresh rate), not just the configured one.
-  const uint64_t now = Clock::QueryGuestTickCount();
+  const uint64_t now = xe_guest_ticks();
   const uint64_t prev =
       uint64_t(retro_atomic_exchange_64(&last_vblank_guest_tick_,int64_t(now)));
   if (prev && now > prev) {

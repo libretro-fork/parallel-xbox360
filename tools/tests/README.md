@@ -420,6 +420,9 @@ call the kernel's file exports themselves, with a guest thread's context, on a f
 in the build directory: positions, renames, completion waits, bad handles, and files
 deleted, overwritten, resized and dated while others have them open, or taken away by
 another program. Four threads open, replace and delete one file at once.
+`core_clock_test.c` covers `core_clock.h`: the title's clock read all the time
+for 50 ms and still as fast as the host's, its pauses, and the lengths of waits
+until a time from now or a date.
 `core_file_time_test.c` covers `core_file_time.h`.
 
 `core_compared_pages_test.c` covers `core_compared_pages.h` with a title that
@@ -472,6 +475,7 @@ sections that are entered before they are initialized. The eighth group has a na
 first handle is closed, one object given twice to a wait, listeners that are closed, and
 procedure calls taken back before they run. The last two have timers that come due
 and are set again, and host calls with three of the I/O workers held up. A number after the test's name runs one group.
+Group 13 has a wait, a delay and a timer last until a date.
 
 `run_guest_music_tests.sh` and `.cmd` send the music player's messages as a title
 does, with silent songs and a sound device that takes blocks when it is let: lists,

@@ -23,7 +23,7 @@
 #include "xenia/base/bulk_work.h"
 #include "libretro/core_gpu_worklist.h"
 #include "xenia/base/byte_order.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -247,7 +247,7 @@ void PipelineCache::InitializeShaderStorage(
   // Create the pipelines.
   const size_t pipeline_record_count = xe_file_records_count(pipeline_stored_descriptions.get());
   if (pipeline_record_count != 0) {
-    uint64_t pipeline_creation_start_ = xe::Clock::QueryHostTickCount();
+    uint64_t pipeline_creation_start_ = xe_clock_ns();
 
     // Launch additional creation threads to use all cores to create
     // pipelines faster. Will also be using the main thread, so minus 1.
@@ -395,8 +395,7 @@ void PipelineCache::InitializeShaderStorage(
           pipelines_root_sig_failed);
     }
     XELOGI("Pipeline creation took {} milliseconds",
-           (xe::Clock::QueryHostTickCount() - pipeline_creation_start_) * 1000 /
-               xe::Clock::QueryHostTickFrequency());
+           (xe_clock_ns() - pipeline_creation_start_) / 1000000);
   }
 
   shader_storage_title_id_ = title_id;
@@ -1194,7 +1193,7 @@ bool PipelineCache::ConfigurePipeline(
 
 void PipelineCache::AnalyzeShadersForStorage(
     const StoredTranslations& translations_needed) {
-  uint64_t analysis_start = xe::Clock::QueryHostTickCount();
+  uint64_t analysis_start = xe_clock_ns();
 
   // Only shaders referenced by a stored pipeline need analyzing. Analysis is
   // per ucode, not per translation, so the modification in the pair is ignored
@@ -1244,8 +1243,7 @@ void PipelineCache::AnalyzeShadersForStorage(
               "Shader Analysis");
 
   XELOGI("Analyzed {} shaders in {} ms", shaders_to_analyze.count,
-         (xe::Clock::QueryHostTickCount() - analysis_start) * 1000 /
-             xe::Clock::QueryHostTickFrequency());
+         (xe_clock_ns() - analysis_start) / 1000000);
 }
 
 bool PipelineCache::GetCurrentStateDescription(
@@ -2091,7 +2089,6 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
   // Create the D3D12 pipeline state object.
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
   ID3D12PipelineState* state;
-  std::chrono::steady_clock::time_point pso_create_start;
   HRESULT hr =
       XE_DRAW_CALL((as_placeholder ? XE_DRAW_PLACEHOLDER : XE_DRAW_GUEST_PIPELINE), XE_DRAW_GRAPHICS_PSO, device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)));
   if (FAILED(hr)) {

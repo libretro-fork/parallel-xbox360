@@ -205,8 +205,7 @@ bool XEvent::Save(ByteStream* stream) {
   SaveObject(stream);
 
   bool signaled = true;
-  auto result =
-      xe::threading::Wait(event_.get(), false, std::chrono::milliseconds(0));
+  auto result = xe::threading::Wait(event_.get(), false, 0);
   if (result == xe::threading::WaitResult::kSuccess) {
     signaled = true;
   } else if (result == xe::threading::WaitResult::kTimeout) {

@@ -15,7 +15,7 @@
 #include "xenia/apu/audio_driver.h"
 #include "xenia/apu/xma_decoder.h"
 #include "xenia/base/assert.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/profiling.h"
@@ -116,10 +116,7 @@ void AudioSystem::WorkerThreadMain() {
       xe_pause_gate_wait_index(pause_gate_.get(), 0);
       continue;
     }
-    const uint64_t now = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
+    const uint64_t now = xe_clock_us();
 
     size_t client_index = kMaximumClientCount;
     uint64_t selected_token = 0;
@@ -139,10 +136,7 @@ void AudioSystem::WorkerThreadMain() {
       }
 
       if (client_index != kMaximumClientCount) {
-        const double scalar = xe::Clock::guest_time_scalar();
-        const uint64_t min_us =
-            scalar > 0.0 ? static_cast<uint64_t>(kAudioPumpInterval / scalar)
-                         : kAudioPumpInterval;
+        const uint64_t min_us = kAudioPumpInterval;
         // Counted from the deadline, so a late pump is made up and the host
         // queue absorbs the stall, until it falls further behind than the
         // queue holds.
@@ -166,7 +160,7 @@ void AudioSystem::WorkerThreadMain() {
                                         ? earliest_pump_us - kAudioIntervalSlack
                                         : 0;
     if (wake_target_us > now) {
-      const std::chrono::milliseconds timeout((wake_target_us - now) / 1000);
+      const uint64_t timeout = (wake_target_us - now) / 1000;
       auto result =
           xe::threading::Wait(pending_work_event_.get(), true, timeout);
       if (result == xe::threading::WaitResult::kSuccess) {
@@ -174,10 +168,7 @@ void AudioSystem::WorkerThreadMain() {
         continue;
       }
 
-      const uint64_t now_precise = static_cast<uint64_t>(
-          std::chrono::duration_cast<std::chrono::microseconds>(
-              std::chrono::steady_clock::now().time_since_epoch())
-              .count());
+      const uint64_t now_precise = xe_clock_us();
       if (wake_target_us > now_precise) {
         xe::threading::NanoSleepPrecise((wake_target_us - now_precise) * 1000);
       }

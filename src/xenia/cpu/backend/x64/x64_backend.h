@@ -144,7 +144,6 @@ struct X64BackendContext {
   };
   ReserveHelper* reserve_helper_;
   uint64_t cached_reserve_value_;
-  uint64_t* guest_tick_count;
   // records mapping of host_stack to guest_stack
   X64BackendStackpoint* stackpoints;
   // address of the live reservation, and its granule generation when taken

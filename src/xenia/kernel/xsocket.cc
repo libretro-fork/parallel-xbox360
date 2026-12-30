@@ -13,7 +13,7 @@
 #include <cstring>
 
 #include "libretro/core_net_host.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/kernel/guest_scheduler.h"
@@ -237,8 +237,7 @@ uint32_t XSocket::Run(RetryMode mode, BlockingIoCall attempt, uint32_t* error) {
   } else if (mode == RetryMode::kSend) {
     timeout_ms = send_timeout_ms_;
   }
-  const uint64_t deadline_ms =
-      timeout_ms ? Clock::QueryHostUptimeMillis() + timeout_ms : 0;
+  const uint64_t deadline_ms = timeout_ms ? xe_clock_ms() + timeout_ms : 0;
   for (bool waited = false;; waited = true) {
     {
       Use use(&socket_);
@@ -252,7 +251,7 @@ uint32_t XSocket::Run(RetryMode mode, BlockingIoCall attempt, uint32_t* error) {
       }
       uint64_t now_ms = 0;
       if (deadline_ms) {
-        now_ms = Clock::QueryHostUptimeMillis();
+        now_ms = xe_clock_ms();
         if (now_ms >= deadline_ms) {
           return XE_NET_WSAETIMEDOUT;
         }

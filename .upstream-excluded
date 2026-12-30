@@ -365,3 +365,14 @@ src/xenia/base/string_key.h
 third_party/asio
 src/xenia/base/socket.h
 src/xenia/base/socket_win.cc
+third_party/date
+src/xenia/base/clock.h
+src/xenia/base/clock.cc
+src/xenia/base/clock_posix.cc
+src/xenia/base/clock_win.cc
+src/xenia/base/clock_x64.cc
+src/xenia/base/clock_arm64.cc
+src/xenia/base/chrono.h
+src/xenia/base/chrono_steady_cast.h
+src/xenia/base/autorelease_pool_mac.cc
+src/xenia/base/autorelease_pool_mac.h

@@ -27,8 +27,8 @@ extern "C" void services_log_flush(){xe::FlushLog();}
 extern "C" void services_log_stop(){xe::ShutdownLogging();}
 extern "C" int services_log_self(){return xe::IsLogWriterThread();}
 extern "C" void* services_timer_new(void(*callback)(void*),void* opaque,int64_t delay_us,int recurring){
- using namespace xe::threading;auto due=TimerClock::now()+std::chrono::microseconds(delay_us);
- auto item=recurring?QueueTimerRecurring(callback,opaque,due,std::chrono::microseconds(delay_us)):QueueTimerOnce(callback,opaque,due);
+ using namespace xe::threading;
+ auto item=QueueTimer(callback,opaque,delay_us,recurring?delay_us:0);
  return new TimerRef(item);}
 extern "C" void services_timer_disarm(void* p){auto* item=static_cast<xe::threading::TimerRef*>(p);item->Disarm();}
 extern "C" void services_timer_free(void* p){delete static_cast<xe::threading::TimerRef*>(p);}

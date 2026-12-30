@@ -1,7 +1,7 @@
 /* Real PPC syscall import, generated export trampoline, and fresh libco stacks. */
 #include "xenia/emulator.h"
 #include "xenia/base/byte_stream.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
 #include "xenia/cpu/raw_module.h"
@@ -75,8 +75,8 @@ int main() {
     bool captured = false;
     for (unsigned attempt = 0; attempt < 20 && !captured; ++attempt) {
       scheduler->SetPaused(false);
-      const uint64_t started = xe::Clock::QueryHostUptimeMillis();
-      while (xe::Clock::QueryHostUptimeMillis() - started < 25) {}
+      const uint64_t started = xe_clock_ms();
+      while (xe_clock_ms() - started < 25) {}
       scheduler->SetPaused(true);
       CHECK(scheduler->WaitUntilPaused(2000000));
       captured = nested->thread_state()->context()->checkpoint_export_pc == UINT32_MAX;
@@ -85,7 +85,7 @@ int main() {
     xe::ByteStream rejected(nullptr, SIZE_MAX, 0, true);
     CHECK(!nested->Save(&rejected));
     scheduler->SetPaused(false);
-    CHECK(xe::threading::Wait(nested->wait_handle(), false, std::chrono::seconds(3)) == xe::threading::WaitResult::kSuccess);
+    CHECK(xe::threading::Wait(nested->wait_handle(), false, 3000) == xe::threading::WaitResult::kSuccess);
     CHECK(nested->thread_state()->context()->checkpoint_export_pc == 0);
     nested->ReleaseHandle();
   }
@@ -101,8 +101,8 @@ int main() {
   }
   CHECK(scheduler->WaitUntilPaused(2000000));
   scheduler->SetPaused(false);
-  const uint64_t start = xe::Clock::QueryHostUptimeMillis();
-  while (xe::Clock::QueryHostUptimeMillis() - start < 1250) {}
+  const uint64_t start = xe_clock_ms();
+  while (xe_clock_ms() - start < 1250) {}
   scheduler->SetPaused(true);
   CHECK(scheduler->WaitUntilPaused(2000000));
   for (auto& thread : threads) {
@@ -132,15 +132,15 @@ int main() {
       threads[i]->ActivateRestored();
     }
   }
-  const uint64_t resumed = xe::Clock::QueryHostUptimeMillis();
+  const uint64_t resumed = xe_clock_ms();
   scheduler->SetPaused(false);
   for (auto& thread : threads) {
-    CHECK(xe::threading::Wait(thread->wait_handle(), false, std::chrono::seconds(3)) == xe::threading::WaitResult::kSuccess);
+    CHECK(xe::threading::Wait(thread->wait_handle(), false, 3000) == xe::threading::WaitResult::kSuccess);
     CHECK(thread->thread_state()->context()->r[4] == 1);
     thread->ReleaseHandle();
     thread.reset();
   }
-  const uint64_t remaining_elapsed = xe::Clock::QueryHostUptimeMillis() - resumed;
+  const uint64_t remaining_elapsed = xe_clock_ms() - resumed;
   CHECK(remaining_elapsed >= 100 && remaining_elapsed < 1300);
   for (unsigned i = 0; i < 6; ++i)
     CHECK(xe::load_and_swap<uint32_t>(memory->TranslateVirtual(data + i * 16)) == 1);

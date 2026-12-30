@@ -1,6 +1,7 @@
 /* The core's host threads, events, semaphores and timers, on the platform's
  * own implementation. */
 #include "xenia/base/threading.h"
+#include "libretro/core_clock.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -19,7 +20,6 @@ void AppendLogLine(LogLevel, const char, const std::string_view) {}
 }  // namespace xe::logging
 
 using namespace xe::threading;
-using std::chrono::milliseconds;
 
 #define CHECK(x) \
   do { \
@@ -31,11 +31,10 @@ using std::chrono::milliseconds;
   } while (0)
 
 static int64_t Now() {
-  return std::chrono::duration_cast<milliseconds>(
-             std::chrono::steady_clock::now().time_since_epoch()).count();
+  return xe_clock_ms();
 }
 static bool Waits(WaitHandle* handle, int ms = 0) {
-  const WaitResult result = Wait(handle, false, milliseconds(ms));
+  const WaitResult result = Wait(handle, false, ms);
   CHECK(result == WaitResult::kSuccess || result == WaitResult::kTimeout);
   return result == WaitResult::kTimeout;
 }
@@ -59,17 +58,17 @@ static void TestObjects() {
   CHECK(semaphore->Release(2, &before) && before == 1);
   CHECK(!Waits(semaphore.get()) && !Waits(semaphore.get()) && !Waits(semaphore.get()) && Waits(semaphore.get()));
   // One is signalled as the other is waited for.
-  CHECK(SignalAndWait(single.get(), semaphore.get(), false, milliseconds(5)) == WaitResult::kTimeout);
-  CHECK(SignalAndWait(semaphore.get(), single.get(), false, milliseconds(0)) == WaitResult::kSuccess);
+  CHECK(SignalAndWait(single.get(), semaphore.get(), false, 5) == WaitResult::kTimeout);
+  CHECK(SignalAndWait(semaphore.get(), single.get(), false, 0) == WaitResult::kSuccess);
   CHECK(!Waits(semaphore.get()));
 
   WaitHandle* handles[] = {single.get(), manual.get(), semaphore.get()};
-  CHECK(WaitAny(handles, 3, false, milliseconds(5)).first == WaitResult::kTimeout);
+  CHECK(WaitAny(handles, 3, false, 5).first == WaitResult::kTimeout);
   semaphore->Release(1, nullptr);
   CHECK(WaitAny(handles, 3, false) == std::make_pair(WaitResult::kSuccess, size_t(2)));
   single->Set();
   manual->Set();
-  CHECK(WaitAll(handles, 3, false, milliseconds(5)) == WaitResult::kTimeout);
+  CHECK(WaitAll(handles, 3, false, 5) == WaitResult::kTimeout);
   semaphore->Release(1, nullptr);
   CHECK(WaitAll(handles, 3, false) == WaitResult::kSuccess);
   CHECK(Waits(single.get()) && Waits(semaphore.get()) && !Waits(manual.get()));
@@ -89,21 +88,21 @@ static void TestTimers() {
   std::atomic<int> calls{0};
   const auto count = [](void* calls) { ++*static_cast<std::atomic<int>*>(calls); };
   auto single = Timer::CreateSynchronizationTimer(), manual = Timer::CreateManualResetTimer();
-  const auto in = [](int ms) { return Timer::WClock_::now() + milliseconds(ms); };
-  CHECK(Waits(single.get()) && single->Set(in(20), milliseconds(0), count, &calls));
+  const auto in = [](int ms) { return uint64_t(ms) * 10000; };
+  CHECK(Waits(single.get()) && single->Set(in(20), 0, count, &calls));
   CHECK(!Waits(single.get(), 5000) && Waits(single.get(), 30));
-  CHECK(manual->Set(in(5), milliseconds(5), count, &calls));
+  CHECK(manual->Set(in(5), 5, count, &calls));
   CHECK(!Waits(manual.get(), 5000) && !Waits(manual.get()));
   for (int64_t start = Now(); calls < 6;) CHECK(Now() - start < 5000);
   CHECK(manual->Cancel());
   const int then = calls;
-  Sleep(milliseconds(30));
+  SleepMs(30);
   CHECK(calls == then);
   // Set over and over, and gone while it runs.
   for (int i = 0; i < 300; ++i) {
     auto timer = Timer::CreateSynchronizationTimer();
-    CHECK(timer->Set(in(0), milliseconds(1), count, &calls) && !Waits(timer.get(), 5000));
-    CHECK(timer->Set(in(i & 1), milliseconds(0), count, &calls));
+    CHECK(timer->Set(in(0), 1, count, &calls) && !Waits(timer.get(), 5000));
+    CHECK(timer->Set(in(i & 1), 0, count, &calls));
   }
 }
 
@@ -122,7 +121,7 @@ static void TestThreads() {
     thread->set_name("a name longer than most hosts have room for");
     uint32_t count = 9;
     if (i & 1) {
-      if (i % 4 == 1) Sleep(std::chrono::microseconds(100));
+      if (i % 4 == 1) SleepUs(100);
       CHECK(ran == i && thread->Suspend(&count) && count == 1);
       CHECK(thread->Resume(&count) && count == 2 && ran == i);
       CHECK(thread->Resume(&count) && count == 1);
@@ -165,16 +164,16 @@ static void TestThreads() {
   auto busy = Thread::Create({}, [&] {
     while (!stop) {
       ++turns;
-      Wait(event.get(), false, milliseconds(1));
+      Wait(event.get(), false, 1);
     }
   });
   for (int i = 0; i < 100; ++i) {
     CHECK(busy->Suspend());
-    Sleep(milliseconds(1));  // it takes a moment
+    SleepMs(1);  // it takes a moment
     const uint32_t then = turns;
     event->Set();
     if (i % 10 == 0) {
-      Sleep(milliseconds(5));
+      SleepMs(5);
       CHECK(turns - then <= 1);
     }
     CHECK(busy->Resume());
@@ -199,7 +198,7 @@ static void TestThreads() {
       CHECK(!"it went on");
     });
     while (!there) MaybeYield();
-    if (i & 4) Sleep(milliseconds(1));
+    if (i & 4) SleepMs(1);
     if (i % 3 != 2) thread->Terminate(1);
     CHECK(!Waits(thread.get(), 5000));
   }
@@ -215,10 +214,10 @@ static void Measure() {
       pong->Set();
     }
   });
-  auto start = std::chrono::steady_clock::now();
+  auto start = xe_clock_ns();
   const auto each = [&](int count) {
-    const auto now = std::chrono::steady_clock::now();
-    const double ns = std::chrono::duration<double, std::nano>(now - start).count() / count;
+    const auto now = xe_clock_ns();
+    const double ns = double(now - start) / count;
     start = now;
     return ns;
   };
@@ -228,7 +227,7 @@ static void Measure() {
   }
   const double trip = each(turns);
   Wait(thread.get(), false);
-  start = std::chrono::steady_clock::now();
+  start = xe_clock_ns();
   for (int i = 0; i < 1000000; ++i) {
     ping->Set();
     Wait(ping.get(), false);

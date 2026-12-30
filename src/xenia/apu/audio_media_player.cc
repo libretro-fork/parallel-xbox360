@@ -11,7 +11,7 @@
 #include "xenia/apu/audio_driver.h"
 #include "xenia/apu/audio_system.h"
 #include "xenia/apu/xma_context.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/kernel/guest_scheduler.h"
 
@@ -311,7 +311,7 @@ void AudioMediaPlayer::WaitForFile() {
 
 uint32_t AudioMediaPlayer::AddPlaylist(xe_xmp_playlist* playlist,
                                        uint32_t* out_first_song) {
-  xe_xmp_playlist_shuffle(playlist, uint32_t(Clock::QueryHostTickCount()));
+  xe_xmp_playlist_shuffle(playlist, uint32_t(xe_clock_ns()));
   return xe_xmp_library_add(&library_, playlist, out_first_song);
 }
 

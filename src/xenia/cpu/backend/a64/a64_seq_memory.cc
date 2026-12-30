@@ -9,7 +9,7 @@
 
 #include "xenia/cpu/backend/a64/a64_sequences.h"
 
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/memory.h"
 #include "xenia/cpu/backend/a64/a64_backend.h"
@@ -500,15 +500,10 @@ EMITTER_OPCODE_TABLE(OPCODE_STORE, STORE_I8, STORE_I16, STORE_I32, STORE_I64,
 // ============================================================================
 struct LOAD_CLOCK : Sequence<LOAD_CLOCK, I<OPCODE_LOAD_CLOCK, I64Op>> {
   static void Emit(A64Emitter& e, const EmitArgType& i) {
-    // Call QueryGuestTickCount which updates the clock from host ticks.
-    // Reading the cached pointer directly would return stale values for
-    // consecutive mftb instructions.
     e.CallNative(reinterpret_cast<void*>(LoadClock));
     e.mov(i.dest, e.x0);
   }
-  static uint64_t LoadClock(void* raw_context) {
-    return Clock::QueryGuestTickCount();
-  }
+  static uint64_t LoadClock(void* raw_context) { return xe_guest_ticks(); }
 };
 EMITTER_OPCODE_TABLE(OPCODE_LOAD_CLOCK, LOAD_CLOCK);
 

@@ -37,10 +37,6 @@
 #undef GetFirstChild
 
 #define XE_USE_NTDLL_FUNCTIONS 1
-// chrispy: disabling this for now, more research needs to be done imo, although
-// it does work very well on my machine
-//
-#define XE_USE_KUSER_SHARED 0
 #if XE_USE_NTDLL_FUNCTIONS == 1
 /*
         ntdll versions of functions often skip through a lot of extra garbage in
@@ -65,22 +61,5 @@
 #else
 #define XE_NTDLL_IMPORT(name, cls, clsvar) static constexpr bool clsvar = false
 
-#endif
-static constexpr size_t KSUER_SHARED_SYSTEMTIME_OFFSET = 0x14;
-
-static constexpr size_t KUSER_SHARED_INTERRUPTTIME_OFFSET = 8;
-static unsigned char* KUserShared() { return (unsigned char*)0x7FFE0000ULL; }
-#if XE_USE_KUSER_SHARED == 1
-// KUSER_SHARED
-struct __declspec(align(4)) _KSYSTEM_TIME {
-  unsigned int LowPart;
-  int High1Time;
-  int High2Time;
-};
-
-static volatile _KSYSTEM_TIME* GetKUserSharedSystemTime() {
-  return reinterpret_cast<volatile _KSYSTEM_TIME*>(
-      KUserShared() + KSUER_SHARED_SYSTEMTIME_OFFSET);
-}
 #endif
 #endif  // XENIA_BASE_PLATFORM_WIN_H_

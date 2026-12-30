@@ -355,7 +355,7 @@ class XObject {
     header->wait_list.blink_ptr = handle;
   }
 
-  static uint32_t TimeoutTicksToMs(int64_t timeout_ticks);
+  static uint64_t TimeoutTicksToMs(int64_t timeout_ticks);
 
   KernelState* kernel_state_;
 

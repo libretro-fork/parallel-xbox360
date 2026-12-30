@@ -1,7 +1,7 @@
 /* The kernel's file exports as a title calls them, on a real folder. No GPU,
  * guest code or frontend. */
 #include "guest_export_harness.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/vfs/devices/host_path_entry.h"
 #include <fstream>
@@ -358,9 +358,9 @@ static void Test(const fs::path& box) {
   CHECK(!Call("NtCreateIoCompletion", {scratch + 0x40, 0, 0, 0}));
   const uint32_t port = Get32(scratch + 0x40);
   Put64(scratch + 0x50, uint64_t(-200000ll));
-  const uint64_t start = xe::Clock::QueryHostUptimeMillis();
+  const uint64_t start = xe_clock_ms();
   CHECK(Call("NtRemoveIoCompletion", {port, scratch + 0x60, scratch + 0x64, scratch + 0x48, scratch + 0x50}) == 0x102);
-  CHECK(xe::Clock::QueryHostUptimeMillis() - start < 5000);
+  CHECK(xe_clock_ms() - start < 5000);
   // More packets than the port's semaphore once had room for.
   for (uint32_t i = 0; i < 1500; ++i) CHECK(!Call("NtSetIoCompletion", {port, i, 0, 0, 0}));
   for (uint32_t i = 0; i < 1500; ++i) {

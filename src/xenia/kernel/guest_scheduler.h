@@ -82,7 +82,7 @@ class GuestScheduler {
   // Yields from a spin loop. On a fiber this hands the dispatch thread to the
   // next ready fiber, since a co-resident holder can only run if we yield.
   // Off the fiber path it yields (or briefly sleeps) the host thread.
-  static void SpinYield(std::chrono::milliseconds host_sleep = {});
+  static void SpinYield(uint32_t host_sleep_ms = 0);
 
   // Pokes every dispatch thread with a blocked waiter so it re-polls now rather
   // than waiting out the backoff, flagging its running fiber to yield at the

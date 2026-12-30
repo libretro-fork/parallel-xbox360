@@ -16,7 +16,7 @@
 #include "xenia/base/assert.h"
 #include <retro_atomic.h>
 #include "xenia/base/byte_order.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/exception_handler.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
@@ -1411,7 +1411,6 @@ void A64Backend::InitializeBackendContext(void* ctx) {
   a64_ctx->fpcr_vmx = DEFAULT_VMX_FPCR;
   a64_ctx->fpcr_vmx_daz = DEFAULT_VMX_FPCR;   // never follows NJM
   a64_ctx->flags = (1U << kA64BackendNJMOn);  // NJM on by default
-  a64_ctx->guest_tick_count = Clock::GetGuestTickCountPointer();
   auto* cache = code_cache_.get();
   a64_ctx->indirection_table_bias = cache->indirection_table_base_bias();
   a64_ctx->code_execute_base = cache->execute_base_address();

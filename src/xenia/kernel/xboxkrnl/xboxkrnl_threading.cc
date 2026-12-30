@@ -14,7 +14,7 @@
 #include <vector>
 
 #include <retro_atomic.h>
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/fifo.h"
 #include "xenia/base/math.h"
 #include "xenia/base/platform.h"
@@ -476,7 +476,7 @@ void KeSetCurrentProcessType_entry(dword_t type, const ppc_context_t& context) {
 DECLARE_XBOXKRNL_EXPORT1(KeSetCurrentProcessType, kThreading, kImplemented);
 
 dword_result_t KeQueryPerformanceFrequency_entry() {
-  uint64_t result = Clock::guest_tick_frequency();
+  uint64_t result = XE_GUEST_TICKS_PER_SECOND;
   return static_cast<uint32_t>(result);
 }
 DECLARE_XBOXKRNL_EXPORT2(KeQueryPerformanceFrequency, kThreading, kImplemented,
@@ -545,7 +545,7 @@ void KeQuerySystemTime_entry(lpqword_t time_ptr, const ppc_context_t& ctx) {
     // like we ought to keep it consistent with ketimestampbundle in case
     // something uses this function, but also reads it directly
     uint32_t ts_bundle = ctx->kernel_state->GetKeTimestampBundle();
-    uint64_t time = Clock::QueryGuestSystemTime();
+    uint64_t time = xe_guest_system_time();
     // todo: cmpxchg?
     xe::store_and_swap<uint64_t>(
         &ctx->TranslateVirtual<X_TIME_STAMP_BUNDLE*>(ts_bundle)->system_time,
@@ -1341,7 +1341,7 @@ uint32_t xeKeKfAcquireSpinLock(PPCContext* ctx, X_KSPINLOCK* lock,
       uint32_t owner_pcr = xe::byte_swap(owner_pcr_be);
       auto* owner_kpcr = ctx->TranslateVirtual<X_KPCR*>(owner_pcr);
       if (owner_kpcr->prcb_data.current_cpu == our_cpu) {
-        xe::threading::Sleep(std::chrono::milliseconds(0));
+        xe::threading::SleepMs(0);
         continue;
       }
     }

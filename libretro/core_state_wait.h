@@ -9,12 +9,6 @@ typedef struct xe_state_wait {
    uint64_t remaining_ms;
 } xe_state_wait;
 
-static INLINE uint64_t xe_state_relative_millis(int64_t ticks)
-{
-   /* Unsigned magnitude is defined even for INT64_MIN. */
-   return ticks < 0 ? ((uint64_t)0 - (uint64_t)ticks) / 10000 : 0;
-}
-
 static INLINE int xe_state_wait_valid(const xe_state_wait *wait)
 {
    return wait && ((wait->kind == XE_STATE_WAIT_NONE && !wait->remaining_ms) ||

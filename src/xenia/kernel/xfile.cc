@@ -13,7 +13,7 @@
 #include <algorithm>
 
 #include "xenia/base/byte_stream.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/threading.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
@@ -280,18 +280,16 @@ void XFile::AwaitDriveTime(uint64_t deadline_ms) {
   XThread* self = XThread::GetCurrentFiberThread();
   if (!self) {
     // Without fibers this is the guest thread, so blocking it is faithful.
-    const uint64_t now = Clock::QueryHostUptimeMillis();
+    const uint64_t now = xe_clock_ms();
     if (now < deadline_ms) {
-      threading::Sleep(std::chrono::milliseconds(deadline_ms - now));
+      threading::SleepMs(deadline_ms - now);
     }
     return;
   }
-  // The deadline is host time, so it must not pass through a guest-duration
-  // API like XThread::Delay, which scales by the guest time scalar.
   auto* scheduler = kernel_state()->guest_scheduler();
   self->set_cooperative_wait_shape(XThread::CooperativeWaitKind::kDelay,
                                    nullptr, 0);
-  while (Clock::QueryHostUptimeMillis() < deadline_ms) {
+  while (xe_clock_ms() < deadline_ms) {
     // A kernel APC runs during the wait, which then goes on.
     if (self->HasDeliverableKernelApc()) {
       self->clear_cooperative_wait_shape();

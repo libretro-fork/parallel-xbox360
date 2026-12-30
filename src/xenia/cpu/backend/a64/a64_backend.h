@@ -127,7 +127,6 @@ struct A64BackendContext {
   };
   ReserveHelper* reserve_helper_;
   uint64_t cached_reserve_value_;
-  uint64_t* guest_tick_count;
   // Fixed for the life of the process, so generated code loads them with one
   // ldr instead of building each as an immediate.
   uint64_t indirection_table_bias;

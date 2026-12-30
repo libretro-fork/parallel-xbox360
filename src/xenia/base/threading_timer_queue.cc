@@ -62,25 +62,12 @@ void ResumeTimerQueueFromState() {
   }
 }
 
-TimerRef QueueTimerOnce(TimerCallback callback, void* userdata,
-                        TimerClock::time_point due) {
-  return QueueTimerRecurring(callback, userdata, due,
-                             TimerClock::duration::zero());
-}
-
-TimerRef QueueTimerRecurring(TimerCallback callback, void* userdata,
-                             TimerClock::time_point due,
-                             TimerClock::duration interval) {
-  using std::chrono::microseconds;
+TimerRef QueueTimer(TimerCallback callback, void* userdata, int64_t delay_us,
+                    int64_t interval_us) {
   xe_timer_queue* const queue = GetTimerQueue();
-  if (!queue) {
-    return TimerRef();
-  }
-  // Rounded up, so that none is early.
-  return TimerRef(xe_timer_queue_add(
-      queue, callback, userdata,
-      std::chrono::ceil<microseconds>(due - TimerClock::now()).count(),
-      std::chrono::ceil<microseconds>(interval).count()));
+  return queue ? TimerRef(xe_timer_queue_add(queue, callback, userdata,
+                                             delay_us, interval_us))
+               : TimerRef();
 }
 
 }  // namespace threading

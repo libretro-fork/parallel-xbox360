@@ -8,12 +8,12 @@
  */
 
 #include "xenia/cpu/xex_module.h"
+#include "libretro/core_clock.h"
 #include "libretro/core_xex_image.h"
 #include "libretro/core_xex_imports.h"
 #include "libretro/core_xex_delta.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 
@@ -1289,7 +1289,7 @@ void XexModule::PrecompileDiscoveredFunctions() {
   if (code_writable_) {
     return;
   }
-  const auto start_time = std::chrono::steady_clock::now();
+  const uint64_t start_time = xe_clock_ns();
   xe_code_set starts;
   size_t compiled = 0;
   if (xe_code_set_init(&starts, low_address_, high_address_)) {
@@ -1299,13 +1299,11 @@ void XexModule::PrecompileDiscoveredFunctions() {
     xe_code_set_free(&starts);
   }
   XELOGI("Precompiled {} discovered functions in {} ms", compiled,
-         std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now() - start_time)
-             .count());
+         (xe_clock_ns() - start_time) / 1000000);
 }
 
 void XexModule::PrecompileStaticInitializers() {
-  const auto start_time = std::chrono::steady_clock::now();
+  const uint64_t start_time = xe_clock_ns();
   uint32_t entry_point = 0;
   xe_code_set initializers;
   if (!GetOptHeader(XEX_HEADER_ENTRY_POINT, &entry_point) ||
@@ -1318,10 +1316,7 @@ void XexModule::PrecompileStaticInitializers() {
   const size_t compiled = ResolveFound(initializers, &image);
   XELOGI(
       "Precompiled {} static initializers and callees ({} functions) in {} ms",
-      initializers.count, compiled,
-      std::chrono::duration_cast<std::chrono::milliseconds>(
-          std::chrono::steady_clock::now() - start_time)
-          .count());
+      initializers.count, compiled, (xe_clock_ns() - start_time) / 1000000);
   xe_code_set_free(&initializers);
 }
 

@@ -16,7 +16,7 @@
 #include <cstdio>
 
 #include "xenia/base/assert.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/mutex.h"
@@ -143,15 +143,14 @@ static double CalibrateTicksPerUs() {
   // and the accept range below is far too wide to catch a merely skewed one.
   double samples[3] = {};
   for (double& sample : samples) {
-    uint64_t qpc_freq = Clock::host_tick_frequency_platform();
-    uint64_t qpc0 = Clock::host_tick_count_platform();
-    uint64_t tsc0 = Clock::host_tick_count_raw();
-    uint64_t qpc_end = qpc0 + qpc_freq / 2000;  // ~0.5 ms
-    while (Clock::host_tick_count_platform() < qpc_end) {
+    uint64_t qpc0 = xe_clock_ns();
+    uint64_t tsc0 = xe_clock_cycles();
+    uint64_t qpc_end = qpc0 + 500000;
+    while (xe_clock_ns() < qpc_end) {
     }
-    uint64_t qpc1 = Clock::host_tick_count_platform();
-    uint64_t tsc1 = Clock::host_tick_count_raw();
-    double secs = qpc1 > qpc0 ? double(qpc1 - qpc0) / double(qpc_freq) : 0.0;
+    uint64_t qpc1 = xe_clock_ns();
+    uint64_t tsc1 = xe_clock_cycles();
+    double secs = qpc1 > qpc0 ? double(qpc1 - qpc0) / 1e9 : 0.0;
     sample = secs > 0.0 ? double(tsc1 - tsc0) / (secs * 1e6) : 0.0;
   }
   if (samples[0] > samples[1]) {
@@ -295,8 +294,7 @@ void GuestScheduler::Shutdown() {
     // only leaves via the preempt flag, so keep raising it until the loop
     // drains.
     int waited_ms = 0;
-    while (xe::threading::Wait(cpu.host_thread.get(), false,
-                               std::chrono::milliseconds(50)) ==
+    while (xe::threading::Wait(cpu.host_thread.get(), false, 50) ==
            xe::threading::WaitResult::kTimeout) {
       {
         std::lock_guard<std::mutex> lock(lock_);
@@ -499,7 +497,7 @@ XThread* GuestScheduler::DequeueReady(int cpu_index) {
   // still run the locked-out band rather than idle, so a wrong mask can only
   // slow a thread down, never strand it.
   if (cpu.background_until_tick) {
-    if (Clock::host_tick_count_raw() >= cpu.background_until_tick) {
+    if (xe_clock_cycles() >= cpu.background_until_tick) {
       cpu.background_until_tick = 0;
     } else if (uint32_t banded = summary & kBackgroundReadyMask) {
       summary = banded;
@@ -660,8 +658,7 @@ void GuestScheduler::SwitchTo(XThread* next) {
     // Grant a fresh slice only if the previous one was consumed. A preempted
     // thread resumes with its remainder, so its quantum end still arrives.
     if (!links.quantum_deadline_tick) {
-      links.quantum_deadline_tick =
-          Clock::host_tick_count_raw() + quantum_ticks_;
+      links.quantum_deadline_tick = xe_clock_cycles() + quantum_ticks_;
     }
     cpus_[t_current_cpu].quantum_deadline_tick = links.quantum_deadline_tick;
   }
@@ -832,21 +829,20 @@ bool GuestScheduler::YieldExecution(bool quantum_end) {
       links.repoll_preempt ||
       links.terminate_pending.load(std::memory_order_relaxed) ||
       cpu.repoll_now.load(std::memory_order_relaxed) || self->suspend_count() ||
-      CpuOf(self) != cpu_index ||
-      Clock::QueryHostUptimeMillis() >= cpu.next_timed_repoll_ms) {
+      CpuOf(self) != cpu_index || xe_clock_ms() >= cpu.next_timed_repoll_ms) {
     return YieldCurrentThread(quantum_end);
   }
   links.unyielded_quanta = 0;
   return false;
 }
 
-void GuestScheduler::SpinYield(std::chrono::milliseconds host_sleep) {
+void GuestScheduler::SpinYield(uint32_t host_sleep_ms) {
   XThread* self = XThread::GetCurrentFiberThread();
   if (self) {
     // The holder we spin on may be a fiber queued behind us on this same
     // dispatch thread, so yielding the host thread would never let it run.
     auto* scheduler = self->kernel_state()->guest_scheduler();
-    if (host_sleep.count()) {
+    if (host_sleep_ms) {
       // Parking rather than re-queueing, so a lone fiber idles instead of
       // spinning its dispatch thread at full speed.
       scheduler->BlockCurrentThread();
@@ -855,8 +851,8 @@ void GuestScheduler::SpinYield(std::chrono::milliseconds host_sleep) {
     }
     return;
   }
-  if (host_sleep.count()) {
-    xe::threading::Sleep(host_sleep);
+  if (host_sleep_ms) {
+    xe::threading::SleepMs(host_sleep_ms);
   } else {
     xe::threading::MaybeYield();
   }
@@ -1245,7 +1241,7 @@ void GuestScheduler::BlockCurrentThread(uint64_t deadline_ms,
     // waits, a gated deadline, nothing for a quiet gated wait.
     uint64_t due = gated ? deadline_ms : 0;
     if (!gated || alertable) {
-      uint64_t cadence = Clock::QueryHostUptimeMillis() + kPollBackoffMs;
+      uint64_t cadence = xe_clock_ms() + kPollBackoffMs;
       if (!due || cadence < due) {
         due = cadence;
       }
@@ -1270,7 +1266,7 @@ void GuestScheduler::RereadyBlocked(int cpu_index) {
   {
     std::lock_guard<std::mutex> lock(lock_);
     Cpu& cpu = cpus_[cpu_index];
-    uint64_t now_ms = Clock::QueryHostUptimeMillis();
+    uint64_t now_ms = xe_clock_ms();
     bool force_all = now_ms >= cpu.next_force_repoll_ms;
     if (force_all) {
       cpu.next_force_repoll_ms = now_ms + kRepollBackstopMs;
@@ -1359,7 +1355,7 @@ void GuestScheduler::RunLoop(int cpu_index) {
     // Re-poll blocked waiters on a timer even while other fibers run, or a
     // busy fiber that rarely waits would starve them. The timer runs at what
     // the parked waiters actually need, a wake skips it entirely.
-    uint64_t now = Clock::QueryHostUptimeMillis();
+    uint64_t now = xe_clock_ms();
     if (cpu.repoll_now.exchange(false, std::memory_order_relaxed) ||
         now >= cpu.next_timed_repoll_ms) {
       RereadyBlocked(cpu_index);
@@ -1427,8 +1423,7 @@ void GuestScheduler::RunLoop(int cpu_index) {
         continue;
       }
       // Nothing has ever run, so poll instead of sleeping forever and say so.
-      xe::threading::Wait(cpu.ready_event.get(), false,
-                          std::chrono::seconds(1));
+      xe::threading::Wait(cpu.ready_event.get(), false, 1000);
       cpu.parked.store(false);
       bool warned = false;
       if (!dispatched_any_.load() &&
@@ -1439,11 +1434,10 @@ void GuestScheduler::RunLoop(int cpu_index) {
       }
       continue;
     }
-    now = Clock::QueryHostUptimeMillis();
+    now = xe_clock_ms();
     uint64_t due = cpu.next_timed_repoll_ms;
     uint64_t sleep_ms = due > now ? due - now : 0;
-    xe::threading::Wait(cpu.ready_event.get(), false,
-                        std::chrono::milliseconds(sleep_ms));
+    xe::threading::Wait(cpu.ready_event.get(), false, sleep_ms);
     cpu.parked.store(false);
   }
   XELOGI("GuestScheduler: CPU {} dispatch loop exited (shutting_down={})",
@@ -1455,7 +1449,7 @@ void GuestScheduler::EnterBackgroundMode() {
     return;
   }
   uint32_t processors = kernel_state_->GetBackgroundProcessors();
-  uint64_t now = Clock::host_tick_count_raw();
+  uint64_t now = xe_clock_cycles();
   std::lock_guard<std::mutex> lock(lock_);
   for (int i = 0; i < kMaxCpus; ++i) {
     if (!(processors & (uint32_t(1) << i))) {
@@ -1550,7 +1544,7 @@ void GuestScheduler::ReportNoProgress() {
       "dispatch threads keep switching. Every fiber below is waiting on "
       "something none of them is producing:",
       no_progress_ticks_);
-  uint64_t now_ms = Clock::QueryHostUptimeMillis();
+  uint64_t now_ms = xe_clock_ms();
   std::lock_guard<std::mutex> lock(lock_);
   for (int i = 0; i < kMaxCpus; ++i) {
     Cpu& cpu = cpus_[i];
@@ -1622,12 +1616,11 @@ void GuestScheduler::WatchdogLoop() {
   while (!shutting_down_.load()) {
     if (period_us >= 1000) {
       // Event wait so Shutdown's Set is observed immediately.
-      xe::threading::Wait(watchdog_event_.get(), false,
-                          std::chrono::milliseconds(period_us / 1000));
+      xe::threading::Wait(watchdog_event_.get(), false, period_us / 1000);
     } else {
       // Wait only takes milliseconds, so a sub-millisecond period sleeps
       // instead. Shutdown latency is then bounded by the period itself.
-      xe::threading::PreciseSleep(std::chrono::microseconds(period_us));
+      xe::threading::NanoSleep(int64_t(period_us) * 1000);
     }
     if (shutting_down_.load()) {
       break;
@@ -1647,7 +1640,7 @@ void GuestScheduler::WatchdogLoop() {
       ReportNoProgress();
     }
 
-    uint64_t now = Clock::host_tick_count_raw();
+    uint64_t now = xe_clock_cycles();
     std::lock_guard<std::mutex> lock(lock_);
     for (int i = 0; i < kMaxCpus; ++i) {
       XThread* running = cpus_[i].current_thread;

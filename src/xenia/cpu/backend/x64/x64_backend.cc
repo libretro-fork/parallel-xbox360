@@ -1547,7 +1547,6 @@ void X64Backend::InitializeBackendContext(void* ctx) {
   bctx->flags = (1U << kX64BackendNJMOn);   // NJM on by default
   // https://media.discordapp.net/attachments/440280035056943104/1000765256643125308/unknown.png
   bctx->Ox1000 = 0x1000;
-  bctx->guest_tick_count = Clock::GetGuestTickCountPointer();
   bctx->reserve_helper_ = &reserve_helper_;
 }
 void X64Backend::DeinitializeBackendContext(void* ctx) {

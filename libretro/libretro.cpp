@@ -29,7 +29,6 @@
 #include <algorithm>
 #include <retro_atomic.h>
 #include <rthreads/retro_eventcount.h>
-#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -57,7 +56,7 @@
 #include "xenia/emulator.h"
 #include "xenia/base/threading_timer_queue.h"
 #include "xenia/memory.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/filesystem.h"
 #include "libretro/core_utf8.h"
 #include "xenia/base/cvar.h"
@@ -1899,15 +1898,12 @@ static bool xenia_setup_and_launch(const char *path) {
 // come for 100 ms the guest is paused - no guest fiber dispatched, guest time
 // standing still - and the next retro_run resumes it.
 static std::thread s_pause_watchdog;
-static std::mutex s_pause_mutex;
-static std::condition_variable s_pause_cv;
-static bool s_pause_watchdog_stop = false;
+static xe_waitable s_pause_watchdog_stop;
 static retro_atomic_int_t s_guest_paused;
 static retro_atomic_64_t s_last_run_ms;
 
 static int64_t steady_ms(void) {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return (int64_t)xe_clock_ms();
 }
 
 static std::mutex s_pause_state_mutex;
@@ -1920,39 +1916,44 @@ static void guest_set_paused(bool paused) {
         return;
     // Restore guest time before waking dispatch workers. Freeze it only after
     // requesting the pause, so resumed workers never see a stale paused clock.
-    if (!paused) xe::Clock::SetGuestClockPaused(false);
+    if (!paused) xe_guest_clock_pause(0);
     if (xenia_emulator && xenia_emulator->kernel_state() &&
         xenia_emulator->kernel_state()->guest_scheduler())
         xenia_emulator->kernel_state()->guest_scheduler()->SetPaused(paused);
-    if (paused) xe::Clock::SetGuestClockPaused(true);
+    if (paused) xe_guest_clock_pause(1);
     xenia_log(RETRO_LOG_INFO, "%s\n", paused ? "paused (no retro_run for 100 ms)" : "resumed");
+}
+
+enum { PAUSE_AFTER_MS = 100 };
+
+static void pause_watchdog_run(void) {
+    // Looks again when it would be due, not all the time
+    int64_t wait_ms = PAUSE_AFTER_MS;
+    while (xe_waitable_wait(&s_pause_watchdog_stop, wait_ms) == XE_WAIT_TIMEOUT) {
+        const int64_t since = steady_ms() - retro_atomic_load_acquire_64(&s_last_run_ms);
+        wait_ms = PAUSE_AFTER_MS;
+        if (!game_loaded || retro_atomic_load_acquire_int(&s_guest_paused))
+            continue;
+        if (since > PAUSE_AFTER_MS)
+            guest_set_paused(true);
+        else if (since > 0)
+            wait_ms = PAUSE_AFTER_MS + 1 - since;
+    }
 }
 
 static void pause_watchdog_start(void) {
     retro_atomic_store_release_64(&s_last_run_ms, steady_ms());
-    std::lock_guard<std::mutex> lock(s_pause_mutex);
     if (s_pause_watchdog.joinable())
         return;
-    s_pause_watchdog_stop = false;
-    s_pause_watchdog = std::thread([] {
-        std::unique_lock<std::mutex> lock(s_pause_mutex);
-        while (!s_pause_watchdog_stop) {
-            s_pause_cv.wait_for(lock, std::chrono::milliseconds(25));
-            if (!s_pause_watchdog_stop && game_loaded && !retro_atomic_load_acquire_int(&s_guest_paused) &&
-                steady_ms() - retro_atomic_load_acquire_64(&s_last_run_ms) > 100)
-                guest_set_paused(true);
-        }
-    });
+    xe_waitable_init_event(&s_pause_watchdog_stop, 1, 0);
+    s_pause_watchdog = std::thread(pause_watchdog_run);
 }
 
 static void pause_watchdog_stop(void) {
-    {
-        std::lock_guard<std::mutex> lock(s_pause_mutex);
-        s_pause_watchdog_stop = true;
-    }
-    s_pause_cv.notify_all();
-    if (s_pause_watchdog.joinable())
-        s_pause_watchdog.join();
+    if (!s_pause_watchdog.joinable())
+        return;
+    xe_waitable_set(&s_pause_watchdog_stop);
+    s_pause_watchdog.join();
 }
 
 // The emulator only; the frontend's context stays (a reset keeps it).
@@ -2423,16 +2424,16 @@ RETRO_API void retro_reset(void) {
 // the GPU capture of the guest's frame, and the guest's swaps and vblanks.
 // Diagnostic only.
 static struct {
-    std::chrono::steady_clock::time_point window_start, last_run;
+    uint64_t window_start, last_run;
     uint64_t runs = 0, swaps0 = 0, vblanks0 = 0;
     double run_ms = 0, run_max_ms = 0, gap_max_ms = 0, video_ms = 0, video_max_ms = 0;
 } s_run_stats;
 
-static double ms_since(std::chrono::steady_clock::time_point t) {
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+static double ms_since(uint64_t t) {
+    return (double)(xe_clock_ns() - t) / 1e6;
 }
 
-static void run_stats_end(std::chrono::steady_clock::time_point run_start, double video_ms) {
+static void run_stats_end(uint64_t run_start, double video_ms) {
     auto &st = s_run_stats;
     const double ms = ms_since(run_start);
     st.runs++;
@@ -2440,7 +2441,7 @@ static void run_stats_end(std::chrono::steady_clock::time_point run_start, doubl
     st.run_max_ms = std::max(st.run_max_ms, ms);
     st.video_ms += video_ms;
     st.video_max_ms = std::max(st.video_max_ms, video_ms);
-    const double window = std::chrono::duration<double>(std::chrono::steady_clock::now() - st.window_start).count();
+    const double window = (double)(xe_clock_ns() - st.window_start) / 1e9;
     if (window < 1.0)
         return;
     const uint64_t swaps = retro_atomic_load_relaxed_size(&g_guest_swaps);
@@ -2455,7 +2456,7 @@ static void run_stats_end(std::chrono::steady_clock::time_point run_start, doubl
     st.run_ms = st.run_max_ms = st.gap_max_ms = st.video_ms = st.video_max_ms = 0;
     st.swaps0 = swaps;
     st.vblanks0 = vblanks;
-    st.window_start = std::chrono::steady_clock::now();
+    st.window_start = xe_clock_ns();
 }
 
 RETRO_API void retro_run(void) {
@@ -2475,12 +2476,12 @@ RETRO_API void retro_run(void) {
     if (s_launch_on_context_reset &&
         (vulkan_hw_render_active || hw_render_cb.context_type == RETRO_HW_CONTEXT_D3D12))
         launch_pending(true);
-    const auto run_start = std::chrono::steady_clock::now();
-    if (s_run_stats.window_start == std::chrono::steady_clock::time_point{})
+    const uint64_t run_start = xe_clock_ns();
+    if (!s_run_stats.window_start)
         s_run_stats.window_start = run_start;
-    if (s_run_stats.last_run != std::chrono::steady_clock::time_point{})
+    if (s_run_stats.last_run)
         s_run_stats.gap_max_ms = std::max(s_run_stats.gap_max_ms,
-            std::chrono::duration<double, std::milli>(run_start - s_run_stats.last_run).count());
+            (double)(run_start - s_run_stats.last_run) / 1e6);
     s_run_stats.last_run = run_start;
 
     retro_atomic_store_release_64(&s_last_run_ms, steady_ms());
@@ -2505,7 +2506,7 @@ RETRO_API void retro_run(void) {
     // Capture the latest frame via the appropriate video path.
 
     update_audio();
-    const auto video_start = std::chrono::steady_clock::now();
+    const uint64_t video_start = xe_clock_ns();
     if (!game_loaded) {
 #ifdef _WIN32
         // While the game waits for the upscaler's answer: RetroArch's D3D12

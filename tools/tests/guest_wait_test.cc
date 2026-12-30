@@ -2,6 +2,7 @@
  * title writes itself, memory that held another object, and a request that is
  * done. The guest threads share one CPU, so each runs until it waits. */
 #include "guest_export_harness.h"
+#include "libretro/core_clock.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xmutant.h"
@@ -10,7 +11,6 @@
 #include "xenia/kernel/xsemaphore.h"
 #include "xenia/kernel/xtimer.h"
 #include <atomic>
-#include <chrono>
 #include <thread>
 #include <vector>
 using namespace xe::kernel;
@@ -140,7 +140,7 @@ static uint32_t Open(uint32_t at, const char* path, uint32_t options) {
 // Keeps the I/O workers busy, so what is asked of them next stays pending.
 static void Occupy(int ms) {
   using Class = GuestScheduler::BlockingCallClass;
-  auto nap = [ms]() { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+  auto nap = [ms]() { xe::threading::SleepMs(ms); };
   Guest::kernel_state()->guest_scheduler()->PostHostCall(nap, Class::kSerial);
   for (unsigned i = 0; i < 4; ++i) Guest::kernel_state()->guest_scheduler()->PostHostCall(nap, Class::kConcurrent);
 }
@@ -367,7 +367,7 @@ static void DeferredRequests() {
   std::memset(At(first), 0, count * 0x20);
   std::atomic<uint32_t> done{0}, in_order{0};
   std::atomic<bool> dpc_ran{false};
-  const uint64_t start = xe::Clock::QueryHostUptimeMillis();
+  const uint64_t start = xe_clock_ms();
   for (uint32_t i = 0; i < count; ++i) {
     kernel->CompleteOverlappedDeferredEx(
         [&, i](uint32_t& extended, uint32_t& length) -> xe::X_RESULT {
@@ -379,14 +379,14 @@ static void DeferredRequests() {
         first + i * 0x20, [&] { ++done; });
   }
   kernel->StartDispatchThread();
-  xe::threading::Sleep(std::chrono::milliseconds(5));
+  xe::threading::SleepMs(5);
   kernel->QueueDpc(dpc, 1, 2);
   CHECK(Get32(first) == 997 && !done);
   while (done < count) {
-    CHECK(xe::Clock::QueryHostUptimeMillis() - start < 5000);
-    xe::threading::Sleep(std::chrono::milliseconds(1));
+    CHECK(xe_clock_ms() - start < 5000);
+    xe::threading::SleepMs(1);
   }
-  const uint64_t took = xe::Clock::QueryHostUptimeMillis() - start;
+  const uint64_t took = xe_clock_ms() - start;
   CHECK(took >= 24 && took < 400);
   CHECK(dpc_ran && in_order == count);
   for (uint32_t i = 0; i < count; ++i)
@@ -424,7 +424,7 @@ static void SelfSuspended() {
     if (i % 3 == 0) {
       CHECK(count->fetch_add(1) == 1);
       CHECK(thread->Resume(&before) == X_STATUS_SUCCESS && before == 2);
-      if (i % 30 == 0) xe::threading::Sleep(std::chrono::milliseconds(2));
+      if (i % 30 == 0) xe::threading::SleepMs(2);
       CHECK(passed == i);
     }
     CHECK(thread->Resume(&before) == X_STATUS_SUCCESS && before == 1);
@@ -442,11 +442,11 @@ static void Timers() {
     Call("KeInitializeTimerEx", {timer, type, 0});
     CHECK(WaitObject(timer, at, 0) == kTimeout);
     for (unsigned i = 0; i < 20; ++i) {
-      const uint64_t start = xe::Clock::QueryHostUptimeMillis();
+      const uint64_t start = xe_clock_ms();
       CHECK(!Call("KeSetTimerEx", {timer, uint64_t(Ms(100000)), 0, 0}));
       CHECK(Call("KeSetTimerEx", {timer, uint64_t(Ms(3)), 0, 0}) == 1);
       CHECK(!WaitObject(timer, at, 10000));
-      CHECK(xe::Clock::QueryHostUptimeMillis() - start >= 2);
+      CHECK(xe_clock_ms() - start >= 2);
       CHECK(WaitObject(timer, at, 0) == (manual ? 0 : kTimeout));
       CHECK(!Call("KeCancelTimer", {timer}));
     }
@@ -477,7 +477,7 @@ static void Posted() {
   for (unsigned i = 0; i < 3; ++i) {
     scheduler->PostHostCall([&]() {
       ++held;
-      while (!release.load()) xe::threading::Sleep(std::chrono::milliseconds(1));
+      while (!release.load()) xe::threading::SleepMs(1);
       --held;
     }, Class::kConcurrent);
   }
@@ -490,6 +490,41 @@ static void Posted() {
   CHECK(held.load() == 3);
   release = true;
   wait_for(held, 0);
+}
+
+// A time that is not below 0 is a date, by the title's clock.
+static void Dates() {
+  Guest guest([]() {
+    const uint32_t event = scratch + 0x200, timer = scratch + 0x240, at = scratch + 0x400;
+    const auto took = [&](const std::function<uint32_t()>& wait, uint32_t result) {
+      const uint64_t start = xe_clock_ms();
+      CHECK(wait() == result);
+      return xe_clock_ms() - start;
+    };
+    const auto in = [&](int64_t ms) {
+      Call("KeQuerySystemTime", {at + 8});
+      return xe::load_and_swap<uint64_t>(At(at + 8)) + uint64_t(ms * 10000);
+    };
+    Call("KeInitializeEvent", {event, 0, 0});
+    Call("KeInitializeTimerEx", {timer, 0});
+    const auto wait = [&]() { return Call("KeWaitForSingleObject", {event, 3, 0, 0, at}); };
+    Put64(at, in(60));
+    uint64_t ms = took(wait, kTimeout);
+    CHECK(ms >= 55 && ms < 5000);
+    Put64(at, in(-60));
+    CHECK(took(wait, kTimeout) < 50);
+    Put64(at, 1);
+    CHECK(took(wait, kTimeout) < 50);
+    Put64(at, in(40));
+    ms = took([&]() { return Call("KeDelayExecutionThread", {0, 0, at}); }, 0);
+    CHECK(ms >= 35 && ms < 5000);
+    ms = took([&]() {
+      Call("KeSetTimerEx", {timer, in(40), 0, 0});
+      return WaitObject(timer, at, 5000);
+    }, 0);
+    CHECK(ms >= 35 && ms < 4000);
+  });
+  Finish(guest);
 }
 
 static void Test(const fs::path&) {
@@ -505,6 +540,7 @@ static void Test(const fs::path&) {
   if (!group || group == 10) Posted();
   if (!group || group == 11) DeferredRequests();
   if (!group || group == 12) SelfSuspended();
+  if (!group || group == 13) Dates();
 }
 
 int main(int argc, char** argv) {

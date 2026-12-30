@@ -4,7 +4,7 @@
 #include "libretro/core_gpd.h"
 #include "libretro/core_net_host.h"
 #include "libretro/core_spa.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/kernel/xam/xam_state.h"
 #include <algorithm>
 #include <atomic>
@@ -53,7 +53,7 @@ static void TestStreams() {
   uint32_t peer = none;
   for (unsigned i = 0; i < 1000 && peer == none; ++i) {
     peer = Call("NetDll_accept", {1, server, 0, 0});
-    if (peer == none) xe::threading::Sleep(std::chrono::milliseconds(1));
+    if (peer == none) xe::threading::SleepMs(1);
   }
   CHECK(peer != none);
   SetNonBlocking(peer);
@@ -65,10 +65,10 @@ static void TestStreams() {
   CHECK(Call("NetDll_send", {1, client, data, 5, 0x8000}) == 5);
   std::memset(At(data), 0, 16);
   uint32_t got = none;
-  const uint64_t start = xe::Clock::QueryHostUptimeMillis();
-  while (got == none && xe::Clock::QueryHostUptimeMillis() - start < 5000) {
+  const uint64_t start = xe_clock_ms();
+  while (got == none && xe_clock_ms() - start < 5000) {
     got = Call("NetDll_recv", {1, peer, data, 16, 2});
-    if (got == none) xe::threading::Sleep(std::chrono::milliseconds(1));
+    if (got == none) xe::threading::SleepMs(1);
   }
   CHECK(got == 5 && Call("NetDll_recv", {1, peer, data, 16, 0}) == 5 && !std::memcmp(At(data), "hello", 5));
   // A closed connection is no bytes and not an error.
@@ -96,8 +96,8 @@ static void TestDatagrams() {
   std::memcpy(At(data), "datagram", 8);
   CHECK(Call("NetDll_sendto", {1, a, data, 8, 0, Loopback(Port(b)), 16}) == 8);
   uint32_t got = none;
-  const uint64_t start = xe::Clock::QueryHostUptimeMillis();
-  while (got == none && xe::Clock::QueryHostUptimeMillis() - start < 5000)
+  const uint64_t start = xe_clock_ms();
+  while (got == none && xe_clock_ms() - start < 5000)
     got = Call("NetDll_recvfrom", {1, b, data, 16, 2, from, scratch + 0xA0});
   // A look at it leaves it there, which took it.
   CHECK(got == 8 && Call("NetDll_recvfrom", {1, b, data, 16, 0, from, scratch + 0xA0}) == 8);
@@ -131,9 +131,9 @@ static void TestConnections() {
   // Waits as long as it was told to, and no longer.
   Put32(scratch + 0x70, 60);
   CHECK(!Call("NetDll_setsockopt", {1, peer, 0xFFFF, 0x1006, scratch + 0x70, 4}));
-  const uint64_t start = xe::Clock::QueryHostUptimeMillis();
+  const uint64_t start = xe_clock_ms();
   CHECK(Call("NetDll_recv", {1, peer, data, 16, 0}) == none && LastError() == 10060);
-  CHECK(xe::Clock::QueryHostUptimeMillis() - start >= 59);
+  CHECK(xe_clock_ms() - start >= 59);
   CHECK(!Call("NetDll_closesocket", {1, client}) && !Call("NetDll_closesocket", {1, peer}));
 
   // A send that waits is a whole one, and so is a receive that asks for all.
@@ -157,7 +157,7 @@ static void TestConnections() {
       const xe_net_span span = {reinterpret_cast<const uint8_t*>("abcdefghi") + at, 3};
       uint32_t sent;
       CHECK(!xe_net_host_send(s, 1, &span, 1, 0, nullptr, &sent) && sent == 3);
-      xe::threading::Sleep(std::chrono::milliseconds(20));
+      xe::threading::SleepMs(20);
     }
     xe_net_host_close(s);
   });
@@ -207,7 +207,7 @@ static void TestSocketEvents() {
   CHECK(!Call("NetDll_closesocket", {1, a}) && !Call("NetDll_closesocket", {1, b}));
   CHECK(Call("NetDll_WSACloseEvent", {event}));
   for (unsigned i = 0; i < 5000 && Size(xe::kernel::XObject::Type::Event) != events; ++i)
-    xe::threading::Sleep(std::chrono::milliseconds(1));
+    xe::threading::SleepMs(1);
   CHECK(Size(xe::kernel::XObject::Type::Event) == events);
 
   std::strcpy(reinterpret_cast<char*>(At(data)), "127.0.0.1");
@@ -246,7 +246,7 @@ static void TestSocketsOnFiber() {
     for (; !done; ++turns) emulator->kernel_state()->guest_scheduler()->BlockCurrentThread();
     return 0;
   });
-  for (unsigned i = 0; i < 60000 && !done; ++i) xe::threading::Sleep(std::chrono::milliseconds(1));
+  for (unsigned i = 0; i < 60000 && !done; ++i) xe::threading::SleepMs(1);
   CHECK(done);
   for (auto* thread : {sockets.get(), counter.get()})
     CHECK(thread->Wait(3, 1, 0, nullptr) == X_STATUS_SUCCESS);
@@ -282,9 +282,9 @@ static void TestWaits() {
   const uint32_t a = Call("NetDll_WSACreateEvent", {}), b = Call("NetDll_WSACreateEvent", {});
   Put32(scratch + 0x40, a); Put32(scratch + 0x44, b);
   // Any of the two, for as long as asked and by its number; then both.
-  uint64_t start = xe::Clock::QueryHostUptimeMillis();
+  uint64_t start = xe_clock_ms();
   CHECK(Call("NetDll_WSAWaitForMultipleEvents", {2, scratch + 0x40, 0, 50, 0}) == 0x102);
-  CHECK(xe::Clock::QueryHostUptimeMillis() - start >= 30);
+  CHECK(xe_clock_ms() - start >= 30);
   CHECK(Call("NetDll_WSASetEvent", {b}));
   CHECK(Call("NetDll_WSAWaitForMultipleEvents", {2, scratch + 0x40, 0, 0xFFFFFFFF, 0}) == 1);
   CHECK(Call("NetDll_WSAWaitForMultipleEvents", {2, scratch + 0x40, 1, 10, 0}) == 0x102);
@@ -330,7 +330,7 @@ static void TestThreads() {
   CHECK(Call("XamTaskCloseHandle", {Get32(scratch + 0x40)}) == 1);
   CHECK(!Call("XamTaskSchedule", {code, 0, 0, 0}));
   for (unsigned i = 0; i < 2000 && Size(xe::kernel::XObject::Type::Thread) != threads; ++i)
-    xe::threading::Sleep(std::chrono::milliseconds(1));
+    xe::threading::SleepMs(1);
   CHECK(Size(xe::kernel::XObject::Type::Thread) == threads);
 }
 

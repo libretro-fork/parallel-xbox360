@@ -11,6 +11,7 @@
 
 #include <mutex>
 
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/mutex.h"
 #include "xenia/kernel/guest_scheduler.h"
@@ -92,17 +93,13 @@ void XTimer::CancelAll() {
 X_STATUS XTimer::SetTimer(int64_t due_time, uint32_t period_ms,
                           uint32_t routine, uint32_t routine_arg, bool resume,
                           uint32_t dpc) {
-  using xe::chrono::WinSystemClock;
-  using xe::chrono::XSystemClock;
-
   std::lock_guard<std::mutex> lock(timer_lock_);
 
-  period_ms = Clock::ScaleGuestDurationMillis(period_ms);
   // The console expires timers only on its 1 ms clock tick and counts a
   // relative due time from the last tick. An expiry rounds up to a tick and one
   // already due at the last tick fires at once.
   constexpr uint64_t kClockTick = 10000;
-  const uint64_t now = XSystemClock::to_file_time(XSystemClock::now());
+  const uint64_t now = xe_guest_system_time();
   const uint64_t last_tick = now - now % kClockTick;
   const uint64_t due = due_time < 0
                            ? last_tick + (0 - static_cast<uint64_t>(due_time))
@@ -111,14 +108,8 @@ X_STATUS XTimer::SetTimer(int64_t due_time, uint32_t period_ms,
   if (due > last_tick) {
     expiry = (due + kClockTick - 1) / kClockTick * kClockTick;
   }
-  WinSystemClock::time_point due_tp =
-      date::clock_cast<WinSystemClock>(XSystemClock::from_file_time(expiry));
-
-  // Clamp past times before the host timers convert them.
-  auto now_wsc = WinSystemClock::now();
-  if (due_tp < now_wsc) {
-    due_tp = now_wsc;
-  }
+  // A date long past is now.
+  const uint64_t delay = expiry > now ? expiry - now : 0;
 
   // The previous expiry must not be able to queue the APC while it is reused.
   timer_->Cancel();
@@ -145,7 +136,7 @@ X_STATUS XTimer::SetTimer(int64_t due_time, uint32_t period_ms,
   periodic_ = period_ms != 0;
   const bool expires = routine || signal_ || dpc || guest_object();
   const bool result = timer_->Set(
-      due_tp, std::chrono::milliseconds(period_ms),
+      delay, period_ms,
       expires ? [](void* timer) { static_cast<XTimer*>(timer)->Expire(); }
               : xe::threading::TimerCallback(nullptr),
       this);
@@ -174,7 +165,7 @@ void XTimer::Expire() {
   }
   if (dpc_ || apc_thread_) {
     // The time it expired at is the system arguments of either.
-    const uint64_t time = xe::Clock::QueryGuestSystemTime();
+    const uint64_t time = xe_guest_system_time();
     const uint32_t low = uint32_t(time), high = uint32_t(time >> 32);
     if (dpc_) {
       kernel_state()->QueueDpc(dpc_, low, high);

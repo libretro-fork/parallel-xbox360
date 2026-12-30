@@ -8,6 +8,7 @@
  */
 
 #include "xenia/emulator.h"
+#include "libretro/core_clock.h"
 #include "xenia/kernel/xam/user_profile.h"
 
 #include <algorithm>
@@ -84,7 +85,7 @@ void UserTracker::UpdateTitle(UserProfile* user) {
       title_info = dashboard.GetTitleInfo(title_id);
     }
     if (title_info) {
-      title_info->last_played = Clock::QueryGuestSystemTime();
+      title_info->last_played = xe_guest_system_time();
       dashboard.Changed();
     }
   }
@@ -160,7 +161,7 @@ bool UserTracker::UnlockAchievement(uint64_t xuid, uint32_t achievement_id) {
 
   achievement->flags =
       achievement->flags | static_cast<uint32_t>(AchievementFlags::kAchieved);
-  achievement->unlock_time = Clock::QueryGuestSystemTime();
+  achievement->unlock_time = xe_guest_system_time();
   title_gpd->Changed();
   title_info->achievements_unlocked++;
   title_info->gamerscore_earned += spa_achievement->gamerscore;

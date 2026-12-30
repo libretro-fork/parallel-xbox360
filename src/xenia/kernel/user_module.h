@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_USER_MODULE_H_
 #define XENIA_KERNEL_USER_MODULE_H_
 
+#include <optional>
 #include <string>
 
 #include "xenia/cpu/export_resolver.h"

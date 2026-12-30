@@ -9,7 +9,7 @@
 
 #include "xenia/kernel/xiocompletion.h"
 
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xthread.h"
@@ -37,20 +37,19 @@ void XIOCompletion::QueueNotification(IONotification& notification) {
 
 bool XIOCompletion::WaitForNotification(uint64_t wait_ticks,
                                         IONotification* notify) {
-  auto ms = std::chrono::milliseconds(TimeoutTicksToMs(wait_ticks));
+  const uint64_t ms = TimeoutTicksToMs(wait_ticks);
 
   if (XThread::GetCurrentFiberThread()) {
     // Acquire at zero timeout and yield between polls, rather than blocking
     // the dispatch host thread.
     auto* scheduler = kernel_state()->guest_scheduler();
-    uint64_t deadline_ms = Clock::QueryHostUptimeMillis() + ms.count();
+    uint64_t deadline_ms = xe_clock_ms() + ms;
     while (true) {
-      auto poll = threading::Wait(notification_semaphore_.get(), false,
-                                  std::chrono::milliseconds(0));
+      auto poll = threading::Wait(notification_semaphore_.get(), false, 0);
       if (poll == threading::WaitResult::kSuccess) {
         break;
       }
-      if (Clock::QueryHostUptimeMillis() >= deadline_ms) {
+      if (xe_clock_ms() >= deadline_ms) {
         return false;
       }
       scheduler->BlockCurrentThread();

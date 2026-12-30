@@ -14,6 +14,7 @@
 #include <string_view>
 
 #include "xenia/base/logging.h"
+#include "libretro/core_clock.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -1153,7 +1154,6 @@ int_result_t NetDll_select_entry(dword_t caller, dword_t nfds,
     int32_t seconds = static_cast<int32_t>(timeout_ptr.as_array<int32_t>()[0]);
     int32_t microseconds =
         static_cast<int32_t>(timeout_ptr.as_array<int32_t>()[1]);
-    Clock::ScaleGuestDurationTimeval(&seconds, &microseconds);
     has_timeout = true;
     // Rounded up so it never waits less than asked.
     timeout_ms = uint64_t(std::max<int32_t>(seconds, 0)) * 1000 +
@@ -1170,12 +1170,11 @@ int_result_t NetDll_select_entry(dword_t caller, dword_t nfds,
     auto* scheduler = kernel_state()->guest_scheduler();
     uint64_t deadline_ms = 0;
     if (has_timeout) {
-      deadline_ms = Clock::QueryHostUptimeMillis() + timeout_ms;
+      deadline_ms = xe_clock_ms() + timeout_ms;
     }
     while (true) {
       ret = xe_net_sets_wait(&native, 0);
-      if (ret != 0 ||
-          (has_timeout && Clock::QueryHostUptimeMillis() >= deadline_ms)) {
+      if (ret != 0 || (has_timeout && xe_clock_ms() >= deadline_ms)) {
         break;
       }
       // A socket may have been closed since the last look.

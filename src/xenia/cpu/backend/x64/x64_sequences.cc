@@ -28,7 +28,7 @@
 #include <cstring>
 
 #include "xenia/base/assert.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/threading.h"
 #include "xenia/cpu/backend/x64/x64_emitter.h"
@@ -571,17 +571,10 @@ EMITTER_OPCODE_TABLE(OPCODE_LOAD_FP_EXCEPTIONS, LOAD_FP_EXCEPTIONS);
 // ============================================================================
 struct LOAD_CLOCK : Sequence<LOAD_CLOCK, I<OPCODE_LOAD_CLOCK, I64Op>> {
   static void Emit(X64Emitter& e, const EmitArgType& i) {
-    // When scaling is disabled and the raw clock source is selected, the code
-    // in the Clock class is actually just forwarding tick counts after one
-    // simple multiply and division. In that case we rather bake the scaling
-    // in here to cut extra function calls with CPU cache misses and stack
-    // frame overhead.
     e.CallNative(LoadClock);
     e.mov(i.dest, e.rax);
   }
-  static uint64_t LoadClock(void* raw_context) {
-    return Clock::QueryGuestTickCount();
-  }
+  static uint64_t LoadClock(void* raw_context) { return xe_guest_ticks(); }
 };
 EMITTER_OPCODE_TABLE(OPCODE_LOAD_CLOCK, LOAD_CLOCK);
 

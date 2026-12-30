@@ -11,6 +11,7 @@
 #define XENIA_KERNEL_XAM_USER_SETTINGS_H_
 
 #include <array>
+#include <optional>
 #include <set>
 #include <variant>
 #include <vector>

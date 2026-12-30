@@ -13,7 +13,7 @@
 #include <optional>
 
 #include "xenia/base/byte_stream.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/kernel/guest_scheduler.h"
@@ -205,16 +205,8 @@ void XObject::SetAttributes(uint32_t obj_attributes_ptr) {
   }
 }
 
-uint32_t XObject::TimeoutTicksToMs(int64_t timeout_ticks) {
-  if (timeout_ticks > 0) {
-    // NetDll_WSAWaitForMultipleEvents provides timeout in form of MS.
-    return (uint32_t)timeout_ticks;
-  } else if (timeout_ticks < 0) {
-    // Relative time.
-    return (uint32_t)(-timeout_ticks / 10000);  // Ticks -> MS
-  } else {
-    return 0;
-  }
+uint64_t XObject::TimeoutTicksToMs(int64_t timeout_ticks) {
+  return xe_guest_wait_ms(timeout_ticks, xe_guest_system_time());
 }
 
 namespace {
@@ -262,9 +254,9 @@ bool RunKernelApcsForHostWait(bool alertable) {
 }
 
 // What is left of a host wait's |deadline_ms| (absolute host uptime).
-std::chrono::milliseconds RemainingHostWait(uint64_t deadline_ms) {
-  const uint64_t now = Clock::QueryHostUptimeMillis();
-  return std::chrono::milliseconds(deadline_ms > now ? deadline_ms - now : 0);
+uint64_t RemainingHostWait(uint64_t deadline_ms) {
+  const uint64_t now = xe_clock_ms();
+  return deadline_ms > now ? deadline_ms - now : 0;
 }
 
 void WaitExit(XThread* self, X_KTHREAD* kthread, X_STATUS result) {
@@ -341,7 +333,7 @@ X_STATUS CooperativeWait(GuestScheduler* scheduler, XThread* self,
     if (parked && kernel_apc()) {
       return X_STATUS_KERNEL_APC;
     }
-    if (deadline_ms != 0 && Clock::QueryHostUptimeMillis() >= deadline_ms) {
+    if (deadline_ms != 0 && xe_clock_ms() >= deadline_ms) {
       return X_STATUS_TIMEOUT;
     }
     scheduler->BlockCurrentThread(deadline_ms, wait_epoch, alertable,
@@ -494,8 +486,7 @@ std::optional<X_STATUS> XObject::PollCooperativeWait(XThread* self, bool parked,
   if (!CooperativeMayAcquire(self)) {
     return std::nullopt;
   }
-  switch (xe::threading::Wait(GetWaitHandleForCurrentThread(0), alertable,
-                              std::chrono::milliseconds(0))) {
+  switch (xe::threading::Wait(GetWaitHandleForCurrentThread(0), alertable, 0)) {
     case xe::threading::WaitResult::kSuccess:
       if (global_lock.owns_lock()) {
         LeaveCooperativeWait(self);
@@ -531,10 +522,8 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode,
     // dispatch host thread.
     auto* scheduler = kernel_state()->guest_scheduler();
     auto* self = XThread::GetCurrentThread();
-    uint64_t deadline_ms = opt_timeout ? Clock::QueryHostUptimeMillis() +
-                                             Clock::ScaleGuestDurationMillis(
-                                                 TimeoutTicksToMs(*opt_timeout))
-                                       : 0;
+    uint64_t deadline_ms =
+        opt_timeout ? xe_clock_ms() + TimeoutTicksToMs(*opt_timeout) : 0;
     XObject* const wait_object = this;
     // A kernel APC leaves the wait, runs and the wait starts over.
     while (true) {
@@ -564,16 +553,13 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode,
     }
   }
 
-  auto timeout_ms =
-      opt_timeout ? std::chrono::milliseconds(Clock::ScaleGuestDurationMillis(
-                        TimeoutTicksToMs(*opt_timeout)))
-                  : std::chrono::milliseconds::max();
+  const uint64_t timeout_ms =
+      opt_timeout ? TimeoutTicksToMs(*opt_timeout) : xe::threading::kForever;
 
   X_KTHREAD* kthread = WaitEnter(wait_reason, processor_mode, alertable);
   xe::threading::WaitResult result;
-  const bool infinite = timeout_ms == std::chrono::milliseconds::max();
-  const uint64_t deadline_ms =
-      infinite ? 0 : Clock::QueryHostUptimeMillis() + timeout_ms.count();
+  const bool infinite = timeout_ms == xe::threading::kForever;
+  const uint64_t deadline_ms = infinite ? 0 : xe_clock_ms() + timeout_ms;
   // A kernel APC that woke the wait runs and the wait goes on, with the wait
   // handle resolved again in case the APC took ownership of the object.
   do {
@@ -582,10 +568,9 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode,
       // Infinite host wait, e.g. guest code running on the kernel dispatch
       // thread. Tripwire in slices so a deadlock names itself in the log.
       int waited_s = 0;
-      while (
-          (result = xe::threading::Wait(wait_handle, alertable ? true : false,
-                                        std::chrono::seconds(30))) ==
-          xe::threading::WaitResult::kTimeout) {
+      while ((result = xe::threading::Wait(wait_handle,
+                                           alertable ? true : false, 30000)) ==
+             xe::threading::WaitResult::kTimeout) {
         waited_s += 30;
         XELOGW("XObject::Wait: host thread has waited {}s on a {} (tid={:08X})",
                waited_s, static_cast<uint32_t>(type()),
@@ -632,10 +617,8 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
   if (XThread::GetCurrentFiberThread()) {
     auto* scheduler = wait_object->kernel_state()->guest_scheduler();
     auto* self = XThread::GetCurrentThread();
-    uint64_t deadline_ms = opt_timeout ? Clock::QueryHostUptimeMillis() +
-                                             Clock::ScaleGuestDurationMillis(
-                                                 TimeoutTicksToMs(*opt_timeout))
-                                       : 0;
+    uint64_t deadline_ms =
+        opt_timeout ? xe_clock_ms() + TimeoutTicksToMs(*opt_timeout) : 0;
     // A kernel APC leaves the wait, runs and the wait starts over, without
     // signaling again.
     bool signaled = false;
@@ -678,16 +661,13 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
     }
   }
 
-  auto timeout_ms =
-      opt_timeout ? std::chrono::milliseconds(Clock::ScaleGuestDurationMillis(
-                        TimeoutTicksToMs(*opt_timeout)))
-                  : std::chrono::milliseconds::max();
+  const uint64_t timeout_ms =
+      opt_timeout ? TimeoutTicksToMs(*opt_timeout) : xe::threading::kForever;
 
   X_KTHREAD* kthread = WaitEnter(wait_reason, processor_mode, alertable);
-  const uint64_t deadline_ms =
-      timeout_ms == std::chrono::milliseconds::max()
-          ? UINT64_MAX
-          : Clock::QueryHostUptimeMillis() + timeout_ms.count();
+  const uint64_t deadline_ms = timeout_ms == xe::threading::kForever
+                                   ? UINT64_MAX
+                                   : xe_clock_ms() + timeout_ms;
   auto result = xe::threading::SignalAndWait(
       signal_object->GetWaitHandle(),
       wait_object->GetWaitHandleForCurrentThread(0), alertable ? true : false,
@@ -698,7 +678,7 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
          RunKernelApcsForHostWait(alertable != 0)) {
     result = xe::threading::Wait(
         wait_object->GetWaitHandleForCurrentThread(0), alertable ? true : false,
-        deadline_ms == UINT64_MAX ? std::chrono::milliseconds::max()
+        deadline_ms == UINT64_MAX ? xe::threading::kForever
                                   : RemainingHostWait(deadline_ms));
   }
 
@@ -765,10 +745,8 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
     // host primitives' atomic acquire) and yield between polls. WaitMultiple is
     // static, so reach the scheduler through an object.
     auto* scheduler = objects[0]->kernel_state()->guest_scheduler();
-    uint64_t deadline_ms = opt_timeout ? Clock::QueryHostUptimeMillis() +
-                                             Clock::ScaleGuestDurationMillis(
-                                                 TimeoutTicksToMs(*opt_timeout))
-                                       : 0;
+    uint64_t deadline_ms =
+        opt_timeout ? xe_clock_ms() + TimeoutTicksToMs(*opt_timeout) : 0;
     auto* self = XThread::GetCurrentThread();
     // A kernel APC leaves the wait, runs and the wait starts over.
     while (true) {
@@ -823,8 +801,7 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
                 return X_STATUS_SUCCESS;
               }
               auto r = xe::threading::WaitAny(wait_handles, host_count,
-                                              alertable ? true : false,
-                                              std::chrono::milliseconds(0));
+                                              alertable ? true : false, 0);
               switch (r.first) {
                 case xe::threading::WaitResult::kSuccess: {
                   if (global_lock.owns_lock()) {
@@ -851,8 +828,7 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
               }
             }
             auto r = xe::threading::WaitAll(wait_handles, host_count,
-                                            alertable ? true : false,
-                                            std::chrono::milliseconds(0));
+                                            alertable ? true : false, 0);
             switch (r) {
               case xe::threading::WaitResult::kSuccess: {
                 uint32_t boost_increment = 0;
@@ -894,19 +870,16 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
     }
   }
 
-  auto timeout_ms =
-      opt_timeout ? std::chrono::milliseconds(Clock::ScaleGuestDurationMillis(
-                        TimeoutTicksToMs(*opt_timeout)))
-                  : std::chrono::milliseconds::max();
+  const uint64_t timeout_ms =
+      opt_timeout ? TimeoutTicksToMs(*opt_timeout) : xe::threading::kForever;
 
   X_KTHREAD* kthread = WaitEnter(wait_reason, processor_mode, alertable);
-  const uint64_t deadline_ms =
-      timeout_ms == std::chrono::milliseconds::max()
-          ? UINT64_MAX
-          : Clock::QueryHostUptimeMillis() + timeout_ms.count();
+  const uint64_t deadline_ms = timeout_ms == xe::threading::kForever
+                                   ? UINT64_MAX
+                                   : xe_clock_ms() + timeout_ms;
   // What is left of the wait after a kernel APC woke it.
   auto remaining = [&]() {
-    return deadline_ms == UINT64_MAX ? std::chrono::milliseconds::max()
+    return deadline_ms == UINT64_MAX ? xe::threading::kForever
                                      : RemainingHostWait(deadline_ms);
   };
   X_STATUS status;

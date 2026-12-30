@@ -1,7 +1,7 @@
 /* Native ABI fixture: real PPC JIT code, six libco dispatch CPUs and state I/O. */
 #include "xenia/emulator.h"
 #include "xenia/base/byte_stream.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
 #include "xenia/cpu/raw_module.h"
@@ -41,13 +41,13 @@ int main() {
   }
   CHECK(scheduler->WaitUntilPaused(2000000));
   scheduler->SetPaused(false);
-  uint64_t deadline = xe::Clock::QueryHostUptimeMillis() + 5000;
+  uint64_t deadline = xe_clock_ms() + 5000;
   for (;;) {
     bool all = true;
     for (unsigned i = 0; i < 6; ++i)
       all = all && xe::load_and_swap<uint32_t>(memory->TranslateVirtual(data + i * 16)) != 0;
     if (all) break;
-    CHECK(xe::Clock::QueryHostUptimeMillis() < deadline);
+    CHECK(xe_clock_ms() < deadline);
   }
   scheduler->SetPaused(true);
   CHECK(scheduler->WaitUntilPaused(2000000));
@@ -98,13 +98,13 @@ int main() {
   }
   std::free(snapshot);
   scheduler->SetPaused(false);
-  deadline = xe::Clock::QueryHostUptimeMillis() + 5000;
+  deadline = xe_clock_ms() + 5000;
   for (;;) {
     bool all = true;
     for (unsigned i = 0; i < 6; ++i)
       all = all && xe::load_and_swap<uint32_t>(memory->TranslateVirtual(data + i * 16)) > saved_counts[i];
     if (all) break;
-    CHECK(xe::Clock::QueryHostUptimeMillis() < deadline);
+    CHECK(xe_clock_ms() < deadline);
   }
   scheduler->SetPaused(true);
   CHECK(scheduler->WaitUntilPaused(2000000));
@@ -112,7 +112,7 @@ int main() {
     xe::store_and_swap<uint32_t>(memory->TranslateVirtual(data + i * 16 + 4), 1);
   scheduler->SetPaused(false);
   for (auto& thread : threads) {
-    CHECK(xe::threading::Wait(thread->wait_handle(), false, std::chrono::seconds(5)) == xe::threading::WaitResult::kSuccess);
+    CHECK(xe::threading::Wait(thread->wait_handle(), false, 5000) == xe::threading::WaitResult::kSuccess);
     thread->ReleaseHandle();
     thread.reset();
   }

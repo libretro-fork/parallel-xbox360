@@ -141,7 +141,7 @@ static uint32_t Packet3(uint32_t opcode, uint32_t count) { return 3u << 30 | (co
 static bool Reaches(uint32_t to) {
   for (unsigned i = 0; i < 5000; ++i) {
     if (Read(memory) == to) return true;
-    xe::threading::Sleep(std::chrono::milliseconds(1));
+    xe::threading::SleepMs(1);
   }
   return false;
 }
@@ -336,7 +336,7 @@ static void TestReports() {
   answers = true;
   CHECK(RunMarked({}));
   for (unsigned i = 0; i < 1000 && (Passed(0, 1) != 42 || Passed(2, 3)); ++i)
-    xe::threading::Sleep(std::chrono::milliseconds(1));
+    xe::threading::SleepMs(1);
   CHECK(Passed(0, 1) == 42 && Passed(1, 2) == 7 && Passed(2, 3) == 0);
   drawn.clear();
 }
@@ -431,7 +431,7 @@ static void Test(const fs::path&) {
       position = (position + 1) % kRingWords;
     }
     gpu->Kick(position);
-    xe::threading::Sleep(std::chrono::milliseconds(20));
+    xe::threading::SleepMs(20);
   }
   graphics.Shutdown();
 }

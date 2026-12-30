@@ -11,7 +11,7 @@
 
 #include <algorithm>
 
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 
@@ -42,7 +42,7 @@ uint64_t DriveTiming::Reserve(const Entry* entry, uint64_t offset,
   head_offset_ = offset + length;
   const double ms = (seek ? kSeekMs : 0.0) + double(length) / kBytesPerMs;
 
-  const double now = double(Clock::QueryHostUptimeMillis());
+  const double now = double(xe_clock_ms());
   // Past the cap this moves the queue backwards, deliberately dropping what an
   // in-flight request still had reserved.
   const double start =

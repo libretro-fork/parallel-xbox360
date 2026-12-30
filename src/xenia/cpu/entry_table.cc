@@ -62,7 +62,7 @@ EntryStatus EntryTable::GetOrCreate(uint32_t address, Entry** out_entry) {
         }
       } else {
         // No eventcount to be had: as before it.
-        xe::threading::Sleep(std::chrono::microseconds(10));
+        xe::threading::SleepUs(10);
       }
       global_lock.lock();
     }

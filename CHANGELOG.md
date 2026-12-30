@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Time is in C89 (`libretro/core_clock.h`), and the title's clock runs at its speed however often it is read.
+  - Outside Windows each reading dropped what it rounded off. A title that waits by looking at the clock had time pass at three quarters of its speed, so it waited a third too long. It is worked out from the start each time now.
+  - Reading it takes no lock, so threads no longer wait for each other to know what time it is. A reading takes 26 nanoseconds on the machine it was measured on, where it took 41.
+  - The interrupt time a title sees is its own, from its start, and stands still while it is paused. It was the host's, which goes on, and on Windows it moved only with the host's clock interrupt.
+  - A wait or a delay until a date lasts until then. The date was taken for a number of milliseconds by a wait, and for no time at all by a delay.
+  - A title's timers no longer move when the host's date is set on Windows.
+  - Waits, sleeps and timers are given plain numbers. The vendored date library is gone, and so is the time scale, which was always 1.
+- What pauses the title when the frontend stops running it wakes ten times a second, not forty, and takes no lock to be stopped.
 - Files of the host that titles write to, and what is done to their names, are in C89 (`libretro/core_host_file.h`), with one behavior on every host. An open one takes no memory of its own.
   - A file or folder no longer keeps its path on the host. It is the device's and its own from there, so a folder that is renamed changes nothing below it on that account.
   - Listing a folder makes no path for each file in it, and a link that leads back is told by what it leads to, not by the text of its path.

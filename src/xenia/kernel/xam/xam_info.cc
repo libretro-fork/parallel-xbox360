@@ -9,7 +9,7 @@
 
 #include <thread>
 
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -782,7 +782,7 @@ void Sleep_entry(dword_t dwMilliseconds) {
 DECLARE_XAM_EXPORT1(Sleep, kNone, kImplemented);
 
 // https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount
-dword_result_t GetTickCount_entry() { return Clock::QueryGuestUptimeMillis(); }
+dword_result_t GetTickCount_entry() { return xe_guest_uptime_ms(); }
 DECLARE_XAM_EXPORT1(GetTickCount, kNone, kImplemented);
 
 dword_result_t RtlSetLastNTError_entry(dword_t error_code) {
@@ -1101,7 +1101,7 @@ dword_result_t QueryPerformanceFrequency_entry(lpqword_t query) {
   if (!query) {
     return 0;
   }
-  uint64_t result = Clock::guest_tick_frequency();
+  uint64_t result = XE_GUEST_TICKS_PER_SECOND;
   *query = static_cast<uint32_t>(result);
   return 1;
 }
@@ -1111,7 +1111,7 @@ void GetSystemTimeAsFileTime_entry(lpqword_t time_ptr,
                                    const ppc_context_t& ctx) {
   if (time_ptr) {
     uint32_t ts_bundle = ctx->kernel_state->GetKeTimestampBundle();
-    uint64_t time = Clock::QueryGuestSystemTime();
+    uint64_t time = xe_guest_system_time();
     ctx->TranslateVirtual<X_TIME_STAMP_BUNDLE*>(ts_bundle)->system_time =
         xe::byte_swap(time);
     *time_ptr = time;

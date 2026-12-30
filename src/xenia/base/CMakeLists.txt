@@ -12,7 +12,7 @@ if(_base_exclude AND _base_srcs)
 endif()
 target_link_libraries(xenia-base PUBLIC fmt retro-common)
 target_include_directories(xenia-base PRIVATE "${PROJECT_SOURCE_DIR}/third_party/Vulkan-Headers/include")
-target_sources(xenia-base PRIVATE "${PROJECT_SOURCE_DIR}/libretro/core_timer_queue.c" "${PROJECT_SOURCE_DIR}/libretro/core_waitable.c" "${PROJECT_SOURCE_DIR}/libretro/core_dpc_queue.c" "${PROJECT_SOURCE_DIR}/libretro/core_dir_list.c" "${PROJECT_SOURCE_DIR}/libretro/core_host_file.c" "${PROJECT_SOURCE_DIR}/libretro/core_vblank.c"
+target_sources(xenia-base PRIVATE "${PROJECT_SOURCE_DIR}/libretro/core_clock.c" "${PROJECT_SOURCE_DIR}/libretro/core_timer_queue.c" "${PROJECT_SOURCE_DIR}/libretro/core_waitable.c" "${PROJECT_SOURCE_DIR}/libretro/core_dpc_queue.c" "${PROJECT_SOURCE_DIR}/libretro/core_dir_list.c" "${PROJECT_SOURCE_DIR}/libretro/core_host_file.c" "${PROJECT_SOURCE_DIR}/libretro/core_vblank.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_arena.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_bitmap.c"
   "${PROJECT_SOURCE_DIR}/libretro/core_page_heap.c"

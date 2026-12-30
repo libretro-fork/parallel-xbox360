@@ -9,7 +9,7 @@
 
 #include "xenia/gpu/texture_cache.h"
 
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -171,7 +171,7 @@ void TextureCache::ClearCache() { DestroyAllTextures(); }
 void TextureCache::CompletedSubmissionUpdated(
     uint64_t completed_submission_index) {
   // If memory usage is too high, destroy unused textures.
-  uint64_t current_time = xe::Clock::QueryHostUptimeMillis();
+  uint64_t current_time = xe_clock_ms();
   // texture_cache_memory_limit_render_to_texture is assumed to be included in
   // texture_cache_memory_limit_soft and texture_cache_memory_limit_hard, at 1x,
   // so subtracting 1 from the scale.
@@ -222,7 +222,7 @@ void TextureCache::CompletedSubmissionUpdated(
 void TextureCache::BeginSubmission(uint64_t new_submission_index) {
   assert_true(new_submission_index > current_submission_index_);
   current_submission_index_ = new_submission_index;
-  current_submission_time_ = xe::Clock::QueryHostUptimeMillis();
+  current_submission_time_ = xe_clock_ms();
 }
 
 void TextureCache::BeginFrame() {

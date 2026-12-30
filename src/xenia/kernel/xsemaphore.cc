@@ -125,8 +125,7 @@ void XSemaphore::SyncFromGuest() {
       int32_t delta = host_count_ - guest_count;
       int32_t drained = 0;
       while (drained < delta &&
-             xe::threading::Wait(semaphore_.get(), false,
-                                 std::chrono::milliseconds(0)) ==
+             xe::threading::Wait(semaphore_.get(), false, 0) ==
                  xe::threading::WaitResult::kSuccess) {
         ++drained;
       }
@@ -146,9 +145,8 @@ bool XSemaphore::Save(ByteStream* stream) {
 
   // Get the free number of slots from the semaphore.
   uint32_t free_count = 0;
-  while (
-      threading::Wait(semaphore_.get(), false, std::chrono::milliseconds(0)) ==
-      threading::WaitResult::kSuccess) {
+  while (threading::Wait(semaphore_.get(), false, 0) ==
+         threading::WaitResult::kSuccess) {
     free_count++;
   }
 

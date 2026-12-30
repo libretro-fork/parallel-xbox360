@@ -25,7 +25,7 @@
 #include "libretro/core_address_table.h"
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/assert.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/literals.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -172,8 +172,7 @@ class CodeCacheBase : public CodeCache {
   // Virtual so that platform-specific derived classes (Win32/POSIX) can
   // override and chain up to add unwind registration.
   virtual bool Initialize() {
-    file_name_ =
-        fmt::format("xenia_code_cache_{}", Clock::QueryHostTickCount());
+    file_name_ = fmt::format("xenia_code_cache_{}", xe_clock_ns());
     mapping_ = xe::memory::CreateFileMappingHandle(
         file_name_, kGeneratedCodeSize,
         xe::memory::PageAccess::kExecuteReadWrite, false);

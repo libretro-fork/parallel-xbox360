@@ -388,7 +388,7 @@ dword_result_t XMADisableContext_entry(lpvoid_t context_ptr, dword_t wait) {
     // Retry the non-blocking form, since taking the decoder lock would stall
     // every guest thread sharing this dispatch thread.
     while (!decoder->BlockOnContext(context_ptr, true)) {
-      GuestScheduler::SpinYield(std::chrono::milliseconds(1));
+      GuestScheduler::SpinYield(1);
     }
   } else if (!decoder->BlockOnContext(context_ptr, !wait)) {
     result = X_E_FALSE;
@@ -407,7 +407,7 @@ dword_result_t XMABlockWhileInUse_entry(lpvoid_t context_ptr) {
     if (!context.work_buffer_ptr) {
       break;
     }
-    GuestScheduler::SpinYield(std::chrono::milliseconds(1));
+    GuestScheduler::SpinYield(1);
   } while (true);
   return 0;
 }

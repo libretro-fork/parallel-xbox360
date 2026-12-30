@@ -70,7 +70,7 @@ template <typename T>
 static bool Soon(T condition) {
   for (unsigned i = 0; i < 5000; ++i) {
     if (condition()) return true;
-    xe::threading::Sleep(std::chrono::milliseconds(1));
+    xe::threading::SleepMs(1);
   }
   return false;
 }
@@ -145,9 +145,9 @@ static void TestNothing(uint32_t a) {
   Make(a, {"none.mp3", "noise"});
   for (unsigned i = 0; i < 2; ++i) {
     CHECK(!Send(0x00070002, {kGame, a, Get32(scratch + 0x100) + i}));
-    xe::threading::Sleep(std::chrono::milliseconds(50));
+    xe::threading::SleepMs(50);
     const std::clock_t before = std::clock();
-    xe::threading::Sleep(std::chrono::milliseconds(300));
+    xe::threading::SleepMs(300);
     CHECK(std::clock() - before < CLOCKS_PER_SEC / 10);  // it was tried once
     CHECK(!State());
   }
@@ -196,7 +196,7 @@ static void TestPause(uint32_t a) {
     CHECK(!Send(0x00070005, {kGame}) && Soon([] { return State() == 2; }));
     CHECK(Soon([] { return device_paused.load(); }));
     const unsigned heard = frames_heard;
-    xe::threading::Sleep(std::chrono::milliseconds(20));
+    xe::threading::SleepMs(20);
     CHECK(State() == 2 && frames_heard == heard);
     CHECK(!Send(0x00070003, {kGame}));
     CHECK(Soon([heard] { return frames_heard != heard; }));
@@ -214,7 +214,7 @@ static void TestEnd(uint32_t a) {
   const unsigned made = drivers_made;
   CHECK(!Send(0x00070002, {kGame, a, 0}));
   CHECK(Soon([] { return frames_heard >= 155 * 1152 && !State() && !Current(); }));
-  xe::threading::Sleep(std::chrono::milliseconds(50));
+  xe::threading::SleepMs(50);
   CHECK(!State() && frames_heard <= 160 * 1152 && drivers_made == made + 1);
   CHECK(!Send(0x00070013, {kGame, a}));
   Repeat(true);

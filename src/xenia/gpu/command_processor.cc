@@ -17,7 +17,7 @@
 #include "libretro/core_draw_stats.h"
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/byte_stream.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
@@ -310,7 +310,7 @@ void CommandProcessor::WorkerThreadMain() {
         if (loop_count > 500) {
           constexpr int wait_time_ms = 2;
           xe::threading::Wait(write_ptr_index_event_.get(), true,
-                              std::chrono::milliseconds(wait_time_ms));
+                              wait_time_ms);
           // Strict ZPD may still owe the guest a report it's spinning on with
           // nothing left in the ring.
           if (zpd_.awaited) {
@@ -1058,7 +1058,7 @@ void CommandProcessor::PrepareZPDForWait() {
     return;
   }
 
-  const uint64_t now_ms = Clock::QueryHostUptimeMillis();
+  const uint64_t now_ms = xe_clock_ms();
   if (!zpd_.stuck_since_ms) {
     zpd_.stuck_since_ms = now_ms;
     return;
@@ -1072,7 +1072,7 @@ void CommandProcessor::PrepareZPDForWait() {
 
 void CommandProcessor::PumpPendingRetire() {
   if (zpd_.count) {
-    xe_zpd_retire(&zpd_, Clock::QueryHostUptimeMillis(),
+    xe_zpd_retire(&zpd_, xe_clock_ms(),
                   kFastZPDRetireDeadlineMs);
   }
 }

@@ -32,21 +32,20 @@ static bool await_call(test_state *state, int wanted) {
 
 int main() {
   using namespace xe::threading;
-  using clock = TimerClock;
   test_state state;
   CHECK(retro_eventcount_init(&state.changed));
-  auto retained = QueueTimerOnce([](void *) { CHECK(false); }, nullptr,
-                                clock::now() + std::chrono::hours(1));
+  auto retained = QueueTimer([](void *) { CHECK(false); }, nullptr,
+                                INT64_C(3600000000));
   CHECK(retained);
   CHECK(PauseTimerQueueForState(2000000));
   for (unsigned i = 0; i < 2000; ++i) {
-    state.self = QueueTimerRecurring([](void *context) {
+    state.self = QueueTimer([](void *context) {
       test_state *value = static_cast<test_state *>(context);
       value->self.Disarm();
       value->self.Disarm();
       retro_atomic_fetch_add_int(&value->calls, 1);
       retro_eventcount_notify(&value->changed);
-    }, &state, clock::now(), std::chrono::microseconds(1));
+    }, &state, 0, 1);
     CHECK(state.self);
     CHECK(retro_atomic_load_acquire_int(&state.calls) == static_cast<int>(i));
     ResumeTimerQueueFromState();

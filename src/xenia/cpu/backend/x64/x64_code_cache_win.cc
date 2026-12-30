@@ -13,7 +13,7 @@
 #include <cstring>
 
 #include "xenia/base/assert.h"
-#include "xenia/base/clock.h"
+#include "libretro/core_clock.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/memory.h"
