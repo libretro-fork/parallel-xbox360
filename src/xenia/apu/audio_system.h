@@ -14,7 +14,6 @@
 #include "libretro/core_state_control.h"
 #include "libretro/core_apu_clients.h"
 #include <retro_atomic.h>
-#include <mutex>
 
 #include "xenia/base/mutex.h"
 #include "xenia/base/threading.h"
@@ -104,9 +103,8 @@ class AudioSystem {
   retro_atomic_int_t worker_running_{0};
   kernel::object_ref<kernel::XHostThread> worker_thread_;
 
-  // Binding metadata and SPSC submissions remain serialized. Guest callbacks
-  // execute outside this lock; their lifetime uses generation-checked leases.
-  std::mutex clients_mutex_;
+  // Who reserved a slot writes it before he publishes it, and it is read for as
+  // long as the client's callback or a frame for its driver holds it.
   std::unique_ptr<xe_apu_clients,decltype(&xe_apu_clients_free)> client_lifetimes_{
       nullptr,&xe_apu_clients_free};
   static constexpr size_t kMaximumClientCount = XE_APU_CLIENT_COUNT;
@@ -115,7 +113,6 @@ class AudioSystem {
     uint32_t callback = 0;
     uint32_t callback_arg = 0;
     uint32_t wrapped_callback_arg = 0;
-    uint64_t next_pump_us = 0;
     retro_atomic_int_t frames_submitted{0};
     retro_atomic_int_t frames_processed{0};
     retro_atomic_int_t frames_dropped{0};

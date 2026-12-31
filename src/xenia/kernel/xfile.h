@@ -12,7 +12,6 @@
 
 #include <atomic>
 #include <functional>
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -170,6 +169,7 @@ class XFile : public XObject {
 
   // How its device takes calls that block.
   GuestScheduler::BlockingCallClass io_call_class() const;
+  GuestScheduler::CallLane* io_lane() { return &io_lane_; }
   // Cleared at issue, as NT clears the file object event, so a wait on the
   // handle cannot return on an earlier request's completion.
   void ResetWaitState() { async_event_.Reset(); }
@@ -222,8 +222,7 @@ class XFile : public XObject {
   // Holds the request open until |deadline_ms| by parking the calling fiber.
   void AwaitDriveTime(uint64_t deadline_ms);
 
-  // Bodies run on an I/O worker via RunSynchronousIo. All take file_lock_
-  // themselves except ReadInternal, which runs under one its caller holds.
+  // Bodies run on an I/O worker via RunSynchronousIo.
   X_STATUS ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_length,
                         uint64_t byte_offset, uint32_t* out_bytes_read,
                         uint32_t apc_context, bool notify_completion);
@@ -242,7 +241,8 @@ class XFile : public XObject {
   // wait after a completion returns until the next request clears it.
   threading::Event async_event_{true, false};
 
-  mutable std::mutex file_lock_;
+  // One request at a time, in the order they came. The bodies above run in it.
+  GuestScheduler::CallLane io_lane_{this};
   // Told of each request, from any thread. One that is in the list stays there
   // for as long as the file does.
   struct CompletionPort {
@@ -254,8 +254,7 @@ class XFile : public XObject {
 
   // TODO(benvanik): create flags, open state, etc.
 
-  // Atomic rather than under file_lock_, so querying the position while a read
-  // is offloaded does not stall the calling fiber's dispatch thread.
+  // Atomic, as it is asked for while a read runs on a worker.
   std::atomic<uint64_t> position_ = 0;
 
   xe::filesystem::WildcardEngine find_engine_;

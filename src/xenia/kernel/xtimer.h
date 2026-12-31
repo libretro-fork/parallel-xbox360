@@ -10,7 +10,7 @@
 #ifndef XENIA_KERNEL_XTIMER_H_
 #define XENIA_KERNEL_XTIMER_H_
 
-#include <mutex>
+#include <retro_atomic.h>
 
 #include "xenia/base/threading.h"
 #include "xenia/kernel/xobject.h"
@@ -38,33 +38,36 @@ class XTimer : public XObject {
   X_STATUS Cancel();
 
   // Disarms every timer so none fires into a kernel being torn down.
-  static void CancelAll();
+  static void CancelAll(KernelState* kernel_state);
 
  protected:
   xe::threading::WaitHandle* GetWaitHandle() override { return &signal_; }
 
  private:
-  // Callers must cancel the host timer first.
-  void RemoveApc();
+  // The timer as it was set once: the host's timer and what its expiry does.
+  // Whoever takes it out of |setting_| ends it, so no two do.
+  struct Setting {
+    XTimer* timer = nullptr;
+    xe::threading::TimerRef host;
+    bool periodic = false;
+    uint32_t dpc = 0;
+    // Reused across expiries like the KAPC a KTIMER embeds.
+    uint32_t apc = 0;
+    object_ref<XThread> apc_thread;
+  };
+  Setting* TakeSetting(retro_atomic_ptr_t* from) {
+    return static_cast<Setting*>(retro_atomic_exchange_ptr(from, nullptr));
+  }
+  // Waits for an expiry that runs, which takes no lock its callers can hold.
+  void End(Setting* setting);
+  void Free(Setting* setting);
   // On the timer queue's thread.
-  void Expire();
+  void Expire(const Setting& setting);
 
-  xe::threading::TimerRef timer_;
   // Set by the expiry, so a waiter it wakes finds it signaled.
   xe::threading::Event signal_{true, false};
-  std::mutex timer_lock_;
-
-  // Reused across expiries like the KAPC a KTIMER embeds.
-  uint32_t apc_ptr_ = 0;
-  object_ref<XThread> apc_thread_;
-
-  // What an expiry does besides. Only changed while the host timer is not set.
-  uint32_t dpc_ = 0;
-  bool periodic_ = false;
-
-  // Of the timers there are, under a lock of their own.
-  XTimer* next_live_ = nullptr;
-  XTimer* previous_live_ = nullptr;
+  retro_atomic_ptr_t setting_;
+  retro_atomic_ptr_t spare_;  // one that ended, for the next
 };
 
 }  // namespace kernel

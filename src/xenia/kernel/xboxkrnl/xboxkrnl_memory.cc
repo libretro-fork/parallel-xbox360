@@ -10,13 +10,12 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
-#include <mutex>
-#include <unordered_map>
-#include <vector>
 
 #include "libretro/core_segment_pages.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/mutex.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/cpu/xex_module.h"
 #include "xenia/kernel/kernel_state.h"
@@ -734,18 +733,15 @@ dword_result_t MmGetPhysicalAddress_entry(dword_t base_address) {
 }
 DECLARE_XBOXKRNL_EXPORT1(MmGetPhysicalAddress, kMemory, kImplemented);
 
-// A segment array mapping of scattered pages, by the base of its copy.
-struct SegmentArrayCopy {
-  std::vector<uint32_t> pages;
-  // What the mapped bytes held when locked, empty for a read-only mapping.
-  std::vector<uint8_t> original;
-};
-static std::mutex segment_array_mutex;
-static std::unordered_map<uint32_t, SegmentArrayCopy> segment_array_copies;
+// The mappings of scattered pages there are. Under the global critical region.
+static xe_segment_copy* segment_copies = nullptr;
 
 void xeMmForgetSegmentArrays() {
-  std::lock_guard<std::mutex> lock(segment_array_mutex);
-  segment_array_copies.clear();
+  auto global_lock = xe::global_critical_region::AcquireDirect();
+  while (xe_segment_copy* const copy = segment_copies) {
+    segment_copies = copy->next;
+    std::free(copy);
+  }
 }
 
 // Checked before a copy touches a page, as a page the guest cannot access would
@@ -776,76 +772,68 @@ dword_result_t MmLockAndMapSegmentArray_entry(dword_t unk0,
   if (xe_segment_pages_contiguous(listed, page_count)) {
     return xe_segment_page(listed, 0);
   }
-  std::vector<uint32_t> pages(page_count);
-  for (uint32_t i = 0; i < page_count; ++i) {
-    pages[i] = xe_segment_page(listed, i);
-  }
   // Scattered pages have no contiguous alias in the guest address space, so the
   // caller works on a copy, which goes back on unmap unless it was read-only.
   auto memory = kernel_memory();
-  for (uint32_t page : pages) {
+  for (uint32_t i = 0; i < page_count; ++i) {
+    const uint32_t page = xe_segment_page(listed, i);
     if (!SegmentPageAccessible(memory, page, !read_only)) {
       XELOGE("MmLockAndMapSegmentArray: page {:08X} is not accessible", page);
       return 0;
     }
   }
-  const uint32_t copy = memory->SystemHeapAlloc(page_count << 12, 0x1000);
-  if (!copy) {
+  xe_segment_copy* const copy =
+      xe_segment_copy_new(listed, page_count, read_only ? 0 : uint32_t(length));
+  const uint32_t address =
+      copy ? memory->SystemHeapAlloc(page_count << 12, 0x1000) : 0;
+  if (!address) {
     XELOGE("MmLockAndMapSegmentArray: no memory to copy {} pages", page_count);
+    std::free(copy);
     return 0;
   }
+  uint8_t* const bytes = memory->TranslateVirtual(address);
   for (uint32_t i = 0; i < page_count; ++i) {
-    std::memcpy(memory->TranslateVirtual(copy + (i << 12)),
-                memory->TranslateVirtual(pages[i]), 0x1000);
+    std::memcpy(bytes + (size_t(i) << 12),
+                memory->TranslateVirtual(copy->pages[i]), 0x1000);
   }
-  SegmentArrayCopy entry;
-  entry.pages = std::move(pages);
-  if (!read_only) {
-    const uint8_t* bytes = memory->TranslateVirtual(copy);
-    entry.original.assign(bytes, bytes + length);
-  }
-  std::lock_guard<std::mutex> lock(segment_array_mutex);
-  segment_array_copies[copy] = std::move(entry);
-  return copy;
+  std::memcpy(xe_segment_copy_original(copy), bytes, copy->length);
+  copy->address = address;
+  auto global_lock = xe::global_critical_region::AcquireDirect();
+  copy->next = segment_copies;
+  segment_copies = copy;
+  return address;
 }
 DECLARE_XBOXKRNL_EXPORT2(MmLockAndMapSegmentArray, kMemory, kImplemented,
                          kSketchy);
 
 void MmUnlockAndUnmapSegmentArray_entry(dword_t base_address) {
-  SegmentArrayCopy entry;
+  xe_segment_copy* copy;
   {
-    std::lock_guard<std::mutex> lock(segment_array_mutex);
-    auto it = segment_array_copies.find(base_address);
-    // A contiguous mapping is the pages themselves.
-    if (it == segment_array_copies.end()) {
-      return;
-    }
-    entry = std::move(it->second);
-    segment_array_copies.erase(it);
+    auto global_lock = xe::global_critical_region::AcquireDirect();
+    copy = xe_segment_copy_take(&segment_copies, base_address);
+  }
+  // A contiguous mapping is the pages themselves.
+  if (!copy) {
+    return;
   }
   auto memory = kernel_memory();
   // Only the bytes the caller changed go back, so other writes to the pages
   // since the lock stay.
-  const uint32_t length = static_cast<uint32_t>(entry.original.size());
-  for (uint32_t offset = 0; offset < length; offset += 0x1000) {
-    const uint32_t size = std::min(length - offset, 0x1000u);
+  const uint8_t* const original = xe_segment_copy_original(copy);
+  for (uint32_t offset = 0; offset < copy->length; offset += 0x1000) {
+    const uint32_t size = std::min(copy->length - offset, 0x1000u);
     const uint8_t* now = memory->TranslateVirtual(base_address + offset);
-    const uint8_t* was = entry.original.data() + offset;
-    if (!std::memcmp(now, was, size)) {
+    if (!std::memcmp(now, original + offset, size)) {
       continue;
     }
     // Freed since the lock, so nothing is left to write back to.
-    const uint32_t page_address = entry.pages[offset >> 12];
-    if (!SegmentPageAccessible(memory, page_address, true)) {
-      continue;
-    }
-    uint8_t* page = memory->TranslateVirtual(page_address);
-    for (uint32_t i = 0; i < size; ++i) {
-      if (now[i] != was[i]) {
-        page[i] = now[i];
-      }
+    const uint32_t page = copy->pages[offset >> 12];
+    if (SegmentPageAccessible(memory, page, true)) {
+      xe_segment_copy_changes(memory->TranslateVirtual(page), now,
+                              original + offset, size);
     }
   }
+  std::free(copy);
   memory->SystemHeapFree(base_address);
 }
 DECLARE_XBOXKRNL_EXPORT2(MmUnlockAndUnmapSegmentArray, kMemory, kImplemented,

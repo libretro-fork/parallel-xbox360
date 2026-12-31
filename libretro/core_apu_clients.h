@@ -26,6 +26,13 @@ int xe_apu_clients_active(const xe_apu_clients *table,unsigned index,uint64_t *t
  * 0 if live, -1 for a stale/invalid lease. No callback-side cleanup is required.
  * Claim ownership before cleanup; finish only after the resources are released. */
 int xe_apu_clients_acquire(xe_apu_clients *table,unsigned index,uint64_t *token);
+/* The same, of @token's generation only. */
+int xe_apu_clients_acquire_token(xe_apu_clients *table,unsigned index,uint64_t token);
+/* A frame for the driver. The driver is there from a begin that returned 1 to
+ * its end, and nobody else submits to it. A second one waits for the first.
+ * Begin returns 0 for a client that is not active. End as release. */
+int xe_apu_clients_submit_begin(xe_apu_clients *table,unsigned index,uint64_t *token);
+int xe_apu_clients_submit_end(xe_apu_clients *table,unsigned index,uint64_t token);
 int xe_apu_clients_release(xe_apu_clients *table,unsigned index,uint64_t token);
 int xe_apu_clients_retire(xe_apu_clients *table,unsigned index,uint64_t *token);
 int xe_apu_clients_claim_cleanup(xe_apu_clients *table,unsigned index,uint64_t token);

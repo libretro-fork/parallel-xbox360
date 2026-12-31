@@ -42,6 +42,8 @@ static thread_local int t_current_cpu = -1;
 // Set while a shared I/O worker is inside a queued call, so code reached from
 // it can tell it is not on a guest thread.
 static thread_local bool t_in_blocking_call = false;
+// The lane of the call that runs on this thread.
+static thread_local GuestScheduler::CallLane* t_call_lane = nullptr;
 
 // Off a dispatch thread there is no CPU to index, so the caller must bail.
 static bool OnDispatchThread(const char* what) {
@@ -854,12 +856,110 @@ void GuestScheduler::ReturnPostedMemory(void* memory) {
 }
 
 void GuestScheduler::PostHostCallRecord(HostCall* call,
-                                        BlockingCallClass call_class) {
+                                        BlockingCallClass call_class,
+                                        CallLane* lane) {
   call->message.context = call;
   xe_pause_gate_work_begin(pause_gate_);
+  if (lane) {
+    if (AddToLane(lane, call, call_class)) {
+      PostLane(lane);
+    }
+    return;
+  }
   if (!EnqueueBlockingCall(call, call_class)) {
     RunBlockingCall(call);
   }
+}
+
+bool GuestScheduler::AddToLane(CallLane* lane, HostCall* call,
+                               BlockingCallClass call_class) {
+  if (!xe_call_lane_add(&lane->calls, &call->message.link)) {
+    return false;
+  }
+  lane->owner->Retain();
+  lane->scheduler = this;
+  lane->call_class = call_class;
+  return true;
+}
+
+void GuestScheduler::PostLane(CallLane* lane) {
+  // Nobody looks at the record of the last one any more, as it was entered.
+  lane->runner.invoke = &RunLane;
+  lane->runner.drop = &DropLane;
+  lane->runner.context = lane;
+  PostHostCallRecord(&lane->runner, lane->call_class);
+}
+
+static GuestScheduler::HostCall* NextInLane(GuestScheduler::CallLane* lane) {
+  return static_cast<GuestScheduler::HostCall*>(
+      reinterpret_cast<xe_io_message*>(xe_call_lane_first(&lane->calls))
+          ->context);
+}
+
+bool GuestScheduler::RunNextInLane(CallLane* lane) {
+  CallLane* const previous = t_call_lane;
+  t_call_lane = lane;
+  RunBlockingCall(NextInLane(lane));
+  t_call_lane = previous;
+  return xe_call_lane_done(&lane->calls) != 0;
+}
+
+void GuestScheduler::RunLane(void* context) {
+  auto* const lane = static_cast<CallLane*>(context);
+  XObject* const owner = lane->owner;
+  while (lane->scheduler->RunNextInLane(lane)) {
+  }
+  owner->Release();
+}
+
+void GuestScheduler::DropLane(void* context) {
+  auto* const lane = static_cast<CallLane*>(context);
+  XObject* const owner = lane->owner;
+  do {
+    DropCall(NextInLane(lane));
+  } while (xe_call_lane_done(&lane->calls));
+  owner->Release();
+}
+
+void GuestScheduler::RunHostCall(BlockingIoCall call,
+                                 BlockingCallClass call_class, CallLane* lane) {
+  if (!lane || lane == t_call_lane) {
+    call();
+    return;
+  }
+  struct Request {
+    HostCall record;
+    BlockingIoCall call;
+    std::atomic<bool> done{false};
+    // What the caller waits for in the end, so this is gone after that is set.
+    xe::threading::Event finished{false, false};
+
+    static void Run(void* context) {
+      auto* const request = static_cast<Request*>(context);
+      request->call();
+      request->done.store(true);
+      request->finished.Set();
+    }
+  } request;
+  request.call = call;
+  request.record.invoke = &Request::Run;
+  request.record.context = &request;
+  request.record.message.context = &request.record;
+  xe_pause_gate_work_begin(pause_gate_);
+  if (AddToLane(lane, &request.record, call_class)) {
+    // Another can still have come before it.
+    bool more = true;
+    while (more && !request.done.load()) {
+      more = RunNextInLane(lane);
+    }
+    // The others are for a worker.
+    if (more) {
+      PostLane(lane);
+    } else {
+      lane->owner->Release();
+    }
+  }
+  xe::threading::Wait(&request.finished, false);
 }
 
 bool GuestScheduler::EnqueueBlockingCall(HostCall* call,
@@ -1115,15 +1215,7 @@ void GuestScheduler::BlockCurrentThread(uint64_t deadline_ms,
   XObject* wait_object = self->cooperative_wait_object();
   bool gated = false;
   if (wait_object) {
-    switch (wait_object->type()) {
-      case XObject::Type::Event:
-      case XObject::Type::Semaphore:
-      case XObject::Type::Mutant:
-        gated = true;
-        break;
-      default:
-        break;
-    }
+    gated = wait_object->SignalsCooperativeWaiters();
   } else if (self->cooperative_wait_set_count()) {
     // Multi-wait: gated on the summed epoch of its whole set. Without this it
     // re-readied on every pass, which is most of the scheduler's churn in

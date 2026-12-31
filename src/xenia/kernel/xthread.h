@@ -686,6 +686,8 @@ class XThread : public XObject, public cpu::Thread {
     XObject* const* objects = nullptr;
     uint32_t count = 0;
     XObject* signaled_by = nullptr;
+    // Whether anyone else can look at this. Only changed by the thread itself.
+    bool queued = false;
   };
   CooperativeWaitQueues& cooperative_wait_queues() {
     return cooperative_wait_queues_;
@@ -859,8 +861,6 @@ class XThread : public XObject, public cpu::Thread {
   // Signaled when a fiber-backed thread exits, so waits on the thread object
   // resolve (the host thread handle that normally serves this role is absent).
   xe::threading::Event fiber_exit_event_{true, false};
-
-  std::mutex thread_lock_;
 };
 
 class XHostThread : public XThread {

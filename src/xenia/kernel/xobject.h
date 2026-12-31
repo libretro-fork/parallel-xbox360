@@ -14,13 +14,12 @@
 #include <algorithm>
 #include <retro_atomic.h>
 #include <cstddef>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "libretro/core_handle_table.h"
-#include "xenia/base/fifo.h"
+#include "libretro/core_waiter_queue.h"
 #include "xenia/base/threading.h"
 #include "xenia/kernel/kernel.h"
 #include "xenia/memory.h"
@@ -42,20 +41,31 @@ template <typename T>
 class object_ref;
 
 // FIFO of cooperative fiber waiters, shared by the permit-gated types so a
-// parked waiter is not starved by a running acquirer that never parks.
+// parked waiter is not starved by a running acquirer that never parks. Changed
+// under the global critical region. MayAcquire and Front take no lock.
 class CooperativeWaiterFifo {
  public:
-  void Add(XThread* thread);
+  CooperativeWaiterFifo() { xe_waiter_queue_init(&queue_); }
+  ~CooperativeWaiterFifo() { xe_waiter_queue_free(&queue_); }
+  CooperativeWaiterFifo(const CooperativeWaiterFifo&) = delete;
+  CooperativeWaiterFifo& operator=(const CooperativeWaiterFifo&) = delete;
+
+  void Add(XThread* thread) { xe_waiter_queue_add(&queue_, thread); }
   // Unregisters |thread|, returning true if a waiter remains to be woken.
-  bool Remove(XThread* thread);
+  bool Remove(XThread* thread) {
+    return xe_waiter_queue_remove(&queue_, thread) != 0;
+  }
   // True when |thread| is first in line (or no one is queued).
-  bool MayAcquire(XThread* thread);
+  bool MayAcquire(XThread* thread) {
+    return xe_waiter_queue_may_pass(&queue_, thread) != 0;
+  }
   // The first in line, or null if no one is queued.
-  XThread* Front();
+  XThread* Front() {
+    return static_cast<XThread*>(xe_waiter_queue_first(&queue_));
+  }
 
  private:
-  std::mutex lock_;
-  xe::Fifo<XThread*> waiters_;
+  xe_waiter_queue queue_;
 };
 
 enum X_OBJECT_TYPES : uint8_t {
@@ -153,7 +163,9 @@ class XObject {
     SymbolicLink,
     Thread,
     Timer,
-    Device
+    Device,
+    // The host's, for a guest thread to wait on. See HostSignal.
+    Signal
   };
 
   static bool HasDispatcherHeader(Type type) {
@@ -297,7 +309,9 @@ class XObject {
 
   // Fair FIFO wakeup for cooperative fiber waiters on fungible-permit objects.
   // Begin/End register the waiter and MayAcquire gates the poll to the queue
-  // front. Call the Enter/Leave wrappers below rather than these directly.
+  // front. Call the Enter/Leave wrappers below rather than these directly. An
+  // object without a queue is only polled, and a wait on it takes no lock.
+  virtual bool HasCooperativeWaiters() const { return false; }
   virtual void CooperativeWaitBegin(XThread* thread) {}
   // True if the next in line has to be woken.
   virtual bool CooperativeWaitEnd(XThread* thread) { return false; }
@@ -306,6 +320,22 @@ class XObject {
  public:
   // Bumped by every state change that could satisfy a cooperative waiter, so
   // the scheduler can skip re-polling a parked waiter until it moves.
+  // Whether every such change is told of, so that a parked waiter need not
+  // poll.
+  bool SignalsCooperativeWaiters() const {
+    switch (type_) {
+      case Type::Event:
+      case Type::File:
+      case Type::IOCompletion:
+      case Type::Mutant:
+      case Type::Semaphore:
+      case Type::Signal:
+      case Type::Timer:
+        return true;
+      default:
+        return false;
+    }
+  }
   uint32_t cooperative_signal_epoch() const {
     return static_cast<uint32_t>(retro_atomic_load_acquire_int(&cooperative_signal_epoch_));
   }

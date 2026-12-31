@@ -13,6 +13,7 @@
 #include "libretro/core_pause_gate.h"
 #include "libretro/core_io_mailbox.h"
 #include "libretro/core_address_table.h"
+#include "libretro/core_call_lane.h"
 #include "libretro/core_call_ring.h"
 #include "libretro/core_ready_list.h"
 #include "libretro/core_pointer_pool.h"
@@ -26,6 +27,7 @@
 #include <utility>
 
 #include "xenia/base/threading.h"
+#include "xenia/kernel/blocking_io_call.h"
 
 namespace xe {
 namespace kernel {
@@ -103,12 +105,15 @@ class GuestScheduler {
     kConcurrent,
   };
 
+  struct CallLane;
+
   // Runs |fn|, a blocking host call such as a disc read, on an I/O worker
   // without waiting. kSerial calls share one worker, kConcurrent calls go to a
   // pool so one slow call cannot hold up the rest. Runs inline once shutdown
   // has begun.
   template <typename Fn>
-  void PostHostCall(Fn&& fn, BlockingCallClass call_class) {
+  void PostHostCall(Fn&& fn, BlockingCallClass call_class,
+                    CallLane* lane = nullptr) {
     using Posted = PostedClosure<std::decay_t<Fn>>;
     static_assert(sizeof(Posted) <= kPostedBytes &&
                   alignof(Posted) <= alignof(std::max_align_t));
@@ -117,7 +122,7 @@ class GuestScheduler {
     posted->call.invoke = &Posted::Invoke;
     posted->call.drop = &Posted::Drop;
     posted->call.context = posted;
-    PostHostCallRecord(&posted->call, call_class);
+    PostHostCallRecord(&posted->call, call_class, lane);
   }
 
   // A posted call's record: its place in the worker's queue and what to run.
@@ -134,7 +139,28 @@ class GuestScheduler {
     // Instead of |invoke| when no worker is left for it, or null.
     void (*drop)(void* context) = nullptr;
   };
-  void PostHostCallRecord(HostCall* call, BlockingCallClass call_class);
+  // The calls for one object, a file, which run one at a time and in the order
+  // they came. No worker waits for another's: the one that brings a call to an
+  // empty lane runs those that come meanwhile. |owner| is held for as long.
+  struct CallLane {
+    explicit CallLane(XObject* owner) : owner(owner) {
+      xe_call_lane_init(&calls);
+    }
+    xe_call_lane calls;
+    XObject* const owner;
+    // Of who runs it.
+    GuestScheduler* scheduler = nullptr;
+    BlockingCallClass call_class = BlockingCallClass::kSerial;
+    HostCall runner;
+  };
+
+  void PostHostCallRecord(HostCall* call, BlockingCallClass call_class,
+                          CallLane* lane = nullptr);
+
+  // Runs |call| in the caller's own thread, which may block, when its turn in
+  // |lane| comes. From a call in the lane it is part of that one.
+  void RunHostCall(BlockingIoCall call, BlockingCallClass call_class,
+                   CallLane* lane);
 
   // True when the calling thread is a scheduler-managed fiber, so a blocking
   // host call would stall other fibers and should be offloaded instead.
@@ -307,6 +333,13 @@ class GuestScheduler {
   void DropPoolCalls();
   // Runs one queued call. The record is not touched once the call is entered.
   void RunBlockingCall(HostCall* call);
+  // True if the caller has to run it, which holds its owner from then on.
+  bool AddToLane(CallLane* lane, HostCall* call, BlockingCallClass call_class);
+  void PostLane(CallLane* lane);
+  static void RunLane(void* context);
+  static void DropLane(void* context);
+  // Runs the next in it. False if that was the last.
+  bool RunNextInLane(CallLane* lane);
   // Takes |thread| out of the ready, blocked or suspended list it is in.
   void UnlinkLocked(XThread* thread);
   // Links a thread into a CPU's ready list at its priority level, sets the

@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The locks of the kernel's timers, completion ports, files, waiters, drives and segment arrays are gone, and those of the audio clients, the fibers' stacks, the translators and the timer queue. What is in place of them is in C89: `core_call_lane.h`, `core_waiter_queue.h`, `core_drive_time.h`, `core_fiber_stack.h`, `core_segment_pages.h` and `core_apu_clients.h`.
+  - A title that set a timer with a DPC for one processor and closed or took back that timer as it came due could stop for good: who waited for the timer had the lock that the timer needed. It takes none now, and a finished file request wakes who waits for it without one as well.
+  - A thread that waits for a timer, a file or a completion port is woken when there is something for it. Its processor looked every millisecond before. For a completion port all processors were woken for each entry, and a wait for one is now ended by a kernel APC and by a terminate like any other.
+  - A wait for the handle of a completion port waits for an entry, and leaves it there.
+  - Requests for one file are done in the order they were made. Each had an I/O worker that waited for its turn, so four of them for one file held up every other file, and the turn was anybody's.
+  - A title's audio client that waits for room in its queue does not hold up the other clients and the audio worker.
+  - On Windows a fiber's stack that cannot get more memory is a fault that is reported. It was the same fault again without end.
 - The host's faults, by which writes to watched memory and to devices are seen, are in C89 on every host (`libretro/core_host_fault.h`), and so is what loads and stores of compiled code do (`core_load_store.h`). The registers of the thread are read and changed where they are. All of them were copied for each fault before, and outside Windows a lock was taken.
   - A constant that a title stores to a device register gets there as it is. The first time, by a fault, its bytes were in the wrong order: on x86-64 a 1 for the XMA decoder arrived as 0x01000000. Loads and stores of 64 bits are both words.
   - Outside Windows a fault that is not the core's goes to the handler that was there before, and the core's stays. The first of those took the core's away for good, so that a frontend, or a library in it, with faults of its own ended the core with the next one of the core's.

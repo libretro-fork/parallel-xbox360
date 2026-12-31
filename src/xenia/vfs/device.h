@@ -11,9 +11,9 @@
 #define XENIA_VFS_DEVICE_H_
 
 #include <memory>
-#include <mutex>
 #include <string>
 
+#include "libretro/core_drive_time.h"
 #include "xenia/base/mutex.h"
 #include "xenia/base/string_buffer.h"
 #include "xenia/vfs/entry.h"
@@ -21,25 +21,20 @@
 namespace xe {
 namespace vfs {
 
-// Models the time storage needs to service a request, since a completion that
-// lands sooner than hardware could deliver it breaks some titles' loaders.
-// A request costs its transfer, plus a seek unless it continues the last one.
+// Models the time storage needs to service a request. See
+// libretro/core_drive_time.h.
 class DriveTiming {
  public:
+  DriveTiming() { xe_drive_time_init(&time_); }
   // Enables the model, which is inert on a device that never calls this.
-  void Configure();
+  void Configure() { enabled_ = true; }
 
   // Returns the host uptime millisecond it completes at, or 0 when untimed.
   uint64_t Reserve(const Entry* entry, uint64_t offset, size_t length);
 
  private:
   bool enabled_ = false;
-  std::mutex lock_;
-  // When the medium frees up, fractional so short transfers accumulate.
-  double free_at_ms_ = 0.0;
-  // Where the previous request ended.
-  const Entry* head_entry_ = nullptr;
-  uint64_t head_offset_ = 0;
+  xe_drive_time time_;
 };
 
 class Device {

@@ -6,9 +6,9 @@
 #if !defined(RETRO_ATOMIC_HAS_64) || !defined(RETRO_ATOMIC_LOCK_FREE)
 #error Lock-free 64-bit common atomics are required.
 #endif
-enum {BUILD=1,ACTIVE=2,LEASE=4,RETIRING=8,READY=16,OWNED=17,FLAGS=31,CREDIT_SHIFT=5};
-#define LOW_MASK UINT64_C(4095)
-#define NEXT_GENERATION UINT64_C(4096)
+enum {BUILD=1,ACTIVE=2,LEASE=4,RETIRING=8,READY=16,OWNED=17,FLAGS=31,SUBMIT=32,CREDIT_SHIFT=6};
+#define LOW_MASK UINT64_C(8191)
+#define NEXT_GENERATION UINT64_C(8192)
 struct xe_apu_clients {
   retro_atomic_64_t slots[XE_APU_CLIENT_COUNT];
   retro_eventcount_t done;
@@ -60,14 +60,47 @@ int xe_apu_clients_active(const xe_apu_clients *t,unsigned i,uint64_t *token) {
   if(flags!=ACTIVE && flags!=(ACTIVE|LEASE)) return 0;
   *token=old&~LOW_MASK;return 1;
 }
-int xe_apu_clients_acquire(xe_apu_clients *t,unsigned i,uint64_t *token) {
+static int acquire(xe_apu_clients *t,unsigned i,uint64_t *token,int exact) {
   uint64_t old,next;
   if(!t || i>=XE_APU_CLIENT_COUNT || !token) return 0;
   for(;;) {
     old=load_slot(t,i);
-    if((old&FLAGS)!=ACTIVE || !credit_count(old)) return 0;
+    if((old&FLAGS)!=ACTIVE || !credit_count(old) || (exact && (old&~LOW_MASK)!=*token)) return 0;
     next=(old-(UINT64_C(1)<<CREDIT_SHIFT))|LEASE;
     if(change(t,i,old,next)) {*token=old&~LOW_MASK;return 1;}
+  }
+}
+int xe_apu_clients_acquire(xe_apu_clients *t,unsigned i,uint64_t *token) {
+  return acquire(t,i,token,0);
+}
+int xe_apu_clients_acquire_token(xe_apu_clients *t,unsigned i,uint64_t token) {
+  return valid(t,i,token) && acquire(t,i,&token,1);
+}
+int xe_apu_clients_submit_begin(xe_apu_clients *t,unsigned i,uint64_t *token) {
+  uint64_t old;unsigned flags;int key;
+  if(!t || i>=XE_APU_CLIENT_COUNT || !token) return 0;
+  for(;;) {
+    old=load_slot(t,i);flags=(unsigned)(old&FLAGS);
+    if(flags!=ACTIVE && flags!=(ACTIVE|LEASE)) return 0;
+    if(!(old&SUBMIT)) {
+      if(change(t,i,old,old|SUBMIT)) {*token=old&~LOW_MASK;return 1;}
+      continue;
+    }
+    key=retro_eventcount_prepare_wait(&t->done);
+    if(load_slot(t,i)&SUBMIT) retro_eventcount_commit_wait(&t->done,key);
+    else retro_eventcount_cancel_wait(&t->done);
+  }
+}
+int xe_apu_clients_submit_end(xe_apu_clients *t,unsigned i,uint64_t token) {
+  uint64_t old,next;int ready;
+  if(!valid(t,i,token)) return -1;
+  for(;;) {
+    old=load_slot(t,i);
+    if((old&~LOW_MASK)!=token || !(old&SUBMIT)) return -1;
+    ready=(old&FLAGS)==RETIRING;
+    next=old&~(uint64_t)SUBMIT;
+    if(ready) next=(next&~(uint64_t)FLAGS)|READY;
+    if(change(t,i,old,next)) {retro_eventcount_notify(&t->done);return ready;}
   }
 }
 int xe_apu_clients_release(xe_apu_clients *t,unsigned i,uint64_t token) {
@@ -76,9 +109,9 @@ int xe_apu_clients_release(xe_apu_clients *t,unsigned i,uint64_t token) {
   for(;;) {
     old=load_slot(t,i);flags=(unsigned)(old&FLAGS);
     if((old&~LOW_MASK)!=token || (flags!=(ACTIVE|LEASE) && flags!=(RETIRING|LEASE))) return -1;
-    next=(old&~(uint64_t)FLAGS)|(flags==(ACTIVE|LEASE)?ACTIVE:READY);
+    next=(old&~(uint64_t)FLAGS)|(flags==(ACTIVE|LEASE)?ACTIVE:(old&SUBMIT)?RETIRING:READY);
     if(change(t,i,old,next)) {
-      if(flags==(ACTIVE|LEASE)) return 0;
+      if((next&FLAGS)!=READY) return 0;
       retro_eventcount_notify(&t->done);return 1;
     }
   }
@@ -88,10 +121,12 @@ int xe_apu_clients_retire(xe_apu_clients *t,unsigned i,uint64_t *token) {
   if(!t || i>=XE_APU_CLIENT_COUNT || !token) return XE_APU_RETIRE_NONE;
   for(;;) {
     old=load_slot(t,i);flags=(unsigned)(old&FLAGS);*token=old&~LOW_MASK;
-    if(flags==(RETIRING|LEASE) || flags==OWNED) return XE_APU_RETIRE_WAIT;
+    if((flags&~(unsigned)LEASE)==RETIRING || flags==OWNED) return XE_APU_RETIRE_WAIT;
     if(flags!=ACTIVE && flags!=(ACTIVE|LEASE) && flags!=READY) return XE_APU_RETIRE_NONE;
-    next=(old&~(uint64_t)FLAGS)|(flags==(ACTIVE|LEASE)?(RETIRING|LEASE):OWNED);
-    if(change(t,i,old,next)) return flags==(ACTIVE|LEASE)?XE_APU_RETIRE_WAIT:XE_APU_RETIRE_OWN;
+    if((flags&LEASE) || (old&SUBMIT)) flags=RETIRING|(flags&LEASE);
+    else flags=OWNED;
+    next=(old&~(uint64_t)FLAGS)|flags;
+    if(change(t,i,old,next)) return flags==OWNED?XE_APU_RETIRE_OWN:XE_APU_RETIRE_WAIT;
   }
 }
 static int claim_cleanup(xe_apu_clients *t,unsigned i,uint64_t *token,int exact) {

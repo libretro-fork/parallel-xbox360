@@ -11,15 +11,13 @@
 
 #include <retro_atomic.h>
 
-#include <mutex>
-
 #include "xenia/base/threading.h"
 
 namespace xe {
 namespace threading {
 
-// No worker may start under the Windows DLL loader lock.
-static std::mutex timer_queue_mutex;
+// Made when it is first used: no worker may start under the Windows DLL loader
+// lock.
 static retro_atomic_ptr_t timer_queue = nullptr;
 
 static xe_timer_queue* ReadyTimerQueue() {
@@ -31,24 +29,18 @@ static xe_timer_queue* GetTimerQueue() {
   if (xe_timer_queue* const ready = ReadyTimerQueue()) {
     return ready;
   }
-  std::lock_guard<std::mutex> lock(timer_queue_mutex);
-  xe_timer_queue* queue = ReadyTimerQueue();
-  if (!queue) {
-    queue = xe_timer_queue_new([]() { set_name("xe::threading::TimerQueue"); });
-    retro_atomic_store_release_ptr(&timer_queue, queue);
+  xe_timer_queue* const queue =
+      xe_timer_queue_new([]() { set_name("xe::threading::TimerQueue"); });
+  if (queue && !retro_atomic_cas_ptr(&timer_queue, nullptr, queue)) {
+    // Somebody else was first.
+    xe_timer_queue_free(queue);
   }
-  return queue;
+  return ReadyTimerQueue();
 }
 
 void ShutdownTimerQueue() {
-  xe_timer_queue* stopped;
-  {
-    std::lock_guard<std::mutex> lock(timer_queue_mutex);
-    stopped = ReadyTimerQueue();
-    retro_atomic_store_release_ptr(&timer_queue, nullptr);
-  }
-  // Outside of the lock, so an in-flight callback can finish.
-  xe_timer_queue_free(stopped);
+  xe_timer_queue_free(static_cast<xe_timer_queue*>(
+      retro_atomic_exchange_ptr(&timer_queue, nullptr)));
 }
 
 bool PauseTimerQueueForState(int64_t timeout_us) {
@@ -59,6 +51,12 @@ bool PauseTimerQueueForState(int64_t timeout_us) {
 void ResumeTimerQueueFromState() {
   if (xe_timer_queue* const queue = ReadyTimerQueue()) {
     xe_timer_queue_resume(queue);
+  }
+}
+
+void DisarmAllTimers() {
+  if (xe_timer_queue* const queue = ReadyTimerQueue()) {
+    xe_timer_queue_disarm_all(queue, 10000000);
   }
 }
 

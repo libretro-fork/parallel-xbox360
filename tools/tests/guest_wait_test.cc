@@ -6,6 +6,8 @@
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xevent.h"
+#include "xenia/kernel/xfile.h"
+#include "xenia/kernel/xiocompletion.h"
 #include "xenia/kernel/xmutant.h"
 #include "xenia/kernel/xnotifylistener.h"
 #include "xenia/kernel/xobject.h"
@@ -571,6 +573,151 @@ static void Dates() {
   Finish(guest);
 }
 
+// Completion ports: what is put in them comes out once, in that order, to who
+// waited for longest, and who only looks takes nothing.
+static void Ports() {
+  const uint32_t at = scratch + 0x500, out = scratch + 0x540, buffer = scratch + 0x1000;
+  CHECK(!Call("NtCreateIoCompletion", {at, 0x1F0003, 0, 0}));
+  const uint32_t port = Get32(at);
+  const auto put = [&](uint32_t number) {
+    CHECK(!Call("NtSetIoCompletion", {port, number, number + 1, number + 2, number + 3}));
+  };
+  const auto take = [&](uint32_t to, int64_t ms) {
+    Put64(to + 0x10, uint64_t(Ms(ms)));
+    return Call("NtRemoveIoCompletion", {port, to, to + 4, to + 8, to + 0x10});
+  };
+  const auto took = [&](uint32_t to, int64_t ms, uint32_t number) {
+    CHECK(!take(to, ms));
+    CHECK(Get32(to) == number && Get32(to + 4) == number + 1);
+    CHECK(Get32(to + 8) == number + 2 && Get32(to + 12) == number + 3);
+  };
+  Guest alone([&]() {
+    uint64_t start = xe_clock_ms();
+    CHECK(take(out, 0) == kTimeout && take(out, 40) == kTimeout);
+    CHECK(xe_clock_ms() - start >= 35 && xe_clock_ms() - start < 5000);
+    CHECK(WaitHandle(port, at + 0x10, 0) == kTimeout);
+    for (uint32_t i = 0; i < 100; ++i) put(i * 10);
+    CHECK(!WaitHandle(port, at + 0x10, 0) && !WaitHandle(port, at + 0x10, 0));
+    for (uint32_t i = 0; i < 100; ++i) took(out, i & 1 ? 1000 : 0, i * 10);
+    CHECK(take(out, 0) == kTimeout);
+  });
+  Finish(alone);
+  // Three that wait, and one that comes later and finds none for itself.
+  std::vector<std::unique_ptr<Guest>> guests;
+  unsigned waiting = 0;
+  for (uint32_t i = 0; i < 4; ++i) {
+    guests.push_back(std::make_unique<Guest>([&, i]() {
+      const uint32_t mine = scratch + 0x600 + i * 0x40;
+      while (waiting != i) Sleep(mine + 0x20, 1);
+      ++waiting;
+      if (i < 3) {
+        took(mine, 20000, i * 10);
+      } else {
+        CHECK(take(mine, 60) == kTimeout);
+      }
+    }));
+  }
+  Guest putter([&]() {
+    while (waiting != 4) Sleep(scratch + 0x780, 1);
+    for (uint32_t i = 0; i < 3; ++i) put(i * 10);
+  });
+  Finish(putter);
+  for (auto& guest : guests) Finish(*guest);
+  // From the host's threads, with no time in between.
+  std::atomic<unsigned> sum{0};
+  guests.clear();
+  for (uint32_t i = 0; i < 3; ++i) {
+    guests.push_back(std::make_unique<Guest>([&, i]() {
+      const uint32_t mine = scratch + 0x600 + i * 0x40;
+      for (unsigned n = 0; n < 1000; ++n) {
+        CHECK(!take(mine, 20000));
+        sum += Get32(mine);
+      }
+    }));
+  }
+  auto object = Guest::kernel_state()->object_table()->LookupObject<XIOCompletion>(port);
+  std::vector<std::thread> threads;
+  for (unsigned i = 0; i < 3; ++i) {
+    threads.emplace_back([&]() {
+      for (uint32_t n = 0; n < 1000; ++n) object->QueueNotification({n, 0, 0, 0});
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  for (auto& guest : guests) Finish(*guest);
+  CHECK(sum == 3 * 999 * 1000 / 2);
+
+  // A file's requests are done one at a time, in the order they were made.
+  const uint32_t file = Open(at, "box:\\data", 0x40);
+  Put32(at + 0x90, port); Put32(at + 0x94, 77);
+  CHECK(!Call("NtSetInformationFile", {file, at + 0x98, at + 0x90, 8, 30}));
+  Guest reader([&]() {
+    Put64(at + 0x80, 0);
+    for (unsigned round = 0; round < 50; ++round) {
+      for (uint32_t i = 1; i <= 40; ++i) {
+        CHECK(Call("NtReadFile", {file, 0, 0, i, scratch + 0x800 + i * 8, buffer + i, 1, at + 0x80}) == kPending);
+      }
+      // One that is waited for, in between: after those, before the next.
+      auto held = Guest::kernel_state()->object_table()->LookupObject<XFile>(file);
+      CHECK(!held->SetTimes(0, 0, 0) && !Get32(scratch + 0x800 + 40 * 8));
+      for (uint32_t i = 1; i <= 40; ++i) {
+        CHECK(!take(out, 20000));
+        CHECK(Get32(out) == 77 && Get32(out + 4) == i && !Get32(out + 8) && Get32(out + 12) == 1);
+      }
+    }
+  });
+  Finish(reader);
+  // From threads of the host's, which do them themselves.
+  threads.clear();
+  auto held = Guest::kernel_state()->object_table()->LookupObject<XFile>(file);
+  for (unsigned i = 0; i < 4; ++i) {
+    threads.emplace_back([&, i]() {
+      for (unsigned n = 0; n < 500; ++n) {
+        uint32_t bytes = 0;
+        CHECK(!held->Read(buffer + i, 1, 0, &bytes, 0, false) && bytes == 1);
+      }
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  Call("NtClose", {file});
+  Call("NtClose", {port});
+}
+
+// A timer whose expiry queues a DPC to a processor is taken back by who has the
+// kernel's lock, as closing its last handle does, while it expires.
+static void Expiring() {
+  const uint32_t timer = scratch + 0x200, dpc = scratch + 0x280;
+  Call("KeInitializeTimerEx", {timer, 0, 0});
+  Call("KeInitializeDpc", {dpc, 0x82000000, 0});
+  At(dpc)[3] = 1;
+  // On the DPC's processor, so that it does not get to run.
+  Guest guest([&]() {
+    auto native = XObject::GetNativeObject<XTimer>(Guest::kernel_state(), At(timer));
+    CHECK(native);
+    for (unsigned round = 0; round < 5; ++round) {
+      auto global_lock = xe::global_critical_region::AcquireDirect();
+      Call("KeSetTimerEx", {timer, 0, 0, dpc});
+      xe::threading::SleepMs(20);
+      native->Cancel();
+      CHECK(Get32(timer + 4) == 1);
+      CHECK(Call("KeRemoveQueueDpc", {dpc}) == 1);
+    }
+    // Set and taken back from several threads: one setting is left, or none.
+    std::vector<std::thread> threads;
+    for (unsigned i = 0; i < 3; ++i) {
+      threads.emplace_back([&, i]() {
+        for (unsigned n = 0; n < 3000; ++n) {
+          if (n % 5 == i) native->Cancel();
+          else native->SetTimer(-int64_t(n % 3 * 100), n % 2, 0, 0, false);
+        }
+      });
+    }
+    for (auto& thread : threads) thread.join();
+    native->Cancel();
+    Call("KeInitializeTimerEx", {timer, 0, 0});
+  });
+  Finish(guest);
+}
+
 static void Test(const fs::path&) {
   if (!group || group == 1) Signals();
   if (!group || group == 2) States();
@@ -586,6 +733,8 @@ static void Test(const fs::path&) {
   if (!group || group == 12) SelfSuspended();
   if (!group || group == 13) Dates();
   if (!group || group == 14) Alerted();
+  if (!group || group == 15) Ports();
+  if (!group || group == 16) Expiring();
 }
 
 int main(int argc, char** argv) {

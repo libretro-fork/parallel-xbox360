@@ -50,6 +50,7 @@ class XMutant : public XObject {
   bool IsReenteredByCurrentThread() override;
   X_STATUS AcquireStatus() override;
 
+  bool HasCooperativeWaiters() const override { return true; }
   void CooperativeWaitBegin(XThread* thread) override;
   bool CooperativeWaitEnd(XThread* thread) override;
   bool CooperativeMayAcquire(XThread* thread) override;

@@ -109,6 +109,12 @@ void AudioSystem::WorkerThreadMain() {
 
   // Compatibility baseline: restore the pre-446c545f callback schedule while
   // guest time is still host-driven. This is not a hardware mixer clock.
+  // When each client is asked for a frame next, and which client that was.
+  struct Pump {
+    uint64_t token;
+    uint64_t next_us;
+  } pumps[kMaximumClientCount];
+  for (Pump& pump : pumps) pump = {UINT64_MAX, 0};
   while (retro_atomic_load_acquire_int(&worker_running_)) {
     if (is_paused()) {
       xe_pause_gate_wait_index(pause_gate_.get(), 0);
@@ -119,31 +125,34 @@ void AudioSystem::WorkerThreadMain() {
     size_t client_index = kMaximumClientCount;
     uint64_t selected_token = 0;
     uint64_t earliest_pump_us = std::numeric_limits<uint64_t>::max();
-    {
-      std::lock_guard<std::mutex> clients_lock(clients_mutex_);
-
-      for (size_t i = 0; i < kMaximumClientCount; ++i) {
-        uint64_t token;
-        if (!xe_apu_clients_active(client_lifetimes_.get(), (unsigned)i, &token) ||
-            clients_[i].next_pump_us >= earliest_pump_us) {
-          continue;
-        }
-        earliest_pump_us = clients_[i].next_pump_us;
-        client_index = i;
-        selected_token = token;
+    for (size_t i = 0; i < kMaximumClientCount; ++i) {
+      uint64_t token;
+      if (!xe_apu_clients_active(client_lifetimes_.get(), (unsigned)i,
+                                 &token)) {
+        continue;
       }
-
-      if (client_index != kMaximumClientCount) {
-        const uint64_t min_us = kAudioPumpInterval;
-        // Counted from the deadline, so a late pump is made up and the host
-        // queue absorbs the stall, until it falls further behind than the
-        // queue holds.
-        uint64_t next_pump_us = earliest_pump_us + min_us;
-        if (now > earliest_pump_us + min_us * queued_frames_) {
-          next_pump_us = now + min_us;
-        }
-        clients_[client_index].next_pump_us = next_pump_us;
+      if (pumps[i].token != token) {
+        // A new one is asked at once.
+        pumps[i] = {token, 0};
       }
+      if (pumps[i].next_us >= earliest_pump_us) {
+        continue;
+      }
+      earliest_pump_us = pumps[i].next_us;
+      client_index = i;
+      selected_token = token;
+    }
+
+    if (client_index != kMaximumClientCount) {
+      const uint64_t min_us = kAudioPumpInterval;
+      // Counted from the deadline, so a late pump is made up and the host
+      // queue absorbs the stall, until it falls further behind than the
+      // queue holds.
+      uint64_t next_pump_us = earliest_pump_us + min_us;
+      if (now > earliest_pump_us + min_us * queued_frames_) {
+        next_pump_us = now + min_us;
+      }
+      pumps[client_index].next_us = next_pump_us;
     }
 
     // No clients yet: park until one registers or we're told to stop.
@@ -221,7 +230,6 @@ void AudioSystem::ClearClientSlot(size_t index) {
   ClientSlot& client = clients_[index];
   client.driver = nullptr;
   client.callback = client.callback_arg = client.wrapped_callback_arg = 0;
-  client.next_pump_us = 0;
   retro_atomic_store_relaxed_int(&client.frames_submitted, 0);
   retro_atomic_store_relaxed_int(&client.frames_processed, 0);
   retro_atomic_store_relaxed_int(&client.frames_dropped, 0);
@@ -235,13 +243,10 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg,
   AudioDriver* driver = nullptr;
   X_STATUS result;
   CollectRetiredClients();
-  // The memory heap takes the global critical region; never hold clients_mutex_.
   uint32_t ptr = memory()->SystemHeapAlloc(0x4);
   if (!ptr) return X_STATUS_UNSUCCESSFUL;
   xe::store_and_swap<uint32_t>(memory()->TranslateVirtual(ptr), callback_arg);
-  std::unique_lock<std::mutex> clients_lock(clients_mutex_);
   if (!xe_apu_clients_reserve(client_lifetimes_.get(), &index, &token)) {
-    clients_lock.unlock();
     memory()->SystemHeapFree(ptr);
     return X_STATUS_UNSUCCESSFUL;
   }
@@ -252,7 +257,6 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg,
     result = X_STATUS_UNSUCCESSFUL;
   }
   if (XFAILED(result) || !driver) {
-    clients_lock.unlock();
     if (driver) DestroyDriver(driver);
     memory()->SystemHeapFree(ptr);
     xe_apu_clients_abandon(client_lifetimes_.get(), index, token);
@@ -262,13 +266,11 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg,
   clients_[index].callback = callback;
   clients_[index].callback_arg = callback_arg;
   clients_[index].wrapped_callback_arg = ptr;
-  clients_[index].next_pump_us = 0;
   retro_atomic_store_relaxed_int(&clients_[index].frames_submitted, 0);
   retro_atomic_store_relaxed_int(&clients_[index].frames_processed, 0);
   retro_atomic_store_relaxed_int(&clients_[index].frames_dropped, 0);
   if (!xe_apu_clients_publish(client_lifetimes_.get(), index, token, queued_frames_)) {
     ClearClientSlot(index);
-    clients_lock.unlock();
     DestroyDriver(driver);
     memory()->SystemHeapFree(ptr);
     xe_apu_clients_abandon(client_lifetimes_.get(), index, token);
@@ -282,14 +284,16 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg,
 void AudioSystem::SubmitFrame(size_t index, float* samples) {
   uint64_t token;
   SCOPE_profile_cpu_f("apu");
-  // Still serializes SPSC producers; callback lifetime no longer uses this lock.
-  std::lock_guard<std::mutex> clients_lock(clients_mutex_);
+  // The driver takes one frame at a time, and can wait for room in its queue.
+  // Meanwhile the other clients go on.
   if (index >= kMaximumClientCount || !samples ||
-      !xe_apu_clients_active(client_lifetimes_.get(), (unsigned)index, &token) ||
-      !clients_[index].driver) return;
+      !xe_apu_clients_submit_begin(client_lifetimes_.get(), (unsigned)index,
+                                   &token))
+    return;
   retro_atomic_fetch_add_int(&clients_[index].frames_submitted, 1);
   retro_atomic_fetch_add_int(&clients_[index].frames_processed, 1);
   clients_[index].driver->SubmitFrame(samples);
+  xe_apu_clients_submit_end(client_lifetimes_.get(), (unsigned)index, token);
 }
 
 bool AudioSystem::GetClientPerformance(size_t index, ClientPerformance* out_perf) {
@@ -309,12 +313,11 @@ bool AudioSystem::GetClientPerformance(size_t index, ClientPerformance* out_perf
 bool AudioSystem::BeginClientCallback(size_t index, uint64_t expected,
                                       uint32_t* callback, uint32_t* argument,
                                       uint64_t* lease) {
-  uint64_t current;
-  std::lock_guard<std::mutex> clients_lock(clients_mutex_);
   if (index >= kMaximumClientCount || !callback || !argument || !lease ||
-      !xe_apu_clients_active(client_lifetimes_.get(), (unsigned)index, &current) ||
-      current != expected || !clients_[index].driver ||
-      !xe_apu_clients_acquire(client_lifetimes_.get(), (unsigned)index, lease)) return false;
+      !xe_apu_clients_acquire_token(client_lifetimes_.get(), (unsigned)index,
+                                    expected))
+    return false;
+  *lease = expected;
   *callback = clients_[index].callback;
   *argument = clients_[index].wrapped_callback_arg;
   return true;
@@ -334,14 +337,9 @@ void AudioSystem::CollectRetiredClients() {
 }
 
 void AudioSystem::CleanupClient(size_t index, uint64_t token) {
-  AudioDriver* driver;
-  uint32_t argument;
-  {
-    std::lock_guard<std::mutex> clients_lock(clients_mutex_);
-    driver = clients_[index].driver;
-    argument = clients_[index].wrapped_callback_arg;
-    ClearClientSlot(index);
-  }
+  AudioDriver* const driver = clients_[index].driver;
+  const uint32_t argument = clients_[index].wrapped_callback_arg;
+  ClearClientSlot(index);
   // No callback/submitter can use these; the slot stays unavailable until finish.
   DestroyDriver(driver);
   if (argument) memory()->SystemHeapFree(argument);
@@ -358,12 +356,9 @@ void AudioSystem::UnregisterClientInternal(size_t index, bool self) {
   uint64_t token;
   int action;
   if (index >= kMaximumClientCount) return;
-  {
-    std::lock_guard<std::mutex> clients_lock(clients_mutex_);
-    action = xe_apu_clients_retire(client_lifetimes_.get(), (unsigned)index, &token);
-    if (action == XE_APU_RETIRE_NONE) return;
-    clients_[index].next_pump_us = 0;
-  }
+  action =
+      xe_apu_clients_retire(client_lifetimes_.get(), (unsigned)index, &token);
+  if (action == XE_APU_RETIRE_NONE) return;
   if (action == XE_APU_RETIRE_OWN) CleanupClient(index, token);
   else if (!self) {
     xe_apu_clients_wait_callback(client_lifetimes_.get(), (unsigned)index, token, -1);

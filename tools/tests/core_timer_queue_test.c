@@ -172,6 +172,32 @@ int main(void) {
     CHECK((threads[i] = sthread_create(set_and_end, NULL)) != NULL);
   for (i = 0; i < 4; ++i) sthread_join(threads[i]);
 
+  /* All at once, those not due and one that goes on; then it is as before. */
+  for (i = 0; i < 2; ++i) {
+    int j;
+    if (i) CHECK(xe_timer_queue_pause(queue, 5000000));
+    for (j = 0; j < 100; ++j)
+      timers[j] = xe_timer_queue_add(queue, never, NULL, (int64_t)HOUR, j % 2);
+    retro_atomic_store_release_int(&calls, 0);
+    timers[100] = xe_timer_queue_add(queue, call, NULL, 0, 50);
+    if (!i) wait_calls(3);
+    CHECK(xe_timer_queue_disarm_all(queue, 5000000));
+    retro_atomic_store_release_int(&calls, 0);
+    for (j = 0; j <= 100; ++j) {
+      xe_timer_disarm(timers[j]);
+      xe_timer_release(timers[j]);
+    }
+    kept = xe_timer_queue_add(queue, call, NULL, 0, 0);
+    if (i) {
+      CHECK(!retro_atomic_load_acquire_int(&calls)); /* still paused */
+      xe_timer_queue_resume(queue);
+    }
+    wait_calls(1);
+    xe_timer_disarm(kept);
+    xe_timer_release(kept);
+    CHECK(retro_atomic_load_acquire_int(&calls) == 1);
+  }
+
   /* The queue goes first. */
   kept = xe_timer_queue_add(queue, never, NULL, (int64_t)HOUR, 0);
   timers[0] = xe_timer_queue_add(queue, never, NULL, (int64_t)HOUR, 5);

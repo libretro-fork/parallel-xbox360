@@ -36,6 +36,10 @@ void xe_timer_disarm(xe_timer *timer);
 void xe_timer_retain(xe_timer *timer);
 void xe_timer_release(xe_timer *timer);
 
+/* Ends all there are, as xe_timer_disarm does. 0 if a callback took longer than
+ * |timeout_us|, and from a callback. */
+int xe_timer_queue_disarm_all(xe_timer_queue *queue, int64_t timeout_us);
+
 /* No callback runs once this returned 1, until it is resumed. 0 if it took
  * longer than |timeout_us|, and from a callback. */
 int xe_timer_queue_pause(xe_timer_queue *queue, int64_t timeout_us);

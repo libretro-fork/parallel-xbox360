@@ -9,58 +9,61 @@
 
 #include "xenia/kernel/xiocompletion.h"
 
+#include <limits>
+
 #include "libretro/core_clock.h"
-#include "xenia/kernel/guest_scheduler.h"
-#include "xenia/kernel/kernel_state.h"
-#include "xenia/kernel/xthread.h"
+#include "xenia/base/logging.h"
+#include "xenia/base/mutex.h"
 
 namespace xe {
 namespace kernel {
 
 XIOCompletion::XIOCompletion(KernelState* kernel_state)
-    : XObject(kernel_state, kObjectType) {
-}
+    : XObject(kernel_state, kObjectType) {}
 
 XIOCompletion::~XIOCompletion() = default;
 
-void XIOCompletion::QueueNotification(IONotification& notification) {
+void XIOCompletion::QueueNotification(const IONotification& notification) {
   {
-    std::unique_lock<std::mutex> lock(notification_lock_);
-    if (notifications_.Push(notification)) {
-      notification_semaphore_.Release(1, nullptr);
+    auto global_lock = xe::global_critical_region::AcquireDirect();
+    if (!notifications_.Push(notification)) {
+      XELOGE("XIOCompletion: no memory for a notification");
+      return;
     }
+    pending_.Set();
   }
-  kernel_state()->guest_scheduler()->WakeAll();
+  WakeCooperativeWaiters();
 }
 
-bool XIOCompletion::WaitForNotification(uint64_t wait_ticks,
-                                        IONotification* notify) {
-  const uint64_t ms = TimeoutTicksToMs(wait_ticks);
+bool XIOCompletion::Take(IONotification* notify) {
+  auto global_lock = xe::global_critical_region::AcquireDirect();
+  if (!notifications_.Pop(notify)) {
+    return false;
+  }
+  if (!notifications_.count()) {
+    pending_.Reset();
+  }
+  return true;
+}
 
-  if (XThread::GetCurrentFiberThread()) {
-    // Acquire at zero timeout and yield between polls, rather than blocking
-    // the dispatch host thread.
-    auto* scheduler = kernel_state()->guest_scheduler();
-    uint64_t deadline_ms = xe_clock_ms() + ms;
-    while (true) {
-      auto poll = threading::Wait(&notification_semaphore_, false, 0);
-      if (poll == threading::WaitResult::kSuccess) {
-        break;
-      }
-      if (xe_clock_ms() >= deadline_ms) {
-        return false;
-      }
-      scheduler->BlockCurrentThread();
-    }
-  } else {
-    auto res = threading::Wait(&notification_semaphore_, false, ms);
-    if (res != threading::WaitResult::kSuccess) {
+bool XIOCompletion::WaitForNotification(int64_t wait_ticks,
+                                        IONotification* notify) {
+  const bool forever = wait_ticks == std::numeric_limits<int64_t>::min();
+  // From now on a date, so that a wait that starts over ends when the first
+  // would have.
+  uint64_t due = uint64_t(wait_ticks);
+  if (wait_ticks < 0 && !forever) {
+    due = xe_guest_system_time() + (0 - due);
+  }
+  constexpr uint32_t kWaitReasonQueue = 15;
+  // A wait takes nothing: somebody else can have been here first.
+  while (!Take(notify)) {
+    if (Wait(kWaitReasonQueue, 1, 0, forever ? nullptr : &due) !=
+        X_STATUS_SUCCESS) {
       return false;
     }
   }
-
-  std::unique_lock<std::mutex> lock(notification_lock_);
-  return notifications_.Pop(notify);
+  return true;
 }
 
 }  // namespace kernel

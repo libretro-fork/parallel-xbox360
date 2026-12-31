@@ -101,7 +101,7 @@ KernelState::~KernelState() {
   // It writes to memory that is freed after this.
   timestamp_timer_.Disarm();
   // Before anything a timer callback touches goes away.
-  XTimer::CancelAll();
+  XTimer::CancelAll(this);
 
   SetExecutableModule(nullptr);
 
@@ -111,7 +111,7 @@ KernelState::~KernelState() {
   // table is still alive.
   guest_scheduler_->Shutdown();
   // Guest code may have re-armed one since.
-  XTimer::CancelAll();
+  XTimer::CancelAll(this);
   // The sockets the title left open, and the events they hold, which need the
   // rest of the kernel to go.
   for (auto& socket : object_table_.GetObjectsByType<XSocket>()) {
@@ -128,8 +128,9 @@ KernelState::~KernelState() {
   kernel_modules_.clear();
 
   // The table reset would take the pooled I/O events' handles otherwise.
-  while (auto* pooled = static_cast<XEvent*>(xe_pointer_pool_take(&idle_io_events_))) {
-    object_ref<XEvent> event(pooled);
+  while (auto* pooled =
+             static_cast<HostSignal*>(xe_pointer_pool_take(&idle_io_events_))) {
+    object_ref<HostSignal> event(pooled);
     if (event->has_handle()) {
       event->ReleaseHandle();
     }
@@ -160,18 +161,18 @@ namespace {
 // What the I/O manager waits with for a title's synchronous request.
 constexpr uint32_t kWaitReasonExecutive = 0;
 constexpr uint32_t kUserMode = 1;
-class IoEvent final : public XEvent {
+class IoEvent final : public HostSignal {
  public:
-  explicit IoEvent(KernelState* state) : XEvent(state, true) {}
+  explicit IoEvent(KernelState* state) : HostSignal(state) {}
   xe_completion_pair completion;
 };
 }  // namespace
 
 void KernelState::RunBlockingIoCall(
     BlockingIoCall call, GuestScheduler::BlockingCallClass call_class,
-    bool alertable) {
+    bool alertable, GuestScheduler::CallLane* lane) {
   if (!GuestScheduler::CurrentThreadOffloadsBlockingCalls()) {
-    call();
+    guest_scheduler_->RunHostCall(call, call_class, lane);
     return;
   }
   // What the worker needs is in this frame, which stays until |done| is set,
@@ -181,16 +182,16 @@ void KernelState::RunBlockingIoCall(
     GuestScheduler::HostCall record;
     KernelState* kernel_state;
     BlockingIoCall call;
-    object_ref<XEvent> signal;
+    object_ref<HostSignal> signal;
     retro_atomic_int_t done;
 
     static void Run(void* context) {
       Request* request = static_cast<Request*>(context);
       KernelState* kernel_state = request->kernel_state;
-      object_ref<XEvent> signal = std::move(request->signal);
+      object_ref<HostSignal> signal = std::move(request->signal);
       request->call();
       retro_atomic_store_release_int(&request->done, 1);
-      signal->Set(kIoDiskIncrement, false);
+      signal->Set(kIoDiskIncrement);
       kernel_state->ReleaseIoEvent(std::move(signal));
     }
   } request;
@@ -204,7 +205,7 @@ void KernelState::RunBlockingIoCall(
   // request to a worker allocates nothing.
   request.record.invoke = &Request::Run;
   request.record.context = &request;
-  guest_scheduler_->PostHostCallRecord(&request.record, call_class);
+  guest_scheduler_->PostHostCallRecord(&request.record, call_class, lane);
   uint32_t wait_alertable = alertable ? 1 : 0;
   while (!retro_atomic_load_acquire_int(&done)) {
     X_STATUS status = event->Wait(kWaitReasonExecutive, kUserMode,
@@ -222,25 +223,25 @@ void KernelState::RunBlockingIoCall(
   ReleaseIoEvent(std::move(event));
 }
 
-object_ref<XEvent> KernelState::AcquireIoEvent() {
-  if (auto* pooled = static_cast<XEvent*>(xe_pointer_pool_take(&idle_io_events_))) {
-    object_ref<XEvent> event(pooled);
+object_ref<HostSignal> KernelState::AcquireIoEvent() {
+  if (auto* pooled =
+          static_cast<HostSignal*>(xe_pointer_pool_take(&idle_io_events_))) {
+    object_ref<HostSignal> event(pooled);
     xe_completion_pair_init(&static_cast<IoEvent*>(event.get())->completion);
     return event;
   }
-  auto event = object_ref<XEvent>(new IoEvent(this));
-  event->Initialize(false, false);
+  auto event = object_ref<HostSignal>(new IoEvent(this));
   xe_completion_pair_init(&static_cast<IoEvent*>(event.get())->completion);
   return event;
 }
 
-void KernelState::ReleaseIoEvent(object_ref<XEvent> event) {
+void KernelState::ReleaseIoEvent(object_ref<HostSignal> event) {
   // Neither a late Set nor an unfinished caller may touch a recycled event.
   if (!xe_completion_pair_release(&static_cast<IoEvent*>(event.get())->completion)) return;
   event->Reset();
   // Relinquish the reference before publication: a consumer can finish using
   // and retire the event immediately after the successful slot CAS.
-  XEvent* pooled = event.release();
+  HostSignal* pooled = event.release();
   if (!xe_pointer_pool_put(&idle_io_events_, pooled)) {
     event.reset(pooled);
     if (event->has_handle()) event->ReleaseHandle();
@@ -1381,8 +1382,7 @@ void KernelState::StartProcessorDpcThread(uint8_t cpu) {
   if (dpcs.thread) {
     return;
   }
-  dpcs.event = object_ref<XEvent>(new XEvent(this, true));
-  dpcs.event->Initialize(false, false);
+  dpcs.event = object_ref<HostSignal>(new HostSignal(this));
   dpcs.thread = object_ref<XHostThread>(new XHostThread(
       this, 128 * 1024, (1u << cpu) << 24,
       [this, cpu]() {
@@ -1411,7 +1411,7 @@ bool KernelState::QueueProcessorDpc(uint8_t cpu, uint32_t dpc_ptr,
   auto dpc = memory()->TranslateVirtual<XDPC*>(dpc_ptr);
   dpc->arg1 = arg1;
   dpc->arg2 = arg2;
-  dpcs.event->Set(0, false);
+  dpcs.event->Set(0);
   return true;
 }
 

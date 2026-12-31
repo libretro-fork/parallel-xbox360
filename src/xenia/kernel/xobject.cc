@@ -377,29 +377,6 @@ static xe::threading::WaitHandle* AlwaysSignaledHandle(size_t slot) {
   return &pool[slot % XE_WAITABLE_MOST];
 }
 
-void CooperativeWaiterFifo::Add(XThread* thread) {
-  std::lock_guard<std::mutex> lock(lock_);
-  if (waiters_.Find(thread) == waiters_.count()) {
-    waiters_.Push(thread);
-  }
-}
-
-bool CooperativeWaiterFifo::Remove(XThread* thread) {
-  std::lock_guard<std::mutex> lock(lock_);
-  waiters_.Remove(waiters_.Find(thread));
-  return waiters_.count() != 0;
-}
-
-bool CooperativeWaiterFifo::MayAcquire(XThread* thread) {
-  std::lock_guard<std::mutex> lock(lock_);
-  return !waiters_.count() || waiters_[0] == thread;
-}
-
-XThread* CooperativeWaiterFifo::Front() {
-  std::lock_guard<std::mutex> lock(lock_);
-  return waiters_.count() ? waiters_[0] : nullptr;
-}
-
 void XObject::WakeCooperativeWaiters() {
   retro_atomic_fetch_add_int(&cooperative_signal_epoch_, 1);
   // Wake only the CPUs that can act on this signal instead of every CPU with
@@ -413,8 +390,14 @@ void XObject::WakeCooperativeWaiters() {
 
 void XObject::EnterCooperativeWait(XThread* thread, XObject* const* objects,
                                    uint32_t count) {
+  if (!count || (count == 1 && !objects[0]->HasCooperativeWaiters())) {
+    // In no queue: nobody but the thread itself looks at this.
+    thread->cooperative_wait_queues() = {};
+    return;
+  }
+  thread->cooperative_wait_queues().queued = true;
   auto global_lock = xe::global_critical_region::AcquireDirect();
-  thread->cooperative_wait_queues() = {objects, count, nullptr};
+  thread->cooperative_wait_queues() = {objects, count, nullptr, true};
   for (uint32_t i = 0; i < count; ++i) {
     objects[i]->CooperativeWaitBegin(thread);
   }
@@ -422,6 +405,9 @@ void XObject::EnterCooperativeWait(XThread* thread, XObject* const* objects,
 
 XObject* XObject::LeaveCooperativeWait(XThread* thread) {
   thread->set_cooperative_wait_object(nullptr);
+  if (!thread->cooperative_wait_queues().queued) {
+    return nullptr;
+  }
   XObject* signaled_by;
   XObject* wake = nullptr;
   {
@@ -448,7 +434,7 @@ void XObject::SatisfyCooperativeWait(XThread* thread) {
   for (uint32_t i = 0; i < waiting.count; ++i) {
     waiting.objects[i]->CooperativeWaitEnd(thread);
   }
-  queues = {nullptr, 0, this};
+  queues = {nullptr, 0, this, true};
 }
 
 void XObject::AbandonCooperativeWait(XThread* thread) {
@@ -763,21 +749,13 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
       }
       EnterCooperativeWait(self, queued_events, queued_event_count);
       // A multi-wait registers no single wait object, so this is the only
-      // record of what it blocks on. It also gates re-polling: only
-      // Event/Semaphore/Mutant bump the signal epoch, so a set holding any
-      // other type must stay ungated or its transitions wait for the backstop.
-      bool gateable_set = count <= 8;
-      for (size_t i = 0; gateable_set && i < count; ++i) {
-        switch (objects[i]->type()) {
-          case XObject::Type::Event:
-          case XObject::Type::Semaphore:
-          case XObject::Type::Mutant:
-            break;
-          default:
-            gateable_set = false;
-            break;
-        }
-      }
+      // record of what it blocks on. It also gates re-polling: a set holding a
+      // type whose changes are not told of must stay ungated or its transitions
+      // wait for the backstop.
+      const bool gateable_set =
+          count <= 8 && std::all_of(objects, objects + count, [](XObject* it) {
+            return it->SignalsCooperativeWaiters();
+          });
       if (self) {
         self->set_cooperative_wait_shape(
             wait_type ? XThread::CooperativeWaitKind::kMultiAny

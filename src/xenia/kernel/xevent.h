@@ -53,6 +53,7 @@ class XEvent : public XObject {
   xe::threading::WaitHandle* GetWaitHandle() override { return &event_; }
   void WaitCallback() override;
 
+  bool HasCooperativeWaiters() const override { return true; }
   void CooperativeWaitBegin(XThread* thread) override;
   bool CooperativeWaitEnd(XThread* thread) override;
 

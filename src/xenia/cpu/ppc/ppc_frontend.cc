@@ -44,11 +44,15 @@ void CleanupOnShutdown() {}
 
 PPCFrontend::PPCFrontend(Processor* processor) : processor_(processor) {
   InitializeIfNeeded();
+  xe_pointer_pool_init(&idle_translators_);
 }
 
 PPCFrontend::~PPCFrontend() {
   // Force cleanup now before we deinit.
-  translator_pool_.Reset();
+  while (auto* translator = static_cast<PPCTranslator*>(
+             xe_pointer_pool_take(&idle_translators_))) {
+    delete translator;
+  }
 }
 
 void SyscallHandler(PPCContext* ppc_context, void* arg0, void* arg1) {
@@ -88,10 +92,16 @@ bool PPCFrontend::DeclareFunction(GuestFunction* function) {
 }
 
 bool PPCFrontend::DefineFunction(GuestFunction* function) {
-  auto translator = translator_pool_.Allocate(this);
+  auto* translator =
+      static_cast<PPCTranslator*>(xe_pointer_pool_take(&idle_translators_));
+  if (!translator) {
+    translator = new PPCTranslator(this);
+  }
   bool result = translator->Translate(function);
   translator->Reset();
-  translator_pool_.Release(translator);
+  if (!xe_pointer_pool_put(&idle_translators_, translator)) {
+    delete translator;
+  }
   return result;
 }
 

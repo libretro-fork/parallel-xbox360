@@ -144,6 +144,13 @@ static bool drop_ended(void *item) {
   return true;
 }
 
+static bool drop_any(void *item) {
+  xe_timer *const timer = (xe_timer *)item;
+  retro_atomic_cas_int(&timer->state, TIMER_WAITING, TIMER_ENDED);
+  xe_timer_release(timer);
+  return true;
+}
+
 static void call_due(xe_timer_queue *queue) {
   /* Those that go on wait here, so that each that is due has its turn. */
   xe_timer *again = NULL, **again_end = &again;
@@ -304,4 +311,18 @@ int xe_timer_queue_pause(xe_timer_queue *queue, int64_t timeout_us) {
 void xe_timer_queue_resume(xe_timer_queue *queue) {
   xe_pause_gate_set(queue->gate, 0);
   wake_thread(queue);
+}
+
+int xe_timer_queue_disarm_all(xe_timer_queue *queue, int64_t timeout_us) {
+  const int paused = xe_pause_gate_is_paused(queue->gate);
+  if (!xe_timer_queue_pause(queue, timeout_us)) {
+    if (paused && !sthread_isself(queue->thread))
+      xe_pause_gate_set(queue->gate, 1);
+    return 0;
+  }
+  /* The thread waits, so what it has is this one's. */
+  take_added(queue);
+  xe_timer_heap_sweep(&queue->waiting, drop_any);
+  if (!paused) xe_timer_queue_resume(queue);
+  return 1;
 }

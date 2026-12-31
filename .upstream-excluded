@@ -393,3 +393,4 @@ src/xenia/base/host_thread_context.h
 src/xenia/cpu/stack_walker.h
 src/xenia/cpu/stack_walker_posix.cc
 src/xenia/cpu/stack_walker_win.cc
+src/xenia/base/type_pool.h

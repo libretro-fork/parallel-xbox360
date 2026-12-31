@@ -26,6 +26,7 @@
 #include "xenia/cpu/export_resolver.h"
 #include "xenia/kernel/blocking_io_call.h"
 #include "xenia/kernel/guest_scheduler.h"
+#include "xenia/kernel/host_signal.h"
 #include "xenia/kernel/kernel.h"
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/util/kernel_fwd.h"
@@ -217,9 +218,11 @@ class KernelState {
                      bool alertable = false) {
     RunBlockingIoCall(BlockingIoCall::Borrow(fn), call_class, alertable);
   }
+  // In |lane|, if there is one, after what was there before.
   void RunBlockingIoCall(BlockingIoCall call,
                          GuestScheduler::BlockingCallClass call_class,
-                         bool alertable = false);
+                         bool alertable = false,
+                         GuestScheduler::CallLane* lane = nullptr);
 
   SystemManagementController* smc() const { return smc_.get(); }
 
@@ -401,8 +404,8 @@ class KernelState {
 
  private:
   void LoadKernelModule(object_ref<KernelModule> kernel_module);
-  object_ref<XEvent> AcquireIoEvent();
-  void ReleaseIoEvent(object_ref<XEvent> event);
+  object_ref<HostSignal> AcquireIoEvent();
+  void ReleaseIoEvent(object_ref<HostSignal> event);
   void InitializeProcess(X_KPROCESS* process, uint32_t type,
                          char priority_class, char default_priority,
                          char max_dynamic_priority);
@@ -472,7 +475,7 @@ class KernelState {
   // DPCs queued to each guest processor and the thread that runs them there.
   struct ProcessorDpcs {
     xe_dpc_queue queue;
-    object_ref<XEvent> event;
+    object_ref<HostSignal> event;
     object_ref<XHostThread> thread;
     std::atomic<bool> started{false};
   };

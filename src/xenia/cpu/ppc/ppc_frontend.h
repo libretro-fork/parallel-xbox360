@@ -12,7 +12,7 @@
 
 #include <memory>
 
-#include "xenia/base/type_pool.h"
+#include "libretro/core_pointer_pool.h"
 #include "xenia/cpu/function.h"
 #include "xenia/memory.h"
 
@@ -48,7 +48,7 @@ class PPCFrontend {
  private:
   Processor* processor_;
   PPCBuiltins builtins_ = {0};
-  TypePool<PPCTranslator, PPCFrontend*> translator_pool_;
+  xe_pointer_pool idle_translators_;
 };
 }  // namespace ppc
 }  // namespace cpu

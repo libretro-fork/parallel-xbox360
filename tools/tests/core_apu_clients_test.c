@@ -82,7 +82,7 @@ static void basic(void) {
     CHECK(xe_apu_clients_retire(table,i,&token)==XE_APU_RETIRE_OWN);
     CHECK(xe_apu_clients_finish(table,i,token));
   }
-  CHECK(xe_apu_clients_test_seed(table,0,UINT64_MAX&~UINT64_C(4095)));
+  CHECK(xe_apu_clients_test_seed(table,0,UINT64_MAX&~UINT64_C(8191)));
   CHECK(xe_apu_clients_reserve(table,&index,&token) && index==0);
   CHECK(xe_apu_clients_publish(table,index,token,1));
   CHECK(xe_apu_clients_retire(table,index,&lease)==XE_APU_RETIRE_OWN);
@@ -95,6 +95,63 @@ static void basic(void) {
   CHECK(!xe_apu_clients_wait(table,index,token,1000));CHECK((unsigned)retro_atomic_load_acquire_int(&clock_reads)>before);
   CHECK(xe_apu_clients_abandon(table,index,token));
   xe_apu_clients_free(table);
+}
+/* A frame that is submitted keeps the driver as the callback does, and whoever
+ * ends last leaves it to be cleaned up. */
+static retro_atomic_int_t second_in;
+static void second_submit(void *unused) {
+  uint64_t token;
+  (void)unused;
+  CHECK(xe_apu_clients_submit_begin(table,0,&token));
+  retro_atomic_store_release_int(&second_in,1);
+  CHECK(!xe_apu_clients_submit_end(table,0,token));
+}
+static void submissions(void) {
+  unsigned index,order;uint64_t token,lease,frame;sthread_t *thread;
+  table=xe_apu_clients_new(8);CHECK(table);
+  CHECK(!xe_apu_clients_submit_begin(table,0,&frame));
+  CHECK(!xe_apu_clients_submit_begin(table,8,&frame));
+  for(order=0;order<4;++order) {
+    CHECK(xe_apu_clients_reserve(table,&index,&token) && !index);
+    CHECK(!xe_apu_clients_submit_begin(table,0,&frame));
+    CHECK(xe_apu_clients_publish(table,0,token,8));
+    CHECK(!xe_apu_clients_acquire_token(table,0,token+8192));
+    CHECK(xe_apu_clients_submit_begin(table,0,&frame) && frame==token);
+    CHECK(xe_apu_clients_active(table,0,&lease));
+    if(order&1) CHECK(xe_apu_clients_acquire_token(table,0,token));
+    CHECK(xe_apu_clients_retire(table,0,&lease)==XE_APU_RETIRE_WAIT && lease==token);
+    CHECK(xe_apu_clients_retire(table,0,&lease)==XE_APU_RETIRE_WAIT);
+    CHECK(!xe_apu_clients_submit_begin(table,0,&lease));
+    CHECK(!xe_apu_clients_wait_callback(table,0,token,0));
+    if(order==3) CHECK(!xe_apu_clients_release(table,0,token));
+    CHECK(!xe_apu_clients_claim_cleanup(table,0,token));
+    CHECK(xe_apu_clients_submit_end(table,0,token)==(order!=1));
+    CHECK(xe_apu_clients_submit_end(table,0,token)==-1);
+    if(order==1) CHECK(xe_apu_clients_release(table,0,token)==1);
+    CHECK(xe_apu_clients_wait_callback(table,0,token,0));
+    CHECK(xe_apu_clients_claim_cleanup(table,0,token));
+    CHECK(xe_apu_clients_finish(table,0,token));
+  }
+  /* Two at once: the second comes after the first. */
+  CHECK(xe_apu_clients_reserve(table,&index,&token) && xe_apu_clients_publish(table,0,token,8));
+  CHECK(xe_apu_clients_submit_begin(table,0,&frame));
+  retro_atomic_store_release_int(&second_in,0);
+  thread=sthread_create(second_submit,NULL);CHECK(thread);
+  for(order=0;order<100000;++order) CHECK(!retro_atomic_load_acquire_int(&second_in));
+  CHECK(!xe_apu_clients_submit_end(table,0,frame));
+  sthread_join(thread);CHECK(retro_atomic_load_acquire_int(&second_in));
+  CHECK(xe_apu_clients_retire(table,0,&token)==XE_APU_RETIRE_OWN);
+  CHECK(xe_apu_clients_finish(table,0,token));
+  xe_apu_clients_free(table);
+}
+static void frame_worker(void *unused) {
+  unsigned i;uint64_t token;
+  (void)unused;
+  while(!retro_atomic_load_acquire_int(&stop_worker)) for(i=0;i<8;++i) {
+    if(!xe_apu_clients_submit_begin(table,i,&token)) continue;
+    if(payload[i]!=token) retro_atomic_store_release_int(&failed,1);
+    if(xe_apu_clients_submit_end(table,i,token)<0) retro_atomic_store_release_int(&failed,1);
+  }
 }
 static void callback_worker(void *unused) {
   unsigned i;uint64_t token;int action;
@@ -126,10 +183,10 @@ static void registrations(void *unused) {
 }
 int main(void) {
   static const unsigned limits[]={1,4,8,64};
-  sthread_t *worker,*writers[4];unsigned i,n,index,credits;uint64_t token,lease;
+  sthread_t *worker,*frames,*writers[4];unsigned i,n,index,credits;uint64_t token,lease;
   xe_apu_credit_sink sink;
   CHECK(!xe_apu_clients_new(0) && !xe_apu_clients_new(65));
-  CHECK(retro_eventcount_init(&event));basic();
+  CHECK(retro_eventcount_init(&event));basic();submissions();
   for(i=0;i<4;++i) {
     table=xe_apu_clients_new(limits[i]);CHECK(table);
     CHECK(xe_apu_clients_reserve(table,&index,&token));
@@ -147,10 +204,10 @@ int main(void) {
     CHECK(xe_apu_clients_finish(table,index,token));xe_apu_clients_free(table);
   }
   table=xe_apu_clients_new(8);CHECK(table);
-  worker=sthread_create(callback_worker,NULL);CHECK(worker);
+  frames=sthread_create(frame_worker,NULL);CHECK(frames);worker=sthread_create(callback_worker,NULL);CHECK(worker);
   for(i=0;i<4;++i) {writers[i]=sthread_create(registrations,NULL);CHECK(writers[i]);}
   for(i=0;i<4;++i) sthread_join(writers[i]);
-  retro_atomic_store_release_int(&stop_worker,1);sthread_join(worker);
+  retro_atomic_store_release_int(&stop_worker,1);sthread_join(worker);sthread_join(frames);
   CHECK(!retro_atomic_load_acquire_int(&failed));xe_apu_clients_free(table);retro_eventcount_free(&event);
   puts("PASS: packed callback/credits, 8000 concurrent lifetimes, deferred cleanup, epoch reuse/wrap and notification-before-wait");return 0;
 }

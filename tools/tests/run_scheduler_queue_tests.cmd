@@ -27,6 +27,14 @@ cl %FLAGS% tools\tests\core_call_ring_test.c /Fo"%OUT%\\" /Fe"%OUT%\ring.exe" /l
 if errorlevel 1 goto fail
 "%OUT%\ring.exe"
 if errorlevel 1 goto fail
+cl %FLAGS% tools\tests\core_kernel_queues_test.c /Fo"%OUT%\\" /Fe"%OUT%\queues.exe" /link %LIBS%
+if errorlevel 1 goto fail
+"%OUT%\queues.exe"
+if errorlevel 1 goto fail
+cl %FLAGS% tools\tests\core_fiber_stack_test.c libretro\core_fiber_stack.c libretro\core_fiber_context.c /Fo"%OUT%\\" /Fe"%OUT%\fiber_stack.exe" /link %LIBS%
+if errorlevel 1 goto fail
+"%OUT%\fiber_stack.exe"
+if errorlevel 1 goto fail
 popd
 exit /b 0
 :fail

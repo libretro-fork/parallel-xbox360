@@ -15,6 +15,7 @@
 #include "xenia/base/assert.h"
 #include "xenia/base/mutex.h"
 #include "xenia/base/threading.h"
+#include "xenia/base/fifo.h"
 #include "xenia/kernel/xobject.h"
 #include "xenia/xbox.h"
 

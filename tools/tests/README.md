@@ -75,7 +75,8 @@ either, so its encoding alone is checked. There is no Windows runner yet.
 as strict C89 with its test: the pages of a guest's big-endian list read in
 place, unaligned, and whether they are one run - with a page out of place in
 the middle and at the end, a repeated page, a wrap at the top of the address
-space and an empty list.
+space and an empty list. What is kept of a copy of scattered pages is taken out of its list
+and only the bytes that changed are put back.
 
 ## JIT smoke test
 
@@ -477,7 +478,10 @@ first handle is closed, one object given twice to a wait, listeners that are clo
 procedure calls taken back before they run. The last two have timers that come due
 and are set again, and host calls with three of the I/O workers held up. A number after the test's name runs one group.
 Group 13 has a wait, a delay and a timer last until a date, and group 14 an APC for a
-thread of the system's that is in a delay and in a wait.
+thread of the system's that is in a delay and in a wait. Group 15 has a completion port
+with several threads that put entries in it and take them, and a file whose requests
+have to be done in the order they were made. In group 16 a timer that queues a DPC is
+taken back as it comes due, by who has the kernel's lock, and by several threads at once.
 
 `run_guest_music_tests.sh` and `.cmd` send the music player's messages as a title
 does, with silent songs and a sound device that takes blocks when it is let: lists,
@@ -988,7 +992,7 @@ compiled with MinGW-w64 GCC using `-std=c89 -Wall -Wextra -Werror`.
   tracking, host-thread exit and migration, deep-stack growth with canaries,
   and eight concurrent workers.
   Compile the driver as C89 and bridge as C++20. On Linux, instrument the
-  driver, bridge, `threading_fiber.cc` and `core_fiber_context.c` with
+  driver, bridge, `threading_fiber.cc`, `core_fiber_stack.c` and `core_fiber_context.c` with
   `-fsanitize=address,undefined -fno-omit-frame-pointer`; run with
   `ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=1` and
   `UBSAN_OPTIONS=halt_on_error=1`, then repeat with stack-use-after-return
@@ -1620,6 +1624,10 @@ It tests all lengths below 1024, unaligned input and additional lengths through
 Git into the test output directory and is absent from production. These are byte-compatibility
 checks, not gameplay or throughput measurements.
 
+
+`core_kernel_queues_test.c` and `core_fiber_stack_test.c`, run there too, have calls in
+a lane, waiters and the drive's time, each from several threads at once, and stacks that
+fibers use up to their middle page by page and in one frame.
 
 `run_scheduler_queue_tests.cmd/.sh` covers `core_timer_queue.h` and
 `core_call_ring.h`, under the address and the thread sanitizer: timers in the order

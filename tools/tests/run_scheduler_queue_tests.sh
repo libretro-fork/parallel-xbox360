@@ -1,5 +1,5 @@
 #!/bin/sh
-# The wait objects, the timer queue and the I/O workers' ring, each under both sanitizers.
+# What the guest's scheduler is made of, under both sanitizers.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
@@ -24,7 +24,8 @@ for san in ${SANITIZER:--fsanitize=address,undefined -fsanitize=thread}; do
     ${CC:-cc} -w -O1 -g $san $flags -c $common/$file.c -o "$object"
     objects="$objects $object"
   done
-  for name in core_waitable core_host_thread core_dpc_queue core_timer_queue core_call_ring; do
+  for name in core_waitable core_host_thread core_dpc_queue core_timer_queue core_call_ring \
+      core_kernel_queues core_fiber_stack; do
     more=
     case $name in
       core_dpc_queue) more=libretro/$name.c ;;
@@ -32,6 +33,11 @@ for san in ${SANITIZER:--fsanitize=address,undefined -fsanitize=thread}; do
     esac
     if [ $name = core_timer_queue ]; then
       more="libretro/core_timer_queue.c libretro/core_pause_gate.c"
+    fi
+    if [ $name = core_fiber_stack ]; then
+      # The thread sanitizer is not told of the fibers.
+      case $san in *thread*) continue ;; esac
+      more="libretro/core_fiber_stack.c libretro/core_fiber_context.c"
     fi
     ${CC:-cc} -std=c89 -pedantic -Werror=declaration-after-statement -Wno-long-long \
      -Wall -Wextra -Werror -O1 -g $san $flags tools/tests/${name}_test.c $more \

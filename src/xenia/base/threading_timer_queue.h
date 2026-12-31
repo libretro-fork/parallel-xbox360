@@ -21,6 +21,8 @@ namespace xe::threading {
 void ShutdownTimerQueue();
 bool PauseTimerQueueForState(int64_t timeout_us);
 void ResumeTimerQueueFromState();
+// Ends every timer there is. Not from a timer.
+void DisarmAllTimers();
 
 // A timer of the queue, or none. Letting go of it does not end it.
 class TimerRef {

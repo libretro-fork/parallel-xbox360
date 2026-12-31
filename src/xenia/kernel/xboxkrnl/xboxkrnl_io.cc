@@ -302,14 +302,14 @@ DECLARE_XBOXKRNL_EXPORT1(NtOpenFile, kFileSystem, kImplemented);
 // Runs |complete| on an I/O worker for |thread|, whose exit waits for it.
 // |complete| holds the thread, so the count is there to take back.
 template <typename Complete>
-static void PostIo(const XFile* file, XThread* thread, Complete&& complete) {
+static void PostIo(XFile* file, XThread* thread, Complete&& complete) {
   thread->AddPostedIo();
   kernel_state()->guest_scheduler()->PostHostCall(
       [thread, complete = std::forward<Complete>(complete)]() {
         complete();
         thread->RemovePostedIo();
       },
-      file->io_call_class());
+      file->io_call_class(), file->io_lane());
 }
 
 dword_result_t NtReadFile_entry(dword_t file_handle, dword_t event_handle,
@@ -591,9 +591,9 @@ dword_result_t NtRemoveIoCompletion_entry(
   }
 
   // A relative timeout is negative: all 64 bits of it.
-  uint64_t timeout_ticks =
-      timeout ? static_cast<uint64_t>(*timeout)
-              : static_cast<uint64_t>(std::numeric_limits<int64_t>::min());
+  const int64_t timeout_ticks =
+      timeout ? static_cast<int64_t>(static_cast<uint64_t>(*timeout))
+              : std::numeric_limits<int64_t>::min();
   XIOCompletion::IONotification notification;
   if (port->WaitForNotification(timeout_ticks, &notification)) {
     if (key_context) {

@@ -55,7 +55,8 @@ GuestScheduler::BlockingCallClass XFile::io_call_class() const {
 }
 
 void XFile::RunSynchronousIoCall(BlockingIoCall call) {
-  kernel_state()->RunBlockingIoCall(call, io_call_class(), is_alertable_);
+  kernel_state()->RunBlockingIoCall(call, io_call_class(), is_alertable_,
+                                    &io_lane_);
 }
 
 uint64_t XFile::position() const { return position_.load(); }
@@ -65,7 +66,6 @@ void XFile::set_position(uint64_t value) { position_.store(value); }
 X_STATUS XFile::QueryDirectory(X_FILE_DIRECTORY_INFORMATION* out_info,
                                size_t length, const std::string_view file_name,
                                bool restart) {
-  // An I/O worker may already hold file_lock_ for a slow read.
   X_STATUS result = X_STATUS_SUCCESS;
   RunSynchronousIo([&]() {
     result = QueryDirectoryInternal(out_info, length, file_name, restart);
@@ -77,7 +77,6 @@ X_STATUS XFile::QueryDirectoryInternal(X_FILE_DIRECTORY_INFORMATION* out_info,
                                        size_t length,
                                        const std::string_view file_name,
                                        bool restart) {
-  std::lock_guard<std::mutex> lock(file_lock_);
   assert_not_null(out_info);
 
   vfs::Entry* entry = nullptr;
@@ -130,13 +129,10 @@ X_STATUS XFile::QueryDirectoryInternal(X_FILE_DIRECTORY_INFORMATION* out_info,
 X_STATUS XFile::Read(uint32_t buffer_guest_address, uint32_t buffer_length,
                      uint64_t byte_offset, uint32_t* out_bytes_read,
                      uint32_t apc_context, bool notify_completion) {
-  // file_lock_ is taken inside the closure, on an I/O worker, so it is never
-  // held while the calling fiber waits.
   // Booked before the offload, so requests queue in the order they are issued.
   const uint64_t deadline_ms = ReserveDriveTime(byte_offset, buffer_length);
   X_STATUS result = X_STATUS_SUCCESS;
   RunSynchronousIo([&]() {
-    std::lock_guard<std::mutex> lock(file_lock_);
     result = ReadInternal(buffer_guest_address, buffer_length, byte_offset,
                           out_bytes_read, apc_context, notify_completion);
   });
@@ -319,7 +315,6 @@ X_STATUS XFile::ReadScatterInternal(uint32_t segments_guest_address,
                                     uint32_t* out_bytes_read,
                                     uint32_t apc_context,
                                     bool notify_completion) {
-  std::lock_guard<std::mutex> lock(file_lock_);
   X_STATUS result = X_STATUS_SUCCESS;
 
   // The array is of FILE_SEGMENT_ELEMENT, which can be treated as pointers.
@@ -372,8 +367,7 @@ X_STATUS XFile::WriteInternal(uint32_t buffer_guest_address,
   // Physical memory is read through the unprotected physical view, as a host
   // write from a watched page would fail rather than fault into its callbacks.
   // Those are triggered first as for a guest read, which brings in resolve
-  // output guest RAM doesn't have yet. Outside the file lock, as this takes the
-  // global one.
+  // output guest RAM doesn't have yet.
   if (xe_file_guest_bytes(buffer_guest_address, buffer_length) !=
       buffer_length) {
     if (out_bytes_written) {
@@ -396,7 +390,6 @@ X_STATUS XFile::WriteInternal(uint32_t buffer_guest_address,
     }
   }
 
-  std::lock_guard<std::mutex> lock(file_lock_);
   if (byte_offset == XE_FILE_AT_END) {
     entry()->update();
   }
@@ -427,7 +420,6 @@ X_STATUS XFile::SetLength(uint64_t length) {
   }
   X_STATUS result = X_STATUS_SUCCESS;
   RunSynchronousIo([&]() {
-    std::lock_guard<std::mutex> lock(file_lock_);
     result = file_->SetLength(size_t(length));
   });
   return result;
@@ -436,7 +428,6 @@ X_STATUS XFile::SetLength(uint64_t length) {
 X_STATUS XFile::SetTimes(uint64_t create, uint64_t access, uint64_t write) {
   X_STATUS result = X_STATUS_SUCCESS;
   RunSynchronousIo([&]() {
-    std::lock_guard<std::mutex> lock(file_lock_);
     result = file_->SetTimes(create, access, write);
   });
   return result;
@@ -448,7 +439,6 @@ X_STATUS XFile::SetAllocation(uint64_t length) {
   }
   X_STATUS result = X_STATUS_SUCCESS;
   RunSynchronousIo([&]() {
-    std::lock_guard<std::mutex> lock(file_lock_);
     entry()->update();
     if (length < entry()->size()) {
       result = file_->SetLength(size_t(length));
@@ -547,6 +537,7 @@ void XFile::NotifyCompletion(X_STATUS status, uint32_t num_bytes,
   notify.status = status;
   NotifyIOCompletionPorts(notify);
   async_event_.Set();
+  WakeCooperativeWaiters();
 }
 
 void XFile::NotifyIOCompletionPorts(
