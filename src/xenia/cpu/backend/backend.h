@@ -128,6 +128,10 @@ class Backend {
   }
   virtual void FreeGuestTrampoline(uint32_t trampoline_addr) {}
 
+  // The compiled load or store at |host_pc| was for a device. The next time it
+  // is compiled it goes there without a fault.
+  static void RecordMmioInstruction(void* backend, void* host_pc);
+
   // lwarx/stwcx. for host code, on the same reservation state the JIT uses, so
   // a host store cancels a guest thread's reservation. Values are guest endian.
   // Defaults are a plain access, for backends that never run guest code.

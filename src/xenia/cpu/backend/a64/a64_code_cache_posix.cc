@@ -103,7 +103,6 @@ class PosixA64CodeCache : public A64CodeCache {
 
   bool Initialize() override;
 
-  void* LookupUnwindInfo(uint64_t host_pc) override { return nullptr; }
 
  private:
   UnwindReservation RequestUnwindReservation(uint8_t* entry_address) override;

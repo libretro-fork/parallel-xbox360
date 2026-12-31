@@ -24,7 +24,6 @@
 #include "xenia/cpu/backend/backend.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/processor.h"
-#include "xenia/cpu/stack_walker.h"
 #include "xenia/kernel/kernel_flags.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xobject.h"
@@ -173,7 +172,7 @@ static double CalibrateTicksPerUs() {
 GuestScheduler::GuestScheduler(KernelState* kernel_state)
     : kernel_state_(kernel_state), pause_gate_(xe_pause_gate_new()) {
   if (!pause_gate_) throw std::bad_alloc();
-  xe_address_table_init(global_lock_hazard_stacks_, 32);
+  xe_address_table_init(global_lock_hazard_callers_, 32);
   xe_pointer_pool_init(&posted_memory_);
   xe_call_ring_init(&io_pool_calls_);
   io_mailbox_ = xe_io_mailbox_new();
@@ -675,64 +674,26 @@ void GuestScheduler::SwitchTo(XThread* next) {
 }
 
 void GuestScheduler::ReportGlobalLockHazard() {
-  static constexpr size_t kMaxReports = 32;
-  static constexpr size_t kMaxFrames = 32;
-
   XThread* self = XThread::GetCurrentThread();
-  uint32_t tid = self ? self->thread_id() : 0;
-  const char* name = self ? self->thread_name().c_str() : "?";
-
-  cpu::StackWalker* stack_walker =
-      kernel_state_->processor() ? kernel_state_->processor()->stack_walker()
-                                 : nullptr;
-  if (!stack_walker) {
-    if (!retro_atomic_exchange_int(&global_lock_hazard_saturated_, 1)) {
-      XELOGW(
-          "GuestScheduler: fiber tid={:08X} '{}' yielded while holding the "
-          "global critical region (no stack walker to name the shim).",
-          tid, name);
-    }
-    return;
-  }
-
-  uint64_t frame_pcs[kMaxFrames] = {};
-  uint64_t stack_hash = 0;
-  size_t frame_count =
-      stack_walker->CaptureStackTrace(frame_pcs, 0, kMaxFrames, &stack_hash);
-  if (!frame_count) {
-    return;
-  }
-  size_t stack_index;
-  const int inserted = xe_address_table_insert(global_lock_hazard_stacks_,
-      kMaxReports, stack_hash, &stack_index);
-  if (inserted < 0) {
+  const uint32_t guest_lr =
+      self ? uint32_t(self->thread_state()->context()->lr) : 0;
+  size_t index;
+  const int inserted = xe_address_table_insert(
+      global_lock_hazard_callers_, xe::countof(global_lock_hazard_callers_),
+      guest_lr, &index);
+  if (inserted < 0 ||
+      (inserted && index + 1 == xe::countof(global_lock_hazard_callers_))) {
     retro_atomic_store_relaxed_int(&global_lock_hazard_saturated_, 1);
+  }
+  if (inserted <= 0) {
     return;
   }
-  if (!inserted) return;
-  if (stack_index + 1 == kMaxReports)
-    retro_atomic_store_relaxed_int(&global_lock_hazard_saturated_, 1);
-
-  cpu::StackFrame frames[kMaxFrames] = {};
-  stack_walker->ResolveStack(frame_pcs, frames, frame_count);
-
-  uint32_t guest_lr = self ? uint32_t(self->thread_state()->context()->lr) : 0;
-  // The region is a scoped lock, so the acquiring shim is an ancestor frame.
   XELOGW(
       "GuestScheduler: fiber tid={:08X} '{}' yielded while holding the global "
       "critical region (guest lr={:08X}). A co-resident fiber can now re-enter "
-      "the recursive lock. Yield path host stack:",
-      tid, name, guest_lr);
-  for (size_t i = 0; i < frame_count; ++i) {
-    cpu::StackFrame& frame = frames[i];
-    if (frame.type == cpu::StackFrame::Type::kHost) {
-      XELOGW("  #{:02} host  {:016X} {}", i, frame.host_pc,
-             frame.host_symbol.name[0] ? frame.host_symbol.name : "?");
-    } else {
-      XELOGW("  #{:02} guest {:016X} pc={:08X}", i, frame.host_pc,
-             frame.guest_pc);
-    }
-  }
+      "the recursive lock.",
+      self ? self->thread_id() : 0, self ? self->thread_name().c_str() : "?",
+      guest_lr);
 }
 
 void GuestScheduler::YieldToScheduler() {

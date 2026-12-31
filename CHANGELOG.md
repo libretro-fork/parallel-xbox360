@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The host's faults, by which writes to watched memory and to devices are seen, are in C89 on every host (`libretro/core_host_fault.h`), and so is what loads and stores of compiled code do (`core_load_store.h`). The registers of the thread are read and changed where they are. All of them were copied for each fault before, and outside Windows a lock was taken.
+  - A constant that a title stores to a device register gets there as it is. The first time, by a fault, its bytes were in the wrong order: on x86-64 a 1 for the XMA decoder arrived as 0x01000000. Loads and stores of 64 bits are both words.
+  - Outside Windows a fault that is not the core's goes to the handler that was there before, and the core's stays. The first of those took the core's away for good, so that a frontend, or a library in it, with faults of its own ended the core with the next one of the core's.
+  - On ARM64 hosts that do not say whether a fault was a write, an ordered load as compilers make them (`LDAPR`) is a load. And nothing is written to stderr.
+- On Windows the core does not load `dbghelp.dll` and the symbols of all of the frontend's modules when it starts. That was for one line of the log, and a frontend that uses it for its own reports found it in use.
 - `NtProtectVirtualMemory` tells a title what the pages were in the title's own terms. It gave the core's, in which pages to read and write are a number that asks for pages to read alone, so a title that put back what it was told could not write there any more. A few bytes on both sides of a page's bound are both pages now, where the second was left as it was.
   - What the pages were is what the title made them. Outside Windows it was read out of the host's list of all mappings, for each such call, and without the flags for the caches.
 - GPU registers that are written together are copied together on Vulkan too (`libretro/core_register_writes.h`), and both renderers have the same code for it. On Vulkan each went through three calls by itself.

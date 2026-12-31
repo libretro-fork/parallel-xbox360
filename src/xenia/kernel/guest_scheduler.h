@@ -350,9 +350,9 @@ class GuestScheduler {
 
   // A fiber yielding while it holds the recursive global lock lets a
   // co-resident fiber re-enter it, silently breaking mutual exclusion. Each
-  // distinct yield stack is logged once, then the check goes cold.
+  // distinct guest caller is logged once, then the check goes cold.
   retro_atomic_int_t global_lock_hazard_saturated_{0};
-  retro_atomic_64_t global_lock_hazard_stacks_[32];
+  retro_atomic_64_t global_lock_hazard_callers_[32];
 
   std::atomic<bool> started_{false};
   std::atomic<bool> shutting_down_{false};

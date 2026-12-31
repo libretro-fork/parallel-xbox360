@@ -703,15 +703,17 @@ class Memory {
     kNotTaken,
     // The guest's handler returned, so retry the access.
     kTaken,
-    // User mode continues elsewhere and |ex| was diverted there, so the access
+    // User mode continues elsewhere and |fault| was diverted there, so the
+    // access
     // is abandoned.
     kDiverted,
   };
 
   // Delivers a user mode access the page table can't satisfy to the guest.
-  // |ex| gives the faulting host pc, and the hook may divert it.
+  // |fault| gives the faulting host pc, and the hook may divert it.
   using UserFaultHook = UserFaultResult (*)(uint32_t fault_address,
-                                            bool is_write, Exception* ex);
+                                            bool is_write,
+                                            xe_host_fault* fault);
   void set_user_fault_hook(UserFaultHook hook) { user_fault_hook_.store(hook); }
 
   // Claims the address space user mode code runs in, which starts empty.
@@ -913,10 +915,10 @@ class Memory {
 
   bool AccessViolationCallback(global_unique_lock_type global_lock_locked_once,
                                void* host_address, bool is_write,
-                               Exception* ex);
+                               xe_host_fault* fault);
   static bool AccessViolationCallbackThunk(
       global_unique_lock_type global_lock_locked_once, void* context,
-      void* host_address, bool is_write, Exception* ex);
+      void* host_address, bool is_write, xe_host_fault* fault);
 
   uint32_t system_page_size_ = 0;
   uint32_t system_allocation_granularity_ = 0;

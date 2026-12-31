@@ -26,7 +26,6 @@
 #include "libretro/core_clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/debugging.h"
-#include "xenia/base/exception_handler.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/mapped_memory.h"
@@ -191,7 +190,7 @@ void Emulator::Shutdown() {
   export_resolver_.reset();
   memory_.reset();
 
-  ExceptionHandler::Uninstall(Emulator::ExceptionCallbackThunk, this);
+  xe_fault_uninstall(OnFaultThunk, this);
 
   title_id_ = std::nullopt;
   title_name_.clear();
@@ -310,7 +309,7 @@ X_STATUS Emulator::Setup(bool require_cpu_backend,
   }
 #undef LOAD_KERNEL_MODULE
 
-  ExceptionHandler::Install(Emulator::ExceptionCallbackThunk, this);
+  xe_fault_install(OnFaultThunk, this);
 
   return X_STATUS_SUCCESS;
 }
@@ -970,8 +969,8 @@ const xe::HostPath Emulator::GetNewDiscPath(std::string window_message,
   }
   return path;
 }
-bool Emulator::ExceptionCallbackThunk(Exception* ex, void* data) {
-  return reinterpret_cast<Emulator*>(data)->ExceptionCallback(ex);
+int Emulator::OnFaultThunk(xe_host_fault* fault, void* data) {
+  return reinterpret_cast<Emulator*>(data)->OnFault(fault);
 }
 
 // VEH-resume target for a crashed fiber. We can't yield from inside the
@@ -1006,12 +1005,19 @@ bool Emulator::ExceptionCallbackThunk(Exception* ex, void* data) {
   }
 }
 
-bool Emulator::ExceptionCallback(Exception* ex) {
+// What a load or a store does, for the log.
+static const char* FaultAccessName(const xe_host_fault* fault) {
+  return fault->access == XE_FAULT_READS    ? "read"
+         : fault->access == XE_FAULT_WRITES ? "write"
+                                            : "unknown";
+}
+
+bool Emulator::OnFault(xe_host_fault* fault) {
   // In-process relaunch/reset frees state under still-running guest threads;
   // their faults are expected, so park them instead of crashing. The teardown
   // thread isn't a guest thread, so its own faults still surface.
   if (is_relaunching() && kernel::XThread::IsInThread()) {
-    DivertToThunk(ex, &HaltDuringRelaunchThunk);
+    xe_fault_divert(fault, &HaltDuringRelaunchThunk);
     return true;
   }
 
@@ -1025,7 +1031,13 @@ bool Emulator::ExceptionCallback(Exception* ex) {
     return false;
   }
 
-  if (!(ex->pc() >= code_base && ex->pc() < code_end)) {
+  const uint64_t pc = xe_fault_pc(fault);
+  if (!(pc >= code_base && pc < code_end)) {
+    if (fault->kind == XE_FAULT_ACCESS &&
+        xe::threading::Fiber::IsStackOverflowFault(
+            reinterpret_cast<const void*>(fault->address))) {
+      XELOGE("Fiber stack overflow: fault at {:X}", fault->address);
+    }
     // Not in JIT'd guest code. In host-thread mode let the OS default handler
     // deal with it. In fiber mode the faulting thread is the shared dispatch
     // loop, so if a fiber is current halt just that fiber to keep the
@@ -1044,8 +1056,7 @@ bool Emulator::ExceptionCallback(Exception* ex) {
       HMODULE module_handle = nullptr;
       if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                                  GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                             reinterpret_cast<LPCWSTR>(ex->pc()),
-                             &module_handle)) {
+                             reinterpret_cast<LPCWSTR>(pc), &module_handle)) {
         module_base = reinterpret_cast<uint64_t>(module_handle);
         if (GetModuleFileNameA(module_handle, module_path, MAX_PATH)) {
           const char* slash = std::strrchr(module_path, '\\');
@@ -1054,8 +1065,7 @@ bool Emulator::ExceptionCallback(Exception* ex) {
       }
 #else
       Dl_info dl_info;
-      if (dladdr(reinterpret_cast<void*>(ex->pc()), &dl_info) &&
-          dl_info.dli_fbase) {
+      if (dladdr(reinterpret_cast<void*>(pc), &dl_info) && dl_info.dli_fbase) {
         module_base = reinterpret_cast<uint64_t>(dl_info.dli_fbase);
         if (dl_info.dli_fname) {
           const char* slash = std::strrchr(dl_info.dli_fname, '/');
@@ -1064,7 +1074,7 @@ bool Emulator::ExceptionCallback(Exception* ex) {
       }
 #endif
       uint64_t module_offset =
-          (module_base && ex->pc() >= module_base) ? ex->pc() - module_base : 0;
+          (module_base && pc >= module_base) ? pc - module_base : 0;
       // lr names the guest caller that entered the shim.
       uint32_t guest_lr =
           fiber_self->thread_state()
@@ -1073,39 +1083,14 @@ bool Emulator::ExceptionCallback(Exception* ex) {
       // A #GP from a misaligned aligned-move arrives as an access violation
       // reporting address -1, so the stack pointer and its alignment are what
       // separate that from a real fault.
-      uint64_t host_sp = 0;
-      if (auto* host_context = ex->thread_context()) {
-#if XE_ARCH_AMD64
-        host_sp = host_context->rsp;
-#elif XE_ARCH_ARM64
-        host_sp = host_context->sp;
-#endif
-      }
-      const char* code_name = "unknown exception";
+      const uint64_t host_sp = xe_fault_register(fault, XE_FAULT_STACK_POINTER);
+      const char* code_name = "illegal instruction";
       char fault_detail[48] = "";
-      switch (ex->code()) {
-        case Exception::Code::kAccessViolation: {
-          code_name = "access violation";
-          const char* op = "unknown";
-          switch (ex->access_violation_operation()) {
-            case Exception::AccessViolationOperation::kRead:
-              op = "read";
-              break;
-            case Exception::AccessViolationOperation::kWrite:
-              op = "write";
-              break;
-            default:
-              break;
-          }
-          std::snprintf(fault_detail, sizeof(fault_detail),
-                        " (%s at 0x%016" PRIX64 ")", op,
-                        uint64_t(ex->fault_address()));
-        } break;
-        case Exception::Code::kIllegalInstruction:
-          code_name = "illegal instruction";
-          break;
-        default:
-          break;
+      if (fault->kind == XE_FAULT_ACCESS) {
+        code_name = "access violation";
+        std::snprintf(fault_detail, sizeof(fault_detail),
+                      " (%s at 0x%016" PRIX64 ")", FaultAccessName(fault),
+                      fault->address);
       }
       XELOGE(
           "Host-side crash on fiber thread (handle 0x{:08X}, guest tid "
@@ -1113,9 +1098,9 @@ bool Emulator::ExceptionCallback(Exception* ex) {
           "0x{:08X}, host sp 0x{:016X}, sp%16={}). "
           "Halting fiber to keep the dispatcher alive.",
           fiber_self->handle(), fiber_self->thread_id(), code_name,
-          static_cast<const char*>(fault_detail), ex->pc(), module_name,
+          static_cast<const char*>(fault_detail), pc, module_name,
           module_offset, guest_lr, host_sp, host_sp % 16);
-      DivertToThunk(ex, &HaltCrashedFiberThunk);
+      xe_fault_divert(fault, &HaltCrashedFiberThunk);
       return true;
     }
     return false;
@@ -1128,7 +1113,7 @@ bool Emulator::ExceptionCallback(Exception* ex) {
   auto current_thread = kernel::XThread::GetCurrentThread();
   assert_not_null(current_thread);
 
-  auto guest_function = code_cache->LookupFunction(ex->pc());
+  auto guest_function = code_cache->LookupFunction(pc);
 
   auto context = current_thread->thread_state()->context();
 
@@ -1143,24 +1128,17 @@ bool Emulator::ExceptionCallback(Exception* ex) {
   // LR is usually the caller, which a crash in a shared stub needs.
   if (guest_function) {
     XELOGE("PC: 0x{:08X}, LR: 0x{:08X}",
-           guest_function->MapMachineCodeToGuestAddress(ex->pc()),
+           guest_function->MapMachineCodeToGuestAddress(pc),
            uint32_t(context->lr));
   } else {
     XELOGE(
         "PC: unavailable (unmapped host JIT address 0x{:016X}), LR: 0x{:08X}",
-        ex->pc(), uint32_t(context->lr));
+        pc, uint32_t(context->lr));
   }
-  if (ex->code() == Exception::Code::kAccessViolation) {
-    const char* op_str = "unknown";
-    if (ex->access_violation_operation() ==
-        Exception::AccessViolationOperation::kRead) {
-      op_str = "read";
-    } else if (ex->access_violation_operation() ==
-               Exception::AccessViolationOperation::kWrite) {
-      op_str = "write";
-    }
-    XELOGE("Access Violation: {} at 0x{:016X}", op_str, ex->fault_address());
-  } else if (ex->code() == Exception::Code::kIllegalInstruction) {
+  if (fault->kind == XE_FAULT_ACCESS) {
+    XELOGE("Access Violation: {} at 0x{:016X}", FaultAccessName(fault),
+           fault->address);
+  } else {
     XELOGE("Illegal Instruction");
   }
   for (int i = 0; i < 32; i += 4) {
@@ -1184,7 +1162,7 @@ bool Emulator::ExceptionCallback(Exception* ex) {
   // mode suspends self. Fiber mode diverts the resume PC to a halt thunk, since
   // calling Suspend here would yield from inside the exception handler.
   if (current_thread->fiber()) {
-    DivertToThunk(ex, &HaltCrashedFiberThunk);
+    xe_fault_divert(fault, &HaltCrashedFiberThunk);
     return true;
   }
   current_thread->Suspend(nullptr);

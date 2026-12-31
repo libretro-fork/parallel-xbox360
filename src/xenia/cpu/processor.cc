@@ -19,7 +19,6 @@
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/debugging.h"
-#include "xenia/base/exception_handler.h"
 #include "xenia/base/literals.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -31,7 +30,6 @@
 #include "xenia/cpu/export_resolver.h"
 #include "xenia/cpu/module.h"
 #include "xenia/cpu/ppc/ppc_frontend.h"
-#include "xenia/cpu/stack_walker.h"
 #include "xenia/cpu/thread.h"
 #include "xenia/cpu/thread_state.h"
 #include "xenia/cpu/xex_module.h"
@@ -191,13 +189,6 @@ bool Processor::Setup(std::unique_ptr<backend::Backend> backend) {
 
   backend_ = std::move(backend);
   frontend_ = std::move(frontend);
-
-  // Only used to log where a stuck guest thread is, and may be null.
-  // The code cache may be unavailable in case of a "null" backend.
-  cpu::backend::CodeCache* code_cache = backend_->code_cache();
-  if (code_cache) {
-    stack_walker_ = StackWalker::Create(code_cache);
-  }
 
   return true;
 }

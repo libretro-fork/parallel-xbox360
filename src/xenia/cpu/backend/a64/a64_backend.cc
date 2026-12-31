@@ -17,7 +17,6 @@
 #include <retro_atomic.h>
 #include "xenia/base/byte_order.h"
 #include "libretro/core_clock.h"
-#include "xenia/base/exception_handler.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/platform.h"
@@ -1284,17 +1283,12 @@ A64Backend::A64Backend() {
 }
 
 A64Backend::~A64Backend() {
-  ExceptionHandler::Uninstall(&ExceptionCallbackThunk, this);
+  xe_fault_uninstall(OnFault, this);
   if (guest_trampoline_memory_) {
     xe_host_memory_release(guest_trampoline_memory_,
                            kGuestTrampolineSize * MAX_GUEST_TRAMPOLINES);
     guest_trampoline_memory_ = nullptr;
   }
-}
-
-static void ForwardMMIOAccessForRecording(void* context, void* hostaddr) {
-  reinterpret_cast<A64Backend*>(context)
-      ->RecordMMIOExceptionForGuestInstruction(hostaddr);
 }
 
 bool A64Backend::Initialize(Processor* processor) {
@@ -1368,13 +1362,15 @@ bool A64Backend::Initialize(Processor* processor) {
   code_cache_->CommitExecutableRange(0x9FFF0000, 0x9FFFFFFF);
 
   // Register exception handler for MMIO access from JIT code.
-  ExceptionHandler::Install(ExceptionCallbackThunk, this);
+  if (!xe_fault_install(OnFault, this)) {
+    return false;
+  }
 
   // Lets the memory system tell us which guest instructions faulted on MMIO,
   // so they get recompiled into a direct call instead of taking the signal
   // handler on every access.
   processor->memory()->SetMMIOExceptionRecordingCallback(
-      ForwardMMIOAccessForRecording, this);
+      RecordMmioInstruction, static_cast<Backend*>(this));
 
   return true;
 }
@@ -1628,50 +1624,31 @@ bool A64Backend::PopulatePseudoStacktrace(GuestPseudoStackTrace* st) {
   return true;
 }
 
-void A64Backend::RecordMMIOExceptionForGuestInstruction(void* host_address) {
-  uint64_t host_addr_u64 = reinterpret_cast<uint64_t>(host_address);
-  auto fnfor = code_cache()->LookupFunction(host_addr_u64);
-  if (fnfor) {
-    uint32_t guestaddr = fnfor->MapMachineCodeToGuestAddress(host_addr_u64);
-    Module* guest_module = fnfor->module();
-    if (guest_module) {
-      XexModule* xex_guest_module = dynamic_cast<XexModule*>(guest_module);
-      if (xex_guest_module) {
-        cpu::InfoCacheFlags* icf =
-            xex_guest_module->GetInstructionAddressFlags(guestaddr);
-        if (icf) {
-          xe_ic_flags_set(icf, XE_IC_FLAG_MMIO);
-        }
-      }
+int A64Backend::OnFault(xe_host_fault* fault, void* data) {
+  auto* self = reinterpret_cast<A64Backend*>(data);
+  auto* code_cache = self->code_cache_.get();
+  if (fault->kind != XE_FAULT_ACCESS) {
+    return 0;
+  }
+  if (code_cache->CommitIndirectionFault(fault->address)) {
+    // A slot in a chunk of the table nothing had committed yet.
+    return 1;
+  }
+  if (!xe_fault_pc(fault) && !code_cache->encoded_indirection()) {
+    // A call through a slot of a chunk another thread was still filling.
+    // JIT calls leave the guest address in w16, as the resolve thunk takes it,
+    // and return into the code cache.
+    const uint64_t return_address = xe_fault_register(fault, 30);
+    const uint32_t guest_address = uint32_t(xe_fault_register(fault, 16));
+    if (code_cache->HasIndirectionSlot(guest_address) &&
+        return_address - code_cache->execute_base_address() <
+            code_cache->total_size()) {
+      xe_fault_set_pc(
+          fault, reinterpret_cast<uint64_t>(self->resolve_function_thunk_));
+      return 1;
     }
   }
-}
-
-bool A64Backend::ExceptionCallbackThunk(Exception* ex, void* data) {
-  auto* backend = reinterpret_cast<A64Backend*>(data);
-  return backend->ExceptionCallback(ex);
-}
-
-bool A64Backend::ExceptionCallback(Exception* ex) {
-  if (ex->code() == Exception::Code::kAccessViolation) {
-    if (code_cache_->CommitIndirectionFault(ex->fault_address())) {
-      // A slot in a chunk of the table nothing had committed yet.
-      return true;
-    }
-    if (!ex->pc() && !code_cache_->encoded_indirection()) {
-      // A call through a slot of a chunk another thread was still filling.
-      // JIT calls leave the guest address in w16, as the resolve thunk takes
-      // it, and return into the code cache.
-      const HostThreadContext& context = *ex->thread_context();
-      const uint64_t code_base = code_cache_->execute_base_address();
-      if (code_cache_->HasIndirectionSlot(uint32_t(context.x[16])) &&
-          context.x[30] - code_base < code_cache_->total_size()) {
-        ex->set_resume_pc(reinterpret_cast<uint64_t>(resolve_function_thunk_));
-        return true;
-      }
-    }
-  }
-  return false;
+  return 0;
 }
 
 }  // namespace a64

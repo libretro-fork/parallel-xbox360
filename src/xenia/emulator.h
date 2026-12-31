@@ -22,7 +22,7 @@
 
 #include "xenia/base/host_path.h"
 #include "xenia/apu/audio_media_player.h"
-#include "xenia/base/exception_handler.h"
+#include "libretro/core_host_fault.h"
 #include "libretro/core_launch_state.h"
 #include "libretro/core_disc_request.h"
 #include "xenia/kernel/kernel_state.h"
@@ -310,8 +310,8 @@ class Emulator {
   }
 
  private:
-  static bool ExceptionCallbackThunk(Exception* ex, void* data);
-  bool ExceptionCallback(Exception* ex);
+  static int OnFaultThunk(xe_host_fault* fault, void* data);
+  bool OnFault(xe_host_fault* fault);
 
   std::string RemountAndResolveLaunchPath(const std::string& launch_path);
   std::string FindLaunchModule();

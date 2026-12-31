@@ -15,7 +15,6 @@
 
 #include <retro_atomic.h>
 #include "xenia/base/byte_order.h"
-#include "xenia/base/exception_handler.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/cpu/backend/vrsqrte_table.h"
@@ -125,18 +124,13 @@ X64Backend::X64Backend() : Backend(), code_cache_(nullptr) {
 
 X64Backend::~X64Backend() {
   X64Emitter::FreeConstData(emitter_data_);
-  ExceptionHandler::Uninstall(&ExceptionCallbackThunk, this);
+  xe_fault_uninstall(OnFault, this);
   if (guest_trampoline_memory_) {
     xe_host_memory_release(
         guest_trampoline_memory_,
         sizeof(guest_trampoline_template) * MAX_GUEST_TRAMPOLINES);
     guest_trampoline_memory_ = nullptr;
   }
-}
-
-static void ForwardMMIOAccessForRecording(void* context, void* hostaddr) {
-  reinterpret_cast<X64Backend*>(context)
-      ->RecordMMIOExceptionForGuestInstruction(hostaddr);
 }
 
 bool X64Backend::Initialize(Processor* processor) {
@@ -221,9 +215,11 @@ bool X64Backend::Initialize(Processor* processor) {
   code_cache_->CommitExecutableRange(0x9FFF0000, 0x9FFFFFFF);
 
   // Setup exception callback
-  ExceptionHandler::Install(&ExceptionCallbackThunk, this);
+  if (!xe_fault_install(OnFault, this)) {
+    return false;
+  }
   processor->memory()->SetMMIOExceptionRecordingCallback(
-      ForwardMMIOAccessForRecording, (void*)this);
+      RecordMmioInstruction, static_cast<Backend*>(this));
 
   return true;
 }
@@ -242,54 +238,32 @@ std::unique_ptr<GuestFunction> X64Backend::CreateGuestFunction(
   return std::make_unique<X64Function>(module, address);
 }
 
-bool X64Backend::ExceptionCallbackThunk(Exception* ex, void* data) {
-  auto backend = reinterpret_cast<X64Backend*>(data);
-  return backend->ExceptionCallback(ex);
-}
-void X64Backend::RecordMMIOExceptionForGuestInstruction(void* host_address) {
-  uint64_t host_addr_u64 = (uint64_t)host_address;
-
-  auto fnfor = code_cache()->LookupFunction(host_addr_u64);
-  if (fnfor) {
-    uint32_t guestaddr = fnfor->MapMachineCodeToGuestAddress(host_addr_u64);
-
-    Module* guest_module = fnfor->module();
-    if (guest_module) {
-      XexModule* xex_guest_module = dynamic_cast<XexModule*>(guest_module);
-
-      if (xex_guest_module) {
-        cpu::InfoCacheFlags* icf =
-            xex_guest_module->GetInstructionAddressFlags(guestaddr);
-
-        if (icf) {
-          xe_ic_flags_set(icf, XE_IC_FLAG_MMIO);
-        }
-      }
+int X64Backend::OnFault(xe_host_fault* fault, void* data) {
+  auto* self = reinterpret_cast<X64Backend*>(data);
+  auto* code_cache = self->code_cache_.get();
+  if (fault->kind != XE_FAULT_ACCESS) {
+    return 0;
+  }
+  if (code_cache->CommitIndirectionFault(fault->address)) {
+    // A slot in a chunk of the table nothing had committed yet.
+    return 1;
+  }
+  if (!xe_fault_pc(fault) && !code_cache->encoded_indirection()) {
+    // A call through a slot of a chunk another thread was still filling.
+    // JIT calls leave the guest address in edx, as the resolve thunk takes it,
+    // and return into the code cache.
+    const uint64_t return_address = *reinterpret_cast<const uint64_t*>(
+        xe_fault_register(fault, XE_FAULT_STACK_POINTER));
+    const uint32_t guest_address = uint32_t(xe_fault_register(fault, 2));
+    if (code_cache->HasIndirectionSlot(guest_address) &&
+        return_address - code_cache->execute_base_address() <
+            code_cache->total_size()) {
+      xe_fault_set_pc(
+          fault, reinterpret_cast<uint64_t>(self->resolve_function_thunk_));
+      return 1;
     }
   }
-}
-bool X64Backend::ExceptionCallback(Exception* ex) {
-  if (ex->code() == Exception::Code::kAccessViolation) {
-    if (code_cache_->CommitIndirectionFault(ex->fault_address())) {
-      // A slot in a chunk of the table nothing had committed yet.
-      return true;
-    }
-    if (!ex->pc() && !code_cache_->encoded_indirection()) {
-      // A call through a slot of a chunk another thread was still filling.
-      // JIT calls leave the guest address in edx, as the resolve thunk takes
-      // it, and return into the code cache.
-      const HostThreadContext& context = *ex->thread_context();
-      const uint64_t return_address =
-          *reinterpret_cast<const uint64_t*>(context.rsp);
-      const uint64_t code_base = code_cache_->execute_base_address();
-      if (code_cache_->HasIndirectionSlot(uint32_t(context.rdx)) &&
-          return_address - code_base < code_cache_->total_size()) {
-        ex->set_resume_pc(reinterpret_cast<uint64_t>(resolve_function_thunk_));
-        return true;
-      }
-    }
-  }
-  return false;
+  return 0;
 }
 
 X64HelperEmitter::X64HelperEmitter(X64Backend* backend,

@@ -13,7 +13,6 @@
 #include <memory>
 
 #include "xenia/base/byte_order.h"
-#include "xenia/base/exception_handler.h"
 #include "xenia/base/literals.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/threading.h"
@@ -316,7 +315,7 @@ uint32_t UserModeCodeFault(PPCContext* context, uint32_t address) {
 // forbids. The guest's handler can fix the entry and return, and the access
 // runs again.
 Memory::UserFaultResult UserModeFault(uint32_t fault_address, bool is_write,
-                                      Exception* ex) {
+                                      xe_host_fault* fault) {
   XThread* thread = XThread::GetCurrentThread();
   auto user_mode = thread ? thread->user_mode() : nullptr;
   if (!user_mode || !user_mode->in_user_code || !user_mode->running ||
@@ -325,14 +324,15 @@ Memory::UserFaultResult UserModeFault(uint32_t fault_address, bool is_write,
     return Memory::UserFaultResult::kNotTaken;
   }
   PPCContext* context = thread->thread_state()->context();
-  auto function =
-      context->processor->backend()->code_cache()->LookupFunction(ex->pc());
+  auto function = context->processor->backend()->code_cache()->LookupFunction(
+      xe_fault_pc(fault));
   if (!function) {
     // Host code faulted on the guest's behalf, so there is no guest
     // instruction to resume.
     return Memory::UserFaultResult::kNotTaken;
   }
-  const uint32_t address = function->MapMachineCodeToGuestAddress(ex->pc());
+  const uint32_t address =
+      function->MapMachineCodeToGuestAddress(xe_fault_pc(fault));
   FillAccessViolationRecord(user_mode, address, is_write, fault_address);
 
   uint32_t resume_address;
@@ -349,7 +349,7 @@ Memory::UserFaultResult UserModeFault(uint32_t fault_address, bool is_write,
   // continues from the context rather than from the faulting access.
   user_mode->restart_pending = true;
   user_mode->restart_address = handler_returned ? resume_address : address;
-  DivertToThunk(ex, &RestartUserModeThunk);
+  xe_fault_divert(fault, &RestartUserModeThunk);
   return Memory::UserFaultResult::kDiverted;
 }
 

@@ -160,9 +160,9 @@ of the 256 types a file can give is read as a number only when it is one.
 ## Breakpoints
 
 `run_breakpoint_tests.sh` / `.cmd` build `breakpoint_test.cc` with the core's
-exception handler for the system: with no debugger attached `Break()` raises
-nothing, and a compiled breakpoint comes to the handlers as an illegal
-instruction. `CXX=x86_64-w64-mingw32-g++ RUN=wine` runs the Windows side
+handling of faults: with no debugger attached `Break()` raises
+nothing, and a compiled breakpoint comes to the handlers as a fault
+of an instruction. `CXX=x86_64-w64-mingw32-g++ RUN=wine` runs the Windows side
 elsewhere.
 
 ## Thread objects
@@ -526,7 +526,10 @@ protection does to which of them, code written in one view and run in another, a
 views of a page each. `core_byte_copy_test.c` holds the copies of `core_byte_copy.h`
 against one byte at a time, from and to every place in a line and up to pages that
 are not there, and `core_register_writes_test.c` runs of GPU registers against each
-by itself.
+by itself. `core_host_fault_test.c` takes loads and stores of both processors apart,
+and has faults of its own: repaired, done in place of the instruction, led away, and
+left to a handler that was there before. `guest_code_test.cc` has compiled code load
+from and store to a device.
 `core_dir_list_test.c` lists a directory it makes: order, sizes, times, links and 400
 long names. `core_ready_list_test.c` holds `core_ready_list.h` against plain arrays through 100000
 changes.

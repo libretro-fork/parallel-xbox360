@@ -34,7 +34,6 @@ namespace cpu {
 
 constexpr fourcc_t kProcessorSaveSignature = make_fourcc("PROC");
 
-class StackWalker;
 class XexModule;
 
 enum class Irql : uint32_t {
@@ -50,7 +49,6 @@ class Processor {
   ~Processor();
 
   Memory* memory() const { return memory_; }
-  StackWalker* stack_walker() const { return stack_walker_.get(); }
   ppc::PPCFrontend* frontend() const { return frontend_.get(); }
   backend::Backend* backend() const { return backend_.get(); }
   ExportResolver* export_resolver() const { return export_resolver_; }
@@ -153,7 +151,6 @@ class Processor {
   bool DemandFunction(Function* function);
 
   Memory* memory_ = nullptr;
-  std::unique_ptr<StackWalker> stack_walker_;
 
   std::unique_ptr<ppc::PPCFrontend> frontend_;
   std::unique_ptr<backend::Backend> backend_;

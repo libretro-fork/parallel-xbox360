@@ -4,49 +4,29 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "libretro/core_host_fault.h"
 #include "xenia/base/debugging.h"
-#include "xenia/base/exception_handler.h"
 #include "xenia/base/platform.h"
 
 #if XE_COMPILER_MSVC
 #include <intrin.h>
 #endif
 
-#if !XE_PLATFORM_WIN32
-#include "xenia/base/logging.h"
-#include "xenia/base/threading.h"
-
-/* What the handler reaches for a real fault only. */
-namespace xe {
-namespace logging {
-bool IsLogEnabled(LogLevel, uint32_t) { return false; }
-namespace internal {
-std::pair<char*, size_t> GetThreadBuffer() { return {nullptr, 0}; }
-void AppendLogLine(LogLevel, const char, size_t) {}
-}  // namespace internal
-}  // namespace logging
-namespace threading {
-bool Fiber::IsStackOverflowFault(const void*) { return false; }
-}  // namespace threading
-}  // namespace xe
-#endif
-
 static unsigned taken;
 static unsigned wrong;
 
-static bool Take(xe::Exception* ex, void* data) {
+static int Take(xe_host_fault* fault, void* data) {
   ++taken;
-  if (data != &taken ||
-      ex->code() != xe::Exception::Code::kIllegalInstruction) {
+  if (data != &taken || fault->kind != XE_FAULT_INSTRUCTION) {
     ++wrong;
   }
   /* The PC is on the breakpoint, but for x86-64 POSIX, where it is past it. */
 #if XE_ARCH_ARM64
-  ex->set_resume_pc(ex->pc() + 4);
+  xe_fault_set_pc(fault, xe_fault_pc(fault) + 4);
 #elif XE_PLATFORM_WIN32
-  ex->set_resume_pc(ex->pc() + 1);
+  xe_fault_set_pc(fault, xe_fault_pc(fault) + 1);
 #endif
-  return true;
+  return 1;
 }
 
 int main() {
@@ -55,7 +35,10 @@ int main() {
     return 0;
   }
   xe::debugging::Break();
-  xe::ExceptionHandler::Install(Take, &taken);
+  if (!xe_fault_install(Take, &taken)) {
+    std::puts("FAIL: no handler");
+    return 1;
+  }
   xe::debugging::Break();
   if (taken) {
     std::puts("FAIL: Break() raised an exception with no debugger attached");
@@ -70,7 +53,7 @@ int main() {
     asm volatile("brk #0xF000");
 #endif
   }
-  xe::ExceptionHandler::Uninstall(Take, &taken);
+  xe_fault_uninstall(Take, &taken);
   if (taken != 3 || wrong) {
     std::printf("FAIL: %u of 3 breakpoints taken, %u wrong\n", taken, wrong);
     return 1;

@@ -15,14 +15,12 @@
 #include <memory>
 #include <vector>
 
+#include "libretro/core_host_fault.h"
 #include "xenia/base/bit_map.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/mutex.h"
 #include "xenia/cpu/backend/backend.h"
 
-namespace xe {
-class Exception;
-}  // namespace xe
 namespace xe {
 namespace cpu {
 namespace backend {
@@ -221,8 +219,6 @@ class X64Backend : public Backend {
   virtual void SetGuestRoundingMode(void* ctx, unsigned int mode) override;
   virtual bool PopulatePseudoStacktrace(GuestPseudoStackTrace* st) override;
 
-  void RecordMMIOExceptionForGuestInstruction(void* host_address);
-
   uint32_t LookupXMMConstantAddress32(unsigned index) {
     return static_cast<uint32_t>(emitter_data() + sizeof(vec128_t) * index);
   }
@@ -237,8 +233,7 @@ class X64Backend : public Backend {
   bool ReservedStore64(ppc::PPCContext* context, uint32_t address,
                        uint64_t value) override;
  private:
-  static bool ExceptionCallbackThunk(Exception* ex, void* data);
-  bool ExceptionCallback(Exception* ex);
+  static int OnFault(xe_host_fault* fault, void* data);
 
   // Every live guest context, so code the guest overwrites can be forgotten on
   // the threads that cached it rather than only on the one that wrote it.

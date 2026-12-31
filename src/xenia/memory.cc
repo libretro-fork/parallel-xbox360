@@ -699,7 +699,7 @@ cpu::MMIORange* Memory::LookupVirtualMappedRange(uint32_t virtual_address) {
 
 bool Memory::AccessViolationCallback(
     global_unique_lock_type global_lock_locked_once, void* host_address,
-    bool is_write, Exception* ex) {
+    bool is_write, xe_host_fault* fault) {
   // Access via physical_membase_ is special, when need to bypass everything
   // (for instance, for a data provider to actually write the data) so only
   // triggering callbacks on virtual memory regions.
@@ -725,7 +725,7 @@ bool Memory::AccessViolationCallback(
       auto hook = user_fault_hook_.load(std::memory_order_relaxed);
       if (hook) {
         global_lock_locked_once.unlock();
-        const UserFaultResult taken = hook(user_address, is_write, ex);
+        const UserFaultResult taken = hook(user_address, is_write, fault);
         global_lock_locked_once.lock();
         if (taken != UserFaultResult::kNotTaken) {
           // Diverted, or the handler returned and the access runs again.
@@ -767,7 +767,7 @@ bool Memory::AccessViolationCallback(
       if (hook && (state == UserPageState::kNoEntry ||
                    state == UserPageState::kNoTable)) {
         global_lock_locked_once.unlock();
-        const UserFaultResult taken = hook(user_address, is_write, ex);
+        const UserFaultResult taken = hook(user_address, is_write, fault);
         global_lock_locked_once.lock();
         if (taken == UserFaultResult::kDiverted) {
           // The access is abandoned, so there is nothing to map.
@@ -847,9 +847,9 @@ bool Memory::AccessViolationCallback(
 
 bool Memory::AccessViolationCallbackThunk(
     global_unique_lock_type global_lock_locked_once, void* context,
-    void* host_address, bool is_write, Exception* ex) {
+    void* host_address, bool is_write, xe_host_fault* fault) {
   return reinterpret_cast<Memory*>(context)->AccessViolationCallback(
-      std::move(global_lock_locked_once), host_address, is_write, ex);
+      std::move(global_lock_locked_once), host_address, is_write, fault);
 }
 void* Memory::RegisterPhysicalMemoryInvalidationCallback(
     PhysicalMemoryInvalidationCallback callback, void* callback_context) {
@@ -2844,7 +2844,7 @@ bool PhysicalHeap::TriggerCallbacks(
     // so the faulting instruction retries; the page is now unprotected and the
     // access will succeed. This is the signal-safe equivalent of the
     // QueryProtect check in the non-Linux path of
-    // MMIOHandler::ExceptionCallback. If the guest doesn't permit the write
+    // MMIOHandler::OnFault. If the guest doesn't permit the write
     // either, retrying it faults forever, so report it unhandled and let the
     // violation surface.
     return SystemPageGuestAccess(system_page_first) ==

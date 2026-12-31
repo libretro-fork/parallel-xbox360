@@ -227,7 +227,7 @@ class Win32A64CodeCache : public A64CodeCache {
 
   bool Initialize() override;
 
-  void* LookupUnwindInfo(uint64_t host_pc) override;
+  void* LookupUnwindInfo(uint64_t host_pc);
 
  private:
   UnwindReservation RequestUnwindReservation(uint8_t* entry_address) override;

@@ -1,5 +1,5 @@
 /* Code that is written while it runs, under one name of its memory or another,
- * and what a user mode page table shows of physical memory. */
+ * code that loads from and stores to a device, and what a user mode page table shows of physical memory. */
 #include "guest_export_harness.h"
 #include "xenia/cpu/processor.h"
 #include <vector>
@@ -134,8 +134,71 @@ static void Shown() {
   memory->UnregisterPhysicalMemoryInvalidationCallback(callback);
 }
 
+struct Access { bool write; uint32_t address, value; };
+static std::vector<Access> accesses;
+static uint32_t ReadDevice(void*, void*, uint32_t address) {
+  accesses.push_back({false, address, 0});
+  return 0x81020300 | (address & 0xFF);
+}
+static void WriteDevice(void*, void*, uint32_t address, uint32_t value) {
+  accesses.push_back({true, address, value});
+}
+
+// Loads and stores of compiled code that are for a device: the first time by a
+// fault, and once that is known without one.
+static void Device() {
+  constexpr uint32_t kDevice = 0x7FD00000;
+  CHECK(emulator->memory()->AddVirtualMappedRange(kDevice, 0xFFFF0000, 0x10000, nullptr, ReadDevice, WriteDevice));
+  auto* processor = emulator->processor();
+  auto* thread = xe::kernel::XThread::GetCurrentThread()->thread_state();
+  struct Case {
+    std::vector<uint32_t> code;
+    uint64_t result;
+    std::vector<Access> accesses;
+  };
+  // r3 is 0x0123456789ABCDEF and r4 the device.
+  const Case cases[] = {
+      // A constant, at an address that is one too.
+      {{0x3CA07FD0, 0x38C00012, 0x90C50004}, 0, {{true, kDevice + 4, 0x12}}},
+      {{0x38C00012, 0x90C40004}, 0, {{true, kDevice + 4, 0x12}}},
+      {{0x38C00000, 0x90C40008}, 0, {{true, kDevice + 8, 0}}},
+      {{0x90640008}, 0, {{true, kDevice + 8, 0x89ABCDEF}}},
+      {{0x80640010}, 0x81020310, {{false, kDevice + 0x10, 0}}},
+      {{0x38A00020, 0x7C64292E}, 0, {{true, kDevice + 0x20, 0x89ABCDEF}}},                      // stwx
+      {{0x38A00020, 0x7C64282E}, 0x81020320, {{false, kDevice + 0x20, 0}}},                     // lwzx
+      {{0x38A00024, 0x7C642D2C}, 0, {{true, kDevice + 0x24, 0xEFCDAB89}}},                      // stwbrx
+      {{0x38A00024, 0x7C642C2C}, 0x24030281, {{false, kDevice + 0x24, 0}}},                     // lwbrx
+      {{0xF8640030}, 0, {{true, kDevice + 0x30, 0x01234567}, {true, kDevice + 0x34, 0x89ABCDEF}}},  // std
+      {{0xE8640030}, 0x8102033081020334, {{false, kDevice + 0x30, 0}, {false, kDevice + 0x34, 0}}},  // ld
+      {{0x94640040, 0x7C832378}, kDevice + 0x40, {{true, kDevice + 0x40, 0x89ABCDEF}}},         // stwu; mr r3, r4
+  };
+  const uint32_t code = Physical(0x1000);
+  uint32_t at = code;
+  for (const Case& test : cases) {
+    for (size_t i = 0; i < test.code.size(); ++i) Put32(at + uint32_t(i) * 4, test.code[i]);
+    Put32(at + uint32_t(test.code.size()) * 4, 0x4E800020);
+    for (int round = 0; round < 4; ++round) {
+      if (round != 1) processor->InvalidateCodeRange(at, 0x20);
+      uint64_t arguments[2] = {0x0123456789ABCDEF, kDevice};
+      accesses.clear();
+      const uint64_t result = processor->Execute(thread, at, arguments, 2);
+      if (test.accesses[0].write && !test.result) {
+        CHECK(result == arguments[0]);
+      } else {
+        CHECK(result == test.result);
+      }
+      CHECK(accesses.size() == test.accesses.size());
+      for (size_t i = 0; i < accesses.size(); ++i)
+        CHECK(accesses[i].write == test.accesses[i].write && accesses[i].address == test.accesses[i].address &&
+              accesses[i].value == test.accesses[i].value);
+    }
+    at += 0x20;
+  }
+}
+
 static void Test(const fs::path&) {
   Written();
+  Device();
   Shown();
 }
 

@@ -15,13 +15,10 @@
 #include <cstdint>
 #include <memory>
 
+#include "libretro/core_host_fault.h"
 #include "xenia/base/bit_map.h"
 #include "xenia/base/cvar.h"
 #include "xenia/cpu/backend/backend.h"
-
-namespace xe {
-class Exception;
-}  // namespace xe
 
 namespace xe {
 namespace cpu {
@@ -241,11 +238,8 @@ class A64Backend : public Backend {
   bool ReservedStore64(ppc::PPCContext* context, uint32_t address,
                        uint64_t value) override;
 
-  void RecordMMIOExceptionForGuestInstruction(void* host_address);
-
  private:
-  static bool ExceptionCallbackThunk(Exception* ex, void* data);
-  bool ExceptionCallback(Exception* ex);
+  static int OnFault(xe_host_fault* fault, void* data);
 
   std::unique_ptr<A64CodeCache> code_cache_;
   uintptr_t emitter_data_ = 0;

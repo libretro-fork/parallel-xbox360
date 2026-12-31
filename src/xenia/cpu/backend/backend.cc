@@ -19,9 +19,11 @@
 #include "xenia/base/debugging.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/threading.h"
+#include "xenia/cpu/backend/code_cache.h"
 #include "xenia/cpu/hir/opcodes.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/thread_state.h"
+#include "xenia/cpu/xex_module.h"
 
 namespace xe {
 namespace cpu {
@@ -119,6 +121,21 @@ bool Backend::ReservedStore64(ppc::PPCContext* context, uint32_t address,
                               uint64_t value) {
   *context->TranslateVirtual<uint64_t*>(address) = xe::byte_swap(value);
   return true;
+}
+
+void Backend::RecordMmioInstruction(void* backend, void* host_pc) {
+  const uint64_t pc = reinterpret_cast<uint64_t>(host_pc);
+  GuestFunction* function =
+      static_cast<Backend*>(backend)->code_cache()->LookupFunction(pc);
+  auto* module =
+      function ? dynamic_cast<XexModule*>(function->module()) : nullptr;
+  if (!module) {
+    return;
+  }
+  if (InfoCacheFlags* flags = module->GetInstructionAddressFlags(
+          function->MapMachineCodeToGuestAddress(pc))) {
+    xe_ic_flags_set(flags, XE_IC_FLAG_MMIO);
+  }
 }
 
 }  // namespace backend

@@ -25,7 +25,6 @@ class X64CodeCache : public CodeCacheBase<X64CodeCache> {
 
   static std::unique_ptr<X64CodeCache> Create();
 
-  void* LookupUnwindInfo(uint64_t host_pc) override { return nullptr; }
 
   // CRTP hooks for CodeCacheBase.
   void FillCode(void* write_address, size_t size);

@@ -247,6 +247,10 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\register-writes-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /wd4611 /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_host_fault_test.c libretro/core_host_fault.c libretro/core_host_memory.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\host-fault-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\host-fault-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_ready_list_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\ready-list-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\ready-list-check.exe

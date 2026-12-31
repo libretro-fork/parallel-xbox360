@@ -385,3 +385,11 @@ src/xenia/base/mapped_memory_posix.cc
 src/xenia/base/mapped_memory_win.cc
 src/xenia/base/memory_posix.cc
 src/xenia/base/memory_win.cc
+src/xenia/base/exception_handler.cc
+src/xenia/base/exception_handler.h
+src/xenia/base/exception_handler_posix.cc
+src/xenia/base/exception_handler_win.cc
+src/xenia/base/host_thread_context.h
+src/xenia/cpu/stack_walker.h
+src/xenia/cpu/stack_walker_posix.cc
+src/xenia/cpu/stack_walker_win.cc
