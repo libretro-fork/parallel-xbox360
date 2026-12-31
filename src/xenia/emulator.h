@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "xenia/base/host_path.h"
 #include "xenia/apu/audio_media_player.h"
 #include "xenia/base/exception_handler.h"
 #include "libretro/core_launch_state.h"
@@ -74,21 +75,21 @@ class Emulator {
   // the proper ordering and hierarchy should be constructed in a single
   // callback (in this example, for the whole subsystem).
   //
-  explicit Emulator(const std::filesystem::path& command_line,
-                    const std::filesystem::path& storage_root,
-                    const std::filesystem::path& content_root,
-                    const std::filesystem::path& cache_root);
+  explicit Emulator(const xe::HostPath& command_line,
+                    const xe::HostPath& storage_root,
+                    const xe::HostPath& content_root,
+                    const xe::HostPath& cache_root);
   ~Emulator();
 
   // Full command line used when launching the process.
-  const std::filesystem::path& command_line() const { return command_line_; }
+  const xe::HostPath& command_line() const { return command_line_; }
 
   // Folder persistent internal emulator data is stored in.
-  const std::filesystem::path& storage_root() const { return storage_root_; }
+  const xe::HostPath& storage_root() const { return storage_root_; }
 
   // Folder XeFu and its xbox.xex are in, shown to them as the system partition
   // Compatibility folder.
-  std::filesystem::path xefu_path() const;
+  xe::HostPath xefu_path() const;
   // The file in xefu_path() an original Xbox game needed and didn't find, for
   // the UI to explain once. Empty when none is missing.
   std::string TakeMissingXeFuFile() {
@@ -99,17 +100,15 @@ class Emulator {
   }
   // The original Xbox game XeFu runs, the file it was launched from and what
   // its executable says about it. Empty when the executable can't be read.
-  const std::filesystem::path& xbox_disc_path() const {
-    return xbox_disc_path_;
-  }
+  const xe::HostPath& xbox_disc_path() const { return xbox_disc_path_; }
   const std::optional<vfs::XbeMetadata>& xbox_game() const {
     return xbox_game_;
   }
   // Puts an original Xbox game in the drive for XeFu.
-  void InsertXboxGame(const std::filesystem::path& path);
+  void InsertXboxGame(const xe::HostPath& path);
   // Whether the original Xbox game stays in the drive for a launch of path, as
   // it does for the XeFu build xbox.xex picks.
-  bool KeepsXboxGame(const std::filesystem::path& path) const;
+  bool KeepsXboxGame(const xe::HostPath& path) const;
   // The title the running title's per-game config is kept under: the original
   // Xbox game while XeFu runs it, none when XeFu runs without one.
   uint32_t game_config_title_id() const {
@@ -120,15 +119,13 @@ class Emulator {
   }
 
   // Folder guest content is stored in.
-  const std::filesystem::path& content_root() const { return content_root_; }
+  const xe::HostPath& content_root() const { return content_root_; }
 
   // Folder files safe to remove without significant side effects are stored in.
-  const std::filesystem::path& cache_root() const { return cache_root_; }
+  const xe::HostPath& cache_root() const { return cache_root_; }
 
   // Host path of the most recently launched title.
-  const std::filesystem::path& last_launch_path() const {
-    return last_launch_path_;
-  }
+  const xe::HostPath& last_launch_path() const { return last_launch_path_; }
 
   // Name of the title in the default language.
   const std::string& title_name() const { return title_name_; }
@@ -227,9 +224,9 @@ class Emulator {
   X_STATUS TerminateTitle();
 
   const std::unique_ptr<vfs::Device> CreateVfsDevice(
-      const std::filesystem::path& path, const std::string_view mount_path);
+      const xe::HostPath& path, const std::string_view mount_path);
 
-  X_STATUS MountPath(const std::filesystem::path& path,
+  X_STATUS MountPath(const xe::HostPath& path,
                      const std::string_view mount_path);
 
   enum class FileSignatureType {
@@ -251,29 +248,29 @@ class Emulator {
   };
 
   // Determine the executable signature
-  static FileSignatureType GetFileSignature(const std::filesystem::path& path);
+  static FileSignatureType GetFileSignature(const xe::HostPath& path);
 
   // Launches a game from the given file path.
   // This will attempt to infer the type of the given file (such as an iso, etc)
   // using heuristics.
-  X_STATUS LaunchPath(const std::filesystem::path& path);
+  X_STATUS LaunchPath(const xe::HostPath& path);
 
   // Launches a game from a .xex file by mounting the containing folder as if it
   // was an extracted STFS container.
-  X_STATUS LaunchXexFile(const std::filesystem::path& path);
+  X_STATUS LaunchXexFile(const xe::HostPath& path);
 
   // Launches a game from a disc image or a disc archive file (.iso, .zar).
-  X_STATUS LaunchDiscImage(const std::filesystem::path& path);
+  X_STATUS LaunchDiscImage(const xe::HostPath& path);
 
   // Launches an original Xbox game through XeFu from its .xbe file, a disc
   // image or an Xbox Original package, with |xbe_name| the game's file in it.
-  X_STATUS LaunchXboxOriginal(const std::filesystem::path& path,
+  X_STATUS LaunchXboxOriginal(const xe::HostPath& path,
                               std::string_view xbe_name);
 
   // Launches a game from an STFS container file.
-  X_STATUS LaunchStfsContainer(const std::filesystem::path& path);
+  X_STATUS LaunchStfsContainer(const xe::HostPath& path);
 
-  X_STATUS LaunchDefaultModule(const std::filesystem::path& path);
+  X_STATUS LaunchDefaultModule(const xe::HostPath& path);
 
   // Full in-process relaunch: terminates threads, Shutdown(), Setup(),
   // then launches with new params. Must be called from a non-guest thread.
@@ -301,8 +298,8 @@ class Emulator {
 
   // The game can request another title to be loaded.
   // disc_number: the disc asked for, 1-based, 0 when not known.
-  const std::filesystem::path GetNewDiscPath(std::string window_message = "",
-                                             uint8_t disc_number = 0);
+  const xe::HostPath GetNewDiscPath(std::string window_message = "",
+                                    uint8_t disc_number = 0);
 
   // Without a window the app is asked for the disc instead: it calls answer
   // once, with the disc's path (an empty one asks again), whenever it has it;
@@ -322,10 +319,10 @@ class Emulator {
   // Applies the media_type cvar override, if any.
   void SetDeploymentType(XDeploymentType detected_type);
 
-  X_STATUS CompleteLaunch(const std::filesystem::path& path,
+  X_STATUS CompleteLaunch(const xe::HostPath& path,
                           const std::string_view module_path);
   // UI-thread half of CompleteLaunch, ends with the main thread suspended.
-  X_STATUS PrepareLaunch(const std::filesystem::path& path,
+  X_STATUS PrepareLaunch(const xe::HostPath& path,
                          const std::string_view module_path);
   // Forgets the title being launched, leaving none open.
   void ResetTitleState();
@@ -340,17 +337,17 @@ class Emulator {
     xbox_game_.reset();
   }
 
-  std::filesystem::path command_line_;
-  std::filesystem::path last_launch_path_;  // persists across relaunch
+  xe::HostPath command_line_;
+  xe::HostPath last_launch_path_;  // persists across relaunch
   // The original Xbox game XeFu runs, its .xbe file, disc image or package,
   // shown to XeFu as the disc. Persists across launches from xefu_path.
-  std::filesystem::path xbox_disc_path_;
+  xe::HostPath xbox_disc_path_;
   std::optional<vfs::XbeMetadata> xbox_game_;
   std::string missing_xefu_file_;
   DiscRequest disc_request_ = nullptr;
-  std::filesystem::path storage_root_;
-  std::filesystem::path content_root_;
-  std::filesystem::path cache_root_;
+  xe::HostPath storage_root_;
+  xe::HostPath content_root_;
+  xe::HostPath cache_root_;
 
   std::string title_name_;
   std::string title_version_;

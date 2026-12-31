@@ -10,6 +10,7 @@
 #include "xenia/base/memory.h"
 
 #include "xenia/base/platform_win.h"
+#include "xenia/base/string.h"
 
 #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | \
                             WINAPI_PARTITION_SYSTEM | WINAPI_PARTITION_GAMES)
@@ -210,26 +211,23 @@ bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out) {
   return true;
 }
 
-FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
-                                          size_t length, PageAccess access,
-                                          bool commit) {
+FileMappingHandle CreateFileMappingHandle(const char* name, size_t length,
+                                          PageAccess access, bool commit) {
   DWORD protect =
       ToWin32ProtectFlags(access) | (commit ? SEC_COMMIT : SEC_RESERVE);
-  auto full_path = "Local" / path;
+  const std::u16string full_path = xe::to_utf16(std::string("Local\\") + name);
 #ifdef XE_BASE_MEMORY_WIN_USE_DESKTOP_FUNCTIONS
-  return CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, protect,
-                            static_cast<DWORD>(length >> 32),
-                            static_cast<DWORD>(length), full_path.c_str());
+  return CreateFileMappingW(
+      INVALID_HANDLE_VALUE, nullptr, protect, static_cast<DWORD>(length >> 32),
+      static_cast<DWORD>(length), reinterpret_cast<LPCWSTR>(full_path.c_str()));
 #else
   return CreateFileMappingFromApp(INVALID_HANDLE_VALUE, nullptr, ULONG(protect),
-                                  ULONG64(length), full_path.c_str());
+                                  ULONG64(length),
+                                  reinterpret_cast<LPCWSTR>(full_path.c_str()));
 #endif
 }
 
-void CloseFileMappingHandle(FileMappingHandle handle,
-                            const std::filesystem::path& path) {
-  CloseHandle(handle);
-}
+void CloseFileMappingHandle(FileMappingHandle handle) { CloseHandle(handle); }
 
 void* MapFileView(FileMappingHandle handle, void* base_address, size_t length,
                   PageAccess access, size_t file_offset) {

@@ -10,10 +10,10 @@
 #ifndef XENIA_VFS_DEVICES_XCONTENT_CONTAINER_DEVICE_H_
 #define XENIA_VFS_DEVICES_XCONTENT_CONTAINER_DEVICE_H_
 
-#include <filesystem>
 #include <map>
 #include <string_view>
 
+#include "xenia/base/host_path.h"
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/vfs/device.h"
 #include "xenia/vfs/devices/stfs_xbox.h"
@@ -30,11 +30,10 @@ class XContentContainerDevice : public Device {
   constexpr static uint32_t kBlockSize = 0x1000;
 
   static std::unique_ptr<XContentContainerDevice> CreateContentDevice(
-      const std::string_view mount_path,
-      const std::filesystem::path& host_path);
+      const std::string_view mount_path, const xe::HostPath& host_path);
 
   static std::unique_ptr<XContentContainerHeader> ReadContainerHeader(
-      const std::filesystem::path& file_path);
+      const xe::HostPath& file_path);
 
   ~XContentContainerDevice() override;
 
@@ -84,7 +83,7 @@ class XContentContainerDevice : public Device {
 
  protected:
   XContentContainerDevice(const std::string_view mount_path,
-                          const std::filesystem::path& host_path);
+                          const xe::HostPath& host_path);
   enum class Result {
     kSuccess = 0,
     kOutOfMemory = -1,
@@ -111,10 +110,10 @@ class XContentContainerDevice : public Device {
   void SetFilesSize(uint64_t files_size) { files_total_size_ = files_size; }
   const uint64_t GetFilesSize() const { return files_total_size_; }
 
-  const std::filesystem::path& GetHostPath() const { return host_path_; }
+  const xe::HostPath& GetHostPath() const { return host_path_; }
 
   std::string name_;
-  std::filesystem::path host_path_;
+  xe::HostPath host_path_;
 
   size_t files_total_size_;
   std::unique_ptr<Entry> root_entry_;

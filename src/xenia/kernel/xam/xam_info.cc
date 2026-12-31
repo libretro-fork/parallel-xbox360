@@ -511,16 +511,15 @@ DECLARE_XAM_EXPORT1(XamLoaderGetLaunchData, kNone, kSketchy);
 
 // Guest paths are case-insensitive so a title's spelling of a name may not
 // match the file on disk. Look the real one up in the directory.
-static std::filesystem::path ResolveHostFileName(
-    const std::filesystem::path& path) {
-  const auto dir = path.parent_path();
-  const std::string name = xe::path_to_utf8(path.filename());
+static xe::HostPath ResolveHostFileName(const xe::HostPath& path) {
+  const auto dir = path.parent();
+  const std::string_view name = path.name();
   if (dir.empty() || name.empty()) {
     return path;
   }
   for (const auto& item : xe::filesystem::DirectoryList(dir)) {
     if (xe::utf8::equal_case(item.name, name)) {
-      return dir / xe::to_path(std::string_view(item.name));
+      return dir / item.name;
     }
   }
   return path;
@@ -571,8 +570,8 @@ static void LaunchTitle(std::string path, std::string_view d_drive_path,
   if (!path.empty()) {
     loader_data.launch_data_present = true;
 
-    std::filesystem::path host_path = loader_data.host_path;
-    std::string launch_path = xe::path_to_utf8(path);
+    xe::HostPath host_path(loader_data.host_path);
+    std::string launch_path = path;
 
     XELOGI("XamLoaderLaunchTitle: original host_path={}, launch_path={}",
            loader_data.host_path, launch_path);
@@ -598,24 +597,24 @@ static void LaunchTitle(std::string path, std::string_view d_drive_path,
         kernel_state()->ExitToDashboard();
         return;
       }
-      host_path = xe::to_path(std::string_view(host_entry->host_path()));
+      host_path = xe::HostPath(host_entry->host_path());
       launch_path = "";
     } else if (host_path.extension() == ".xex") {
-      host_path.remove_filename();
-      host_path = ResolveHostFileName(host_path / launch_path);
+      host_path = ResolveHostFileName(
+          host_path.parent() / xe::utf8::fix_path_separators(launch_path, '/'));
       launch_path = "";
     }
 
     XELOGI("XamLoaderLaunchTitle: normalized host_path={}, launch_path={}",
-           xe::path_to_utf8(host_path), launch_path);
+           host_path.str(), launch_path);
 
     // Handle title launch in-process via full Shutdown/Setup cycle.
     auto emulator = kernel_state()->emulator();
 
     XELOGI("XamLoaderLaunchTitle: in-process relaunch to '{}'",
-           xe::path_to_utf8(host_path));
+           host_path.str());
 
-    auto new_host_path = xe::path_to_utf8(host_path);
+    auto new_host_path = host_path.str();
     auto new_launch_module = launch_path;
     auto new_flags = loader_data.launch_flags;
     auto new_data = loader_data.launch_data;

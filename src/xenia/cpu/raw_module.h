@@ -12,6 +12,7 @@
 
 #include <string>
 
+#include "xenia/base/host_path.h"
 #include "xenia/cpu/module.h"
 
 namespace xe {
@@ -22,7 +23,7 @@ class RawModule : public Module {
   explicit RawModule(Processor* processor);
   ~RawModule() override;
 
-  bool LoadFile(uint32_t base_address, const std::filesystem::path& path);
+  bool LoadFile(uint32_t base_address, const xe::HostPath& path);
 
   // Set address range if you've already allocated memory and placed code
   // in it.

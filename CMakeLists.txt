@@ -416,7 +416,7 @@ else()
       pthread
     )
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    link_libraries(stdc++fs dl m pthread rt)
+    link_libraries(dl m pthread rt)
     # Nothing in the tree uses lz4; linked where it is installed, as upstream
     # links it, but not required - the buildbot's Android image builds the
     # host shader compiler without it

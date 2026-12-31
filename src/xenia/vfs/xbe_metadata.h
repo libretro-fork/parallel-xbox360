@@ -11,11 +11,11 @@
 #define XENIA_VFS_XBE_METADATA_H_
 
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "xenia/base/host_path.h"
 #include "xenia/vfs/gdfx_util.h"
 
 namespace xe {
@@ -32,8 +32,7 @@ struct XbeMetadata {
 };
 
 // An .xbe file, an original Xbox disc image or an Xbox Original package.
-std::optional<XbeMetadata> ExtractXbeMetadata(
-    const std::filesystem::path& path);
+std::optional<XbeMetadata> ExtractXbeMetadata(const xe::HostPath& path);
 std::optional<XbeMetadata> ExtractXbeMetadata(const uint8_t* data, size_t size);
 
 // Where a disc image keeps an original Xbox game's default.xbe. Empty for an

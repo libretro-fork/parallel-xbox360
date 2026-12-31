@@ -10,12 +10,10 @@
 #ifndef XENIA_BASE_MAPPED_MEMORY_H_
 #define XENIA_BASE_MAPPED_MEMORY_H_
 
-#include <filesystem>
 #include <memory>
 #include "libretro/core_file_span.h"
-#include <string_view>
 
-#include "xenia/base/platform.h"
+#include "xenia/base/host_path.h"
 
 namespace xe {
 
@@ -26,14 +24,9 @@ class MappedMemory {
     kReadWrite,
   };
 
-  static std::unique_ptr<MappedMemory> Open(const std::filesystem::path& path,
-                                            Mode mode, size_t offset = 0,
+  static std::unique_ptr<MappedMemory> Open(const xe::HostPath& path, Mode mode,
+                                            size_t offset = 0,
                                             size_t length = 0);
-#if XE_PLATFORM_ANDROID
-  static std::unique_ptr<MappedMemory> OpenForAndroidContentUri(
-      const std::string_view uri, Mode mode, size_t offset = 0,
-      size_t length = 0);
-#endif  // XE_PLATFORM_ANDROID
 
   MappedMemory() : data_(nullptr), size_(0) {}
   MappedMemory(void* data, size_t size) : data_(data), size_(size) {}
@@ -59,36 +52,9 @@ class MappedMemory {
   virtual void Close(uint64_t truncate_size = 0) {}
   virtual void Flush() {}
 
-  // Changes the offset inside the file. This will update data() and size()!
-  virtual bool Remap(size_t offset, size_t length) { return false; }
-
  protected:
   void* data_;
   size_t size_;
-};
-
-class ChunkedMappedMemoryWriter {
- public:
-  virtual ~ChunkedMappedMemoryWriter() = default;
-
-  static std::unique_ptr<ChunkedMappedMemoryWriter> Open(
-      const std::filesystem::path& path, size_t chunk_size,
-      bool low_address_space = false);
-
-  virtual uint8_t* Allocate(size_t length) = 0;
-  virtual void Flush() = 0;
-  virtual void FlushNew() = 0;
-
- protected:
-  ChunkedMappedMemoryWriter(const std::filesystem::path& path,
-                            size_t chunk_size, bool low_address_space)
-      : path_(path),
-        chunk_size_(chunk_size),
-        low_address_space_(low_address_space) {}
-
-  std::filesystem::path path_;
-  size_t chunk_size_;
-  bool low_address_space_;
 };
 
 }  // namespace xe

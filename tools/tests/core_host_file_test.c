@@ -1,7 +1,14 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 /* Files made, written, cut, renamed and removed in a directory made here. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "libretro/core_data_folder.h"
 #include "libretro/core_dir_list.h"
@@ -129,6 +136,50 @@ static void test_names(void) {
   CHECK(xe_host_directory_empty(box) == 1);
 }
 
+/* All there is under a name goes, and nothing that is only led to. */
+static void test_tree(void) {
+  uint64_t total = 0, unused = 1;
+  char *path;
+  CHECK(xe_host_remove_tree(in_box("none")));
+  CHECK(xe_host_make_directory(in_box("tree/a/b/c"), NULL));
+  CHECK(xe_host_make_directory(in_box("kept/in"), NULL));
+  CHECK(xe_host_make_file(in_box("kept/file")));
+  CHECK(xe_host_make_file(in_box("tree/a/one")));
+  CHECK(xe_host_make_file(in_box("tree/a/b/c/\xc3\xa9\xe3\x81\x82")));
+#ifndef _WIN32
+  CHECK(!symlink("../../kept", in_box("tree/a/link")));
+  CHECK(!symlink("nowhere", in_box("tree/a/broken")));
+  CHECK(!symlink("kept", in_box("link")));
+  CHECK(xe_host_remove_tree(in_box("link")) && !xe_host_exists(in_box("link")));
+#endif
+  CHECK(xe_host_remove_tree(in_box("tree")) && !xe_host_exists(in_box("tree")));
+  CHECK(xe_host_exists(in_box("kept/in")) == 1);
+  CHECK(xe_host_exists(in_box("kept/file")) == 1);
+  CHECK(xe_host_remove_tree(in_box("kept/file")));
+  CHECK(!xe_host_exists(in_box("kept/file")));
+  CHECK(xe_host_remove_tree(in_box("kept")) && !xe_host_exists(in_box("kept")));
+
+  CHECK(xe_host_space(box, &total, &unused) && total && unused <= total);
+  CHECK(!xe_host_space(in_box("none"), &total, &unused));
+
+  path = xe_host_absolute("some/where");
+  CHECK(path && strlen(path) > strlen("/some/where"));
+#ifdef _WIN32
+  CHECK(path[1] == ':');
+#else
+  CHECK(path[0] == '/' && !strcmp(path + strlen(path) - 11, "/some/where"));
+#endif
+  free(path);
+  path = xe_host_absolute(box);
+  CHECK(path && xe_host_exists(path) == 1);
+  free(path);
+#ifndef _WIN32
+  path = xe_host_absolute("/some/where");
+  CHECK(path && !strcmp(path, "/some/where"));
+  free(path);
+#endif
+}
+
 /* What was kept under the name from before is found under the new one. */
 static void test_data_folder(void) {
   char path[600], again[600], small[8];
@@ -162,6 +213,7 @@ int main(int argc, char **argv) {
   xe_host_make_directory(box, NULL);
   test_files();
   test_names();
+  test_tree();
   test_data_folder();
   CHECK(xe_host_remove_directory(box) && !xe_host_exists(box));
   puts("PASS: host files and names");

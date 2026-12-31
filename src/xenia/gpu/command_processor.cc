@@ -198,7 +198,7 @@ void CommandProcessor::Shutdown() {
 }
 
 void CommandProcessor::InitializeShaderStorage(
-    const std::filesystem::path& cache_root, uint32_t title_id, bool blocking) {
+    const xe::HostPath& cache_root, uint32_t title_id, bool blocking) {
 }
 
 void CommandProcessor::RestoreRegisters(uint32_t first_register,

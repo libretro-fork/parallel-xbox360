@@ -195,7 +195,7 @@ size_t Module::QuerySymbolCount() {
 
 bool Module::ReadMap(const char* file_name) {
   // Read whole through the frontend's file system, then a line at a time.
-  const std::string text = xe::filesystem::ReadAllText(file_name);
+  const std::string text = xe::filesystem::ReadAllText(xe::HostPath(file_name));
   size_t position = 0, line_length;
   const char* line_text;
 

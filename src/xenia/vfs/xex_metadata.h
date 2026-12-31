@@ -13,15 +13,16 @@
 #include "libretro/core_xex_metadata.h"
 
 #include <cstdint>
-#include <filesystem>
 #include <optional>
+
+#include "xenia/base/host_path.h"
 
 namespace xe {
 namespace vfs {
 
 // The title an XEX is of. Nothing for what is no XEX.
 std::optional<uint32_t> ReadXexTitleId(const xe_xex_source& source);
-std::optional<uint32_t> ReadXexTitleId(const std::filesystem::path& path);
+std::optional<uint32_t> ReadXexTitleId(const xe::HostPath& path);
 std::optional<uint32_t> ReadXexTitleId(const uint8_t* data, size_t size);
 
 }  // namespace vfs

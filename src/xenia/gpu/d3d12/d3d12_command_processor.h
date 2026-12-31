@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "xenia/base/host_path.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
@@ -92,8 +93,8 @@ class D3D12CommandProcessor final : public CommandProcessor {
   void InvalidateGpuMemory() override;
   void ClearReadbackBuffers() override;
 
-  void InitializeShaderStorage(
-      const std::filesystem::path& cache_root, uint32_t title_id, bool blocking) override;
+  void InitializeShaderStorage(const xe::HostPath& cache_root,
+                               uint32_t title_id, bool blocking) override;
 
   void RestoreEdramSnapshot(const void* snapshot) override;
 

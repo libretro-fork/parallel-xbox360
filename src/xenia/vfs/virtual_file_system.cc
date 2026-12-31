@@ -512,13 +512,13 @@ bool VirtualFileSystem::ReplaceFile(const std::string_view path,
   return false;
 }
 
-X_STATUS VirtualFileSystem::ExtractContentFile(
-    Entry* entry, const std::filesystem::path& base_path) {
+X_STATUS VirtualFileSystem::ExtractContentFile(Entry* entry,
+                                               const xe::HostPath& base_path) {
   if (!entry || (entry->attributes() & kFileAttributeDirectory))
     return X_STATUS_INVALID_PARAMETER;
   ContentInput input(entry);
 #if XE_PLATFORM_WIN32
-  const std::string directory = xe::path_to_utf8(base_path);
+  const std::string& directory = base_path.str();
   const char* directory_view = directory.c_str();
 #else
   const char* directory_view = base_path.c_str();

@@ -11,15 +11,15 @@
 #define XENIA_VFS_ZAR_METADATA_H_
 
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 
+#include "xenia/base/host_path.h"
 #include "xenia/vfs/xex_metadata.h"
 
 namespace xe {
 namespace vfs {
 
-std::optional<uint32_t> ReadZarTitleId(const std::filesystem::path& path);
+std::optional<uint32_t> ReadZarTitleId(const xe::HostPath& path);
 
 }  // namespace vfs
 }  // namespace xe

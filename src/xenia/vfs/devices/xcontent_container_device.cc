@@ -19,10 +19,10 @@ namespace xe {
 namespace vfs {
 
 std::unique_ptr<XContentContainerDevice>
-XContentContainerDevice::CreateContentDevice(
-    const std::string_view mount_path, const std::filesystem::path& host_path) {
+XContentContainerDevice::CreateContentDevice(const std::string_view mount_path,
+                                             const xe::HostPath& host_path) {
   static_assert(sizeof(decltype(XContentMetadata::volume_type)) == 4);
-  const auto path = xe::path_to_utf8(host_path);
+  const std::string& path = host_path.str();
   unsigned volume;
   if (xe_package_probe_type(path.c_str(), sizeof(XContentContainerHeader),
           offsetof(XContentContainerHeader, content_metadata) +
@@ -43,7 +43,7 @@ XContentContainerDevice::CreateContentDevice(
 }
 
 XContentContainerDevice::XContentContainerDevice(
-    const std::string_view mount_path, const std::filesystem::path& host_path)
+    const std::string_view mount_path, const xe::HostPath& host_path)
     : Device(mount_path),
       name_("XContent"),
       host_path_(host_path),
@@ -72,9 +72,8 @@ bool XContentContainerDevice::Initialize() {
 }
 
 std::unique_ptr<XContentContainerHeader>
-XContentContainerDevice::ReadContainerHeader(
-    const std::filesystem::path& file_path) {
-  const auto path = xe::path_to_utf8(file_path);
+XContentContainerDevice::ReadContainerHeader(const xe::HostPath& file_path) {
+  const std::string& path = file_path.str();
   std::unique_ptr<XContentContainerHeader> header(new XContentContainerHeader);
   if (xe_package_read_header(path.c_str(), header.get(), sizeof(*header), nullptr) != 1)
     return nullptr;
@@ -128,7 +127,7 @@ kernel::xam::XCONTENT_AGGREGATE_DATA XContentContainerDevice::content_header()
 }
 
 XContentContainerDevice::Result XContentContainerDevice::ReadHeaderAndVerify() {
-  const auto path = xe::path_to_utf8(host_path_);
+  const std::string& path = host_path_.str();
   uint64_t size;
   int result = xe_package_read_header(path.c_str(), header_.get(), sizeof(*header_), &size);
   if (!result) return Result::kTooSmall;

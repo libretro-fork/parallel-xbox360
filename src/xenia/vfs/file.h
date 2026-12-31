@@ -11,9 +11,9 @@
 #define XENIA_VFS_FILE_H_
 
 #include <cstdint>
-#include <filesystem>
 #include <span>
 
+#include "xenia/base/host_path.h"
 #include "xenia/xbox.h"
 
 namespace xe {
@@ -52,7 +52,7 @@ class File {
   virtual X_STATUS SetTimes(uint64_t create, uint64_t access, uint64_t write) {
     return X_STATUS_ACCESS_DENIED;
   }
-  virtual X_STATUS Rename(const std::filesystem::path file_path) {
+  virtual X_STATUS Rename(const xe::HostPath file_path) {
     return X_STATUS_NOT_IMPLEMENTED;
   }
 

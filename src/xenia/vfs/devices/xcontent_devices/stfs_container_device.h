@@ -12,6 +12,7 @@
 
 #include <unordered_map>
 
+#include "xenia/base/host_path.h"
 #include "xenia/kernel/util/xex2_info.h"
 #include "xenia/vfs/devices/stfs_xbox.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
@@ -25,7 +26,7 @@ namespace vfs {
 class StfsContainerDevice : public XContentContainerDevice {
  public:
   StfsContainerDevice(const std::string_view mount_path,
-                      const std::filesystem::path& host_path);
+                      const xe::HostPath& host_path);
   ~StfsContainerDevice() override;
 
   bool is_read_only() const override {

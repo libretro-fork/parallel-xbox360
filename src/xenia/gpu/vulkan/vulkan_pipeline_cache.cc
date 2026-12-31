@@ -1474,8 +1474,9 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
 
   // Diagnostics borrow the same words; optional writes do not affect rendering.
   if (generated && !cvars::dump_shaders.empty()) {
-    xe_cache_file_dump_keyed_words(xe::path_to_utf8(cvars::dump_shaders).c_str(), "shader_geometry_",
-        key.key, ".spirv.bin.geom", geometry_shader_code_.words,
+    xe_cache_file_dump_keyed_words(
+        cvars::dump_shaders.c_str(), "shader_geometry_", key.key,
+        ".spirv.bin.geom", geometry_shader_code_.words,
         geometry_shader_code_.count);
   }
 
@@ -2284,7 +2285,7 @@ void VulkanPipelineCache::ProcessDeferredDestructions() {
 }
 
 void VulkanPipelineCache::InitializeShaderStorage(
-    const std::filesystem::path& cache_root, uint32_t title_id, bool blocking) {
+    const xe::HostPath& cache_root, uint32_t title_id, bool blocking) {
   ShutdownShaderStorage();
 
   shader_storage_title_id_ = title_id;
@@ -2335,10 +2336,7 @@ void VulkanPipelineCache::InitializeShaderStorage(
 
   // Load VkPipelineCache from disk if available.
   auto shader_storage_local_root = GetShaderStorageLocalRoot(cache_root);
-  if (!std::filesystem::exists(shader_storage_local_root)) {
-    std::error_code ec;
-    std::filesystem::create_directories(shader_storage_local_root, ec);
-  }
+  shader_storage_local_root.MakeDirectory();
   vk_pipeline_cache_path_ =
       shader_storage_local_root /
       fmt::format("{:08X}.vk.bin", shader_storage_title_id_);
@@ -2351,7 +2349,7 @@ void VulkanPipelineCache::InitializeShaderStorage(
   // Keep mapped/VFS-owned bytes alive until pipeline-cache creation returns.
   xe_file_blob pipeline_cache_data = {};
   if (xe_file_blob_open(&pipeline_cache_data,
-                       xe::path_to_utf8(vk_pipeline_cache_path_).c_str())) {
+                        vk_pipeline_cache_path_.c_str())) {
     XELOGI("Loaded {} bytes of VkPipelineCache data", pipeline_cache_data.size);
   }
 
@@ -2573,8 +2571,6 @@ void VulkanPipelineCache::InitializeShaderStorage(
           pipelines_requirements_not_met);
     }
   }
-
-
 }
 
 void VulkanPipelineCache::ShutdownShaderStorage() {
@@ -2595,9 +2591,8 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
       if (cache_data) {
         if (dfn.vkGetPipelineCacheData(device, vk_pipeline_cache_, &cache_size,
                                       cache_data) == VK_SUCCESS) {
-          RFILE* cache_file = filestream_open(
-              xe::path_to_utf8(vk_pipeline_cache_path_).c_str(),
-              RETRO_VFS_FILE_ACCESS_WRITE, 0);
+          RFILE* cache_file = filestream_open(vk_pipeline_cache_path_.c_str(),
+                                              RETRO_VFS_FILE_ACCESS_WRITE, 0);
           if (cache_file) {
             if (xe_cache_file_write(cache_data, 1, cache_size, cache_file) == cache_size)
               XELOGI("Saved {} bytes of VkPipelineCache data", cache_size);

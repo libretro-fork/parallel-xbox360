@@ -34,12 +34,7 @@
 #include "xenia/base/string.h"
 
 #if XE_PLATFORM_ANDROID
-#include <dlfcn.h>
-#include <linux/ashmem.h>
-#include <string.h>
-#include <sys/ioctl.h>
-
-#include "xenia/base/main_android.h"
+#include <android/sharedmem.h>
 #endif
 
 #if XE_PLATFORM_GNU_LINUX
@@ -52,34 +47,6 @@
 
 namespace xe {
 namespace memory {
-
-#if XE_PLATFORM_ANDROID
-// May be null if no dynamically loaded functions are required.
-static void* libandroid_;
-// API 26+.
-static int (*android_ASharedMemory_create_)(const char* name, size_t size);
-
-void AndroidInitialize() {
-  if (xe::GetAndroidApiLevel() >= 26) {
-    libandroid_ = dlopen("libandroid.so", RTLD_NOW);
-    assert_not_null(libandroid_);
-    if (libandroid_) {
-      android_ASharedMemory_create_ =
-          reinterpret_cast<decltype(android_ASharedMemory_create_)>(
-              dlsym(libandroid_, "ASharedMemory_create"));
-      assert_not_null(android_ASharedMemory_create_);
-    }
-  }
-}
-
-void AndroidShutdown() {
-  android_ASharedMemory_create_ = nullptr;
-  if (libandroid_) {
-    dlclose(libandroid_);
-    libandroid_ = nullptr;
-  }
-}
-#endif
 
 size_t page_size() {
   static const size_t value = static_cast<size_t>(getpagesize());
@@ -390,31 +357,13 @@ bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out) {
 #endif  // XE_PLATFORM_MAC
 }
 
-FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
-                                          size_t length, PageAccess access,
-                                          bool commit) {
+FileMappingHandle CreateFileMappingHandle(const char* name, size_t length,
+                                          PageAccess access, bool commit) {
 #if XE_PLATFORM_ANDROID
-  // TODO(Triang3l): Check if memfd can be used instead on API 30+.
-  if (android_ASharedMemory_create_) {
-    int sharedmem_fd = android_ASharedMemory_create_(path.c_str(), length);
-    return sharedmem_fd >= 0 ? sharedmem_fd : kFileMappingHandleInvalid;
-  }
-
-  // Use /dev/ashmem on API versions below 26, which added ASharedMemory.
-  // /dev/ashmem was disabled on API 29 for apps targeting it.
-  // https://chromium.googlesource.com/chromium/src/+/master/third_party/ashmem/ashmem-dev.c
-  int ashmem_fd = open("/" ASHMEM_NAME_DEF, O_RDWR);
-  if (ashmem_fd < 0) {
-    return kFileMappingHandleInvalid;
-  }
-  char ashmem_name[ASHMEM_NAME_LEN];
-  strlcpy(ashmem_name, path.c_str(), xe::countof(ashmem_name));
-  if (ioctl(ashmem_fd, ASHMEM_SET_NAME, ashmem_name) < 0 ||
-      ioctl(ashmem_fd, ASHMEM_SET_SIZE, length) < 0) {
-    close(ashmem_fd);
-    return kFileMappingHandleInvalid;
-  }
-  return ashmem_fd;
+  // From API level 26 on, which is less than the core is built for. Devices
+  // refuse /dev/ashmem to an application of level 29 on.
+  const int shared = ASharedMemory_create(name, length);
+  return shared >= 0 ? shared : kFileMappingHandleInvalid;
 #else
   int oflag;
   switch (access) {
@@ -436,7 +385,7 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
   oflag |= O_CREAT | O_EXCL;
 
 #if XE_PLATFORM_MAC
-  std::string shm_name = "/" + path.filename().string();
+  std::string shm_name = std::string("/") + name;
   if (shm_name.size() > 30) {
     std::size_t h = std::hash<std::string>{}(shm_name);
     char hash_buf[24];
@@ -460,39 +409,37 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
   shm_unlink(shm_name.c_str());
   return ret;
 #else
-  auto full_path = "/" / path;
+  const std::string full_path = std::string("/") + name;
 #if XE_PLATFORM_GNU_LINUX
   // Prefer memfd: unlike /dev/shm it is unaffected by noexec mounts, LSM
   // policy or a container's --shm-size, and the kernel reclaims it on exit so
   // it needs no crash cleanup.
   const bool needs_exec = access == PageAccess::kExecuteReadOnly ||
                           access == PageAccess::kExecuteReadWrite;
-  int memfd =
-      memfd_create(path.c_str(), MFD_CLOEXEC | (needs_exec ? MFD_EXEC : 0u));
+  int memfd = memfd_create(name, MFD_CLOEXEC | (needs_exec ? MFD_EXEC : 0u));
   if (memfd < 0 && needs_exec && errno == EINVAL) {
     // Pre-6.3 kernels reject the unknown flag but map exec anyway.
-    memfd = memfd_create(path.c_str(), MFD_CLOEXEC);
+    memfd = memfd_create(name, MFD_CLOEXEC);
   }
     if (memfd >= 0) {
       if (ftruncate(memfd, length) < 0) {
-        XELOGE("ftruncate(memfd {}, 0x{:X}) failed: {} ({})", path.string(),
-               length, strerror(errno), errno);
+        XELOGE("ftruncate(memfd {}, 0x{:X}) failed: {} ({})", name, length,
+               strerror(errno), errno);
         close(memfd);
         return kFileMappingHandleInvalid;
       }
       return memfd;
     }
-    XELOGW("memfd_create({}) failed: {} ({}), falling back to shm_open",
-           path.string(), strerror(errno), errno);
+    XELOGW("memfd_create({}) failed: {} ({}), falling back to shm_open", name,
+           strerror(errno), errno);
 #endif  // XE_PLATFORM_GNU_LINUX
   int ret = shm_open(full_path.c_str(), oflag, 0600);
   if (ret < 0) {
-    XELOGE("shm_open({}) failed: {} ({})", full_path.string(), strerror(errno),
-           errno);
+    XELOGE("shm_open({}) failed: {} ({})", full_path, strerror(errno), errno);
     return kFileMappingHandleInvalid;
   }
   if (ftruncate(ret, length) < 0) {
-    XELOGE("ftruncate({}, 0x{:X}) failed: {} ({})", full_path.string(), length,
+    XELOGE("ftruncate({}, 0x{:X}) failed: {} ({})", full_path, length,
            strerror(errno), errno);
     close(ret);
     shm_unlink(full_path.c_str());
@@ -504,8 +451,7 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
 #endif
 }
 
-void CloseFileMappingHandle(FileMappingHandle handle,
-                            const std::filesystem::path& path) {
+void CloseFileMappingHandle(FileMappingHandle handle) {
   // Name already unlinked at creation, so the object dies with this close.
   close(handle);
 }

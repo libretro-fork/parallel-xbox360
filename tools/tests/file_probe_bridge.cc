@@ -5,5 +5,5 @@
 extern "C" int xe_file_signature_native(const char *path) {
  static bool initialized=false;
  if(!initialized) {xe::InitializeLogging("file_probe_test");initialized=true;}
- return static_cast<int>(xe::Emulator::GetFileSignature(xe::to_path(path)));
+ return static_cast<int>(xe::Emulator::GetFileSignature(xe::HostPath(path)));
 }

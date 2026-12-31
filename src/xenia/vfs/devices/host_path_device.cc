@@ -22,11 +22,11 @@ namespace xe {
 namespace vfs {
 
 HostPathDevice::HostPathDevice(const std::string_view mount_path,
-                               const std::filesystem::path& host_path,
-                               bool read_only, bool collapse_content_packages)
+                               const xe::HostPath& host_path, bool read_only,
+                               bool collapse_content_packages)
     : Device(mount_path),
       name_("STFS"),
-      host_path_(xe::path_to_utf8(host_path)),
+      host_path_(host_path.str()),
       read_only_(read_only),
       collapse_content_packages_(collapse_content_packages) {}
 

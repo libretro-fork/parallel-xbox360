@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A path of the host's is UTF-8 text everywhere in the core (`src/xenia/base/host_path.h`, on the C89 of `libretro/core_path.h`), and `std::filesystem` is gone from it.
+  - On Windows a title that starts another of its executables does so from a folder with any name. The path was read in the system's code page there, and one with an accent or in Japanese led nowhere.
+  - A slash or a backslash is the guest's in the guest's paths, and the host's rules are not applied to them.
+  - Content is deleted without following a link in it (`xe_host_remove_tree`), and only what is there counts as deleted.
+- Files are mapped by the same C89 on every host (`libretro/core_mapped_file.h`). On Windows a mapping from an offset that is on no boundary of the system's began before the place that was asked for.
+- On Android the title's memory and compiled code are in shared memory the system hands out. They were in `/dev/ashmem`, which Android refuses to applications made for version 10 or later, because what was to choose the other never ran. That and other code for an Android application of its own is gone.
+- The development kit's drive, for titles that ask for it, is `devkit` in the core's own folder. It was made in whatever folder the frontend was started from.
 - Everything the core keeps is in `system/parallel-xbox360/`. It was in `system/Xenia-Edge/`, which is renamed the first time the core is loaded, with the saves and everything else in it.
 - Events, semaphores, waits and the core's threads are the same C89 on Windows as elsewhere (`libretro/core_waitable.h`, `core_host_thread.h`).
   - On Windows each event was an object of the system's, and each signal and each look at one a call to it. A signal nobody sleeps for takes 0.02 microseconds now, and one that wakes a thread is one call. Under Wine a signal and the wait for it took 49 microseconds, and a turn between two threads 70, which are 0.02 and about 2.

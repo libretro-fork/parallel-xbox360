@@ -13,7 +13,6 @@
 #include <array>
 #include <atomic>
 #include <cstring>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -27,6 +26,7 @@
 #include "libretro/core_query_slots.h"
 #include "libretro/core_viz.h"
 #include "libretro/core_zpd.h"
+#include "xenia/base/host_path.h"
 #include "xenia/base/math.h"
 #include "xenia/base/ring_buffer.h"
 #include "xenia/gpu/register_file.h"
@@ -161,7 +161,7 @@ class CommandProcessor {
   // processor is paused, and the termination of this function may be explicitly
   // awaited.
   virtual void InitializeShaderStorage(
-      const std::filesystem::path& cache_root, uint32_t title_id, bool blocking);
+      const xe::HostPath& cache_root, uint32_t title_id, bool blocking);
 
   // Shadowed by backends that route memory export through guest RAM (see
   // command_processor_memexport.inc). No-ops where export output never reaches

@@ -36,7 +36,7 @@ std::optional<uint32_t> ReadIsoTitleId(const uint8_t* data, size_t size) {
   return ReadXexTitleId(data + location->offset, location->length);
 }
 
-std::optional<uint32_t> ReadIsoTitleId(const std::filesystem::path& path) {
+std::optional<uint32_t> ReadIsoTitleId(const xe::HostPath& path) {
   // Memory-map the ISO for efficient access.
   auto mmap = xe::MappedMemory::Open(path, xe::MappedMemory::Mode::kRead);
   if (!mmap) {

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "third_party/fmt/include/fmt/format.h"
+#include "xenia/base/host_path.h"
 #include "xenia/base/string.h"
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/xam/user_profile.h"
@@ -109,8 +110,8 @@ class ProfileManager {
   bool CreateAccount(const uint64_t xuid, const std::string gamertag);
   bool CreateAccount(const uint64_t xuid, const X_XAMACCOUNTINFO* account);
 
-  std::filesystem::path GetProfilePath(const uint64_t xuid) const;
-  std::filesystem::path GetProfilePath(const std::string xuid) const;
+  xe::HostPath GetProfilePath(const uint64_t xuid) const;
+  xe::HostPath GetProfilePath(const std::string xuid) const;
 
   std::vector<uint64_t> FindProfiles() const;
 

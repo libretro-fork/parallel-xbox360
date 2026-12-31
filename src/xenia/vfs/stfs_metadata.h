@@ -11,8 +11,9 @@
 #define XENIA_VFS_STFS_METADATA_H_
 
 #include <cstdint>
-#include <filesystem>
 #include <optional>
+
+#include "xenia/base/host_path.h"
 
 namespace xe {
 namespace vfs {
@@ -23,8 +24,7 @@ struct StfsMetadata {
 };
 
 // What a package says it is. Nothing for what is no package.
-std::optional<StfsMetadata> ExtractStfsMetadata(
-    const std::filesystem::path& path);
+std::optional<StfsMetadata> ExtractStfsMetadata(const xe::HostPath& path);
 
 }  // namespace vfs
 }  // namespace xe

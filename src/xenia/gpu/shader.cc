@@ -56,27 +56,21 @@ Shader::~Shader() {
   }
 }
 
-void Shader::Translation::Dump(const std::filesystem::path& base_path,
+void Shader::Translation::Dump(const xe::HostPath& base_path,
                                const char* path_prefix) const {
   if (!is_valid()) {
     return;
   }
 
-  std::filesystem::path path = base_path;
-  // Ensure target path exists.
-  std::filesystem::path target_path = base_path;
-  if (!target_path.empty()) {
-    target_path = std::filesystem::absolute(target_path);
-    std::filesystem::create_directories(target_path);
-  }
+  base_path.MakeDirectory();
 
   const char* type_extension =
       shader().type() == xenos::ShaderType::kVertex ? "vert" : "frag";
 
-  std::filesystem::path binary_path =
-      target_path / fmt::format("shader_{:016X}_{:016X}.{}.bin.{}",
-                                shader().ucode_data_hash(), modification(),
-                                path_prefix, type_extension);
+  xe::HostPath binary_path =
+      base_path / fmt::format("shader_{:016X}_{:016X}.{}.bin.{}",
+                              shader().ucode_data_hash(), modification(),
+                              path_prefix, type_extension);
   filesystem::WriteAllBytes(
       binary_path, translated_binary_.data(),
       sizeof(*translated_binary_.data()) * translated_binary_.size());
@@ -117,28 +111,23 @@ void Shader::DestroyTranslation(uint64_t modification) {
   delete translation;
 }
 
-std::pair<std::filesystem::path, std::filesystem::path> Shader::DumpUcode(
-    const std::filesystem::path& base_path) const {
-  // Ensure target path exists.
-  std::filesystem::path target_path = base_path;
-  if (!target_path.empty()) {
-    target_path = std::filesystem::absolute(target_path);
-    std::filesystem::create_directories(target_path);
-  }
+std::pair<xe::HostPath, xe::HostPath> Shader::DumpUcode(
+    const xe::HostPath& base_path) const {
+  base_path.MakeDirectory();
 
   const char* type_extension =
       type() == xenos::ShaderType::kVertex ? "vert" : "frag";
 
-  std::filesystem::path binary_path =
-      target_path / fmt::format("shader_{:016X}.ucode.bin.{}",
-                                ucode_data_hash(), type_extension);
+  xe::HostPath binary_path =
+      base_path / fmt::format("shader_{:016X}.ucode.bin.{}", ucode_data_hash(),
+                              type_extension);
   filesystem::WriteAllBytes(binary_path, ucode_data().data(),
                             sizeof(*ucode_data().data()) * ucode_data().size());
 
-  std::filesystem::path disasm_path;
+  xe::HostPath disasm_path;
   if (is_ucode_analyzed()) {
-    disasm_path = target_path / fmt::format("shader_{:016X}.ucode.{}",
-                                            ucode_data_hash(), type_extension);
+    disasm_path = base_path / fmt::format("shader_{:016X}.ucode.{}",
+                                          ucode_data_hash(), type_extension);
     filesystem::WriteAllBytes(disasm_path, ucode_disassembly().data(),
                               ucode_disassembly().size());
   }

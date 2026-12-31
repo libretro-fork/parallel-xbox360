@@ -12,8 +12,8 @@
 
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -46,11 +46,6 @@ Dst Reinterpret(const Src& XE_RESTRICT_VAR src) {
   Reinterpret(dst, src);
   return dst;
 }
-
-#if XE_PLATFORM_ANDROID
-void AndroidInitialize();
-void AndroidShutdown();
-#endif
 
 // Returns the native page size of the system, in bytes.
 // This should be ~4KiB.
@@ -147,11 +142,9 @@ typedef int FileMappingHandle;
 constexpr FileMappingHandle kFileMappingHandleInvalid = -1;
 #endif
 
-FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path,
-                                          size_t length, PageAccess access,
-                                          bool commit);
-void CloseFileMappingHandle(FileMappingHandle handle,
-                            const std::filesystem::path& path);
+FileMappingHandle CreateFileMappingHandle(const char* name, size_t length,
+                                          PageAccess access, bool commit);
+void CloseFileMappingHandle(FileMappingHandle handle);
 void* MapFileView(FileMappingHandle handle, void* base_address, size_t length,
                   PageAccess access, size_t file_offset);
 bool UnmapFileView(FileMappingHandle handle, void* base_address, size_t length);

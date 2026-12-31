@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "libretro/core_path_links.h"
+#include "xenia/base/host_path.h"
 #include "xenia/base/mutex.h"
 #include "xenia/vfs/device.h"
 #include "xenia/vfs/entry.h"
@@ -64,7 +65,7 @@ class VirtualFileSystem {
   // Extract one launch-image leaf into the core content directory. Mapped
   // input is borrowed; failures never publish a partial destination.
   static X_STATUS ExtractContentFile(Entry* entry,
-                                     const std::filesystem::path& base_path);
+                                     const xe::HostPath& base_path);
 
  private:
   // What OpenFile opens, made or emptied as it is asked for.

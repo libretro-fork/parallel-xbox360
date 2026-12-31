@@ -24,6 +24,7 @@
 
 #include "libretro/core_address_table.h"
 #include "third_party/fmt/include/fmt/format.h"
+#include "xenia/base/host_path.h"
 #include "xenia/base/assert.h"
 #include "libretro/core_clock.h"
 #include "xenia/base/literals.h"
@@ -116,12 +117,11 @@ class CodeCacheBase : public CodeCache {
         xe::memory::UnmapFileView(mapping_, generated_code_execute_base_,
                                   kGeneratedCodeSize);
       }
-      xe::memory::CloseFileMappingHandle(mapping_, file_name_);
+      xe::memory::CloseFileMappingHandle(mapping_);
       mapping_ = xe::memory::kFileMappingHandleInvalid;
     }
   }
 
-  const std::filesystem::path& file_name() const override { return file_name_; }
   uintptr_t execute_base_address() const override {
     return generated_code_execute_base_
                ? reinterpret_cast<uintptr_t>(generated_code_execute_base_)
@@ -172,10 +172,9 @@ class CodeCacheBase : public CodeCache {
   // Virtual so that platform-specific derived classes (Win32/POSIX) can
   // override and chain up to add unwind registration.
   virtual bool Initialize() {
-    file_name_ = fmt::format("xenia_code_cache_{}", xe_clock_ns());
     mapping_ = xe::memory::CreateFileMappingHandle(
-        file_name_, kGeneratedCodeSize,
-        xe::memory::PageAccess::kExecuteReadWrite, false);
+        fmt::format("xenia_code_cache_{}", xe_clock_ns()).c_str(),
+        kGeneratedCodeSize, xe::memory::PageAccess::kExecuteReadWrite, false);
     if (mapping_ == xe::memory::kFileMappingHandleInvalid) {
       XELOGE("Unable to create code cache mmap");
       return false;
@@ -619,7 +618,6 @@ class CodeCacheBase : public CodeCache {
   void OnCodePlaced(uint32_t guest_address, GuestFunction* function_info,
                     void* code_execute_address, size_t code_size) {}
 
-  std::filesystem::path file_name_;
   xe::memory::FileMappingHandle mapping_ =
       xe::memory::kFileMappingHandleInvalid;
   xe::global_critical_region global_critical_region_;

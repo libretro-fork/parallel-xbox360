@@ -52,7 +52,7 @@ int main() {
   xe::Profiler::Initialize();
   for (unsigned mode = 0; mode < 2; ++mode) {
     cvars::use_dedicated_xma_thread = mode != 0;
-    xe::Emulator emulator({}, "build/tests/state-runtime", "build/tests/state-runtime", "build/tests/state-runtime");
+    xe::Emulator emulator({}, xe::HostPath("build/tests/state-runtime"), xe::HostPath("build/tests/state-runtime"), xe::HostPath("build/tests/state-runtime"));
     CHECK(emulator.Setup(true, {}, {}, {}) == X_STATUS_SUCCESS);
     {
       xe::apu::nop::NopAudioSystem audio(emulator.processor());

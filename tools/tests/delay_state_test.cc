@@ -25,7 +25,7 @@ static void nested_delay(xe::cpu::ppc::PPCContext* context,
 int main() {
   xe::InitializeLogging("delay_state_test");
   xe::Profiler::Initialize();
-  xe::Emulator emulator({}, "build/tests/state-runtime", "build/tests/state-runtime", "build/tests/state-runtime");
+  xe::Emulator emulator({}, xe::HostPath("build/tests/state-runtime"), xe::HostPath("build/tests/state-runtime"), xe::HostPath("build/tests/state-runtime"));
   CHECK(emulator.Setup(true, {}, {}, {}) == X_STATUS_SUCCESS);
   // This fixture allocates code outside the title's static code range.
   emulator.processor()->EnableDynamicCode();

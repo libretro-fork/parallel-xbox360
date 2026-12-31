@@ -35,7 +35,7 @@ DEFINE_bool(
 DEFINE_bool(use_50Hz_mode, false, "Enables usage of PAL-50 mode.", "Console");
 
 DEFINE_path(
-    dump_shaders, "",
+    dump_shaders, xe::HostPath(),
     "For shader debugging, path to dump GPU shaders to as they are compiled.",
     "GPU.Debug");
 

@@ -14,8 +14,7 @@
 namespace xe {
 namespace vfs {
 
-std::optional<StfsMetadata> ExtractStfsMetadata(
-    const std::filesystem::path& path) {
+std::optional<StfsMetadata> ExtractStfsMetadata(const xe::HostPath& path) {
   const auto header = XContentContainerDevice::ReadContainerHeader(path);
   if (!header || !header->content_header.is_magic_valid()) {
     return std::nullopt;

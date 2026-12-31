@@ -117,10 +117,10 @@ namespace xe {
 // The build of XeFu that runs original Xbox games.
 static constexpr char kXeFuLauncher[] = "xbox.xex";
 
-Emulator::Emulator(const std::filesystem::path& command_line,
-                   const std::filesystem::path& storage_root,
-                   const std::filesystem::path& content_root,
-                   const std::filesystem::path& cache_root)
+Emulator::Emulator(const xe::HostPath& command_line,
+                   const xe::HostPath& storage_root,
+                   const xe::HostPath& content_root,
+                   const xe::HostPath& cache_root)
     : command_line_(command_line),
       storage_root_(storage_root),
       content_root_(content_root),
@@ -393,7 +393,7 @@ X_STATUS Emulator::TerminateTitle() {
 }
 
 const std::unique_ptr<vfs::Device> Emulator::CreateVfsDevice(
-    const std::filesystem::path& path, const std::string_view mount_path) {
+    const xe::HostPath& path, const std::string_view mount_path) {
   std::unique_ptr<vfs::Device> device;
   // Must check if the type has changed e.g. XamSwapDisc
   switch (GetFileSignature(path)) {
@@ -405,8 +405,8 @@ const std::unique_ptr<vfs::Device> Emulator::CreateVfsDevice(
     case FileSignatureType::XEX2:
     case FileSignatureType::ELF:
     case FileSignatureType::XBE: {
-      device = std::make_unique<vfs::HostPathDevice>(mount_path,
-                                                     path.parent_path(), true);
+      device = std::make_unique<vfs::HostPathDevice>(mount_path, path.parent(),
+                                                     true);
     } break;
     case FileSignatureType::LIVE:
     case FileSignatureType::CON:
@@ -435,7 +435,7 @@ const std::unique_ptr<vfs::Device> Emulator::CreateVfsDevice(
   return device;
 }
 
-X_STATUS Emulator::MountPath(const std::filesystem::path& path,
+X_STATUS Emulator::MountPath(const xe::HostPath& path,
                              const std::string_view mount_path) {
   auto device = CreateVfsDevice(path, mount_path);
   if (!device || !device->Initialize()) {
@@ -462,12 +462,12 @@ X_STATUS Emulator::MountPath(const std::filesystem::path& path,
 }
 
 Emulator::FileSignatureType Emulator::GetFileSignature(
-    const std::filesystem::path& path) {
+    const xe::HostPath& path) {
   struct ProbeOwner {
     xe_file_probe probe = {};
     ~ProbeOwner() { xe_file_probe_close(&probe); }
   } owner;
-  const std::string utf8_path = xe::path_to_utf8(path);
+  const std::string& utf8_path = path.str();
   if (!xe_file_probe_open(&owner.probe, utf8_path.c_str())) {
     XELOGE("{}: cannot read signature from {}", __func__, utf8_path);
     return FileSignatureType::Unknown;
@@ -536,13 +536,13 @@ Emulator::FileSignatureType Emulator::GetFileSignature(
 
 // Whether a disc image holds an original Xbox game rather than an Xbox 360
 // one, from the executables in its root.
-static bool IsXboxOriginalDisc(const std::filesystem::path& path) {
+static bool IsXboxOriginalDisc(const xe::HostPath& path) {
   auto mmap = xe::MappedMemory::Open(path, xe::MappedMemory::Mode::kRead);
   return mmap &&
          vfs::FindXboxOriginalXbe(mmap->data(), mmap->size()).has_value();
 }
 
-X_STATUS Emulator::LaunchPath(const std::filesystem::path& path) {
+X_STATUS Emulator::LaunchPath(const xe::HostPath& path) {
   // A relaunch must not tear down what this mounts into and loads from.
   std::lock_guard<std::recursive_mutex> launch_lock(launch_mutex_);
   // Remember for relaunch fallback
@@ -587,7 +587,7 @@ X_STATUS Emulator::LaunchPath(const std::filesystem::path& path) {
       return mount_result ? mount_result : LaunchDiscImage(path);
     } break;
     case FileSignatureType::XBE: {
-      return LaunchXboxOriginal(path, xe::path_to_utf8(path.filename()));
+      return LaunchXboxOriginal(path, std::string(path.name()));
     } break;
     case FileSignatureType::ZAR: {
       mount_result = MountPath(path, "\\Device\\Cdrom0");
@@ -620,19 +620,16 @@ void Emulator::SetDeploymentType(XDeploymentType detected_type) {
   kernel_state_->deployment_type_ = type;
 }
 
-X_STATUS Emulator::LaunchXexFile(const std::filesystem::path& path) {
+X_STATUS Emulator::LaunchXexFile(const xe::HostPath& path) {
   // We create a virtual filesystem pointing to its directory and symlink
   // that to the game filesystem.
   // e.g., /my/files/foo.xex will get a local fs at:
   // \\Device\\Package_0
   // and then get that symlinked to game:\, so
   // -> game:\foo.xex
-  // Get just the filename (foo.xex).
-  auto file_name = path.filename();
-
   // Launch the game.
-  auto fs_path = fmt::format("{}\\", kDefaultGameSymbolicLink) +
-                 xe::path_to_utf8(file_name);
+  auto fs_path =
+      fmt::format("{}\\", kDefaultGameSymbolicLink) + std::string(path.name());
   X_STATUS result = CompleteLaunch(path, fs_path);
 
   if (XFAILED(result)) {
@@ -670,7 +667,7 @@ X_STATUS Emulator::LaunchXexFile(const std::filesystem::path& path) {
   return X_STATUS_SUCCESS;
 }
 
-X_STATUS Emulator::LaunchDiscImage(const std::filesystem::path& path) {
+X_STATUS Emulator::LaunchDiscImage(const xe::HostPath& path) {
   std::string module_path = FindLaunchModule();
   X_STATUS result = CompleteLaunch(path, module_path);
 
@@ -681,32 +678,28 @@ X_STATUS Emulator::LaunchDiscImage(const std::filesystem::path& path) {
   return result;
 }
 
-std::filesystem::path Emulator::xefu_path() const {
-  return storage_root_ / "xefu";
-}
+xe::HostPath Emulator::xefu_path() const { return storage_root_ / "xefu"; }
 
-void Emulator::InsertXboxGame(const std::filesystem::path& path) {
+void Emulator::InsertXboxGame(const xe::HostPath& path) {
   xbox_disc_path_ = path;
   xbox_game_ = vfs::ExtractXbeMetadata(path);
 }
 
-bool Emulator::KeepsXboxGame(const std::filesystem::path& path) const {
+bool Emulator::KeepsXboxGame(const xe::HostPath& path) const {
   // XeFu launches from its own folder.
-  std::error_code error;
-  return std::filesystem::equivalent(path.parent_path(), xefu_path(), error);
+  return path.parent().IsSame(xefu_path());
 }
 
-X_STATUS Emulator::LaunchXboxOriginal(const std::filesystem::path& path,
+X_STATUS Emulator::LaunchXboxOriginal(const xe::HostPath& path,
                                       std::string_view xbe_name) {
   // As on the console, xbox.xex picks the XeFu build for the game and launches
   // it with the game's path, unless a XeFu build is set to run every game.
-  const std::filesystem::path launcher = xefu_path() / kXeFuLauncher;
-  if (!std::filesystem::is_regular_file(launcher)) {
+  const xe::HostPath launcher = xefu_path() / kXeFuLauncher;
+  if (!launcher.IsFile()) {
     XELOGE("Original Xbox games run through XeFu, which needs {} in {}",
-           kXeFuLauncher, xe::path_to_utf8(xefu_path()));
+           kXeFuLauncher, xefu_path().str());
     // Somewhere for the user to copy XeFu to.
-    std::error_code create_error;
-    std::filesystem::create_directories(xefu_path(), create_error);
+    xefu_path().MakeDirectory();
     ReportMissingXeFuFile(kXeFuLauncher);
     return X_STATUS_NOT_SUPPORTED;
   }
@@ -738,7 +731,7 @@ X_STATUS Emulator::LaunchXboxOriginal(const std::filesystem::path& path,
   return result ? result : LaunchXexFile(launcher);
 }
 
-X_STATUS Emulator::LaunchStfsContainer(const std::filesystem::path& path) {
+X_STATUS Emulator::LaunchStfsContainer(const xe::HostPath& path) {
   std::string module_path = FindLaunchModule();
   X_STATUS result = CompleteLaunch(path, module_path);
 
@@ -759,7 +752,7 @@ X_STATUS Emulator::LaunchStfsContainer(const std::filesystem::path& path) {
   return result;
 }
 
-X_STATUS Emulator::LaunchDefaultModule(const std::filesystem::path& path) {
+X_STATUS Emulator::LaunchDefaultModule(const xe::HostPath& path) {
   cvars::launch_module = "";
   std::string module_path = FindLaunchModule();
   X_STATUS result = CompleteLaunch(path, module_path);
@@ -823,8 +816,7 @@ void Emulator::RelaunchTitle(const std::string& host_path,
       kernel_state_->GetKernelModule<kernel::xam::XamModule>("xam.xex");
   if (xam_new) {
     auto& ld = xam_new->loader_data();
-    ld.host_path =
-        host_path.empty() ? xe::path_to_utf8(command_line_) : host_path;
+    ld.host_path = host_path.empty() ? command_line_.str() : host_path;
     ld.launch_flags = launch_flags;
     ld.launch_data = std::move(launch_data);
     ld.launch_data_present = !ld.launch_data.empty();
@@ -836,11 +828,11 @@ void Emulator::RelaunchTitle(const std::string& host_path,
   // Fall back to the initial launch path if host_path is empty (command-line
   // launch rather than loader_data-driven).
   auto launch_target =
-      host_path.empty() ? last_launch_path_ : xe::to_path(host_path);
-  XELOGI("RelaunchTitle: launching '{}'", xe::path_to_utf8(launch_target));
+      host_path.empty() ? last_launch_path_ : xe::HostPath(host_path);
+  XELOGI("RelaunchTitle: launching '{}'", launch_target.str());
   if (const X_STATUS result = LaunchPath(launch_target); XFAILED(result)) {
-    XELOGE("RelaunchTitle: launching '{}' failed: {:08X}",
-           xe::path_to_utf8(launch_target), result);
+    XELOGE("RelaunchTitle: launching '{}' failed: {:08X}", launch_target.str(),
+           result);
     fail();
     return;
   }
@@ -949,7 +941,7 @@ void Emulator::MountStandardDrives() {
 
 namespace {
 struct DiscAnswerContext {
-  std::filesystem::path* path;
+  xe::HostPath* path;
   xe::threading::Fence* fence;
 };
 void DiscAnswer(void* opaque, const char* chosen) noexcept {
@@ -957,7 +949,7 @@ void DiscAnswer(void* opaque, const char* chosen) noexcept {
   // The legacy emulator API still owns a native path. Never unwind through C
   // completion or strand this (or another) guest on a failed path conversion.
   try {
-    *context->path = xe::to_path(std::string_view(chosen));
+    *context->path = xe::HostPath(chosen);
   } catch (...) {
     context->path->clear();
   }
@@ -965,9 +957,9 @@ void DiscAnswer(void* opaque, const char* chosen) noexcept {
 }
 }  // namespace
 
-const std::filesystem::path Emulator::GetNewDiscPath(
-    std::string window_message, uint8_t disc_number) {
-  std::filesystem::path path;
+const xe::HostPath Emulator::GetNewDiscPath(std::string window_message,
+                                            uint8_t disc_number) {
+  xe::HostPath path;
   if (disc_request_) {
     xe::threading::Fence fence;
     DiscAnswerContext context = {&path, &fence};
@@ -1204,18 +1196,9 @@ bool Emulator::ExceptionCallback(Exception* ex) {
 
 std::string Emulator::RemountAndResolveLaunchPath(
     const std::string& launch_path) {
-  // Normalize path separators for the platform
-  std::string normalized_path = launch_path;
-#if XE_PLATFORM_LINUX
-  // Convert backslashes to forward slashes for consistent paths on Linux
-  std::ranges::replace(normalized_path, '\\', '/');
-#endif
-
   if (kernel_state_->title_mount_path_.empty()) {
     return "";
   }
-
-  std::filesystem::path file_path = kernel_state_->title_mount_path_;
 
   // Remove previous symbolic links.
   // Some titles can provide root within specific directory.
@@ -1224,17 +1207,21 @@ std::string Emulator::RemountAndResolveLaunchPath(
   kernel_state_->file_system()->UnregisterSymbolicLink(
       kDefaultGameSymbolicLink);
 
-  file_path /= std::filesystem::path(normalized_path);
+  // Of the guest's, whichever way the slashes were.
+  const std::string file_path =
+      xe::utf8::canonicalize_guest_path(xe::utf8::join_guest_paths(
+          kernel_state_->title_mount_path_,
+          xe::utf8::fix_guest_path_separators(launch_path)));
+  const std::string folder = xe::utf8::find_base_guest_path(file_path);
 
   // Re-register symbolic links to point to the parent directory of the module
   kernel_state_->file_system()->RegisterSymbolicLink(
-      kDefaultPartitionSymbolicLink, xe::path_to_utf8(file_path.parent_path()));
-  kernel_state_->file_system()->RegisterSymbolicLink(
-      kDefaultGameSymbolicLink, xe::path_to_utf8(file_path.parent_path()));
-  kernel_state_->title_mount_path_ = xe::utf8::canonicalize_guest_path(
-      xe::path_to_utf8(file_path.parent_path()));
+      kDefaultPartitionSymbolicLink, folder);
+  kernel_state_->file_system()->RegisterSymbolicLink(kDefaultGameSymbolicLink,
+                                                     folder);
+  kernel_state_->title_mount_path_ = folder;
 
-  return xe::path_to_utf8(file_path);
+  return file_path;
 }
 
 std::string Emulator::FindLaunchModule() {
@@ -1251,15 +1238,12 @@ std::string Emulator::FindLaunchModule() {
   }
 
   if (!cvars::launch_module.empty()) {
-    std::string launch_module = cvars::launch_module;
-#if XE_PLATFORM_LINUX
-    // Convert backslashes to forward slashes for consistent paths on Linux
-    std::replace(launch_module.begin(), launch_module.end(), '\\', '/');
-#endif
+    const std::string launch_module =
+        xe::utf8::fix_guest_path_separators(cvars::launch_module);
 
     // If the module is in a subdirectory, remount game:\ to that subdirectory
-    std::filesystem::path module_path(launch_module);
-    if (module_path.has_parent_path() && module_path.parent_path() != ".") {
+    const std::string folder = xe::utf8::find_base_guest_path(launch_module);
+    if (!folder.empty() && folder != ".") {
       std::string result = RemountAndResolveLaunchPath(launch_module);
       if (!result.empty()) {
         return result;
@@ -1279,7 +1263,7 @@ static std::string format_version(xex2_version version) {
                      +version.build, +version.qfe);
 }
 
-X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
+X_STATUS Emulator::CompleteLaunch(const xe::HostPath& path,
                                   const std::string_view module_path) {
   X_STATUS result = PrepareLaunch(path, module_path);
   if (XFAILED(result)) {
@@ -1319,9 +1303,8 @@ void Emulator::ResetTitleState() {
   title_version_ = "";
 }
 
-X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
+X_STATUS Emulator::PrepareLaunch(const xe::HostPath& path,
                                  const std::string_view module_path) {
-
   // Expose the HDD content partition. Games that resolve saves/DLC to a raw
   // \Device\Harddisk0\Partition1\Content path via XamContentResolve open it
   // directly, not through the save:/dlc: symlinks. Without this the open lands
@@ -1353,25 +1336,25 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
   XELOGI("Loading module {}", module_path);
   auto module = kernel_state_->LoadUserModule(module_path);
   if (!module) {
-    XELOGE("Failed to load user module {}", path);
+    XELOGE("Failed to load user module {}", path.str());
     return X_STATUS_NOT_FOUND;
   }
 
   if (!module->is_executable()) {
     kernel_state_->UnloadUserModule(module, false);
-    XELOGE("Failed to load user module {}", path);
+    XELOGE("Failed to load user module {}", path.str());
     return X_STATUS_NOT_SUPPORTED;
   }
 
   X_RESULT result = kernel_state_->ApplyTitleUpdate(module);
   if (XFAILED(result)) {
-    XELOGE("Failed to apply title update! Cannot run module {}", path);
+    XELOGE("Failed to apply title update! Cannot run module {}", path.str());
     return result;
   }
 
   result = kernel_state_->FinishLoadingUserModule(module);
   if (XFAILED(result)) {
-    XELOGE("Failed to initialize user module {}", path);
+    XELOGE("Failed to initialize user module {}", path.str());
     return result;
   }
   // A XeFu build calls into the modules it imports from without checking they
@@ -1379,8 +1362,7 @@ X_STATUS Emulator::PrepareLaunch(const std::filesystem::path& path,
   if (module->title_id() == kXeFuTitleId) {
     const auto& missing = module->xex_module()->missing_import_library();
     if (!missing.empty()) {
-      XELOGE("XeFu needs {} in {}", missing,
-             xe::path_to_utf8(path.parent_path()));
+      XELOGE("XeFu needs {} in {}", missing, path.parent().str());
       ReportMissingXeFuFile(missing);
       return X_STATUS_DLL_NOT_FOUND;
     }

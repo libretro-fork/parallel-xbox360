@@ -34,7 +34,7 @@ extern "C" int xe_test_ic_mapping(const char* path, size_t size) {
     if (!module.Load("fixture", "fixture", base, base_length)) return 0;
     auto& cache = module.*ic_member(CacheTag{});
     if (cache.LookupFlags(0)) return 0;
-    auto file = xe::MappedMemory::Open(xe::to_path(path),
+    auto file = xe::MappedMemory::Open(xe::HostPath(path),
         xe::MappedMemory::Mode::kReadWrite, 0, size);
     if (!file || file->size() != size || !xe_ic_initialize(file->data(),size,4)) return 0;
     cache.*ic_member(FlagsTag{}) = file->data();
@@ -52,7 +52,7 @@ extern "C" int xe_test_ic_mapping(const char* path, size_t size) {
   }
   int fresh;
   if (!xe_ic_prepare(path,size,4,&fresh) || fresh) return 0;
-  auto mapping = xe::MappedMemory::Open(xe::to_path(path),xe::MappedMemory::Mode::kReadWrite,0,size);
+  auto mapping = xe::MappedMemory::Open(xe::HostPath(path),xe::MappedMemory::Mode::kReadWrite,0,size);
   if (!mapping) return 0;
   uint32_t stored = 0;
   std::memcpy(&stored,xe_ic_slot(mapping->data(),mapping->size(),0),4);

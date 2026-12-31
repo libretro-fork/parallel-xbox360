@@ -84,8 +84,9 @@ uint32_t FindDefaultXex(xe_zar* reader,
 
 }  // namespace
 
-std::optional<uint32_t> ReadZarTitleId(const std::filesystem::path& path) {
-  std::unique_ptr<xe_zar, decltype(&xe_zar_close)> reader(xe_zar_open(xe::path_to_utf8(path).c_str()), &xe_zar_close);
+std::optional<uint32_t> ReadZarTitleId(const xe::HostPath& path) {
+  std::unique_ptr<xe_zar, decltype(&xe_zar_close)> reader(
+      xe_zar_open(path.c_str()), &xe_zar_close);
   if (!reader) {
     return std::nullopt;
   }

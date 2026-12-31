@@ -244,15 +244,15 @@ static void TestListed(const fs::path& box) {
 #ifndef _WIN32
   fs::create_directory_symlink("../..", tree / "TITLE" / "deep" / "back");
 #endif
-  auto device = std::make_unique<xe::vfs::HostPathDevice>("\\Device\\Tree", tree, false, true);
+  auto device = std::make_unique<xe::vfs::HostPathDevice>("\\Device\\Tree", HostPathOf(tree), false, true);
   CHECK(device->Initialize());
   auto* file_system = emulator->file_system();
   file_system->RegisterDevice(std::move(device));
   file_system->RegisterSymbolicLink("tree:", "\\Device\\Tree");
   auto* save = file_system->ResolvePath("tree:\\TITLE\\00000001\\save");
   CHECK(save && !(save->attributes() & xe::vfs::kFileAttributeDirectory) && save->size() > 0xA000);
-  CHECK(static_cast<xe::vfs::HostPathEntry*>(save)->host_path() ==
-        xe::path_to_utf8(tree / "TITLE" / "00000001" / "save" / "payload.bin"));
+  CHECK(xe::HostPath(static_cast<xe::vfs::HostPathEntry*>(save)->host_path())
+            .IsSame(HostPathOf(tree / "TITLE" / "00000001" / "save" / "payload.bin")));
   uint32_t file = Open("tree:\\TITLE\\00000001\\save");
   CHECK(file && Read(file, 10, 0) == "saved" && !Call("NtClose", {file}));
   // Renamed, it is its directory that is.
@@ -379,6 +379,6 @@ static void Test(const fs::path& box) {
 }
 
 int main() {
-  return RunGuestTest("guest_file_test", "cache:", "outer/box", [](const fs::path& box) { Test(box); TestListed(box); },
+  return RunGuestTest("guest_file_test", "cache:", fs::path(u8"outer/b\u00F6x\u65E5"), [](const fs::path& box) { Test(box); TestListed(box); },
       "PASS: file positions, offsets, lengths, renames, completion waits and handles that are none");
 }

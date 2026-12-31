@@ -227,6 +227,14 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\host-file-check.exe %OUT%
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_path_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\paths-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\paths-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_mapped_file_test.c libretro/core_mapped_file.c libretro/core_host_file.c libretro/core_dir_list.c %OUT%\encoding_utf.obj %OUT%\compat_strl.obj /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\mapped-file-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\mapped-file-check.exe %OUT%
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_ready_list_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\ready-list-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\ready-list-check.exe

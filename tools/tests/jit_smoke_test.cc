@@ -982,7 +982,7 @@ bool ContentNamesStayInTheirDirectory() {
     return false;
   }
 
-  ContentManager manager(nullptr, root);
+  ContentManager manager(nullptr, xe::HostPath(root.generic_string()));
   XCONTENT_AGGREGATE_DATA data = {};
   data.device_id = 1;
   data.content_type = xe::XContentType::kSavedGame;
@@ -1914,7 +1914,8 @@ int main() {
     // A raw module whose file is not there is not loaded: nothing is read
     // through the handle that was not opened.
     xe::cpu::RawModule missing(processor.get());
-    if (missing.LoadFile(kCodeBase, "jit-smoke-no-such-file.bin")) {
+    if (missing.LoadFile(kCodeBase,
+                         xe::HostPath("jit-smoke-no-such-file.bin"))) {
       puts("FAIL: a raw module with no file loaded");
       return 1;
     }

@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <string>
 
+#include "xenia/base/host_path.h"
 #include "xenia/cpu/function.h"
 
 namespace xe {
@@ -25,7 +26,6 @@ class CodeCache {
   CodeCache() = default;
   virtual ~CodeCache() = default;
 
-  virtual const std::filesystem::path& file_name() const = 0;
   virtual uintptr_t execute_base_address() const = 0;
   virtual size_t total_size() const = 0;
 

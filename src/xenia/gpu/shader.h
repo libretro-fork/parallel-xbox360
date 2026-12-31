@@ -21,10 +21,10 @@
 #include "libretro/core_view_list.h"
 #define XE_SHADER_INTRUSIVE_VARIANT_INDEX 1
 #include <cstdint>
-#include <filesystem>
 #include <string>
 #include <utility>
 
+#include "xenia/base/host_path.h"
 #include "xenia/base/byte_order.h"
 #include "xenia/base/math.h"
 #include "xenia/base/string_buffer.h"
@@ -810,8 +810,7 @@ class Shader {
 
     // For dumping after translation. Writes the shader's translated code to a
     // file in the given directory based on ucode hash.
-    void Dump(const std::filesystem::path& base_path,
-              const char* path_prefix) const;
+    void Dump(const xe::HostPath& base_path, const char* path_prefix) const;
 
    protected:
     Translation(Shader& shader, uint64_t modification)
@@ -1035,8 +1034,8 @@ class Shader {
   // in the given directory based on ucode hash. Returns the name of the written
   // file. Can be called at any time, doesn't require the shader to be
   // translated. Returns {binary path, disassembly path if written}.
-  std::pair<std::filesystem::path, std::filesystem::path> DumpUcode(
-      const std::filesystem::path& base_path) const;
+  std::pair<xe::HostPath, xe::HostPath> DumpUcode(
+      const xe::HostPath& base_path) const;
 
  protected:
   friend class ShaderTranslator;

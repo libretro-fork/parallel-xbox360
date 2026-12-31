@@ -26,10 +26,9 @@ RawModule::RawModule(Processor* processor)
 
 RawModule::~RawModule() {}
 
-bool RawModule::LoadFile(uint32_t base_address,
-                         const std::filesystem::path& path) {
+bool RawModule::LoadFile(uint32_t base_address, const xe::HostPath& path) {
   std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
-      xe_file_open(xe::path_to_utf8(path).c_str()), &xe_file_close);
+      xe_file_open(path.c_str()), &xe_file_close);
   if (!file || xe_file_size(file.get()) > UINT32_MAX) {
     return false;
   }
@@ -55,7 +54,7 @@ bool RawModule::LoadFile(uint32_t base_address,
   }
 
   // Setup debug info.
-  name_ = xe::path_to_utf8(path.filename());
+  name_ = std::string(path.name());
   // TODO(benvanik): debug info
 
   low_address_ = base_address;

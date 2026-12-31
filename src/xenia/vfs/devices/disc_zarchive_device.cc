@@ -21,13 +21,13 @@ namespace xe {
 namespace vfs {
 
 DiscZarchiveDevice::DiscZarchiveDevice(const std::string_view mount_path,
-                                       const std::filesystem::path& host_path)
+                                       const xe::HostPath& host_path)
     : Device(mount_path), name_("GDFX"), host_path_(host_path) {}
 
 DiscZarchiveDevice::~DiscZarchiveDevice() {};
 
 bool DiscZarchiveDevice::Initialize() {
-  reader_.reset(xe_zar_open(xe::path_to_utf8(host_path_).c_str()));
+  reader_.reset(xe_zar_open(host_path_.c_str()));
 
   if (!reader_) {
     XELOGE("Disc ZArchive could not be opened");

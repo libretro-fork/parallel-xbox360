@@ -97,11 +97,11 @@ xe_xconfig_values CurrentValues() {
 
 constexpr uint32_t kDefaultAudioFlags = 0x00010001;
 
-std::filesystem::path title_folder_;
+xe::HostPath title_folder_;
 
 // Empty for none, and for XeFu's, which every original Xbox game would
 // otherwise share.
-std::filesystem::path TitleSettingsPath(uint32_t title_id) {
+xe::HostPath TitleSettingsPath(uint32_t title_id) {
   if (!title_id || title_id == xe::kXeFuTitleId || title_folder_.empty()) {
     return {};
   }
@@ -121,17 +121,15 @@ void SaveTitleSetting(const char* key, uint32_t value, bool is_bool) {
   std::string changed(xe_title_settings_bound(text.size()), 0);
   changed.resize(xe_title_settings_set(text.data(), text.size(), key, value,
                                        is_bool, changed.data()));
-  std::error_code ec;
-  std::filesystem::create_directories(title_folder_, ec);
+  title_folder_.MakeDirectory();
   if (!xe::filesystem::WriteAllText(path, changed)) {
-    XELOGE("Failed to save {} for the title in {}", key,
-           xe::path_to_utf8(path));
+    XELOGE("Failed to save {} for the title in {}", key, path.str());
   }
 }
 
 }  // namespace
 
-void XConfig::SetTitleFolder(const std::filesystem::path& folder) {
+void XConfig::SetTitleFolder(const xe::HostPath& folder) {
   title_folder_ = folder;
 }
 
@@ -140,8 +138,7 @@ void XConfig::LoadTitleSettings(uint32_t title_id) {
   // The previous title's are not this one's.
   cvars::audio_flag = kDefaultAudioFlags;
   const auto path = TitleSettingsPath(title_id);
-  std::error_code ec;
-  if (!path.empty() && std::filesystem::exists(path, ec)) {
+  if (!path.empty() && path.Exists()) {
     const std::string text = xe::filesystem::ReadAllText(path);
     xe_title_settings_get(text.data(), text.size(), "audio_flag",
                           &cvars::audio_flag);

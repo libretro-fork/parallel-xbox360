@@ -169,7 +169,7 @@ endif
 ifeq ($(OS),linux)
 # Match local binding at link time and permit GCC to inline PM4 helpers.
 BASE_FLAGS += -fno-semantic-interposition
-LDLIBS += -lstdc++fs -ldl -lm -lpthread -lrt
+LDLIBS += -ldl -lm -lpthread -lrt
 LDFLAGS += -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--version-script=$(LIBRETRO_EXPORT_MAP) -Wl,--exclude-libs,ALL
 endif
 ifeq ($(OS),android)

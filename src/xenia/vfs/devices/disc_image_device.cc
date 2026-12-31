@@ -30,12 +30,12 @@ constexpr uint64_t kEpochTimestamp = 10000 * 11644473600000ull;
 }  // namespace
 
 DiscImageDevice::DiscImageDevice(const std::string_view mount_path,
-                                 const std::filesystem::path& host_path)
+                                 const xe::HostPath& host_path)
     : Device(mount_path), name_("GDFX"), host_path_(host_path) {}
 
 DiscImageDevice::~DiscImageDevice() = default;
 
-bool DiscImageDevice::IsDiscImage(const std::filesystem::path& host_path) {
+bool DiscImageDevice::IsDiscImage(const xe::HostPath& host_path) {
   xe_gdfx_partition partition;
   const auto image = MappedMemory::Open(host_path, MappedMemory::Mode::kRead);
   return image &&

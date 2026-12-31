@@ -176,7 +176,7 @@ bool ProfileManager::LoadAccount(const uint64_t xuid) {
 }
 
 bool ProfileManager::MountProfile(const uint64_t xuid, std::string mount_path) {
-  std::filesystem::path profile_path = GetProfilePath(xuid);
+  xe::HostPath profile_path = GetProfilePath(xuid);
   if (mount_path.empty()) {
     mount_path = fmt::format(kDefaultMountFormat, xuid);
   }
@@ -188,7 +188,7 @@ bool ProfileManager::MountProfile(const uint64_t xuid, std::string mount_path) {
     XELOGE(
         "MountProfile: Unable to mount {} profile; file not found or "
         "corrupted.",
-        profile_path);
+        profile_path.str());
     return false;
   }
   return kernel_state_->file_system()->RegisterDevice(std::move(device));
@@ -286,13 +286,11 @@ std::vector<uint64_t> ProfileManager::FindProfiles() const {
       continue;
     }
 
-    std::error_code ec;
-    if (!std::filesystem::exists(
-            content_root / profile_xuid / kDashboardStringID /
-                fmt::format("{:08X}",
-                            static_cast<uint32_t>(XContentType::kProfile)) /
-                profile_xuid,
-            ec)) {
+    const auto package =
+        content_root / profile_xuid / kDashboardStringID /
+        fmt::format("{:08X}", static_cast<uint32_t>(XContentType::kProfile)) /
+        profile_xuid;
+    if (!package.Exists()) {
       XELOGE("Profile {} doesn't have profile package!", profile_xuid);
       continue;
     }
@@ -373,13 +371,11 @@ uint8_t ProfileManager::GetUserIndexAssignedToLiveProfile(
   }
   return XUserIndexAny;
 }
-std::filesystem::path ProfileManager::GetProfilePath(
-    const uint64_t xuid) const {
+xe::HostPath ProfileManager::GetProfilePath(const uint64_t xuid) const {
   return GetProfilePath(fmt::format("{:016X}", xuid));
 }
 
-std::filesystem::path ProfileManager::GetProfilePath(
-    const std::string xuid) const {
+xe::HostPath ProfileManager::GetProfilePath(const std::string xuid) const {
   return kernel_state_->emulator()->content_root() / xuid / kDashboardStringID /
          fmt::format("{:08X}", static_cast<uint32_t>(XContentType::kProfile)) /
          xuid;
@@ -389,7 +385,7 @@ bool ProfileManager::CreateProfile(const std::string gamertag, bool autologin,
                                    bool default_xuid) {
   const auto xuid = !default_xuid ? GenerateXuid() : 0xB13EBABEBABEBABE;
 
-  if (!std::filesystem::create_directories(GetProfilePath(xuid))) {
+  if (!xe_host_make_directory(GetProfilePath(xuid).c_str(), nullptr)) {
     return false;
   }
 
@@ -410,7 +406,7 @@ bool ProfileManager::CreateProfile(const X_XAMACCOUNTINFO* account_info,
     xuid = GenerateXuid();
   }
 
-  if (!std::filesystem::create_directories(GetProfilePath(xuid))) {
+  if (!xe_host_make_directory(GetProfilePath(xuid).c_str(), nullptr)) {
     return false;
   }
 

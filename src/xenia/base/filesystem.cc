@@ -12,12 +12,9 @@
 #include "libretro/core_file.h"
 #include "xenia/base/filesystem.h"
 
-#include <algorithm>
-#include <ios>
-#include <utility>
-
-#include "xenia/base/string_util.h"
-#include "xenia/base/utf8.h"
+#if XE_PLATFORM_WIN32
+#include "xenia/base/platform_win.h"
+#endif
 
 namespace xe {
 namespace filesystem {
@@ -27,9 +24,9 @@ namespace {
 // The whole file read into storage |make| sizes, through the frontend's file
 // system (core_file.h): one read, straight into the result.
 template <typename Result>
-Result ReadAll(const std::filesystem::path& path) {
+Result ReadAll(const xe::HostPath& path) {
   Result data;
-  xe_file* file = xe_file_open(xe::path_to_utf8(path).c_str());
+  xe_file* file = xe_file_open(path.c_str());
   if (!file) {
     return data;
   }
@@ -45,14 +42,22 @@ Result ReadAll(const std::filesystem::path& path) {
 }
 
 }  // namespace
-std::string ReadAllText(const std::filesystem::path& path) {
+
+#if XE_PLATFORM_WIN32
+xe::HostPath GetExecutablePath() {
+  wchar_t buffer[MAX_PATH];
+  const DWORD length = GetModuleFileNameW(nullptr, buffer, MAX_PATH);
+  return xe::HostPath(xe::to_utf8(
+      std::u16string_view(reinterpret_cast<const char16_t*>(buffer), length)));
+}
+#endif
+
+std::string ReadAllText(const xe::HostPath& path) {
   return ReadAll<std::string>(path);
 }
 
-bool WriteAllBytes(const std::filesystem::path& path, const void* data,
-                   size_t size) {
-  return filestream_write_file(xe::path_to_utf8(path).c_str(), data,
-                               int64_t(size));
+bool WriteAllBytes(const xe::HostPath& path, const void* data, size_t size) {
+  return filestream_write_file(path.c_str(), data, int64_t(size));
 }
 
 }  // namespace filesystem

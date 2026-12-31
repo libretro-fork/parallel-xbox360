@@ -15,7 +15,7 @@ using xe::X_STATUS;
 int main() {
   xe::InitializeLogging("scheduler_state_test");
   xe::Profiler::Initialize();
-  xe::Emulator emulator({}, "build/tests/state-runtime", "build/tests/state-runtime", "build/tests/state-runtime");
+  xe::Emulator emulator({}, xe::HostPath("build/tests/state-runtime"), xe::HostPath("build/tests/state-runtime"), xe::HostPath("build/tests/state-runtime"));
   CHECK(emulator.Setup(true, {}, {}, {}) == X_STATUS_SUCCESS);
   auto* memory = emulator.memory();
   auto* kernel = emulator.kernel_state();

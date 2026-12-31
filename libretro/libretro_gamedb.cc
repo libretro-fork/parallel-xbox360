@@ -28,43 +28,39 @@ extern const size_t xenia_libretro_framerate_unlock_size;
 
 namespace gamedb {
 
-namespace fs = std::filesystem;
-
 static const char kUnlockFile[] = "xenia_framerate_unlock.txt";
 
-static void install(const fs::path &path, const unsigned char *data,
+static void install(const xe::HostPath &path, const unsigned char *data,
                     size_t size) {
-  std::error_code ec;
-  if (fs::exists(path, ec)) return;
+  if (path.Exists()) return;
   if (xe::filesystem::WriteAllBytes(path, data, size))
-    XELOGI("Wrote {}", path.string());
+    XELOGI("Wrote {}", path.str());
 }
 
-void install_files(const fs::path &root) {
+void install_files(const xe::HostPath &root) {
   // Before a game's title id is read, which loads the game's own settings.
   xe::kernel::XConfig::SetTitleFolder(root / "config");
-  std::error_code ec;
-  fs::create_directories(root, ec);
+  root.MakeDirectory();
   install(root / kUnlockFile, xenia_libretro_framerate_unlock,
           xenia_libretro_framerate_unlock_size);
 }
 
 // Of each kind of file a game comes in, or 0.
-static uint32_t of_iso(const fs::path &game) {
+static uint32_t of_iso(const xe::HostPath &game) {
   return xe::vfs::ReadIsoTitleId(game).value_or(0);
 }
-static uint32_t of_xex(const fs::path &game) {
+static uint32_t of_xex(const xe::HostPath &game) {
   return xe::vfs::ReadXexTitleId(game).value_or(0);
 }
-static uint32_t of_zar(const fs::path &game) {
+static uint32_t of_zar(const xe::HostPath &game) {
   return xe::vfs::ReadZarTitleId(game).value_or(0);
 }
 // An original Xbox game: an executable, a disc or a package.
-static uint32_t of_xbe(const fs::path &game) {
+static uint32_t of_xbe(const xe::HostPath &game) {
   const auto xbe = xe::vfs::ExtractXbeMetadata(game);
   return xbe ? xbe->title_id : 0;
 }
-static uint32_t of_package(const fs::path &game) {
+static uint32_t of_package(const xe::HostPath &game) {
   const auto package = xe::vfs::ExtractStfsMetadata(game);
   if (!package) return 0;
   // An Xbox Original package is configured as the game its executable names,
@@ -74,10 +70,9 @@ static uint32_t of_package(const fs::path &game) {
              : package->title_id;
 }
 
-static uint32_t find_title_id(const fs::path &game) {
-  std::error_code ec;
-  if (!fs::exists(game, ec)) return 0;
-  const std::string ext = xe::path_to_utf8(game.extension());
+static uint32_t find_title_id(const xe::HostPath &game) {
+  if (!game.Exists()) return 0;
+  const std::string_view ext = game.extension();
   const auto is = [&ext](const char *other) {
     return xe::utf8::equal_case(ext, other);
   };
@@ -101,7 +96,7 @@ static uint32_t find_title_id(const fs::path &game) {
   return title_id;
 }
 
-uint32_t title_id_of(const fs::path &game) {
+uint32_t title_id_of(const xe::HostPath &game) {
   const uint32_t title_id = find_title_id(game);
   xe::kernel::XConfig::LoadTitleSettings(title_id);
   return title_id;
@@ -109,7 +104,7 @@ uint32_t title_id_of(const fs::path &game) {
 
 // ---- Unlock Framerate -----------------------------------------------------
 
-Unlock unlock_for(const fs::path &root, uint32_t title_id) {
+Unlock unlock_for(const xe::HostPath &root, uint32_t title_id) {
   if (!title_id) return Unlock::kNone;
   // Read whole through the frontend's file system, then a line at a time.
   const std::string text = xe::filesystem::ReadAllText(root / kUnlockFile);

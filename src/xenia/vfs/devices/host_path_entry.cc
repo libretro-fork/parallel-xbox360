@@ -109,8 +109,7 @@ X_STATUS HostPathEntry::Open(uint32_t desired_access, File** out_file) {
 std::unique_ptr<MappedMemory> HostPathEntry::OpenMapped(MappedMemory::Mode mode,
                                                         size_t offset,
                                                         size_t length) {
-  return MappedMemory::Open(xe::to_path(std::string_view(host_path())), mode,
-                            offset, length);
+  return MappedMemory::Open(xe::HostPath(host_path()), mode, offset, length);
 }
 
 std::unique_ptr<Entry> HostPathEntry::CreateEntryInternal(

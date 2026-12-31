@@ -6,7 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core_dir_list.h"
 #include "core_file_time.h"
+#include "core_path.h"
 
 #define WANTS_READ (XE_HOST_READ | XE_HOST_READ_DATA | XE_HOST_EXECUTE | \
     XE_HOST_ALL)
@@ -253,6 +255,30 @@ int xe_host_identity(const char *path, uint64_t id[2]) {
   return id[1] != 0;
 }
 
+int xe_host_space(const char *path, uint64_t *total, uint64_t *unused) {
+  wchar_t *const wide = utf8_to_utf16_string_alloc(path);
+  ULARGE_INTEGER all, left;
+  const int known = wide && GetDiskFreeSpaceExW(wide, NULL, &all, &left);
+  free(wide);
+  if (!known) return 0;
+  *total = all.QuadPart;
+  *unused = left.QuadPart;
+  return 1;
+}
+
+char *xe_host_absolute(const char *path) {
+  wchar_t *const wide = utf8_to_utf16_string_alloc(path);
+  wchar_t *full = NULL;
+  char *result = NULL;
+  const DWORD size = wide ? GetFullPathNameW(wide, 0, NULL, NULL) : 0;
+  if (size) full = (wchar_t *)malloc(size * sizeof(*full));
+  if (full && GetFullPathNameW(wide, size, full, NULL) < size)
+    result = utf16_to_utf8_string_alloc(full);
+  free(full);
+  free(wide);
+  return result;
+}
+
 #else
 
 #include <dirent.h>
@@ -260,6 +286,7 @@ int xe_host_identity(const char *path, uint64_t id[2]) {
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -403,6 +430,36 @@ int xe_host_identity(const char *path, uint64_t id[2]) {
   return id[1] != 0;
 }
 
+int xe_host_space(const char *path, uint64_t *total, uint64_t *unused) {
+  struct statvfs st;
+  if (statvfs(path, &st)) return 0;
+  *total = (uint64_t)st.f_blocks * st.f_frsize;
+  *unused = (uint64_t)st.f_bfree * st.f_frsize;
+  return 1;
+}
+
+char *xe_host_absolute(const char *path) {
+  const size_t length = strlen(path);
+  size_t size = 512;
+  if (*path == '/') {
+    char *const same = (char *)malloc(length + 1);
+    return same ? (char *)memcpy(same, path, length + 1) : NULL;
+  }
+  for (;; size *= 2) {
+    char *const result = (char *)malloc(size + length + 2);
+    size_t end;
+    if (!result) return NULL;
+    if (getcwd(result, size)) {
+      end = strlen(result);
+      if (!end || result[end - 1] != '/') result[end++] = '/';
+      memcpy(result + end, path, length + 1);
+      return result;
+    }
+    free(result);
+    if (errno != ERANGE) return NULL;
+  }
+}
+
 #endif
 
 int xe_host_make_directory(const char *path, int *there) {
@@ -440,3 +497,27 @@ int xe_host_remove_file(const char *path) {
 }
 
 int xe_host_remove_directory(const char *path) { return remove_one(path, 1); }
+
+int xe_host_remove_tree(const char *path) {
+  const size_t length = strlen(path);
+  xe_dir_list list;
+  uint32_t i;
+  /* A file or a link, whatever that leads to, and what is empty. */
+  if (xe_host_remove_file(path) || xe_host_remove_directory(path)) return 1;
+  if (!xe_dir_list_read(&list, path)) return 0;
+  for (i = 0; i < list.count; ++i) {
+    char *const below = (char *)malloc(length + list.items[i].length + 2);
+    int removed = 0;
+    if (below) {
+      size_t end = length;
+      memcpy(below, path, length);
+      if (xe_path_joins(path, length)) below[end++] = '/';
+      memcpy(below + end, list.items[i].name, list.items[i].length + 1);
+      removed = xe_host_remove_tree(below);
+      free(below);
+    }
+    if (!removed) break;
+  }
+  xe_dir_list_free(&list);
+  return xe_host_remove_directory(path);
+}

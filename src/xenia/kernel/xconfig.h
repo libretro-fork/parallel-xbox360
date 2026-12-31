@@ -13,8 +13,8 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 
+#include "xenia/base/host_path.h"
 #include "xenia/base/byte_order.h"
 
 namespace xe {
@@ -382,7 +382,7 @@ class XConfig {
  public:
   // The folder that keeps what titles changed of the console's settings, and
   // the settings that a title starts with: once it is known, before it runs.
-  static void SetTitleFolder(const std::filesystem::path& folder);
+  static void SetTitleFolder(const xe::HostPath& folder);
   static void LoadTitleSettings(uint32_t title_id);
 
   XConfig() = default;

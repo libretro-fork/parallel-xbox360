@@ -18,9 +18,9 @@
 #include <memory>
 #include <file/file_path.h>
 #include <cstring>
-#include <filesystem>
 
 #include "third_party/fmt/include/fmt/format.h"
+#include "xenia/base/host_path.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/byte_order.h"
 #include "xenia/base/filesystem.h"
@@ -63,33 +63,32 @@ constexpr uint32_t kPipelineStorageMagic = 0x53504558;
 //     local/               - Files specific to this machine/driver
 //       {TITLE_ID}.*.bin   - Driver-specific pipeline cache
 
-inline std::filesystem::path GetShaderStorageRoot(
-    const std::filesystem::path& cache_root) {
+inline xe::HostPath GetShaderStorageRoot(const xe::HostPath& cache_root) {
   return cache_root / "shaders";
 }
 
-inline std::filesystem::path GetShaderStorageShareableRoot(
-    const std::filesystem::path& cache_root) {
+inline xe::HostPath GetShaderStorageShareableRoot(
+    const xe::HostPath& cache_root) {
   return GetShaderStorageRoot(cache_root) / "shareable";
 }
 
-inline std::filesystem::path GetShaderStorageLocalRoot(
-    const std::filesystem::path& cache_root) {
+inline xe::HostPath GetShaderStorageLocalRoot(const xe::HostPath& cache_root) {
   return GetShaderStorageRoot(cache_root) / "local";
 }
 
-inline std::filesystem::path GetShaderStorageFilePath(
-    const std::filesystem::path& cache_root, uint32_t title_id) {
+inline xe::HostPath GetShaderStorageFilePath(const xe::HostPath& cache_root,
+                                             uint32_t title_id) {
   return GetShaderStorageShareableRoot(cache_root) /
          fmt::format("{:08X}.xsh", title_id);
 }
 
 // Ensures shader storage directories exist. Returns true on success.
 inline bool EnsureShaderStorageDirectoriesExist(
-    const std::filesystem::path& cache_root) {
-  const auto shareable_root = xe::path_to_utf8(GetShaderStorageShareableRoot(cache_root));
-  if (!path_mkdir(shareable_root.c_str())) {
-    XELOGE("Failed to create shader storage directory: {}", shareable_root);
+    const xe::HostPath& cache_root) {
+  const auto shareable_root = GetShaderStorageShareableRoot(cache_root);
+  if (!shareable_root.MakeDirectory()) {
+    XELOGE("Failed to create shader storage directory: {}",
+           shareable_root.str());
     return false;
   }
   return true;
@@ -201,9 +200,9 @@ class ShaderStorageWriter {
   // its workers before returning; neither callable escapes into the writer.
   template <typename ShaderLoad, typename Translate>
   bool InitializeShaderStorage(
-      const std::filesystem::path& cache_root, uint32_t title_id,
-      const PipelineStorageConfig& pipeline_config,
-      ShaderLoad&& load_shader, Translate&& translate_shaders,
+      const xe::HostPath& cache_root, uint32_t title_id,
+      const PipelineStorageConfig& pipeline_config, ShaderLoad&& load_shader,
+      Translate&& translate_shaders,
       PipelineStorageRecords& pipeline_descriptions_out) {
     pipeline_descriptions_out.reset();
     StoredTranslations translations_needed;
@@ -234,12 +233,12 @@ class ShaderStorageWriter {
         shader_storage_shareable_root /
         fmt::format("{:08X}{}", title_id, pipeline_config.file_suffix);
     pipeline_storage_file_ =
-        xe_cache_file_open(xe::path_to_utf8(pipeline_storage_file_path).c_str());
+        xe_cache_file_open(pipeline_storage_file_path.c_str());
     if (!pipeline_storage_file_) {
       XELOGE(
           "Failed to open the pipeline storage file for writing, persistent "
           "shader storage will be disabled: {}",
-          xe::path_to_utf8(pipeline_storage_file_path));
+          pipeline_storage_file_path.str());
       return false;
     }
     // Read the header explicitly; repair below selects the append position.
@@ -262,9 +261,11 @@ class ShaderStorageWriter {
         pipeline_header.version_swapped == pipeline_storage_version_swapped) {
       // Validate raw bytes through a mapping or bounded reusable VFS window.
       // Close this view before repairing the file (required by Windows mappings).
-      PipelineStorageRecords records(xe_file_records_open(
-          xe::path_to_utf8(pipeline_storage_file_path).c_str(), sizeof(pipeline_header),
-          sizeof(TPipelineStoredDescription)), xe_file_records_close);
+      PipelineStorageRecords records(
+          xe_file_records_open(pipeline_storage_file_path.c_str(),
+                               sizeof(pipeline_header),
+                               sizeof(TPipelineStoredDescription)),
+          xe_file_records_close);
       if (!records) return CloseStorageFilesAfterInitializationFailure();
       if (!xe_cache_records_validate(records.get(), sizeof(TPipelineStoredDescription),
           offsetof(TPipelineStoredDescription, description_hash),
@@ -312,13 +313,12 @@ class ShaderStorageWriter {
     // Open shader storage file.
     auto shader_storage_file_path =
         GetShaderStorageFilePath(cache_root, title_id);
-    shader_storage_file_ =
-        xe_cache_file_open(xe::path_to_utf8(shader_storage_file_path).c_str());
+    shader_storage_file_ = xe_cache_file_open(shader_storage_file_path.c_str());
     if (!shader_storage_file_) {
       XELOGE(
           "Failed to open the guest shader storage file for writing, "
           "persistent shader storage will be disabled: {}",
-          xe::path_to_utf8(shader_storage_file_path));
+          shader_storage_file_path.str());
       filestream_close(pipeline_storage_file_);
       pipeline_storage_file_ = nullptr;
       return false;
@@ -336,7 +336,7 @@ class ShaderStorageWriter {
       return CloseStorageFilesAfterInitializationFailure();
     if (shader_header_status == 1) {
       uint64_t shader_storage_valid_bytes = ReadShaderEntries(
-          xe::path_to_utf8(shader_storage_file_path).c_str(),
+          shader_storage_file_path.c_str(),
           [&](xenos::ShaderType type, const uint32_t* ucode_dwords,
               uint32_t ucode_dword_count, uint64_t ucode_data_hash) {
             if (load_shader(type, ucode_dwords, ucode_dword_count,
@@ -370,9 +370,11 @@ class ShaderStorageWriter {
     // Reopen the validated prefix only after repair/header output is visible.
     if (filestream_flush(pipeline_storage_file_) != 0)
       return CloseStorageFilesAfterInitializationFailure();
-    PipelineStorageRecords records(xe_file_records_open(
-        xe::path_to_utf8(pipeline_storage_file_path).c_str(), sizeof(pipeline_header),
-        sizeof(TPipelineStoredDescription)), xe_file_records_close);
+    PipelineStorageRecords records(
+        xe_file_records_open(pipeline_storage_file_path.c_str(),
+                             sizeof(pipeline_header),
+                             sizeof(TPipelineStoredDescription)),
+        xe_file_records_close);
     if (!records || xe_file_records_count(records.get()) != pipeline_description_count)
       return CloseStorageFilesAfterInitializationFailure();
 
@@ -419,7 +421,7 @@ class ShaderStorageWriter {
   RFILE* shader_storage_file() const { return shader_storage_file_; }
   RFILE* pipeline_storage_file() const { return pipeline_storage_file_; }
   bool is_active() const { return shader_storage_file_ != nullptr; }
-  const std::filesystem::path& cache_root() const { return cache_root_; }
+  const xe::HostPath& cache_root() const { return cache_root_; }
   uint32_t title_id() const { return title_id_; }
 
   void QueueShaderWrite(const Shader* shader) {
@@ -480,7 +482,7 @@ class ShaderStorageWriter {
     }
   }
 
-  std::filesystem::path cache_root_;
+  xe::HostPath cache_root_;
   uint32_t title_id_ = 0;
   uint32_t storage_index_ = 0;
 

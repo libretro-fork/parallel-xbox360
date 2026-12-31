@@ -15,7 +15,7 @@ extern "C" size_t xe_svod_native_header(void* out,size_t capacity) {
   std::memcpy(out,&header,sizeof(header));return sizeof(header);
 }
 extern "C" void* xe_svod_native_open(const char* path) {
-  auto device=xe::vfs::XContentContainerDevice::CreateContentDevice("package:",xe::to_path(std::string_view(path)));
+  auto device=xe::vfs::XContentContainerDevice::CreateContentDevice("package:",xe::HostPath(path));
   if(!device) {std::fprintf(stderr,"SVOD factory failed: %s\n",path);return nullptr;}
   if(!device->Initialize()) {std::fprintf(stderr,"SVOD initialize failed: %s\n",path);return nullptr;}
   return device.release();

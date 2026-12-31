@@ -36,9 +36,9 @@ std::optional<uint32_t> ReadXexTitleId(const uint8_t* data, size_t size) {
   return ReadXexTitleId(source);
 }
 
-std::optional<uint32_t> ReadXexTitleId(const std::filesystem::path& path) {
+std::optional<uint32_t> ReadXexTitleId(const xe::HostPath& path) {
   std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
-      xe_file_open(xe::path_to_utf8(path).c_str()), &xe_file_close);
+      xe_file_open(path.c_str()), &xe_file_close);
   if (!file) return std::nullopt;
   xe_xex_source source = {};
   source.context = file.get();

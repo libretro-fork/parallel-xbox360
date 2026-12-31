@@ -246,7 +246,7 @@ static void TestInfo() {
 // that cannot be written to is no reason to end anything.
 static void TestTitleSettings(const fs::path& box) {
   using xe::kernel::XConfig;
-  gamedb::install_files(box / "root");
+  gamedb::install_files(HostPathOf(box / "root"));
   const fs::path file = box / "root" / "config" / "12345678.config.toml";
   fs::create_directories(file.parent_path());
   std::ofstream(file) << "[Console]\naudio_flag = 2\n[GPU]\nx = 1\n";
@@ -257,10 +257,10 @@ static void TestTitleSettings(const fs::path& box) {
   std::ofstream(file) << "[Console\naudio_flag = = 1";
   XConfig::LoadTitleSettings(0x12345678);
   CHECK(cvars::audio_flag == 0x00010001);
-  XConfig::SetTitleFolder(box / "header.xex");  // no folder
+  XConfig::SetTitleFolder(HostPathOf(box / "header.xex"));  // no folder
   XConfig::LoadTitleSettings(0x12345678);
   CHECK(cvars::audio_flag == 0x00010001);
-  gamedb::install_files(box / "root");
+  gamedb::install_files(HostPathOf(box / "root"));
 }
 
 // Blocks of 16 bytes, and none of what a length that is no number of them has
@@ -308,7 +308,7 @@ static void TestPatches(const fs::path& box) {
   put("4D5307E6 - mine.patch.toml", text("AB", 0x50, "true"));
   put("notes.toml", text("AB", 0x60, "true"));
   std::memset(At(at), 0, 0x100);
-  xe::patcher::Patcher patcher(folder);
+  xe::patcher::Patcher patcher(HostPathOf(folder));
   // The core's own is not read from the folder, whatever is there.
   patcher.SetSelected({{"4D5307E6 - mine.patch.toml", text("AB", 0x70, "false"), {true}},
                        {"4D5307E6 - his.patch.toml", text("AB", 0x80, "true"), {false}},
@@ -356,12 +356,12 @@ static void AfterTitle(const fs::path& root) {
   disc[0x10000 + 20] = 33;  // its directory's sector, which is not there
   const auto type = [&]() {
     std::ofstream(root / "disc.iso", std::ios::binary) << disc;
-    return xe::Emulator::GetFileSignature(root / "disc.iso");
+    return xe::Emulator::GetFileSignature(HostPathOf(root / "disc.iso"));
   };
   CHECK(type() == Type::Unknown);
   disc[0x10000 + 25] = 8;
   CHECK(type() == Type::XISO);
-  CHECK(emulator->MountPath(root / "disc.iso", "\\Device\\Cdrom0"));
+  CHECK(emulator->MountPath(HostPathOf(root / "disc.iso"), "\\Device\\Cdrom0"));
   disc[0x10000] = 'm';
   CHECK(type() == Type::Unknown);
 }

@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 
+#include "xenia/base/host_path.h"
 #include "xenia/base/mapped_memory.h"
 #include "xenia/vfs/device.h"
 
@@ -28,12 +29,12 @@ constexpr fourcc_t kXSFSignature = make_fourcc(0x58, 0x53, 0x46, 0x1A);
 class DiscImageDevice : public Device {
  public:
   DiscImageDevice(const std::string_view mount_path,
-                  const std::filesystem::path& host_path);
+                  const xe::HostPath& host_path);
   ~DiscImageDevice() override;
 
   // Whether the file has a disc's volume descriptor. Its directories are not
   // looked at.
-  static bool IsDiscImage(const std::filesystem::path& host_path);
+  static bool IsDiscImage(const xe::HostPath& host_path);
 
   bool Initialize() override;
   void Dump(StringBuffer* string_buffer) override;
@@ -55,7 +56,7 @@ class DiscImageDevice : public Device {
 
  private:
   std::string name_;
-  std::filesystem::path host_path_;
+  xe::HostPath host_path_;
   std::unique_ptr<Entry> root_entry_;
   std::unique_ptr<MappedMemory> mmap_;
 

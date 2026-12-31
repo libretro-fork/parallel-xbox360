@@ -11,8 +11,9 @@
 #define XENIA_CVAR_H_
 
 #include <cstdint>
-#include <filesystem>
 #include <string>
+
+#include "xenia/base/host_path.h"
 
 // The emulator's settings: plain variables that the core sets from its options
 // (libretro/libretro.cpp). The description says what one does where it is
@@ -32,7 +33,7 @@
 #define DEFINE_string(name, default_value, description, category) \
   DEFINE_CVar(name, default_value, std::string)
 #define DEFINE_path(name, default_value, description, category) \
-  DEFINE_CVar(name, default_value, std::filesystem::path)
+  DEFINE_CVar(name, default_value, xe::HostPath)
 
 #define DECLARE_CVar(name, type) \
   namespace cvars {              \
@@ -43,6 +44,6 @@
 #define DECLARE_int32(name) DECLARE_CVar(name, int32_t)
 #define DECLARE_uint32(name) DECLARE_CVar(name, uint32_t)
 #define DECLARE_string(name) DECLARE_CVar(name, std::string)
-#define DECLARE_path(name) DECLARE_CVar(name, std::filesystem::path)
+#define DECLARE_path(name) DECLARE_CVar(name, xe::HostPath)
 
 #endif  // XENIA_CVAR_H_

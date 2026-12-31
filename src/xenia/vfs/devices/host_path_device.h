@@ -10,9 +10,9 @@
 #ifndef XENIA_VFS_DEVICES_HOST_PATH_DEVICE_H_
 #define XENIA_VFS_DEVICES_HOST_PATH_DEVICE_H_
 
-#include <filesystem>
 #include <string>
 
+#include "xenia/base/host_path.h"
 #include "xenia/vfs/device.h"
 
 namespace xe {
@@ -27,7 +27,7 @@ class HostPathEntry;
 class HostPathDevice : public Device {
  public:
   HostPathDevice(const std::string_view mount_path,
-                 const std::filesystem::path& host_path, bool read_only,
+                 const xe::HostPath& host_path, bool read_only,
                  bool collapse_content_packages = false);
   ~HostPathDevice() override;
 

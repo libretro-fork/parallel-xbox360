@@ -201,8 +201,8 @@ void PipelineCache::Shutdown() {
   shaders_.Clear();
 }
 
-void PipelineCache::InitializeShaderStorage(
-    const std::filesystem::path& cache_root, uint32_t title_id, bool blocking) {
+void PipelineCache::InitializeShaderStorage(const xe::HostPath& cache_root,
+                                            uint32_t title_id, bool blocking) {
   ShutdownShaderStorage();
 
   bool edram_rov_used = render_target_cache_.GetPath() ==
@@ -399,8 +399,6 @@ void PipelineCache::InitializeShaderStorage(
   }
 
   shader_storage_title_id_ = title_id;
-
-
 }
 
 void PipelineCache::ShutdownShaderStorage() {
@@ -836,9 +834,9 @@ void* PipelineCache::CreateNativeGeometryDxil(void*, uint64_t raw_key) noexcept 
     // Optional diagnostics borrow the final immutable bytes through the VFS sink.
     // Path conversion failure must not discard a successfully generated shader.
     try {
-      xe_cache_file_dump_keyed_bytes(xe::path_to_utf8(cvars::dump_shaders).c_str(),
-          "shader_geometry_", key.key, ".native_dxil.bin.geom",
-          binary->data, binary->size);
+      xe_cache_file_dump_keyed_bytes(
+          cvars::dump_shaders.c_str(), "shader_geometry_", key.key,
+          ".native_dxil.bin.geom", binary->data, binary->size);
     } catch (...) {
       // Only diagnostic path conversion may throw; the emitter itself is C89.
     }

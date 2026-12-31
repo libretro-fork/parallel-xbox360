@@ -15,10 +15,10 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
 #include <memory>
 #include <utility>
 
+#include "xenia/base/host_path.h"
 #include "xenia/base/key_table.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/threading.h"
@@ -80,8 +80,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   void Shutdown();
 
   // Shader and pipeline storage.
-  void InitializeShaderStorage(
-      const std::filesystem::path& cache_root, uint32_t title_id, bool blocking);
+  void InitializeShaderStorage(const xe::HostPath& cache_root,
+                               uint32_t title_id, bool blocking);
   void ShutdownShaderStorage();
 
   void EndSubmission();
@@ -515,7 +515,7 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   ShaderStorageWriter<PipelineStoredDescription> storage_writer_;
 
   // VkPipelineCache persistence path.
-  std::filesystem::path vk_pipeline_cache_path_;
+  xe::HostPath vk_pipeline_cache_path_;
 };
 
 }  // namespace vulkan

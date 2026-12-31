@@ -943,14 +943,14 @@ dword_result_t XamWriteGamerTile_entry(
     const std::string content_title_id_str =
         fmt::format("{:08x}", content_title_id);
 
-    const std::filesystem::path gamer_pictures_storage_path =
+    const xe::HostPath gamer_pictures_storage_path =
         kernel_state()->emulator()->content_root() / common_content_str /
         kDashboardStringID / content_type_str / content_title_id_str;
 
-    const std::filesystem::path big_gamerpic_path =
+    const xe::HostPath big_gamerpic_path =
         gamer_pictures_storage_path / big_gamerpic_filename;
 
-    const std::filesystem::path small_gamerpic_path =
+    const xe::HostPath small_gamerpic_path =
         gamer_pictures_storage_path / small_gamerpic_filename;
 
     // A title need not have an SPA, and then has no pictures to award.
@@ -965,7 +965,7 @@ dword_result_t XamWriteGamerTile_entry(
     const auto gamerpic_small_png = spa->GetIcon(small_tile_id);
 
     int there = 0;
-    const std::string folder = xe::path_to_utf8(gamer_pictures_storage_path);
+    const std::string& folder = gamer_pictures_storage_path.str();
     // Written anew: a picture awarded twice was appended to itself.
     if ((!xe_host_make_directory(folder.c_str(), &there) && !there) ||
         !xe::filesystem::WriteAllBytes(big_gamerpic_path,

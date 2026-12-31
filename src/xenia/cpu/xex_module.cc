@@ -1206,13 +1206,12 @@ std::unique_ptr<MappedMemory> XexInfoCache::OpenFile(
   int fresh;
   uint32_t stored;
   xe_ic_hash(digest, hash);
-  const std::string root =
-      xe::path_to_utf8(xexmod->kernel_state_->emulator()->cache_root());
+  const xe::HostPath& root = xexmod->kernel_state_->emulator()->cache_root();
   if (!xe_ic_path(root.c_str(), hash, path, sizeof(path)) ||
       !xe_ic_prepare(path, size_, CURRENT_INFOCACHE_VERSION, &fresh)) {
     return nullptr;
   }
-  auto mapping = MappedMemory::Open(xe::to_path(std::string_view(path)),
+  auto mapping = MappedMemory::Open(xe::HostPath(path),
                                     MappedMemory::Mode::kReadWrite, 0, size_);
   if (!mapping || !mapping->data() || mapping->size() != size_ ||
       !xe_ic_slot(mapping->data(), size_, 0)) {

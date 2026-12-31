@@ -316,8 +316,8 @@ void GraphicsSystem::InvalidateGpuMemory() {
   },command_processor_.get());
 }
 
-void GraphicsSystem::InitializeShaderStorage(
-    const std::filesystem::path& cache_root,uint32_t title_id,bool blocking) {
+void GraphicsSystem::InitializeShaderStorage(const xe::HostPath& cache_root,
+                                             uint32_t title_id, bool blocking) {
   if (!cvars::store_shaders) return;
   if (blocking && command_processor_->is_paused()) {
     command_processor_->InitializeShaderStorage(cache_root,title_id,true);
@@ -327,7 +327,7 @@ void GraphicsSystem::InitializeShaderStorage(
   // object is retained in the queue. Completion callbacks have no core caller.
   struct StorageArgs { void* fence; uint32_t title; int blocking; } args = {};
   args.title=title_id;args.blocking=blocking;
-  const std::string path=xe::path_to_utf8(cache_root);
+  const std::string& path = cache_root.str();
   if (path.size()>=4096) throw std::bad_alloc();
   const xe_gpu_task_fn run=[](void* context,const void* data,size_t size) {
         StorageArgs args;
@@ -335,8 +335,8 @@ void GraphicsSystem::InitializeShaderStorage(
         const char* path=static_cast<const char*>(data)+sizeof(args);
         try {
           static_cast<CommandProcessor*>(context)->InitializeShaderStorage(
-              xe::to_path(std::string_view(path,size-sizeof(args)-1)),
-              args.title,args.blocking!=0);
+              xe::HostPath(std::string_view(path, size - sizeof(args) - 1)),
+              args.title, args.blocking != 0);
         } catch (...) {
           if(args.fence) static_cast<xe::threading::Fence*>(args.fence)->Signal();
           throw;

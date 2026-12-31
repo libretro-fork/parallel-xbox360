@@ -51,7 +51,7 @@ extern "C" size_t xe_analysis_compare(const uint32_t* code,size_t count,unsigned
 }
 extern "C" int xe_analysis_dump_switch(const uint32_t* code,size_t count,const char* directory) {
   if(!cvars::dump_shaders.empty())return 0;
-  cvars::dump_shaders=directory;
+  cvars::dump_shaders = xe::HostPath(directory);
   SpirvShader shader(xenos::ShaderType::kVertex,0,code,count,std::endian::native);
   SpirvShader automatic(xenos::ShaderType::kVertex,0,code,count,std::endian::native);
   xe::StringBuffer text;shader.AnalyzeUcode(text);automatic.AnalyzeUcode();

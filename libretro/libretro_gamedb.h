@@ -8,25 +8,25 @@
 #define LIBRETRO_GAMEDB_H
 
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "xenia/base/host_path.h"
 #include "xenia/patcher/patcher.h"
 
 namespace gamedb {
 
 // xenia_framerate_unlock.txt in root, written from the copy inside the core
 // when missing and never overwritten: it is the user's to edit
-void install_files(const std::filesystem::path &root);
+void install_files(const xe::HostPath &root);
 
 // The title ID of a game file before it is launched, 0 when it cannot be read
-uint32_t title_id_of(const std::filesystem::path &game);
+uint32_t title_id_of(const xe::HostPath &game);
 
 // Unlock Framerate: what root's xenia_framerate_unlock.txt says for a title
 enum class Unlock { kNone, k30to60, k60to120, kUncapped };
-Unlock unlock_for(const std::filesystem::path &root, uint32_t title_id);
+Unlock unlock_for(const xe::HostPath &root, uint32_t title_id);
 
 // Patch Manager: the patches bundled in the core for a title and module hash,
 // one core option each

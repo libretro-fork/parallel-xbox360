@@ -11,12 +11,12 @@
 #define XENIA_PATCHER_H_
 
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "xenia/base/host_path.h"
 #include "xenia/memory.h"
 
 namespace xe {
@@ -36,7 +36,7 @@ std::vector<PatchFile> BundledPatchFiles(uint32_t title_id);
 
 class Patcher {
  public:
-  explicit Patcher(std::filesystem::path patches_dir);
+  explicit Patcher(xe::HostPath patches_dir);
 
   // In place of the files of these names in the directory.
   void SetSelected(std::vector<PatchFile> files);
@@ -50,7 +50,7 @@ class Patcher {
                  const std::vector<bool>& enabled, uint32_t title_id,
                  uint64_t hash);
 
-  std::filesystem::path patches_dir_;
+  xe::HostPath patches_dir_;
   std::vector<PatchFile> selected_;
   std::vector<uint8_t> bytes_;
 };

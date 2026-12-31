@@ -36,6 +36,7 @@
 #include "libretro/core_resolve_recent.h"
 #include "libretro/core_resolve_rearm.h"
 #include "libretro/core_resolve_staged.h"
+#include "xenia/base/host_path.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/xxhash.h"
 #include "xenia/base/logging.h"
@@ -173,8 +174,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
   void InvalidateGpuMemory() override;
   void ClearReadbackBuffers() override;
 
-  void InitializeShaderStorage(
-      const std::filesystem::path& cache_root, uint32_t title_id, bool blocking) override;
+  void InitializeShaderStorage(const xe::HostPath& cache_root,
+                               uint32_t title_id, bool blocking) override;
 
   void RestoreEdramSnapshot(const void* snapshot) override;
 

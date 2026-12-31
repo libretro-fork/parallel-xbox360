@@ -89,7 +89,7 @@ extern "C" int xe_test_content_bridge(xe_test_content* test) {
   } catch (int) { return 2; }
 }
 extern "C" int xe_test_archive_bridge(const char* path, int compressed) {
-  xe::vfs::DiscZarchiveDevice device("test:", xe::to_path(path));
+  xe::vfs::DiscZarchiveDevice device("test:", xe::HostPath(path));
   if (!device.Initialize()) return 0;
   auto* entry = device.ResolvePath("raw");
   if (!entry || !entry->can_map() || entry->size() != 131072) return 0;

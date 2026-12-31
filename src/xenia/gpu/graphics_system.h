@@ -19,6 +19,7 @@
 
 #include "libretro/core_vblank.h"
 #include "libretro/core_state_control.h"
+#include "xenia/base/host_path.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/kernel/xthread.h"
@@ -101,8 +102,8 @@ class GraphicsSystem {
 
   void InvalidateGpuMemory();
 
-  void InitializeShaderStorage(
-      const std::filesystem::path& cache_root, uint32_t title_id, bool blocking);
+  void InitializeShaderStorage(const xe::HostPath& cache_root,
+                               uint32_t title_id, bool blocking);
 
   bool is_paused() const { return xe_state_control_held(&pause_control_) != 0; }
   void Pause();

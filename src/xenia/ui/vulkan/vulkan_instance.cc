@@ -60,9 +60,9 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create() {
       nullptr;
 #elif XE_PLATFORM_WIN32
   // Use an installed Vulkan loader; the core never downloads a runtime.
-  auto vulkan_dir =
-      xe::filesystem::GetExecutablePath().parent_path() / "Vulkan";
-  auto loader_path = xe::path_to_utf16(vulkan_dir / "vulkan-1.dll");
+  const auto loader_path = xe::to_utf16(
+      (xe::filesystem::GetExecutablePath().parent() / "Vulkan" / "vulkan-1.dll")
+          .str());
   vulkan_instance->loader_ =
       LoadLibraryW(reinterpret_cast<LPCWSTR>(loader_path.c_str()));
   if (!vulkan_instance->loader_) {

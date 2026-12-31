@@ -11,6 +11,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/string_util.h"
 #include "xenia/cpu/processor.h"
+#include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xbdm/xbdm_private.h"
@@ -139,8 +140,8 @@ dword_result_t DmCloseLoadedModules_entry(lpdword_t walk_modules_ptr) {
 DECLARE_XBDM_EXPORT1(DmCloseLoadedModules, kDebug, kStub);
 
 dword_result_t DmMapDevkitDrive_entry(const ppc_context_t& ctx) {
-  auto devkit_device =
-      std::make_unique<xe::vfs::HostPathDevice>("\\DEVKIT", "devkit", false);
+  auto devkit_device = std::make_unique<xe::vfs::HostPathDevice>(
+      "\\DEVKIT", kernel_state()->emulator()->storage_root() / "devkit", false);
 
   auto fs = kernel_state()->file_system();
 

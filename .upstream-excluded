@@ -376,3 +376,10 @@ src/xenia/base/chrono.h
 src/xenia/base/chrono_steady_cast.h
 src/xenia/base/autorelease_pool_mac.cc
 src/xenia/base/autorelease_pool_mac.h
+src/xenia/base/filesystem_android.cc
+src/xenia/base/filesystem_posix.cc
+src/xenia/base/filesystem_win.cc
+src/xenia/base/main_android.cc
+src/xenia/base/main_android.h
+src/xenia/base/mapped_memory_posix.cc
+src/xenia/base/mapped_memory_win.cc

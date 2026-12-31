@@ -53,6 +53,9 @@ int xe_host_make_directory(const char *path, int *there);
  * not to begin with. */
 int xe_host_remove_file(const char *path);
 int xe_host_remove_directory(const char *path);
+/* Whatever it is, with all there is in it. A link in it goes, and not what it
+ * leads to. 1 when it is there no more. */
+int xe_host_remove_tree(const char *path);
 /* Takes the place of a file of that name. */
 int xe_host_rename(const char *from, const char *to);
 int xe_host_resize(const char *path, uint64_t size);
@@ -61,6 +64,12 @@ int xe_host_directory_empty(const char *path);
 /* What a directory is, by whatever name it was come to. 0 if that cannot be
  * told. */
 int xe_host_identity(const char *path, uint64_t id[2]);
+/* How many bytes there is room for in all where that is, and how many are
+ * free. 0 if the host will not say. */
+int xe_host_space(const char *path, uint64_t *total, uint64_t *unused);
+/* The same from wherever the process goes to, to be freed by the caller. Null
+ * without memory. */
+char *xe_host_absolute(const char *path);
 
 #ifdef __cplusplus
 }

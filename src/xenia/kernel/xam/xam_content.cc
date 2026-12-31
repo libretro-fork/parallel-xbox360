@@ -662,12 +662,12 @@ dword_result_t XamSwapDisc_entry(
 
   // Loop until user provides the correct disc
   while (true) {
-    const std::filesystem::path new_disc_path =
+    const xe::HostPath new_disc_path =
         kernel_state()->emulator()->GetNewDiscPath(
             xe::to_utf8(text_message) + "\n\n" + error_dialog_message,
             static_cast<uint8_t>(disc_number));
     XELOGI("XamSwapDisc: GetNewDiscPath returned path {}.",
-           xe::path_to_utf8(new_disc_path));
+           new_disc_path.str());
 
     // Clear the error message for next iteration
     error_dialog_message.clear();
@@ -688,7 +688,7 @@ dword_result_t XamSwapDisc_entry(
         kernel_state()->emulator()->MountPath(new_disc_path, mount_path);
     if (mount_result != X_ERROR_SUCCESS) {
       XELOGE("XamSwapDisc: Failed to mount disc at path: {}",
-             xe::path_to_utf8(new_disc_path));
+             new_disc_path.str());
       error_dialog_message =
           "ERROR: Failed to mount the selected disc image.\n"
           "Please select a valid disc image file.";
@@ -768,7 +768,7 @@ dword_result_t XamSwapDisc_entry(
         // disc
         auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
         if (xam) {
-          xam->loader_data().host_path = xe::path_to_utf8(new_disc_path);
+          xam->loader_data().host_path = new_disc_path.str();
         }
 
         // Success - break out of the loop
@@ -782,7 +782,7 @@ dword_result_t XamSwapDisc_entry(
       // Update the host_path in loader_data so title restarts use the new disc
       auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
       if (xam) {
-        xam->loader_data().host_path = xe::path_to_utf8(new_disc_path);
+        xam->loader_data().host_path = new_disc_path.str();
       }
 
       kernel_state()->emulator()->set_current_disc_number(
@@ -833,14 +833,14 @@ dword_result_t XamContentLaunchImageFromFileInternal_entry(
     return X_STATUS_NO_SUCH_FILE;
   }
 
-  const std::filesystem::path host_path =
+  const xe::HostPath host_path =
       kernel_state()->emulator()->content_root() / entry->name();
   const X_STATUS extraction = vfs::VirtualFileSystem::ExtractContentFile(
       entry, kernel_state()->emulator()->content_root());
   if (XFAILED(extraction)) return extraction;
 
   auto* emulator = kernel_state()->emulator();
-  auto host_path_utf8 = xe::path_to_utf8(host_path);
+  auto host_path_utf8 = host_path.str();
   std::thread([emulator, host_path_utf8, module = xex_name_]() mutable {
     emulator->RelaunchTitle(host_path_utf8, module, 0, {});
   }).detach();
@@ -876,7 +876,7 @@ dword_result_t XamContentLaunchImageInternal_entry(lpvoid_t content_data_ptr,
     return X_STATUS_NO_SUCH_FILE;
   }
 
-  const std::filesystem::path host_path =
+  const xe::HostPath host_path =
       kernel_state()->emulator()->content_root() / entry->name();
 
   const X_STATUS extraction = vfs::VirtualFileSystem::ExtractContentFile(
@@ -884,7 +884,7 @@ dword_result_t XamContentLaunchImageInternal_entry(lpvoid_t content_data_ptr,
   if (XFAILED(extraction)) return extraction;
 
   auto* emulator = kernel_state()->emulator();
-  auto host_path_utf8 = xe::path_to_utf8(host_path);
+  auto host_path_utf8 = host_path.str();
   std::thread([emulator, host_path_utf8, module = xex_path.value()]() mutable {
     emulator->RelaunchTitle(host_path_utf8, module, 0, {});
   }).detach();

@@ -18,7 +18,7 @@ namespace xe {
 namespace vfs {
 
 StfsContainerDevice::StfsContainerDevice(const std::string_view mount_path,
-                                         const std::filesystem::path& host_path)
+                                         const xe::HostPath& host_path)
     : XContentContainerDevice(mount_path, host_path),
       blocks_per_hash_table_(1),
       block_step_{0, 0} {

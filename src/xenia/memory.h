@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "xenia/base/host_path.h"
 #include "xenia/base/memory.h"
 #include "libretro/core_heap_state.h"
 #include "libretro/core_page_heap.h"
@@ -490,7 +491,6 @@ class Memory {
   bool Initialize();
 
   // Full file name and path of the memory-mapped file backing all memory.
-  const std::filesystem::path& file_name() const { return file_name_; }
 
   // Base address of virtual memory in the host address space.
   // This is often something like 0x100000000.
@@ -920,7 +920,6 @@ class Memory {
       global_unique_lock_type global_lock_locked_once, void* context,
       void* host_address, bool is_write, Exception* ex);
 
-  std::filesystem::path file_name_;
   uint32_t system_page_size_ = 0;
   uint32_t system_allocation_granularity_ = 0;
   uint8_t* virtual_membase_ = nullptr;

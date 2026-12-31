@@ -20,7 +20,12 @@ XamState::XamState(Emulator* emulator, KernelState* kernel_state)
 
   auto content_root = emulator->content_root();
   if (!content_root.empty()) {
-    content_root = std::filesystem::absolute(content_root);
+    // The process can go elsewhere.
+    const std::unique_ptr<char, decltype(&std::free)> path(
+        xe_host_absolute(content_root.c_str()), &std::free);
+    if (path) {
+      content_root = xe::HostPath(path.get());
+    }
   }
   content_manager_ =
       std::make_unique<ContentManager>(kernel_state, content_root);

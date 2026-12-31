@@ -10,7 +10,7 @@ using xe::vfs::XContentContainerHeader;
 class HeaderDevice : public XContentContainerDevice {
  public:
   explicit HeaderDevice(const char* path)
-      : XContentContainerDevice("package:", xe::to_path(std::string_view(path))) {}
+      : XContentContainerDevice("package:", xe::HostPath(path)) {}
   uint32_t component_name_max_length() const override { return 255; }
   uint32_t total_allocation_units() const override { return 0; }
   uint32_t available_allocation_units() const override { return 0; }
@@ -28,7 +28,7 @@ extern "C" size_t xe_package_native_volume_offset() {
 }
 extern "C" int xe_package_native_type(const char* path) {
   try {
-    auto device = XContentContainerDevice::CreateContentDevice("package:", xe::to_path(std::string_view(path)));
+    auto device = XContentContainerDevice::CreateContentDevice("package:", xe::HostPath(path));
     if (dynamic_cast<xe::vfs::StfsContainerDevice*>(device.get())) return 0;
     if (dynamic_cast<xe::vfs::SvodContainerDevice*>(device.get())) return 1;
   } catch (...) {}
@@ -36,7 +36,7 @@ extern "C" int xe_package_native_type(const char* path) {
 }
 extern "C" int xe_package_native_read(const char* path, const void* expected, size_t size) {
   try {
-    auto header = XContentContainerDevice::ReadContainerHeader(xe::to_path(std::string_view(path)));
+    auto header = XContentContainerDevice::ReadContainerHeader(xe::HostPath(path));
     return header && size == sizeof(*header) && !std::memcmp(header.get(), expected, size);
   } catch (...) { return 0; }
 }

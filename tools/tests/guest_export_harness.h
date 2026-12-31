@@ -22,6 +22,12 @@
 #include <functional>
 #include <string>
 namespace fs = std::filesystem;
+
+// As the core takes them.
+inline xe::HostPath HostPathOf(const fs::path& path) {
+  const auto text = path.generic_u8string();
+  return xe::HostPath(std::string(text.begin(), text.end()));
+}
 using xe::X_STATUS;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %u: %s\n", unsigned(__LINE__), #x); std::abort(); } } while (0)
 
@@ -68,13 +74,14 @@ inline int RunGuestTest(const char* name, const char* link, const fs::path& box,
   const fs::path root = fs::absolute("build/tests") / (std::string(name) + "-run");
   fs::remove_all(root);
   fs::create_directories(root / box);
-  xe::Emulator instance({}, root, root, root);
+  const xe::HostPath folder = HostPathOf(root);
+  xe::Emulator instance({}, folder, folder, folder);
   emulator = &instance;
   CHECK(instance.Setup(true, guest_audio, {}, {}) == X_STATUS_SUCCESS);
   if (guest_audio) CHECK(instance.SetupSubsystems() == X_STATUS_SUCCESS);
   for (const char* file : files) std::ofstream(root / box / file) << "x";
   if (prepare_files) prepare_files(root / box);
-  auto device = std::make_unique<xe::vfs::HostPathDevice>("\\Device\\TestBox", root / box, false);
+  auto device = std::make_unique<xe::vfs::HostPathDevice>("\\Device\\TestBox", HostPathOf(root / box), false);
   CHECK(device->Initialize());
   instance.file_system()->RegisterDevice(std::move(device));
   instance.file_system()->RegisterSymbolicLink(link, "\\Device\\TestBox");

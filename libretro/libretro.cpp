@@ -25,7 +25,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdarg>
-#include <filesystem>
 #include <algorithm>
 #include <retro_atomic.h>
 #include <rthreads/retro_eventcount.h>
@@ -985,7 +984,7 @@ static const char *opt_get(const char *key) {
 static retro_atomic_int_t s_dialog_notices = 1;
 
 // Where the core keeps everything, system/parallel-xbox360
-static std::filesystem::path xenia_root;
+static xe::HostPath xenia_root;
 
 // The Graphics API option is hidden, at every publish, where Vulkan is the
 // only backend there is and so what every value means: off Windows, and on a
@@ -1657,7 +1656,7 @@ static void update_video_d3d12(void)
 // SEH wrapper (no C++ objects on stack).
 #pragma warning(push)
 #pragma warning(disable: 4611)  // setjmp interaction
-static xe::X_STATUS xenia_launch_path_seh(const std::filesystem::path &p) {
+static xe::X_STATUS xenia_launch_path_seh(const xe::HostPath &p) {
     __try {
         return xenia_emulator->LaunchPath(p);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
@@ -1669,7 +1668,7 @@ static xe::X_STATUS xenia_launch_path_seh(const std::filesystem::path &p) {
 }
 #pragma warning(pop)
 #else
-static xe::X_STATUS xenia_launch_path_seh(const std::filesystem::path &p) {
+static xe::X_STATUS xenia_launch_path_seh(const xe::HostPath &p) {
     return xenia_emulator->LaunchPath(p);
 }
 #endif
@@ -1685,10 +1684,9 @@ using xe::gpu::g_guest_vblanks;
 static void xenia_sign_in(void) {
     // system/parallel-xbox360/xbl_profilename.txt is there to be edited: made with
     // the default name whenever it is missing, never overwritten (NNshi)
-    const std::filesystem::path name_file = xenia_root / "xbl_profilename.txt";
+    const xe::HostPath name_file = xenia_root / "xbl_profilename.txt";
     {
-        std::error_code ec;
-        if (!std::filesystem::exists(name_file, ec)) {
+        if (!name_file.Exists()) {
             xe::filesystem::WriteAllText(name_file, "Player\n");
         }
     }
@@ -1733,20 +1731,16 @@ static void xenia_sign_in(void) {
 
 static bool xenia_setup_and_launch(const char *path) {
     try {
-        namespace fs = std::filesystem;
         // Everything the emulator keeps - its storage, the content (saves,
         // title updates, DLC), caches and its log - in a folder of its own in
         // the system directory, as the other cores do (NNshi); nothing in the
         // frontend's own folder.
-        const fs::path root = xenia_root;
-        fs::path storage = root;
-        fs::path content = root / "content";
-        fs::path cache   = root / "cache";
-        fs::path cmdline = xe::to_path(std::string_view(path));  // RetroArch hands paths over in UTF-8
+        const xe::HostPath content = xenia_root / "content";
+        const xe::HostPath cache   = xenia_root / "cache";
+        const xe::HostPath cmdline(path);  // RetroArch hands paths over in UTF-8
 
-        std::error_code ec;
-        fs::create_directories(cache, ec);
-        fs::create_directories(content, ec);
+        cache.MakeDirectory();
+        content.MakeDirectory();
         // The frontend owns diagnostics; no separate file or logging worker.
         if (!s_logging_initialized)
             xe::SetLogCallback(core_state.log_cb ? xenia_log_message : nullptr, nullptr);
@@ -1764,7 +1758,7 @@ static bool xenia_setup_and_launch(const char *path) {
                XENIA_LIBRETRO_VERSION, XENIA_LIBRETRO_COMMIT);
 
         xenia_emulator = std::make_unique<xe::Emulator>(
-            cmdline, storage, content, cache);
+            cmdline, xenia_root, content, cache);
 
         xe::X_STATUS status = xenia_emulator->Setup(
             /*require_cpu_backend=*/true,
@@ -1864,7 +1858,7 @@ static bool xenia_setup_and_launch(const char *path) {
                     publish_core_options();
                 select_patches();
             };
-        status = xenia_launch_path_seh(xe::to_path(std::string_view(path)));
+        status = xenia_launch_path_seh(xe::HostPath(path));
 
         if (XFAILED(status)) {
             xenia_log(RETRO_LOG_ERROR,
@@ -2202,10 +2196,10 @@ RETRO_API bool retro_load_game(const struct retro_game_info *info) {
             xenia_log(RETRO_LOG_ERROR, "The path of the system folder is too long\n");
             return fail_content_load();
         }
-        xenia_root = xe::to_path(std::string_view(root));
+        xenia_root = xe::HostPath(root);
     }
     gamedb::install_files(xenia_root);
-    core_state.title_id = gamedb::title_id_of(xe::to_path(std::string_view(core_state.game_path)));
+    core_state.title_id = gamedb::title_id_of(xe::HostPath(core_state.game_path));
     xenia_log(RETRO_LOG_INFO, "title ID %08X\n", core_state.title_id);
 
     // Apply any options set before load

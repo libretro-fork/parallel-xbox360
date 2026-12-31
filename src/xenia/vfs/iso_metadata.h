@@ -11,15 +11,15 @@
 #define XENIA_VFS_ISO_METADATA_H_
 
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 
+#include "xenia/base/host_path.h"
 #include "xenia/vfs/xex_metadata.h"
 
 namespace xe {
 namespace vfs {
 
-std::optional<uint32_t> ReadIsoTitleId(const std::filesystem::path& path);
+std::optional<uint32_t> ReadIsoTitleId(const xe::HostPath& path);
 std::optional<uint32_t> ReadIsoTitleId(const uint8_t* data, size_t size);
 
 }  // namespace vfs

@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "xenia/base/host_path.h"
 #include "xenia/base/fifo.h"
 #include "xenia/base/memory.h"
 #include "xenia/base/mutex.h"
@@ -201,11 +202,11 @@ class ContentPackage {
   // package root.
   ContentPackage(KernelState* kernel_state, const std::string_view root_name,
                  const XCONTENT_AGGREGATE_DATA& data,
-                 const std::filesystem::path& package_path,
+                 const xe::HostPath& package_path,
                  const std::string_view root_path = "");
   ~ContentPackage();
 
-  void LoadPackageLicenseMask(const std::filesystem::path header_path);
+  void LoadPackageLicenseMask(const xe::HostPath header_path);
 
   const XCONTENT_AGGREGATE_DATA& GetPackageContentData() const {
     return content_data_;
@@ -219,13 +220,13 @@ class ContentPackage {
   // Ends in a separator, so it prefixes only this package's entries.
   const std::string& device_path() const { return device_path_; }
   // On the host.
-  const std::filesystem::path& package_path() const { return package_path_; }
+  const xe::HostPath& package_path() const { return package_path_; }
 
  private:
   KernelState* kernel_state_;
   std::string root_name_;
   std::string device_path_;
-  std::filesystem::path package_path_;
+  xe::HostPath package_path_;
   XCONTENT_AGGREGATE_DATA content_data_;
   uint32_t license_;
   bool mounted_ = false;
@@ -233,8 +234,7 @@ class ContentPackage {
 
 class ContentManager {
  public:
-  ContentManager(KernelState* kernel_state,
-                 const std::filesystem::path& root_path);
+  ContentManager(KernelState* kernel_state, const xe::HostPath& root_path);
   ~ContentManager();
 
   std::vector<XCONTENT_AGGREGATE_DATA> ListContent(
@@ -281,25 +281,24 @@ class ContentManager {
                                const uint8_t* bytes, uint32_t size);
   X_RESULT DeleteContent(const uint64_t xuid,
                          const XCONTENT_AGGREGATE_DATA& data);
-  std::filesystem::path ResolveGameUserContentPath(const uint64_t xuid);
+  xe::HostPath ResolveGameUserContentPath(const uint64_t xuid);
   // Whether a package or anything else is mounted under this root.
   bool IsRootTaken(const std::string_view root_name);
   // Whether the package on the host is mounted, under any name for it.
-  bool IsContentOpen(const std::filesystem::path& package_path) const;
+  bool IsContentOpen(const xe::HostPath& package_path) const;
   void CloseOpenedFilesFromContent(const ContentPackage& package);
 
   uint64_t GetContentTotalSpace() const;
   uint64_t GetContentFreeSpace() const;
 
  private:
-  std::filesystem::path ResolvePackageRoot(
-      const uint64_t xuid, const uint32_t title_id,
-      const XContentType content_type) const;
-  std::filesystem::path ResolvePackagePath(const uint64_t xuid,
-                                           const XCONTENT_AGGREGATE_DATA& data);
-  std::filesystem::path ResolvePackageHeaderPath(
-      const std::string_view file_name, uint64_t xuid, uint32_t title_id,
-      const XContentType content_type) const;
+  xe::HostPath ResolvePackageRoot(const uint64_t xuid, const uint32_t title_id,
+                                  const XContentType content_type) const;
+  xe::HostPath ResolvePackagePath(const uint64_t xuid,
+                                  const XCONTENT_AGGREGATE_DATA& data);
+  xe::HostPath ResolvePackageHeaderPath(const std::string_view file_name,
+                                        uint64_t xuid, uint32_t title_id,
+                                        const XContentType content_type) const;
 
   // The title itself, or kCurrentlyRunningTitleId, and then the others of its
   // publisher that have content for all of them, in the order of their ids.
@@ -311,7 +310,7 @@ class ContentManager {
   bool UpdateSpaData(vfs::Entry* spa_file_update);
 
   KernelState* kernel_state_;
-  std::filesystem::path root_path_;
+  xe::HostPath root_path_;
 
   // TODO(benvanik): remove use of global lock, it's bad here!
   xe::global_critical_region global_critical_region_;

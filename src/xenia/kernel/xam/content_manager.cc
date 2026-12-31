@@ -38,7 +38,7 @@ static int content_device_id_ = 0;
 ContentPackage::ContentPackage(KernelState* kernel_state,
                                const std::string_view root_name,
                                const XCONTENT_AGGREGATE_DATA& data,
-                               const std::filesystem::path& package_path,
+                               const xe::HostPath& package_path,
                                const std::string_view root_path)
     : kernel_state_(kernel_state),
       root_name_(root_name),
@@ -48,7 +48,7 @@ ContentPackage::ContentPackage(KernelState* kernel_state,
   content_data_ = data;
 
   auto fs = kernel_state_->file_system();
-  if (std::filesystem::is_directory(package_path)) {
+  if (package_path.IsDirectory()) {
     auto device = std::make_unique<vfs::HostPathDevice>(device_path_,
                                                         package_path, false);
     mounted_ = device->Initialize();
@@ -63,7 +63,8 @@ ContentPackage::ContentPackage(KernelState* kernel_state,
       mounted_ = true;
       fs->RegisterDevice(std::move(device));
     } else {
-      XELOGE("{}: Cannot mount content container {}", __func__, package_path);
+      XELOGE("{}: Cannot mount content container {}", __func__,
+             package_path.str());
     }
   }
   fs->RegisterSymbolicLink(root_name_ + ":",
@@ -76,10 +77,9 @@ ContentPackage::~ContentPackage() {
   fs->UnregisterDevice(device_path_);
 }
 
-void ContentPackage::LoadPackageLicenseMask(
-    const std::filesystem::path header_path) {
+void ContentPackage::LoadPackageLicenseMask(const xe::HostPath header_path) {
   std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
-      xe_file_open(xe::path_to_utf8(header_path).c_str()), &xe_file_close);
+      xe_file_open(header_path.c_str()), &xe_file_close);
   uint32_t license;
   if (file && xe_file_read(file.get(), sizeof(XCONTENT_AGGREGATE_DATA),
                            &license, sizeof(license))) {
@@ -96,7 +96,7 @@ static bool NameIsOneEntry(const std::string_view file_name) {
 }
 
 ContentManager::ContentManager(KernelState* kernel_state,
-                               const std::filesystem::path& root_path)
+                               const xe::HostPath& root_path)
     : kernel_state_(kernel_state), root_path_(root_path) {}
 
 ContentManager::~ContentManager() {
@@ -106,7 +106,7 @@ ContentManager::~ContentManager() {
   }
 }
 
-std::filesystem::path ContentManager::ResolvePackageRoot(
+xe::HostPath ContentManager::ResolvePackageRoot(
     uint64_t xuid, uint32_t title_id, XContentType content_type) const {
   if (title_id == kCurrentlyRunningTitleId) {
     title_id = kernel_state_->title_id();
@@ -124,18 +124,18 @@ std::filesystem::path ContentManager::ResolvePackageRoot(
 
 // FATX is case-insensitive, so on a case-sensitive host filesystem (Linux)
 // fall back to a package directory that differs only in case.
-static std::filesystem::path ResolveNameInsensitive(
-    const std::filesystem::path& parent, const std::string_view name) {
-  std::error_code ec;
-  for (const auto& child : std::filesystem::directory_iterator(parent, ec)) {
-    if (xe::utf8::equal_case(xe::path_to_utf8(child.path().filename()), name)) {
-      return child.path();
+static xe::HostPath ResolveNameInsensitive(const xe::HostPath& parent,
+                                           const std::string_view name) {
+  for (const auto& child : xe::filesystem::DirectoryList(parent)) {
+    const std::string_view child_name(child.name, child.length);
+    if (xe::utf8::equal_case(child_name, name)) {
+      return parent / child_name;
     }
   }
   return {};
 }
 
-std::filesystem::path ContentManager::ResolvePackagePath(
+xe::HostPath ContentManager::ResolvePackagePath(
     const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data) {
   // Content path:
   // content_root/title_id/content_type/data_file_name/
@@ -152,9 +152,9 @@ std::filesystem::path ContentManager::ResolvePackagePath(
     auto package_root =
         ResolvePackageRoot(used_xuid, title_id, data.content_type);
     std::string final_name = xe::string_util::trim(data.file_name());
-    std::filesystem::path package_path = package_root / xe::to_path(final_name);
+    xe::HostPath package_path = package_root / final_name;
 
-    if (!std::filesystem::exists(package_path)) {
+    if (!package_path.Exists()) {
       auto existing = ResolveNameInsensitive(package_root, final_name);
       if (!existing.empty()) {
         package_path = existing;
@@ -168,8 +168,7 @@ std::filesystem::path ContentManager::ResolvePackagePath(
     // The title's own first, and then any other of its publisher's.
     for (const uint32_t title_id : FindPublisherTitleIds(xuid, data.title_id)) {
       auto package_path = get_package_path(title_id);
-      std::error_code ec;
-      if (std::filesystem::exists(package_path, ec)) {
+      if (package_path.Exists()) {
         return package_path;
       }
     }
@@ -179,7 +178,7 @@ std::filesystem::path ContentManager::ResolvePackagePath(
   return get_package_path(data.title_id);
 }
 
-std::filesystem::path ContentManager::ResolvePackageHeaderPath(
+xe::HostPath ContentManager::ResolvePackageHeaderPath(
     const std::string_view file_name, uint64_t xuid, uint32_t title_id,
     const XContentType content_type) const {
   if (title_id == kCurrentlyRunningTitleId) {
@@ -219,9 +218,8 @@ std::vector<uint32_t> ContentManager::FindPublisherTitleIds(
       continue;
     }
     const auto title_id = xe::string_util::from_string<uint32_t>(name, true);
-    std::error_code ec;
     if (title_id != base_title_id && title_id >> 16 == base_title_id >> 16 &&
-        std::filesystem::exists(user_path / entry.name / type_name, ec)) {
+        (user_path / name / type_name).Exists()) {
       title_ids.push_back(title_id);
     }
   }
@@ -262,7 +260,7 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
         // take the name a container carries instead of the extracted layout's
         // directory name.
         auto header = vfs::XContentContainerDevice::ReadContainerHeader(
-            package_root / xe::to_path(name));
+            package_root / name);
         if (!header || !header->content_header.is_magic_valid()) {
           continue;
         }
@@ -311,8 +309,8 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContentODD(
 
     content_data.device_id = device_id;
     content_data.content_type = content_type;
-    content_data.set_display_name(xe::path_to_utf16(child->name()));
-    content_data.set_file_name(xe::path_to_utf8(child->name()));
+    content_data.set_display_name(xe::to_utf16(child->name()));
+    content_data.set_file_name(child->name());
     content_data.title_id = title_id;
     content_data.xuid = xuid;
     result.emplace_back(std::move(content_data));
@@ -328,7 +326,7 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
     return nullptr;
   }
   auto package_path = ResolvePackagePath(xuid, data);
-  if (!std::filesystem::exists(package_path)) {
+  if (!package_path.Exists()) {
     return nullptr;
   }
 
@@ -353,7 +351,7 @@ bool ContentManager::ContentExists(const uint64_t xuid,
     return false;
   }
   auto path = ResolvePackagePath(xuid, data);
-  return std::filesystem::exists(path);
+  return path.Exists();
 }
 
 X_RESULT ContentManager::WriteContentHeaderFile(const uint64_t xuid,
@@ -372,8 +370,7 @@ X_RESULT ContentManager::WriteContentHeaderFile(const uint64_t xuid,
 
   auto header_path = ResolvePackageHeaderPath(data.file_name(), used_xuid,
                                               data.title_id, data.content_type);
-  std::error_code ec;
-  std::filesystem::create_directories(header_path.parent_path(), ec);
+  header_path.parent().MakeDirectory();
   return xe::filesystem::WriteAllBytes(header_path, &data, sizeof(data))
              ? X_STATUS_SUCCESS
              : X_STATUS_ACCESS_DENIED;
@@ -389,7 +386,7 @@ X_RESULT ContentManager::ReadContentHeaderFile(
   const auto path =
       ResolvePackageHeaderPath(file_name, xuid, title_id, content_type);
   std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
-      xe_file_open(xe::path_to_utf8(path).c_str()), &xe_file_close);
+      xe_file_open(path.c_str()), &xe_file_close);
   if (!file) {
     return X_STATUS_NO_SUCH_FILE;
   }
@@ -408,12 +405,11 @@ X_RESULT ContentManager::CreatePackage(const uint64_t xuid,
     return X_ERROR_INVALID_NAME;
   }
   const auto package_path = ResolvePackagePath(xuid, data);
-  std::error_code ec;
-  if (std::filesystem::exists(package_path, ec)) {
+  if (package_path.Exists()) {
     // Exists, must not!
     return X_ERROR_ALREADY_EXISTS;
   }
-  if (!std::filesystem::create_directories(package_path, ec)) {
+  if (!xe_host_make_directory(package_path.c_str(), nullptr)) {
     return X_ERROR_ACCESS_DENIED;
   }
   WriteContentHeaderFile(xuid, data);
@@ -430,11 +426,10 @@ X_RESULT ContentManager::TruncateContent(const uint64_t xuid,
   if (IsContentOpen(package_path)) {
     return X_ERROR_SHARING_VIOLATION;
   }
-  std::error_code ec;
-  if (!std::filesystem::is_directory(package_path, ec)) {
+  if (!package_path.IsDirectory()) {
     // A container file: an empty directory in its place.
-    return std::filesystem::remove(package_path, ec) &&
-                   std::filesystem::create_directory(package_path, ec)
+    return package_path.Exists() && xe_host_remove_file(package_path.c_str()) &&
+                   package_path.MakeDirectory()
                ? X_ERROR_SUCCESS
                : X_ERROR_ACCESS_DENIED;
   }
@@ -443,8 +438,7 @@ X_RESULT ContentManager::TruncateContent(const uint64_t xuid,
     if (name == vfs::kPackageThumbnailFileName) {
       continue;
     }
-    std::filesystem::remove_all(package_path / xe::to_path(name), ec);
-    if (ec) {
+    if (!xe_host_remove_tree((package_path / name).c_str())) {
       return X_ERROR_ACCESS_DENIED;
     }
   }
@@ -499,7 +493,7 @@ X_RESULT ContentManager::OpenContent(const std::string_view root_name,
   }
 
   auto package_path = ResolvePackagePath(xuid, data);
-  if (!std::filesystem::exists(package_path)) {
+  if (!package_path.Exists()) {
     // Does not exist, must be created.
     return X_ERROR_FILE_NOT_FOUND;
   }
@@ -564,11 +558,10 @@ X_RESULT ContentManager::GetContentThumbnail(
   auto package_path = ResolvePackagePath(xuid, data);
   auto thumb_path = package_path / vfs::kPackageThumbnailFileName;
   std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
-      xe_file_open(xe::path_to_utf8(thumb_path).c_str()), &xe_file_close);
+      xe_file_open(thumb_path.c_str()), &xe_file_close);
   if (!file) {
-    std::error_code ec;
-    return std::filesystem::exists(package_path, ec) ? X_ERROR_FILE_NOT_FOUND
-                                                     : X_ERROR_PATH_NOT_FOUND;
+    return package_path.Exists() ? X_ERROR_FILE_NOT_FOUND
+                                 : X_ERROR_PATH_NOT_FOUND;
   }
   const uint32_t size = static_cast<uint32_t>(
       std::min<uint64_t>(xe_file_size(file.get()), UINT32_MAX));
@@ -601,8 +594,7 @@ X_RESULT ContentManager::SetContentThumbnail(
     return X_ERROR_INVALID_PARAMETER;
   }
   auto package_path = ResolvePackagePath(xuid, data);
-  std::error_code ec;
-  if (std::filesystem::exists(package_path, ec)) {
+  if (package_path.Exists()) {
     return xe::filesystem::WriteAllBytes(
                package_path / vfs::kPackageThumbnailFileName, bytes, size)
                ? X_ERROR_SUCCESS
@@ -626,27 +618,25 @@ X_RESULT ContentManager::DeleteContent(const uint64_t xuid,
   if (IsContentOpen(package_path)) {
     return X_ERROR_SHARING_VIOLATION;
   }
-  std::error_code ec;
-  const auto removed = std::filesystem::remove_all(package_path, ec);
-  if (ec) {
-    XELOGE("{}: Cannot delete {}: {}", __func__, package_path, ec.message());
+  const bool there = package_path.Exists();
+  if (!xe_host_remove_tree(package_path.c_str())) {
+    XELOGE("{}: Cannot delete {}", __func__, package_path.str());
     return X_ERROR_ACCESS_DENIED;
   }
-  if (!removed) {
+  if (!there) {
     return X_ERROR_PATH_NOT_FOUND;
   }
   // Its header, which would name another package of the name: at
   // title/Headers/type/name.header for title/type/name.
-  const auto type_path = package_path.parent_path();
-  std::filesystem::remove(type_path.parent_path() / kGameContentHeaderDirName /
-                              type_path.filename() /
-                              package_path.filename().concat(".header"),
-                          ec);
+  const auto type_path = package_path.parent();
+  xe_host_remove_file(
+      (type_path.parent() / kGameContentHeaderDirName / type_path.name() /
+       (std::string(package_path.name()) + ".header"))
+          .c_str());
   return X_ERROR_SUCCESS;
 }
 
-std::filesystem::path ContentManager::ResolveGameUserContentPath(
-    const uint64_t xuid) {
+xe::HostPath ContentManager::ResolveGameUserContentPath(const uint64_t xuid) {
   auto xuid_str = fmt::format("{:016X}", xuid);
   auto title_id = fmt::format("{:08X}", kernel_state_->title_id());
 
@@ -671,12 +661,9 @@ bool ContentManager::IsRootTaken(const std::string_view root_name) {
              std::string(root_name) + ':');
 }
 
-bool ContentManager::IsContentOpen(
-    const std::filesystem::path& package_path) const {
+bool ContentManager::IsContentOpen(const xe::HostPath& package_path) const {
   for (uint32_t i = 0; i < open_packages_.count(); ++i) {
-    std::error_code ec;
-    if (std::filesystem::equivalent(package_path,
-                                    open_packages_[i]->package_path(), ec)) {
+    if (package_path.IsSame(open_packages_[i]->package_path())) {
       return true;
     }
   }
@@ -703,25 +690,19 @@ void ContentManager::CloseOpenedFilesFromContent(
 }
 
 uint64_t ContentManager::GetContentTotalSpace() const {
-  std::error_code ec;
-  const auto drive_stats = std::filesystem::space(root_path_, ec);
-  if (ec) {
-    XELOGW("{}: {} (:08X)", __func__, ec.message(), ec.value());
-    return 0;
+  uint64_t total = 0, unused = 0;
+  if (!xe_host_space(root_path_.c_str(), &total, &unused)) {
+    XELOGW("{}: the host does not say", __func__);
   }
-
-  return drive_stats.capacity;
+  return total;
 }
 
 uint64_t ContentManager::GetContentFreeSpace() const {
-  std::error_code ec;
-  const auto drive_stats = std::filesystem::space(root_path_, ec);
-  if (ec) {
-    XELOGW("{}: {} (:08X)", __func__, ec.message(), ec.value());
-    return 0;
+  uint64_t total = 0, unused = 0;
+  if (!xe_host_space(root_path_.c_str(), &total, &unused)) {
+    XELOGW("{}: the host does not say", __func__);
   }
-
-  return drive_stats.free;
+  return unused;
 }
 
 bool ContentManager::UpdateSpaData(vfs::Entry* spa_file_update) {

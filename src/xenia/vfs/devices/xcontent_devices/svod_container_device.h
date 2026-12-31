@@ -10,7 +10,7 @@
 #ifndef XENIA_VFS_DEVICES_XCONTENT_DEVICES_SVOD_CONTAINER_DEVICE_H_
 #define XENIA_VFS_DEVICES_XCONTENT_DEVICES_SVOD_CONTAINER_DEVICE_H_
 
-
+#include "xenia/base/host_path.h"
 #include "xenia/vfs/devices/stfs_xbox.h"
 #include "xenia/vfs/devices/xcontent_container_device.h"
 #include "xenia/vfs/devices/xcontent_devices/svod_container_entry.h"
@@ -21,7 +21,7 @@ namespace vfs {
 class SvodContainerDevice : public XContentContainerDevice {
  public:
   SvodContainerDevice(const std::string_view mount_path,
-                      const std::filesystem::path& host_path);
+                      const xe::HostPath& host_path);
   ~SvodContainerDevice() override;
 
   bool is_read_only() const override { return true; }

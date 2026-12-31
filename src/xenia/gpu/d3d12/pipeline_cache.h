@@ -18,6 +18,7 @@
 #include <string>
 #include <utility>
 
+#include "xenia/base/host_path.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/key_table.h"
 #include "xenia/base/platform.h"
@@ -64,8 +65,8 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
   // takes a long time, and if it's not, there will be heavy stuttering for the
   // rest of the execution of the guest).
 
-  void InitializeShaderStorage(
-      const std::filesystem::path& cache_root, uint32_t title_id, bool blocking);
+  void InitializeShaderStorage(const xe::HostPath& cache_root,
+                               uint32_t title_id, bool blocking);
   void ShutdownShaderStorage();
 
   void EndSubmission();

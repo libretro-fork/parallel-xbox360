@@ -104,8 +104,7 @@ std::optional<XbeMetadata> ParseXbe(const XbeReader& read) {
   return metadata;
 }
 
-std::optional<XbeMetadata> ExtractFromPackage(
-    const std::filesystem::path& path) {
+std::optional<XbeMetadata> ExtractFromPackage(const xe::HostPath& path) {
   // The header comes back for any file, so its signature has to be checked.
   auto header = XContentContainerDevice::ReadContainerHeader(path);
   if (!header || !header->content_header.is_magic_valid() ||
@@ -159,12 +158,11 @@ std::optional<XbeMetadata> ExtractXbeMetadata(const uint8_t* data,
   });
 }
 
-std::optional<XbeMetadata> ExtractXbeMetadata(
-    const std::filesystem::path& path) {
+std::optional<XbeMetadata> ExtractXbeMetadata(const xe::HostPath& path) {
   uint32_t magic = 0;
   {
     std::unique_ptr<xe_file, decltype(&xe_file_close)> file(
-        xe_file_open(xe::path_to_utf8(path).c_str()), &xe_file_close);
+        xe_file_open(path.c_str()), &xe_file_close);
     if (!file || !xe_file_read(file.get(), 0, &magic, sizeof(magic))) {
       return std::nullopt;
     }

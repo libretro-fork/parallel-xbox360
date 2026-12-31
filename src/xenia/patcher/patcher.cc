@@ -58,7 +58,7 @@ std::vector<PatchFile> BundledPatchFiles(uint32_t title_id) {
   return files;
 }
 
-Patcher::Patcher(std::filesystem::path patches_dir)
+Patcher::Patcher(xe::HostPath patches_dir)
     : patches_dir_(std::move(patches_dir)) {}
 
 void Patcher::SetSelected(std::vector<PatchFile> files) {
@@ -75,10 +75,6 @@ bool Patcher::ApplyPatchesForTitle(Memory* memory, uint32_t title_id,
     writable_code |=
         ApplyFile(memory, file.name, file.text, file.enabled, title_id, *hash);
   }
-  std::error_code error;
-  if (!std::filesystem::is_directory(patches_dir_, error)) {
-    return writable_code;
-  }
   for (const auto& entry : xe::filesystem::DirectoryList(patches_dir_)) {
     const std::string name(entry.name, entry.length);
     if (!xe_rule_patch_file_name(name.data(), name.size()) ||
@@ -86,10 +82,9 @@ bool Patcher::ApplyPatchesForTitle(Memory* memory, uint32_t title_id,
             selected_.end()) {
       continue;
     }
-    writable_code |=
-        ApplyFile(memory, name,
-                  xe::filesystem::ReadAllText(patches_dir_ / xe::to_path(name)),
-                  {}, title_id, *hash);
+    writable_code |= ApplyFile(memory, name,
+                               xe::filesystem::ReadAllText(patches_dir_ / name),
+                               {}, title_id, *hash);
   }
   return writable_code;
 }

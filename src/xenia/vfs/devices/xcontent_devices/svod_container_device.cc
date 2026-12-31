@@ -17,7 +17,7 @@ namespace xe {
 namespace vfs {
 
 SvodContainerDevice::SvodContainerDevice(const std::string_view mount_path,
-                                         const std::filesystem::path& host_path)
+                                         const xe::HostPath& host_path)
     : XContentContainerDevice(mount_path, host_path),
       svod_base_offset_(),
       svod_layout_() {
@@ -27,7 +27,7 @@ SvodContainerDevice::SvodContainerDevice(const std::string_view mount_path,
 SvodContainerDevice::~SvodContainerDevice() { xe_svod_files_close(files_); }
 
 SvodContainerDevice::Result SvodContainerDevice::LoadHostFiles() {
-  const auto path = xe::path_to_utf8(host_path_);
+  const std::string& path = host_path_.str();
   xe_svod_files_close(files_);
   files_ = xe_svod_files_open(path.c_str(),header_->content_metadata.data_file_count);
   if (!files_) return Result::kReadError;

@@ -13,11 +13,11 @@
 #include <memory>
 #include <string>
 
+#include "xenia/base/host_path.h"
 #include "xenia/base/mapped_memory.h"
 #include "xenia/vfs/device.h"
 
 #include "libretro/core_zarchive.h"
-
 
 namespace xe {
 namespace vfs {
@@ -32,7 +32,7 @@ class DiscZarchiveEntry;
 class DiscZarchiveDevice : public Device {
  public:
   DiscZarchiveDevice(const std::string_view mount_path,
-                     const std::filesystem::path& host_path);
+                     const xe::HostPath& host_path);
   ~DiscZarchiveDevice() override;
 
   bool Initialize() override;
@@ -55,7 +55,7 @@ class DiscZarchiveDevice : public Device {
                       DiscZarchiveEntry* parent);
 
   std::string name_;
-  std::filesystem::path host_path_;
+  xe::HostPath host_path_;
   std::unique_ptr<Entry> root_entry_;
   std::unique_ptr<xe_zar, decltype(&xe_zar_close)> reader_{nullptr, &xe_zar_close};
 };
