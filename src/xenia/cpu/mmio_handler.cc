@@ -439,11 +439,7 @@ bool MMIOHandler::ExceptionCallback(Exception* ex) {
     // more. That looks at every page after it that is protected alike, with the
     // lock held, and in a signal handler it cannot be done.
     auto lock = global_critical_region_.Acquire();
-    memory::PageAccess cur_access;
-    size_t page_length = memory::page_size();
-    memory::QueryProtect(fault_host_address, page_length, cur_access);
-    return cur_access != memory::PageAccess::kNoAccess &&
-           (!is_write || cur_access != memory::PageAccess::kReadOnly);
+    return xe_host_memory_allows(fault_host_address, is_write) != 0;
 #else
     return false;
 #endif

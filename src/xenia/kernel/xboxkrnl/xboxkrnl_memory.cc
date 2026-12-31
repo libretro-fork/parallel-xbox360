@@ -281,8 +281,11 @@ dword_result_t NtProtectVirtualMemory_entry(lpdword_t base_addr_ptr,
   // Adjust the base downwards to the nearest page boundary.
   uint32_t adjusted_base =
       base_addr_ptr.value() - (base_addr_ptr.value() % heap->page_size());
+  // And its end upwards, from where it is and not from the size alone.
   uint32_t adjusted_size =
-      xe::round_up(region_size_ptr.value(), heap->page_size());
+      xe::round_up(base_addr_ptr.value() - adjusted_base +
+                       std::min(region_size_ptr.value(), 0x80000000u),
+                   heap->page_size());
   uint32_t protect = FromXdkProtectFlags(protect_bits);
 
   uint32_t tmp_old_protect = 0;
@@ -298,7 +301,7 @@ dword_result_t NtProtectVirtualMemory_entry(lpdword_t base_addr_ptr,
   *region_size_ptr = adjusted_size;
 
   if (old_protect) {
-    *old_protect = tmp_old_protect;
+    *old_protect = ToXdkProtectFlags(tmp_old_protect);
   }
 
   return X_STATUS_SUCCESS;

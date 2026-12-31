@@ -383,3 +383,5 @@ src/xenia/base/main_android.cc
 src/xenia/base/main_android.h
 src/xenia/base/mapped_memory_posix.cc
 src/xenia/base/mapped_memory_win.cc
+src/xenia/base/memory_posix.cc
+src/xenia/base/memory_win.cc

@@ -600,122 +600,67 @@ void CommandProcessor::HandleSpecialRegisterWrite(uint32_t index,
   }
 }
 void CommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
-  // chrispy: rearrange check order, place set after checks
-
-  if (XE_LIKELY(index < RegisterFile::kRegisterCount)) {
-    register_file_->values[index] = value;
-
-    // quick pre-test
-    // todo: figure out just how unlikely this is. if very (it ought to be,
-    // theres a ton of registers other than these) make this predicate
-    // branchless and mark with unlikely, then make HandleSpecialRegisterWrite
-    // noinline yep, its very unlikely. these ORS here are meant to be bitwise
-    // ors, so that we do not do branching evaluation of the conditions (we will
-    // almost always take all of the branches)
-
-    unsigned expr = (index - XE_GPU_REG_SCRATCH_REG0 < 8) |
-                    (index == XE_GPU_REG_COHER_STATUS_HOST) |
-                    ((index - XE_GPU_REG_DC_LUT_RW_INDEX) <=
-                     (XE_GPU_REG_DC_LUT_30_COLOR - XE_GPU_REG_DC_LUT_RW_INDEX));
-    // chrispy: reordered for msvc branch probability (assumes if is taken and
-    // else is not)
-    if (XE_LIKELY(expr == 0)) {
-      XE_MSVC_REORDER_BARRIER();
-
-    } else {
-      HandleSpecialRegisterWrite(index, value);
-    }
-  } else {
+  if (index >= RegisterFile::kRegisterCount) {
     XELOGW("CommandProcessor::WriteRegister index out of bounds: {}", index);
     return;
   }
+  register_file_->values[index] = value;
+  const int kind = xe_register_kind(index);
+  if (kind == XE_REGISTER_ACTS) {
+    HandleSpecialRegisterWrite(index, value);
+  } else if (kind != XE_REGISTER_PLAIN) {
+    OnRegistersWritten(kind, index, 1);
+  }
 }
-void CommandProcessor::WriteRegistersFromMem(uint32_t start_index,
-                                             uint32_t* base,
-                                             uint32_t num_registers) {
-  for (uint32_t i = 0; i < num_registers; ++i) {
-    uint32_t data = xe::load_and_swap<uint32_t>(base + i);
-    this->WriteRegister(start_index + i, data);
+
+void CommandProcessor::WriteRegistersFromMem(uint32_t index,
+                                             const void* values,
+                                             uint32_t count) {
+  auto from = static_cast<const uint8_t*>(values);
+  while (count) {
+    int kind;
+    const uint32_t run = xe_register_run(index, count, &kind);
+    if (kind == XE_REGISTER_ACTS) {
+      // Each does what it does with those before it written, and those after
+      // it not.
+      for (uint32_t i = 0; i < run; ++i) {
+        const uint32_t value =
+            xe::load_and_swap<uint32_t>(from + i * sizeof(uint32_t));
+        register_file_->values[index + i] = value;
+        HandleSpecialRegisterWrite(index + i, value);
+      }
+    } else {
+      xe_copy_swap32(&register_file_->values[index], from, run);
+      if (kind != XE_REGISTER_PLAIN) {
+        OnRegistersWritten(kind, index, run);
+      }
+    }
+    index += run;
+    from += run * sizeof(uint32_t);
+    count -= run;
   }
 }
 
 void CommandProcessor::WriteRegisterRangeFromRing(xe::RingBuffer* ring,
-                                                  uint32_t base,
-                                                  uint32_t num_registers) {
-  for (uint32_t i = 0; i < num_registers; ++i) {
-    uint32_t data = ring->ReadAndSwap<uint32_t>();
-    WriteRegister(base + i, data);
+                                                  uint32_t index,
+                                                  uint32_t count) {
+  const RingBuffer::ReadRange range = ring->BeginRead(count * sizeof(uint32_t));
+  const uint32_t before_end = uint32_t(range.first_length / sizeof(uint32_t));
+  WriteRegistersFromMem(index, range.first, before_end);
+  if (range.second) {
+    WriteRegistersFromMem(index + before_end, range.second,
+                          uint32_t(range.second_length / sizeof(uint32_t)));
+  }
+  ring->EndRead(range);
+}
+
+void CommandProcessor::WriteOneRegisterFromRing(uint32_t index,
+                                                uint32_t count) {
+  for (uint32_t i = 0; i < count; ++i) {
+    WriteRegister(index, reader_.ReadAndSwap<uint32_t>());
   }
 }
 
-void CommandProcessor::WriteALURangeFromRing(xe::RingBuffer* ring,
-                                             uint32_t base,
-                                             uint32_t num_times) {
-  WriteRegisterRangeFromRing(ring, base + 0x4000, num_times);
-}
-
-void CommandProcessor::WriteFetchRangeFromRing(xe::RingBuffer* ring,
-                                               uint32_t base,
-                                               uint32_t num_times) {
-  WriteRegisterRangeFromRing(ring, base + 0x4800, num_times);
-}
-
-void CommandProcessor::WriteBoolRangeFromRing(xe::RingBuffer* ring,
-                                              uint32_t base,
-                                              uint32_t num_times) {
-  WriteRegisterRangeFromRing(ring, base + 0x4900, num_times);
-}
-
-void CommandProcessor::WriteLoopRangeFromRing(xe::RingBuffer* ring,
-                                              uint32_t base,
-                                              uint32_t num_times) {
-  WriteRegisterRangeFromRing(ring, base + 0x4908, num_times);
-}
-
-void CommandProcessor::WriteREGISTERSRangeFromRing(xe::RingBuffer* ring,
-                                                   uint32_t base,
-                                                   uint32_t num_times) {
-  WriteRegisterRangeFromRing(ring, base + 0x2000, num_times);
-}
-
-void CommandProcessor::WriteALURangeFromMem(uint32_t start_index,
-                                            uint32_t* base,
-                                            uint32_t num_registers) {
-  WriteRegistersFromMem(start_index + 0x4000, base, num_registers);
-}
-
-void CommandProcessor::WriteFetchRangeFromMem(uint32_t start_index,
-                                              uint32_t* base,
-                                              uint32_t num_registers) {
-  WriteRegistersFromMem(start_index + 0x4800, base, num_registers);
-}
-
-void CommandProcessor::WriteBoolRangeFromMem(uint32_t start_index,
-                                             uint32_t* base,
-                                             uint32_t num_registers) {
-  WriteRegistersFromMem(start_index + 0x4900, base, num_registers);
-}
-
-void CommandProcessor::WriteLoopRangeFromMem(uint32_t start_index,
-                                             uint32_t* base,
-                                             uint32_t num_registers) {
-  WriteRegistersFromMem(start_index + 0x4908, base, num_registers);
-}
-
-void CommandProcessor::WriteREGISTERSRangeFromMem(uint32_t start_index,
-                                                  uint32_t* base,
-                                                  uint32_t num_registers) {
-  WriteRegistersFromMem(start_index + 0x2000, base, num_registers);
-}
-XE_NOINLINE
-void CommandProcessor::WriteOneRegisterFromRing(uint32_t base,
-                                                uint32_t num_times) {
-  for (uint32_t m = 0; m < num_times; m++) {
-    uint32_t reg_data = reader_.ReadAndSwap<uint32_t>();
-    uint32_t target_index = base;
-    WriteRegister(target_index, reg_data);
-  }
-}
 void CommandProcessor::MakeCoherent() {
   SCOPE_profile_cpu_f("gpu");
 

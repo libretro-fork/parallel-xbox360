@@ -57,6 +57,35 @@ static void TestObjects() {
   CHECK(Call("ObCreateObject", {scratch + 0x60, 0, 0xFFFFFFF8, scratch + 0x40}) == 0xC000009A);
 }
 
+// What a title is told a page was, so that it can make it that again.
+static void TestProtect() {
+  const uint32_t base = scratch + 0x40, size = scratch + 0x44, old = scratch + 0x48;
+  Put32(base, 0);
+  Put32(size, 0x3000);
+  CHECK(!Call("NtAllocateVirtualMemory", {base, size, 0x3000, 4, 0}));
+  const uint32_t pages = Get32(base);
+  // Read and write is 4, and to read alone 2.
+  const auto protect = [&](uint32_t at, uint32_t length, uint32_t access) {
+    Put32(base, at);
+    Put32(size, length);
+    CHECK(!Call("NtProtectVirtualMemory", {base, size, access, old, 0}));
+    return Get32(old);
+  };
+  CHECK(protect(pages, 0x1000, 2) == 4 && Get32(base) == pages && Get32(size) == 0x1000);
+  CHECK(protect(pages, 0x1000, 0x204) == 2 && Call("MmQueryAddressProtect", {pages}) == 0x204);
+  CHECK(protect(pages, 0x1000, 1) == 0x204);
+  CHECK(protect(pages, 0x1000, 4) == 1);
+  Put32(pages, 5);
+  // A few bytes on both sides of a bound are two pages.
+  CHECK(protect(pages + 0xFFC, 8, 2) == 4 && Get32(base) == pages && Get32(size) == 0x2000);
+  CHECK(Call("MmQueryAddressProtect", {pages + 0x1000}) == 2 && Call("MmQueryAddressProtect", {pages + 0x2000}) == 4);
+  CHECK(protect(pages, 0x2000, 4) == 2);
+  Put32(pages + 0x1000, 6);
+  Put32(base, pages);
+  Put32(size, 0);
+  CHECK(!Call("NtFreeVirtualMemory", {base, size, 0x8000, 0}));
+}
+
 static void TestVideo() {
   Call("VdGetCurrentDisplayGamma", {0, 0});
   Call("VdGetCurrentDisplayInformation", {0});
@@ -327,6 +356,7 @@ static void Test(const fs::path& box) {
   TestModules(box);
   TestLinks();
   TestObjects();
+  TestProtect();
   TestVideo();
   TestImages();
   TestExports();

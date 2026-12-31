@@ -235,6 +235,18 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\mapped-file-check.exe %OUT%
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_host_memory_test.c libretro/core_host_memory.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\host-memory-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\host-memory-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_byte_copy_test.c libretro/core_byte_copy.c libretro/core_host_memory.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\byte-copy-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\byte-copy-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_register_writes_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\register-writes-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\register-writes-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_ready_list_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\ready-list-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\ready-list-check.exe

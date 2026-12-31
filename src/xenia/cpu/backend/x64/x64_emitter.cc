@@ -1865,9 +1865,9 @@ uintptr_t X64Emitter::PlaceConstData() {
   uint8_t* ptr = reinterpret_cast<uint8_t*>(kConstDataLocation);
   void* mem = nullptr;
   while (!mem && reinterpret_cast<uintptr_t>(ptr) < kSub2GBLimit) {
-    mem = memory::AllocFixed(
+    mem = xe_host_memory_allocate(
         ptr, xe::round_up(kConstDataSize, memory::page_size()),
-        memory::AllocationType::kReserveCommit, memory::PageAccess::kReadWrite);
+        XE_HOST_PAGE_WRITE);
 
     ptr += kConstDataIncrement;
   }
@@ -1892,15 +1892,14 @@ uintptr_t X64Emitter::PlaceConstData() {
       reinterpret_cast<uintptr_t>(&deferred_constants[XMMVRsqrteTableStart]));
   *vrsqrte_table_base = vec128i(ptr_to_vrsqrte_table32);
 
-  memory::Protect(mem, kConstDataSize, memory::PageAccess::kReadOnly, nullptr);
+  xe::memory::Protect(mem, kConstDataSize, memory::PageAccess::kReadOnly);
 
   return reinterpret_cast<uintptr_t>(mem);
 }
 
 void X64Emitter::FreeConstData(uintptr_t data) {
-  memory::DeallocFixed(reinterpret_cast<void*>(data),
-                       xe::round_up(kConstDataSize, memory::page_size()),
-                       memory::DeallocationType::kRelease);
+  xe_host_memory_release(reinterpret_cast<void*>(data),
+                         xe::round_up(kConstDataSize, memory::page_size()));
 }
 
 Xbyak::Address X64Emitter::GetXmmConstPtr(XmmConst id) {

@@ -261,7 +261,7 @@ class BaseHeap {
   // needs, so a neighbour's protection is never tightened. table_ is read
   // for pages outside the range, so it must still hold their current state.
   bool ApplyHostProtect(uint32_t start_page_number, uint32_t end_page_number,
-                        uint32_t protect, uint32_t* old_protect);
+                        uint32_t protect);
 
   // Whether the pages have that access for the title, and for the host as well
   // wherever no watch is armed.
@@ -536,9 +536,7 @@ class Memory {
   // The file mapping backing all guest memory views. Lets a consumer map its
   // own separate view of guest RAM, e.g. to hand to a GPU heap import, without
   // colliding with the write-watch protection on the managed views.
-  inline xe::memory::FileMappingHandle mapping_handle() const {
-    return mapping_;
-  }
+  inline xe_host_shared mapping_handle() const { return mapping_; }
 
   // Translates a guest physical address to a host address that can be accessed
   // as a normal pointer.
@@ -925,8 +923,7 @@ class Memory {
   uint8_t* virtual_membase_ = nullptr;
   uint8_t* physical_membase_ = nullptr;
 
-  xe::memory::FileMappingHandle mapping_ =
-      xe::memory::kFileMappingHandleInvalid;
+  xe_host_shared mapping_ = XE_HOST_SHARED_NONE;
   uint8_t* mapping_base_ = nullptr;
   union {
     struct {

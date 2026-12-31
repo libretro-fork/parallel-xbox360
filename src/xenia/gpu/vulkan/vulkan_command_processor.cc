@@ -1616,67 +1616,45 @@ void VulkanCommandProcessor::ShutdownContext() {
   CommandProcessor::ShutdownContext();
 }
 
-void VulkanCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
-  CommandProcessor::WriteRegister(index, value);
-
-  if (index >= XE_GPU_REG_SHADER_CONSTANT_000_X &&
-      index <= XE_GPU_REG_SHADER_CONSTANT_511_W) {
-    if (frame_open_) {
-      uint32_t float_constant_index =
-          (index - XE_GPU_REG_SHADER_CONSTANT_000_X) >> 2;
-      if (float_constant_index >= 256) {
-        float_constant_index -= 256;
-        if (current_float_constant_map_pixel_[float_constant_index >> 6] &
-            (1ull << (float_constant_index & 63))) {
-          current_constant_buffers_up_to_date_ &= ~(
-              UINT32_C(1) << SpirvShaderTranslator::kConstantBufferFloatPixel);
+void VulkanCommandProcessor::OnRegistersWritten(int kind, uint32_t first,
+                                                uint32_t count) {
+  const auto written = [this](uint32_t buffer) {
+    current_constant_buffers_up_to_date_ &= ~(UINT32_C(1) << buffer);
+  };
+  switch (kind) {
+    case XE_REGISTER_FLOATS:
+      if (frame_open_) {
+        const unsigned read = xe_constants_written(
+            current_float_constant_map_vertex_,
+            current_float_constant_map_pixel_,
+            first - XE_REGISTER_FLOATS_FIRST, count);
+        if (read & 1) {
+          written(SpirvShaderTranslator::kConstantBufferFloatVertex);
         }
-      } else {
-        if (current_float_constant_map_vertex_[float_constant_index >> 6] &
-            (1ull << (float_constant_index & 63))) {
-          current_constant_buffers_up_to_date_ &= ~(
-              UINT32_C(1) << SpirvShaderTranslator::kConstantBufferFloatVertex);
+        if (read & 2) {
+          written(SpirvShaderTranslator::kConstantBufferFloatPixel);
         }
       }
-    }
-  } else if (index >= XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 &&
-             index <= XE_GPU_REG_SHADER_CONSTANT_LOOP_31) {
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SpirvShaderTranslator::kConstantBufferBoolLoop);
-  } else if (index >= XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 &&
-             index <= XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5) {
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SpirvShaderTranslator::kConstantBufferFetch);
-    if (texture_cache_) {
-      texture_cache_->TextureFetchConstantWritten(
-          (index - XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0) / 6);
-    }
-  } else if (index == XE_GPU_REG_VGT_MAX_VTX_INDX ||
-             index == XE_GPU_REG_VGT_MIN_VTX_INDX ||
-             index == XE_GPU_REG_VGT_INDX_OFFSET ||
-             index == XE_GPU_REG_VGT_DMA_SIZE ||
-             index == XE_GPU_REG_VGT_HOS_MAX_TESS_LEVEL ||
-             index == XE_GPU_REG_VGT_HOS_MIN_TESS_LEVEL) {
-    // Tessellation factor range and index parameters are in the system
-    // constants buffer.
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SpirvShaderTranslator::kConstantBufferSystem);
-  } else if ((index >= XE_GPU_REG_PA_CL_UCP_0_X &&
-              index <= XE_GPU_REG_PA_CL_UCP_5_W) ||
-             index == XE_GPU_REG_PA_CL_CLIP_CNTL) {
-    // User clip planes are in the system constants buffer.
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SpirvShaderTranslator::kConstantBufferSystem);
+      break;
+    case XE_REGISTER_FETCH:
+      written(SpirvShaderTranslator::kConstantBufferFetch);
+      if (texture_cache_) {
+        texture_cache_->TextureFetchConstantsWritten(
+            (first - XE_REGISTER_FETCH_FIRST) / 6,
+            (first - XE_REGISTER_FETCH_FIRST + count - 1) / 6);
+      }
+      break;
+    case XE_REGISTER_FLAGS:
+      written(SpirvShaderTranslator::kConstantBufferBoolLoop);
+      break;
+    case XE_REGISTER_SYSTEM:
+      written(SpirvShaderTranslator::kConstantBufferSystem);
+      break;
+    default:
+      break;
   }
 }
-void VulkanCommandProcessor::WriteRegistersFromMem(uint32_t start_index,
-                                                   uint32_t* base,
-                                                   uint32_t num_registers) {
-  for (uint32_t i = 0; i < num_registers; ++i) {
-    uint32_t data = xe::load_and_swap<uint32_t>(base + i);
-    VulkanCommandProcessor::WriteRegister(start_index + i, data);
-  }
-}
+
 void VulkanCommandProcessor::SparseBindBuffer(
     VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size, VkDeviceMemory memory,
     VkPipelineStageFlags wait_stage_mask) {

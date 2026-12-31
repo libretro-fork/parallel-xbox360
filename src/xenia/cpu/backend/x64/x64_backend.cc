@@ -102,21 +102,19 @@ X64Backend::X64Backend() : Backend(), code_cache_(nullptr) {
 #if !XE_PLATFORM_MAC
   for (uint32_t base_address = 0x10000; base_address < 0x80000000;
        base_address += 65536) {
-    buf_trampoline_code = memory::AllocFixed(
+    buf_trampoline_code = xe_host_memory_allocate(
         (void*)(uintptr_t)base_address,
         sizeof(guest_trampoline_template) * MAX_GUEST_TRAMPOLINES,
-        xe::memory::AllocationType::kReserveCommit,
-        xe::memory::PageAccess::kExecuteReadWrite);
+        XE_HOST_PAGE_WRITE_RUN);
     if (buf_trampoline_code) {
       break;
     }
   }
 #endif
   if (!buf_trampoline_code) {
-    buf_trampoline_code = memory::AllocFixed(
+    buf_trampoline_code = xe_host_memory_allocate(
         nullptr, sizeof(guest_trampoline_template) * MAX_GUEST_TRAMPOLINES,
-        xe::memory::AllocationType::kReserveCommit,
-        xe::memory::PageAccess::kExecuteReadWrite);
+        XE_HOST_PAGE_WRITE_RUN);
   }
   xenia_assert(buf_trampoline_code);
   guest_trampoline_memory_ = (uint8_t*)buf_trampoline_code;
@@ -129,10 +127,9 @@ X64Backend::~X64Backend() {
   X64Emitter::FreeConstData(emitter_data_);
   ExceptionHandler::Uninstall(&ExceptionCallbackThunk, this);
   if (guest_trampoline_memory_) {
-    memory::DeallocFixed(
+    xe_host_memory_release(
         guest_trampoline_memory_,
-        sizeof(guest_trampoline_template) * MAX_GUEST_TRAMPOLINES,
-        memory::DeallocationType::kRelease);
+        sizeof(guest_trampoline_template) * MAX_GUEST_TRAMPOLINES);
     guest_trampoline_memory_ = nullptr;
   }
 }

@@ -18,6 +18,8 @@
 #include <string_view>
 #include <type_traits>
 
+#include "libretro/core_byte_copy.h"
+#include "libretro/core_host_memory.h"
 #include "xenia/base/byte_order.h"
 
 namespace xe {
@@ -47,117 +49,29 @@ Dst Reinterpret(const Src& XE_RESTRICT_VAR src) {
   return dst;
 }
 
-// Returns the native page size of the system, in bytes.
-// This should be ~4KiB.
-size_t page_size();
+// The host's own (core_host_memory.h).
 
-// Returns the allocation granularity of the system, in bytes.
-// This is likely 64KiB.
-size_t allocation_granularity();
+inline size_t page_size() { return xe_host_page_size(); }
+inline size_t allocation_granularity() { return xe_host_view_boundary(); }
 
 enum class PageAccess {
-  kNoAccess = 0,
-  kReadOnly = 1 << 0,
-  kReadWrite = kReadOnly | 1 << 1,
-  kExecuteReadOnly = kReadOnly | 1 << 2,
-  kExecuteReadWrite = kReadWrite | 1 << 2,
+  kNoAccess = XE_HOST_PAGE_NONE,
+  kReadOnly = XE_HOST_PAGE_READ,
+  kReadWrite = XE_HOST_PAGE_WRITE,
+  kExecuteReadOnly = XE_HOST_PAGE_RUN,
+  kExecuteReadWrite = XE_HOST_PAGE_WRITE_RUN,
 };
 
-enum class AllocationType {
-  kReserve = 1 << 0,
-  kCommit = 1 << 1,
-  kReserveCommit = kReserve | kCommit,
-};
-
-enum class DeallocationType {
-  kRelease = 1 << 0,
-  kDecommit = 1 << 1,
-};
-
-// Whether the host allows the pages to be allocated or mapped with
-// PageAccess::kExecuteReadWrite - if not, separate mappings backed by the same
-// memory-mapped file must be used to write to executable pages.
-bool IsWritableExecutableMemorySupported();
-
-// Whether PageAccess::kExecuteReadWrite is a supported and preferred way of
-// writing executable memory, useful for simulating how Xenia would work without
-// writable executable memory on a system with it.
-bool IsWritableExecutableMemoryPreferred();
-
-// Allocates a block of memory at the given page-aligned base address.
-// Fails if the memory is not available.
-// Specify nullptr for base_address to leave it up to the system.
-void* AllocFixed(void* base_address, size_t length,
-                 AllocationType allocation_type, PageAccess access);
-
-// Deallocates and/or releases the given block of memory.
-// When releasing memory length must be zero, as all pages in the region are
-// released.
-bool DeallocFixed(void* base_address, size_t length,
-                  DeallocationType deallocation_type);
-
-// Sets the access rights for the given block of memory and returns the previous
-// access rights. Both base_address and length will be adjusted to page_size().
-bool Protect(void* base_address, size_t length, PageAccess access,
-             PageAccess* out_old_access = nullptr);
-
-// Queries a region of pages to get the access rights. This will modify the
-// length parameter to the length of pages with the same consecutive access
-// rights. The length will start from the first byte of the first page of
-// the region.
-bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out);
-
-// Allocates a block of memory for a type with the given alignment.
-// The memory must be freed with AlignedFree.
-template <typename T>
-inline T* AlignedAlloc(size_t alignment) {
-#if XE_PLATFORM_WIN32
-  return reinterpret_cast<T*>(_aligned_malloc(sizeof(T), alignment));
-#else
-  void* ptr = nullptr;
-  if (posix_memalign(&ptr, alignment, sizeof(T))) {
-    return nullptr;
-  }
-  return reinterpret_cast<T*>(ptr);
-#endif  // XE_PLATFORM_WIN32
+// Whether code can be written where it runs. If not, separate views of the same
+// memory are needed for the two.
+inline bool IsWritableExecutableMemorySupported() {
+  static const bool supported = xe_host_can_write_code() != 0;
+  return supported;
 }
 
-// Frees memory previously allocated with AlignedAlloc.
-template <typename T>
-void AlignedFree(T* ptr) {
-#if XE_PLATFORM_WIN32
-  _aligned_free(ptr);
-#else
-  free(ptr);
-#endif  // XE_PLATFORM_WIN32
-}
-
-#if XE_PLATFORM_WIN32
-// HANDLE.
-typedef void* FileMappingHandle;
-constexpr FileMappingHandle kFileMappingHandleInvalid = nullptr;
-#else
-// File descriptor.
-typedef int FileMappingHandle;
-constexpr FileMappingHandle kFileMappingHandleInvalid = -1;
-#endif
-
-FileMappingHandle CreateFileMappingHandle(const char* name, size_t length,
-                                          PageAccess access, bool commit);
-void CloseFileMappingHandle(FileMappingHandle handle);
-void* MapFileView(FileMappingHandle handle, void* base_address, size_t length,
-                  PageAccess access, size_t file_offset);
-bool UnmapFileView(FileMappingHandle handle, void* base_address, size_t length);
-// Reserves a range that takes one view per page, where views mapped directly
-// need the allocation granularity. A page without a view faults.
-bool ReserveFileViewPages(void* base_address, size_t length);
-// Maps a view of one page into a ReserveFileViewPages range. |file_offset| only
-// has to be page aligned.
-void* MapFileViewPages(FileMappingHandle handle, void* base_address,
-                       size_t length, PageAccess access, size_t file_offset);
-// Releases a ReserveFileViewPages range with the views mapped into it.
-bool ReleaseFileViewPages(FileMappingHandle handle, void* base_address,
-                          size_t length);
+// These say so in the log if the host will not.
+bool Commit(void* address, size_t length, PageAccess access);
+bool Protect(void* address, size_t length, PageAccess access);
 
 inline size_t hash_combine(size_t seed) { return seed; }
 
@@ -167,61 +81,22 @@ size_t hash_combine(size_t seed, const T& v, const Ts&... vs) {
   seed ^= hasher(v) + 0x9E3779B9 + (seed << 6) + (seed >> 2);
   return hash_combine(seed, vs...);
 }
-// must be divisible by cache line size
-XE_NOINLINE
-void vastcpy(uint8_t* XE_RESTRICT physaddr, uint8_t* XE_RESTRICT rdmapping,
-             uint32_t written_length);
 
 }  // namespace memory
 
-// TODO(benvanik): move into xe::memory::
-
-inline void* low_address(void* address) {
-  return reinterpret_cast<void*>(uint64_t(address) & 0xFFFFFFFF);
-}
-
-void copy_and_swap_16_aligned(void* dest, const void* src, size_t count);
-void copy_and_swap_16_unaligned(void* dest, const void* src, size_t count);
-void copy_and_swap_32_aligned(void* dest, const void* src, size_t count);
-void copy_and_swap_32_unaligned(void* dest, const void* src, size_t count);
-void copy_and_swap_64_aligned(void* dest, const void* src, size_t count);
-void copy_and_swap_64_unaligned(void* dest, const void* src, size_t count);
-void copy_and_swap_16_in_32_aligned(void* dest, const void* src, size_t count);
-void copy_and_swap_16_in_32_unaligned(void* dest, const void* src,
-                                      size_t count);
-
+// |count| numbers with their bytes turned round, from and to any address.
 template <typename T>
 void copy_and_swap(T* dest, const T* src, size_t count) {
-  bool is_aligned = reinterpret_cast<uintptr_t>(dest) % 32 == 0 &&
-                    reinterpret_cast<uintptr_t>(src) % 32 == 0;
-  if (sizeof(T) == 1) {
+  static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
+                sizeof(T) == 8);
+  if constexpr (sizeof(T) == 1) {
     std::memcpy(dest, src, count);
-  } else if (sizeof(T) == 2) {
-    auto ps = reinterpret_cast<const uint16_t*>(src);
-    auto pd = reinterpret_cast<uint16_t*>(dest);
-    if (is_aligned) {
-      copy_and_swap_16_aligned(pd, ps, count);
-    } else {
-      copy_and_swap_16_unaligned(pd, ps, count);
-    }
-  } else if (sizeof(T) == 4) {
-    auto ps = reinterpret_cast<const uint32_t*>(src);
-    auto pd = reinterpret_cast<uint32_t*>(dest);
-    if (is_aligned) {
-      copy_and_swap_32_aligned(pd, ps, count);
-    } else {
-      copy_and_swap_32_unaligned(pd, ps, count);
-    }
-  } else if (sizeof(T) == 8) {
-    auto ps = reinterpret_cast<const uint64_t*>(src);
-    auto pd = reinterpret_cast<uint64_t*>(dest);
-    if (is_aligned) {
-      copy_and_swap_64_aligned(pd, ps, count);
-    } else {
-      copy_and_swap_64_unaligned(pd, ps, count);
-    }
+  } else if constexpr (sizeof(T) == 2) {
+    xe_copy_swap16(dest, src, count);
+  } else if constexpr (sizeof(T) == 4) {
+    xe_copy_swap32(dest, src, count);
   } else {
-    assert_always("Invalid xe::copy_and_swap size");
+    xe_copy_swap64(dest, src, count);
   }
 }
 
@@ -622,131 +497,6 @@ template <>
 XE_MAYBE_UNUSED void Prefetch<PrefetchTag::Level1>(const void* addr) {
   PrefetchL1(addr);
 }
-// todo: does aarch64 have streaming stores/loads?
-
-/*
-        non-temporal stores/loads
-
-        the stores allow cacheable memory to behave like write-combining memory.
-        on the first nt store to a line, an intermediate buffer will be
-   allocated by the cpu for stores that come after. once the entire contents of
-   the line have been written the intermediate buffer will be transmitted to
-   memory
-
-        the written line will not be cached and if it is in the cache it will be
-   invalidated from all levels of the hierarchy
-
-        the cpu in this case does not have to read line from memory when we
-   first write to it if it is not anywhere in the cache, so we use half the
-   memory bandwidth using these stores
-
-        non-temporal loads are... loads, but they dont use the cache. you need
-   to manually insert memory barriers (_ReadWriteBarrier, ReadBarrier, etc, do
-   not use any barriers that generate actual code) if on msvc to prevent it from
-   moving the load of the data to just before the use of the data (immediately
-   requiring the memory to be available = big stall)
-
-*/
-
-#if XE_COMPILER_MSVC == 1 && XE_COMPILER_CLANG_CL == 0
-#define XE_MSVC_REORDER_BARRIER _ReadWriteBarrier
-
-#else
-// if the compiler actually has pipelining for instructions we dont need a
-// barrier
-#define XE_MSVC_REORDER_BARRIER() static_cast<void>(0)
-#endif
-#if XE_ARCH_AMD64 == 1
-union alignas(XE_HOST_CACHE_LINE_SIZE) CacheLine {
-  struct {
-    __m256 low32;
-    __m256 high32;
-  };
-  struct {
-    __m128i xmms[4];
-  };
-  float floats[XE_HOST_CACHE_LINE_SIZE / sizeof(float)];
-};
-XE_FORCEINLINE
-static void WriteLineNT(CacheLine* XE_RESTRICT destination,
-                        const CacheLine* XE_RESTRICT source) {
-  assert_true((reinterpret_cast<uintptr_t>(destination) & 63ULL) == 0);
-  __m256 low = _mm256_loadu_ps(&source->floats[0]);
-  __m256 high = _mm256_loadu_ps(&source->floats[8]);
-  _mm256_stream_ps(&destination->floats[0], low);
-  _mm256_stream_ps(&destination->floats[8], high);
-}
-
-XE_FORCEINLINE
-static void ReadLineNT(CacheLine* XE_RESTRICT destination,
-                       const CacheLine* XE_RESTRICT source) {
-  assert_true((reinterpret_cast<uintptr_t>(source) & 63ULL) == 0);
-
-  __m128i first = _mm_stream_load_si128((__m128i*)&source->xmms[0]);
-  __m128i second = _mm_stream_load_si128((__m128i*)&source->xmms[1]);
-  __m128i third = _mm_stream_load_si128((__m128i*)&source->xmms[2]);
-  __m128i fourth = _mm_stream_load_si128((__m128i*)&source->xmms[3]);
-
-  destination->xmms[0] = first;
-  destination->xmms[1] = second;
-  destination->xmms[2] = third;
-  destination->xmms[3] = fourth;
-}
-XE_FORCEINLINE
-static void ReadLine(CacheLine* XE_RESTRICT destination,
-                     const CacheLine* XE_RESTRICT source) {
-  assert_true((reinterpret_cast<uintptr_t>(source) & 63ULL) == 0);
-  __m256 low = _mm256_loadu_ps(&source->floats[0]);
-  __m256 high = _mm256_loadu_ps(&source->floats[8]);
-  _mm256_storeu_ps(&destination->floats[0], low);
-  _mm256_storeu_ps(&destination->floats[8], high);
-}
-XE_FORCEINLINE
-static void WriteLine(CacheLine* XE_RESTRICT destination,
-                      const CacheLine* XE_RESTRICT source) {
-  assert_true((reinterpret_cast<uintptr_t>(destination) & 63ULL) == 0);
-  __m256 low = _mm256_loadu_ps(&source->floats[0]);
-  __m256 high = _mm256_loadu_ps(&source->floats[8]);
-  _mm256_storeu_ps(&destination->floats[0], low);
-  _mm256_storeu_ps(&destination->floats[8], high);
-}
-
-XE_FORCEINLINE
-static void WriteFence() { _mm_sfence(); }
-XE_FORCEINLINE
-static void ReadFence() { _mm_lfence(); }
-XE_FORCEINLINE
-static void ReadWriteFence() { _mm_mfence(); }
-
-#else
-union alignas(XE_HOST_CACHE_LINE_SIZE) CacheLine {
-  uint8_t bvals[XE_HOST_CACHE_LINE_SIZE];
-};
-XE_FORCEINLINE
-static void WriteLineNT(CacheLine* destination, const CacheLine* source) {
-  memcpy(destination, source, XE_HOST_CACHE_LINE_SIZE);
-}
-
-XE_FORCEINLINE
-static void ReadLineNT(CacheLine* destination, const CacheLine* source) {
-  memcpy(destination, source, XE_HOST_CACHE_LINE_SIZE);
-}
-XE_FORCEINLINE
-static void WriteLine(CacheLine* destination, const CacheLine* source) {
-  memcpy(destination, source, XE_HOST_CACHE_LINE_SIZE);
-}
-XE_FORCEINLINE
-static void ReadLine(CacheLine* destination, const CacheLine* source) {
-  memcpy(destination, source, XE_HOST_CACHE_LINE_SIZE);
-}
-
-XE_FORCEINLINE
-static void WriteFence() {}
-XE_FORCEINLINE
-static void ReadFence() {}
-XE_FORCEINLINE
-static void ReadWriteFence() {}
-#endif
 }  // namespace swcache
 
 template <unsigned Size>

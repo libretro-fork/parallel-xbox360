@@ -41,9 +41,9 @@ static void* AllocateContext() {
     uintptr_t context_pre =
         ((static_cast<uint64_t>(pos32) << 32) | 0xE0000000) - granularity;
 
-    void* p = memory::AllocFixed(
-        (void*)context_pre, granularity + sizeof(ppc::PPCContext),
-        memory::AllocationType::kReserveCommit, memory::PageAccess::kReadWrite);
+    void* p = xe_host_memory_allocate((void*)context_pre,
+                                      granularity + sizeof(ppc::PPCContext),
+                                      XE_HOST_PAGE_WRITE);
     if (p) {
       return reinterpret_cast<char*>(p) +
              granularity;  // now we have a ctx ptr with the e0 constant in low,
@@ -59,8 +59,8 @@ static void FreeContext(void* ctx) {
   size_t granularity = xe::memory::allocation_granularity();
   char* true_start_of_ctx =
       &reinterpret_cast<char*>(ctx)[-static_cast<ptrdiff_t>(granularity)];
-  memory::DeallocFixed(true_start_of_ctx, granularity + sizeof(ppc::PPCContext),
-                       memory::DeallocationType::kRelease);
+  xe_host_memory_release(true_start_of_ctx,
+                         granularity + sizeof(ppc::PPCContext));
 }
 
 ThreadState::ThreadState(Processor* processor, uint32_t thread_id,

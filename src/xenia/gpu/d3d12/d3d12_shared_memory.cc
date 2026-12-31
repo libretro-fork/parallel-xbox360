@@ -162,9 +162,8 @@ bool D3D12SharedMemory::ImportGuestRamHeap(void*& out_view,
   // backing) while isolating protection (per-view PTEs).
   const size_t physical_offset =
       size_t(memory().physical_membase() - memory().virtual_membase());
-  void* view = xe::memory::MapFileView(
-      memory().mapping_handle(), nullptr, kBufferSize,
-      xe::memory::PageAccess::kReadWrite, physical_offset);
+  void* view = xe_host_view_map(memory().mapping_handle(), nullptr, kBufferSize,
+                                XE_HOST_PAGE_WRITE, physical_offset);
   if (view == nullptr) {
     XELOGI(
         "Shared memory host import: failed to map a dedicated guest RAM view");
@@ -183,7 +182,7 @@ bool D3D12SharedMemory::ImportGuestRamHeap(void*& out_view,
         "Shared memory host import: OpenExistingHeapFromAddress failed "
         "(0x{:08X})",
         static_cast<uint32_t>(hr));
-    xe::memory::UnmapFileView(memory().mapping_handle(), view, kBufferSize);
+    xe_host_view_unmap(view, kBufferSize);
     return false;
   }
 
@@ -235,7 +234,7 @@ void D3D12SharedMemory::TryInitializeHostBuffer() {
            static_cast<uint32_t>(hr));
     host_buffer_ = nullptr;
     heap->Release();
-    xe::memory::UnmapFileView(memory().mapping_handle(), view, kBufferSize);
+    xe_host_view_unmap(view, kBufferSize);
     return;
   }
   host_buffer_->SetName(L"Shared Memory Host Buffer");
@@ -272,7 +271,7 @@ bool D3D12SharedMemory::TryInitializeZeroCopy() {
            static_cast<uint32_t>(hr));
     buffer_ = nullptr;
     heap->Release();
-    xe::memory::UnmapFileView(memory().mapping_handle(), view, kBufferSize);
+    xe_host_view_unmap(view, kBufferSize);
     return false;
   }
   buffer_->SetName(L"Shared Memory Buffer (zero-copy)");
@@ -300,8 +299,7 @@ void D3D12SharedMemory::Shutdown(bool from_destructor) {
   host_buffer_gpu_address_ = 0;
   zero_copy_ = false;
   if (host_buffer_view_ != nullptr) {
-    xe::memory::UnmapFileView(memory().mapping_handle(), host_buffer_view_,
-                              kBufferSize);
+    xe_host_view_unmap(host_buffer_view_, kBufferSize);
     host_buffer_view_ = nullptr;
   }
 
@@ -536,11 +534,10 @@ bool D3D12SharedMemory::UploadRanges(
                      uint32_t(upload_buffer_size), false);
 
       if (upload_buffer_size < (1ULL << 32) && upload_buffer_size > 8192) {
-        memory::vastcpy(
+        xe_copy_streamed(
             upload_buffer_mapping,
             memory().TranslatePhysical(upload_range_start << page_size_log2()),
             static_cast<uint32_t>(upload_buffer_size));
-        swcache::WriteFence();
       } else {
         std::memcpy(
             upload_buffer_mapping,

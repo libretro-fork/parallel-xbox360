@@ -45,9 +45,9 @@ bool SharedMemory::InitializeCommon() {
   num_system_page_flags_ = static_cast<uint32_t>(num_system_page_flags_entries);
 
   // Two flag arrays (valid, valid_and_gpu_written), 8 bytes per 64-page entry.
-  uint64_t* system_page_flags_base = (uint64_t*)memory::AllocFixed(
+  uint64_t* system_page_flags_base = (uint64_t*)xe_host_memory_allocate(
       nullptr, num_system_page_flags_ * 2 * sizeof(uint64_t),
-      memory::AllocationType::kReserveCommit, memory::PageAccess::kReadWrite);
+      XE_HOST_PAGE_WRITE);
 
   if (!system_page_flags_base) {
     XELOGE("SharedMemory: Failed to allocate system page flags");
@@ -100,8 +100,8 @@ void SharedMemory::ShutdownCommon() {
 
   // One AllocFixed backs both flag arrays; valid_ is its base pointer.
   if (system_page_flags_valid_) {
-    memory::DeallocFixed((void*)system_page_flags_valid_, 0,
-                         memory::DeallocationType::kRelease);
+    xe_host_memory_release((void*)system_page_flags_valid_,
+                           num_system_page_flags_ * 2 * sizeof(uint64_t));
     system_page_flags_valid_ = nullptr;
   }
 

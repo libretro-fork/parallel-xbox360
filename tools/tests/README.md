@@ -521,6 +521,12 @@ and what is there no more or not empty. It also removes trees with links in them
 and asks for the space there is. `core_path_test.c` takes paths apart, with those
 only Windows has. `core_mapped_file_test.c` maps parts of a file from offsets on
 and off every boundary, writes through one, and makes the file longer and shorter.
+`core_host_memory_test.c` does the same with pages: where there is no room, what
+protection does to which of them, code written in one view and run in another, and
+views of a page each. `core_byte_copy_test.c` holds the copies of `core_byte_copy.h`
+against one byte at a time, from and to every place in a line and up to pages that
+are not there, and `core_register_writes_test.c` runs of GPU registers against each
+by itself.
 `core_dir_list_test.c` lists a directory it makes: order, sizes, times, links and 400
 long names. `core_ready_list_test.c` holds `core_ready_list.h` against plain arrays through 100000
 changes.

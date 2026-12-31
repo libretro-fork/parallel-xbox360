@@ -23,6 +23,8 @@ static std::vector<Load> loads;
 static unsigned swaps;
 
 static bool past_registers;
+struct Written { int kind; uint32_t first, count; };
+static std::vector<Written> written;
 
 // The host GPU's side of the queries. The samples each draw passes with, what
 // became of the draws, and the segments it has not answered.
@@ -88,7 +90,7 @@ class TestProcessor final : public CommandProcessor {
     drawn.push_back(survey ? kSurvey : IsVIZPredicated() ? kPredicated : kAll);
     return true;
   }
-  // D3D12's writers of many registers look at none of their numbers.
+  // Those of many registers look at none of their numbers.
   static void Watch(uint32_t index, uint32_t count) {
     if (index > RegisterFile::kRegisterCount || count > RegisterFile::kRegisterCount - index)
       past_registers = true;
@@ -97,9 +99,12 @@ class TestProcessor final : public CommandProcessor {
     Watch(index, 1);
     CommandProcessor::WriteRegister(index, value);
   }
-  void WriteRegistersFromMem(uint32_t index, uint32_t* words, uint32_t count) override {
+  void WriteRegistersFromMem(uint32_t index, const void* words, uint32_t count) {
     Watch(index, count);
     CommandProcessor::WriteRegistersFromMem(index, words, count);
+  }
+  void OnRegistersWritten(int kind, uint32_t first, uint32_t count) override {
+    written.push_back({kind, first, count});
   }
   void WriteRegisterRangeFromRing(xe::RingBuffer* from, uint32_t index, uint32_t count) override {
     Watch(index, count);
@@ -207,6 +212,62 @@ static void TestRegisters() {
   // And one that is all there.
   CHECK(RunMarked({Packet3(0x2D, 3), 0x10, 21, 22}));
   CHECK(gpu->register_file()->values[0x4010] == 21 && gpu->register_file()->values[0x4011] == 22);
+}
+
+// Many at once, over the bounds of what is told of them.
+static void TestRegisterRuns() {
+  // The numbers in core_register_writes.h.
+  CHECK(xe_register_ranges[0].first == XE_GPU_REG_SCRATCH_REG0 && xe_register_ranges[0].last == XE_GPU_REG_SCRATCH_REG7);
+  for (const uint32_t index : {XE_GPU_REG_COHER_STATUS_HOST, XE_GPU_REG_DC_LUT_RW_INDEX, XE_GPU_REG_DC_LUT_SEQ_COLOR,
+                               XE_GPU_REG_DC_LUT_PWL_DATA, XE_GPU_REG_DC_LUT_30_COLOR})
+    CHECK(xe_register_kind(index) == XE_REGISTER_ACTS);
+  for (const uint32_t index : {XE_GPU_REG_VGT_MAX_VTX_INDX, XE_GPU_REG_VGT_MIN_VTX_INDX, XE_GPU_REG_VGT_INDX_OFFSET,
+                               XE_GPU_REG_VGT_DMA_SIZE, XE_GPU_REG_VGT_HOS_MAX_TESS_LEVEL, XE_GPU_REG_PA_CL_CLIP_CNTL,
+                               XE_GPU_REG_VGT_HOS_MIN_TESS_LEVEL, XE_GPU_REG_PA_CL_UCP_0_X, XE_GPU_REG_PA_CL_UCP_5_W})
+    CHECK(xe_register_kind(index) == XE_REGISTER_SYSTEM);
+  CHECK(XE_GPU_REG_SHADER_CONSTANT_000_X == XE_REGISTER_FLOATS_FIRST &&
+        xe_register_kind(XE_GPU_REG_SHADER_CONSTANT_511_W) == XE_REGISTER_FLOATS);
+  CHECK(XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 == XE_REGISTER_FETCH_FIRST &&
+        xe_register_kind(XE_GPU_REG_SHADER_CONSTANT_FETCH_31_5) == XE_REGISTER_FETCH);
+  CHECK(xe_register_kind(XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031) == XE_REGISTER_FLAGS &&
+        xe_register_kind(XE_GPU_REG_SHADER_CONSTANT_LOOP_31) == XE_REGISTER_FLAGS);
+
+  uint32_t* const values = gpu->register_file()->values;
+  // The scratch registers with one on each side, the first of them written on
+  // to memory. What is after them stays.
+  std::memset(Physical(memory + 0x80), 0, 0x20);
+  CHECK(RunMarked({Packet3(0x55, 2), XE_GPU_REG_SCRATCH_ADDR, memory + 0x80}));
+  CHECK(RunMarked({Packet3(0x55, 2), XE_GPU_REG_SCRATCH_UMSK, 1}));
+  values[0x580] = values[0x581] = 77;
+  CHECK(RunMarked({8u << 16 | 0x577, 1, 2, 3, 4, 5, 6, 7, 8, 9}));
+  for (uint32_t i = 0; i < 9; ++i) CHECK(values[0x577 + i] == i + 1);
+  CHECK(Read(memory + 0x80) == 2 && !Read(memory + 0x84));
+  CHECK(values[0x580] == 77 && values[0x581] == 77);
+  CHECK(RunMarked({9u << 16 | 0x577, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) && values[0x580] == 10 && values[0x581] == 77);
+  CHECK(RunMarked({Packet3(0x55, 2), XE_GPU_REG_SCRATCH_UMSK, 0}));
+
+  // Two float constants' last registers and two fetch constants' first, in the
+  // ring and over its end, and out of memory.
+  for (int way = 0; way < 2; ++way) {
+    while (way && position != kRingWords - 5) CHECK(Run({0x80000000}));
+    values[0x4803] = 77;
+    written.clear();
+    CHECK(RunMarked({Packet3(0x55, 6), 0x47FE, 11, 12, 13, 14, 15}));
+    for (uint32_t i = 0; i < 5; ++i) CHECK(values[0x47FE + i] == 11 + i);
+    CHECK(values[0x4803] == 77);
+    uint32_t next = 0x47FE;
+    for (const Written& run : written) {
+      CHECK(run.first == next && run.kind == (next < 0x4800 ? XE_REGISTER_FLOATS : XE_REGISTER_FETCH));
+      next += run.count;
+    }
+    CHECK(next == 0x4803);
+  }
+  for (uint32_t i = 0; i < 12; ++i) Write(memory + 0x80 + i * 4, 100 + i);
+  written.clear();
+  CHECK(RunMarked({Packet3(0x2F, 3), memory + 0x80, 0x20, 12}));
+  CHECK(written.size() == 1 && written[0].first == 0x4020 && written[0].count == 12);
+  for (uint32_t i = 0; i < 12; ++i) CHECK(values[0x4020 + i] == 100 + i);
+  CHECK(!past_registers);
 }
 
 static void TestShaders() {
@@ -416,6 +477,7 @@ static void Test(const fs::path&) {
   graphics.InitializeRingBuffer(ring, 7);  // 2^7 quadwords
   if (Group("lengths")) TestLengths();
   if (Group("registers")) TestRegisters();
+  if (Group("runs")) TestRegisterRuns();
   if (Group("shaders")) TestShaders();
   if (Group("indirect")) TestIndirect();
   if (Group("ring")) TestRing();

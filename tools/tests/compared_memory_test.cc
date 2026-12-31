@@ -1,6 +1,7 @@
 // SharedMemory over real guest memory and real faults, without a GPU: what a
 // draw reads is what the title wrote, however the pages are looked after, and a
 // page somebody watches is protected again.
+#include "host_access.h"
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -72,11 +73,8 @@ int Run() {
   uint32_t batch = 0, frame = 0;
   // Whether a write to the page would fault.
   auto is_protected = [&](uint32_t index) {
-    size_t length = page;
-    xe::memory::PageAccess access;
-    return !xe::memory::QueryProtect(
-               const_cast<uint8_t*>(title) + index * page, length, access) ||
-           access != xe::memory::PageAccess::kReadWrite;
+    return host_access(const_cast<uint8_t*>(title) + index * page) !=
+           XE_HOST_PAGE_WRITE;
   };
   auto draw = [&](uint32_t first, uint32_t count) {
     const uint32_t start = physical + first * page, length = count * page;
@@ -185,12 +183,7 @@ int Run() {
   CHECK(heap->Protect(address + page, page, read_write));
   CHECK(hits == 1 && !is_protected(1) && is_protected(2));
   CHECK(!shared.IsRangeValid(physical + page, page));
-  {
-    size_t length = page;
-    xe::memory::PageAccess access;
-    CHECK(xe::memory::QueryProtect(alias + page, length, access));
-    CHECK(access == xe::memory::PageAccess::kReadOnly);
-  }
+  CHECK(host_access(alias + page) == XE_HOST_PAGE_READ);
   CHECK(xe::memory::Protect(alias + page, page,
                             xe::memory::PageAccess::kReadWrite));
   title[page + 9] ^= 0xFF;

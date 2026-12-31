@@ -33,10 +33,7 @@ Shader::Shader(xenos::ShaderType shader_type, uint64_t ucode_data_hash,
   if (!ucode_data_.Allocate(ucode_dword_count)) throw std::bad_alloc();
   if (!ucode_dword_count) return;
   if (std::endian::native != ucode_source_endian) {
-    // This kernel accepts aligned input too and selects AVX2 where available.
-    // The generic dispatch otherwise sends aligned snapshots to the SSE loop.
-    xe::copy_and_swap_32_unaligned(ucode_data_.data(), ucode_dwords,
-                                   ucode_dword_count);
+    xe_copy_swap32(ucode_data_.data(), ucode_dwords, ucode_dword_count);
   } else {
     std::memcpy(ucode_data_.data(), ucode_dwords,
                 sizeof(uint32_t) * ucode_dword_count);

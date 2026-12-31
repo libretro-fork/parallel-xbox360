@@ -82,16 +82,15 @@ GraphicsSystem::GraphicsSystem() {
      [](void* p) noexcept {auto* cp=static_cast<GraphicsSystem*>(p)->command_processor_.get();if(cp) cp->Resume();}}
   };
   if(!xe_state_control_init(&pause_control_,stages,2,this,nullptr)) throw std::bad_alloc();
-  register_file_ = reinterpret_cast<RegisterFile*>(memory::AllocFixed(
-      nullptr, sizeof(RegisterFile), memory::AllocationType::kReserveCommit,
-      memory::PageAccess::kReadWrite));
+  register_file_ = reinterpret_cast<RegisterFile*>(xe_host_memory_allocate(
+      nullptr, sizeof(RegisterFile), XE_HOST_PAGE_WRITE));
   if(!register_file_) throw std::bad_alloc();
 }
 
 GraphicsSystem::~GraphicsSystem() {
   xe_vblank_queue_free(vblank_queue_);
-  if(register_file_) memory::DeallocFixed(register_file_,sizeof(RegisterFile),
-      memory::DeallocationType::kRelease);
+  if (register_file_)
+    xe_host_memory_release(register_file_, sizeof(RegisterFile));
 }
 
 X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,

@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "libretro/core_register_writes.h"
 #include "libretro/core_gpu_tasks.h"
 #include "libretro/core_pause_gate.h"
 #include "libretro/core_pm4.h"
@@ -250,49 +251,16 @@ class CommandProcessor {
 
   virtual void WriteRegister(uint32_t index, uint32_t value);
 
-  // mem has big-endian register values
-  virtual void WriteRegistersFromMem(uint32_t start_index, uint32_t* base,
-                                     uint32_t num_registers);
-
-  virtual void WriteRegisterRangeFromRing(xe::RingBuffer* ring, uint32_t base,
-                                          uint32_t num_registers);
-
-  XE_NOINLINE
-  void WriteOneRegisterFromRing(
-      uint32_t base,
-      uint32_t
-          num_times);  // repeatedly write a value to one register, presumably a
-                       // register with special handling for writes
-
-  void WriteALURangeFromRing(xe::RingBuffer* ring, uint32_t base,
-                             uint32_t num_times);
-
-  void WriteFetchRangeFromRing(xe::RingBuffer* ring, uint32_t base,
-                               uint32_t num_times);
-
-  void WriteBoolRangeFromRing(xe::RingBuffer* ring, uint32_t base,
-                              uint32_t num_times);
-
-  void WriteLoopRangeFromRing(xe::RingBuffer* ring, uint32_t base,
-                              uint32_t num_times);
-
-  void WriteREGISTERSRangeFromRing(xe::RingBuffer* ring, uint32_t base,
-                                   uint32_t num_times);
-
-  void WriteALURangeFromMem(uint32_t start_index, uint32_t* base,
-                            uint32_t num_registers);
-
-  void WriteFetchRangeFromMem(uint32_t start_index, uint32_t* base,
-                              uint32_t num_registers);
-
-  void WriteBoolRangeFromMem(uint32_t start_index, uint32_t* base,
-                             uint32_t num_registers);
-
-  void WriteLoopRangeFromMem(uint32_t start_index, uint32_t* base,
-                             uint32_t num_registers);
-
-  void WriteREGISTERSRangeFromMem(uint32_t start_index, uint32_t* base,
-                                  uint32_t num_registers);
+  // |values| are the guest's.
+  void WriteRegistersFromMem(uint32_t index, const void* values,
+                             uint32_t count);
+  virtual void WriteRegisterRangeFromRing(xe::RingBuffer* ring, uint32_t index,
+                                          uint32_t count);
+  // All to the same register, one after another.
+  void WriteOneRegisterFromRing(uint32_t index, uint32_t count);
+  // Of one of the kinds in core_register_writes.h that are neither plain nor
+  // act by themselves, after they were written.
+  virtual void OnRegistersWritten(int kind, uint32_t first, uint32_t count) {}
 
   const reg::DC_LUT_30_COLOR* gamma_ramp_256_entry_table() const {
     return gamma_ramp_256_entry_table_;

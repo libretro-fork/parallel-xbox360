@@ -1,4 +1,5 @@
 /* Actual heap metadata and backing memory, without a renderer or guest workers. */
+#include "host_access.h"
 #include "xenia/memory.h"
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/logging.h"
@@ -58,10 +59,7 @@ int main(int argc,char**) {
     CHECK(memory.TranslateVirtual(virt)[i] == 0x37);
     CHECK(memory.TranslateVirtual(phys)[i] == 0xB6);
   }
-  size_t protected_length=4096;
-  xe::memory::PageAccess access;
-  CHECK(xe::memory::QueryProtect(memory.TranslateVirtual(virt+4096),protected_length,access));
-  CHECK(access==xe::memory::PageAccess::kReadOnly);
+  CHECK(host_access(memory.TranslateVirtual(virt+4096))==XE_HOST_PAGE_READ);
   memory.SystemHeapFree(virt);
   memory.SystemHeapFree(phys);
   std::free(bytes);

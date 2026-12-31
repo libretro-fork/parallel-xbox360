@@ -464,8 +464,8 @@ void VdSwap_entry(
   namespace xenos = xe::gpu::xenos;
 
   xenos::xe_gpu_texture_fetch_t gpu_fetch;
-  xe::copy_and_swap_32_unaligned(
-      &gpu_fetch, reinterpret_cast<uint32_t*>(fetch_ptr.host_address()), 6);
+  xe_copy_swap32(&gpu_fetch,
+                 reinterpret_cast<uint32_t*>(fetch_ptr.host_address()), 6);
 
   // The fetch constant passed is not a true GPU fetch constant, but rather, the
   // fetch constant stored in the Direct3D 9 texture header, which contains the

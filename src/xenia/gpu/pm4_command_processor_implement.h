@@ -1144,27 +1144,30 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_SET_CONSTANT(
 
   switch (type) {
     case 0:  // ALU
-      // index += 0x4000;
-      // COMMAND_PROCESSOR::WriteRegisterRangeFromRing( index, countm1);
-      COMMAND_PROCESSOR::WriteALURangeFromRing(&reader_, index, countm1);
+      COMMAND_PROCESSOR::WriteRegisterRangeFromRing(&reader_, 0x4000 + index,
+                                                    countm1);
       break;
     case 1:  // FETCH
 
-      COMMAND_PROCESSOR::WriteFetchRangeFromRing(&reader_, index, countm1);
+      COMMAND_PROCESSOR::WriteRegisterRangeFromRing(&reader_, 0x4800 + index,
+                                                    countm1);
 
       break;
     case 2:  // BOOL
-      COMMAND_PROCESSOR::WriteBoolRangeFromRing(&reader_, index, countm1);
+      COMMAND_PROCESSOR::WriteRegisterRangeFromRing(&reader_, 0x4900 + index,
+                                                    countm1);
 
       break;
     case 3:  // LOOP
 
-      COMMAND_PROCESSOR::WriteLoopRangeFromRing(&reader_, index, countm1);
+      COMMAND_PROCESSOR::WriteRegisterRangeFromRing(&reader_, 0x4908 + index,
+                                                    countm1);
 
       break;
     case 4:  // REGISTERS
 
-      COMMAND_PROCESSOR::WriteREGISTERSRangeFromRing(&reader_, index, countm1);
+      COMMAND_PROCESSOR::WriteRegisterRangeFromRing(&reader_, 0x2000 + index,
+                                                    countm1);
 
       break;
     default:
@@ -1216,31 +1219,30 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_LOAD_ALU_CONSTANT(
   if (!size_dwords) {
     return true;
   }
-  auto xlat_address = (uint32_t*)memory_->TranslatePhysical(address);
+  const uint8_t* xlat_address = memory_->TranslatePhysical(address);
 
   switch (type) {
     case 0:  // ALU
-      COMMAND_PROCESSOR::WriteALURangeFromMem(index, xlat_address, size_dwords);
+      COMMAND_PROCESSOR::WriteRegistersFromMem(0x4000 + index, xlat_address,
+                                               size_dwords);
 
       break;
     case 1:  // FETCH
-      COMMAND_PROCESSOR::WriteFetchRangeFromMem(index, xlat_address,
-                                                size_dwords);
+      COMMAND_PROCESSOR::WriteRegistersFromMem(0x4800 + index, xlat_address,
+                                               size_dwords);
       break;
     case 2:  // BOOL
-      COMMAND_PROCESSOR::WriteBoolRangeFromMem(index, xlat_address,
+      COMMAND_PROCESSOR::WriteRegistersFromMem(0x4900 + index, xlat_address,
                                                size_dwords);
       break;
     case 3:  // LOOP
-      COMMAND_PROCESSOR::WriteLoopRangeFromMem(index, xlat_address,
+      COMMAND_PROCESSOR::WriteRegistersFromMem(0x4908 + index, xlat_address,
                                                size_dwords);
 
       break;
     case 4:  // REGISTERS
-      // chrispy: todo, REGISTERS cannot write any special regs, so optimize for
-      // that
-      COMMAND_PROCESSOR::WriteREGISTERSRangeFromMem(index, xlat_address,
-                                                    size_dwords);
+      COMMAND_PROCESSOR::WriteRegistersFromMem(0x2000 + index, xlat_address,
+                                               size_dwords);
       break;
     default:
       assert_always();

@@ -149,14 +149,14 @@ Memory::~Memory() {
   }
 
   // Unmap all views and close mapping.
-  if (mapping_ != xe::memory::kFileMappingHandleInvalid) {
+  if (mapping_ != XE_HOST_SHARED_NONE) {
     FlushUserPageTable();
     std::free(user_pages_);
     user_pages_ = nullptr;
     UnmapViews();
-    xe::memory::CloseFileMappingHandle(mapping_);
+    xe_host_shared_close(mapping_);
     mapping_base_ = nullptr;
-    mapping_ = xe::memory::kFileMappingHandleInvalid;
+    mapping_ = XE_HOST_SHARED_NONE;
   }
 
   virtual_membase_ = nullptr;
@@ -171,10 +171,8 @@ bool Memory::Initialize() {
   const size_t mapping_size =
       xe::round_up(0x120000000ull + system_allocation_granularity_,
                    system_allocation_granularity_);
-  mapping_ = xe::memory::CreateFileMappingHandle(
-      fmt::format("xenia_memory_{}", xe_clock_ns()).c_str(), mapping_size,
-      xe::memory::PageAccess::kReadWrite, false);
-  if (mapping_ == xe::memory::kFileMappingHandleInvalid) {
+  mapping_ = xe_host_shared_create(mapping_size, 0);
+  if (mapping_ == XE_HOST_SHARED_NONE) {
     XELOGE("Unable to reserve the 4gb guest address space.");
     assert_always();
     return false;
@@ -283,9 +281,8 @@ bool Memory::Initialize() {
   // That's why we're commiting whole physical memory range and deal with
   // allocations issues on custom page protection level.
   // Commit the entire 512MB physical memory range
-  xe::memory::AllocFixed(heaps_.physical.TranslateRelative(0x01000000),
-                         0x1F000000, xe::memory::AllocationType::kCommit,
-                         xe::memory::PageAccess::kReadWrite);
+  xe::memory::Commit(heaps_.physical.TranslateRelative(0x01000000), 0x1F000000,
+                     xe::memory::PageAccess::kReadWrite);
 
   // Add handlers for MMIO.
   mmio_handler_ = cpu::MMIOHandler::Install(
@@ -441,11 +438,10 @@ int Memory::MapViews(uint8_t* mapping_base) {
   // side if system allocation granularity is bigger than 4 KB.
   uint64_t granularity_mask = ~uint64_t(system_allocation_granularity_ - 1);
   for (size_t n = 0; n < xe::countof(map_info); n++) {
-    views_.all_views[n] = reinterpret_cast<uint8_t*>(xe::memory::MapFileView(
+    views_.all_views[n] = reinterpret_cast<uint8_t*>(xe_host_view_map(
         mapping_, mapping_base + map_info[n].virtual_address_start,
         map_info[n].virtual_address_end - map_info[n].virtual_address_start + 1,
-        xe::memory::PageAccess::kReadWrite,
-        map_info[n].target_address & granularity_mask));
+        XE_HOST_PAGE_WRITE, map_info[n].target_address & granularity_mask));
     if (!views_.all_views[n]) {
       // Failed, so bail and try again.
       UnmapViews();
@@ -460,7 +456,7 @@ void Memory::UnmapViews() {
     if (views_.all_views[n]) {
       size_t length = map_info[n].virtual_address_end -
                       map_info[n].virtual_address_start + 1;
-      xe::memory::UnmapFileView(mapping_, views_.all_views[n], length);
+      xe_host_view_unmap(views_.all_views[n], length);
     }
   }
 }
@@ -521,14 +517,11 @@ bool Memory::ClaimUserWindow(uint8_t* user_membase) {
   // TODO(has207): the window is released again and another allocation can land
   // in a page that hasn't faulted in yet. Holding it needs placeholders on
   // Windows and a PROT_NONE reservation that views replace on POSIX.
-  void* window = xe::memory::AllocFixed(user_membase, 0x100000000ull,
-                                        xe::memory::AllocationType::kReserve,
-                                        xe::memory::PageAccess::kNoAccess);
+  void* window = xe_host_memory_reserve(user_membase, 0x100000000ull);
   if (!window) {
     return false;
   }
-  return xe::memory::DeallocFixed(window, 0,
-                                  xe::memory::DeallocationType::kRelease);
+  return xe_host_memory_release(window, 0x100000000ull);
 }
 
 // clang does not like non-standard layout offsetof
@@ -691,9 +684,8 @@ bool Memory::AddVirtualMappedRange(uint32_t virtual_address, uint32_t mask,
                                    uint32_t size, void* context,
                                    cpu::MMIOReadCallback read_callback,
                                    cpu::MMIOWriteCallback write_callback) {
-  if (!xe::memory::AllocFixed(TranslateVirtual(virtual_address), size,
-                              xe::memory::AllocationType::kCommit,
-                              xe::memory::PageAccess::kNoAccess)) {
+  if (!xe::memory::Commit(TranslateVirtual(virtual_address), size,
+                          xe::memory::PageAccess::kNoAccess)) {
     XELOGE("Unable to map range; commit/protect failed");
     return false;
   }
@@ -754,7 +746,7 @@ bool Memory::AccessViolationCallback(
       SetUserAllowedAccess(piece, xe::memory::PageAccess::kReadWrite);
       xe::memory::Protect(
           user_virtual_membase() + size_t(piece) * kUserSmallPageSize,
-          kUserSmallPageSize, UserPieceAccess(piece), nullptr);
+          kUserSmallPageSize, UserPieceAccess(piece));
       return true;
     }
     if (is_write && TriggerUserWriteWatch(window_offset)) {
@@ -822,9 +814,8 @@ bool Memory::AccessViolationCallback(
     // The 0xE0000000 alias sits at a host offset from its guest address, so
     // translate through the heap rather than the plain virtual membase.
     uint8_t* host_block = heap->TranslateRelative(block - heap->heap_base());
-    if (xe::memory::AllocFixed(host_block, size,
-                               xe::memory::AllocationType::kCommit,
-                               xe::memory::PageAccess::kReadWrite)) {
+    if (xe::memory::Commit(host_block, size,
+                           xe::memory::PageAccess::kReadWrite)) {
       // Under the global lock, so a plain counter is fine.
       static uint32_t backed_count = 0;
       if (xe::is_pow2(++backed_count)) {
@@ -1202,20 +1193,19 @@ bool Memory::MapUserPage(uint32_t window_offset, bool allow_fallback) {
     }
   }
   // Read-write, then protected to what the entry and write watches allow.
-  auto view = reinterpret_cast<uint8_t*>(xe::memory::MapFileView(
+  auto view = reinterpret_cast<uint8_t*>(xe_host_view_map(
       mapping_, user_virtual_membase() + window_page, kUserPageSize,
-      xe::memory::PageAccess::kReadWrite,
+      XE_HOST_PAGE_WRITE,
       file_offset & ~uint64_t(system_allocation_granularity_ - 1)));
   if (!view) {
     XELOGE("Memory: unable to show user mode page {:08X}", page);
     return false;
   }
   // The mapping is SEC_RESERVE, so an uncommitted page faults regardless.
-  if (!xe::memory::AllocFixed(view, kUserPageSize,
-                              xe::memory::AllocationType::kCommit,
-                              xe::memory::PageAccess::kReadWrite)) {
+  if (!xe::memory::Commit(view, kUserPageSize,
+                          xe::memory::PageAccess::kReadWrite)) {
     XELOGE("Memory: unable to commit user mode page {:08X}", page);
-    xe::memory::UnmapFileView(mapping_, view, kUserPageSize);
+    xe_host_view_unmap(view, kUserPageSize);
     return false;
   }
   xe_user_page_map(user_pages_, index, false);
@@ -1237,7 +1227,7 @@ bool Memory::SplitUserPage(uint32_t index) {
   if (system_page_size_ != kUserSmallPageSize) {
     return false;
   }
-  if (!xe::memory::ReserveFileViewPages(
+  if (!xe_host_view_pages_reserve(
           user_virtual_membase() + size_t(index) * kUserPageSize,
           kUserPageSize)) {
     static bool reported = false;
@@ -1306,16 +1296,15 @@ bool Memory::MapUserPiece(uint32_t piece, bool allow_fallback) {
           user_address, unmapped_count);
     }
   }
-  auto view = reinterpret_cast<uint8_t*>(xe::memory::MapFileViewPages(
-      mapping_, user_virtual_membase() + window_offset, kUserSmallPageSize,
-      xe::memory::PageAccess::kReadWrite, file_offset));
+  auto view = reinterpret_cast<uint8_t*>(
+      xe_host_view_page_map(mapping_, user_virtual_membase() + window_offset,
+                            XE_HOST_PAGE_WRITE, file_offset));
   if (!view) {
     XELOGE("Memory: unable to show user mode address {:08X}", user_address);
     return false;
   }
-  if (!xe::memory::AllocFixed(view, kUserSmallPageSize,
-                              xe::memory::AllocationType::kCommit,
-                              xe::memory::PageAccess::kReadWrite)) {
+  if (!xe::memory::Commit(view, kUserSmallPageSize,
+                          xe::memory::PageAccess::kReadWrite)) {
     XELOGE("Memory: unable to commit user mode address {:08X}", user_address);
     return false;
   }
@@ -1404,7 +1393,7 @@ void Memory::ProtectUserPieces(uint32_t first_piece, uint32_t count) {
     if (access != xe::memory::PageAccess::kReadWrite) {
       xe::memory::Protect(
           user_membase + size_t(first_piece + i) * kUserSmallPageSize,
-          size_t(end - i) * kUserSmallPageSize, access, nullptr);
+          size_t(end - i) * kUserSmallPageSize, access);
     }
     i = end;
   }
@@ -1427,7 +1416,7 @@ void Memory::WatchUserWrites(uint32_t physical_address, uint32_t length) {
     xe_user_write_watch(user_pages_, physical_page, true);
     ForEachUserPieceShowing(physical_page, [&](uint32_t piece) {
       xe::memory::Protect(user_membase + size_t(piece) * kUserSmallPageSize,
-                          kUserSmallPageSize, UserPieceAccess(piece), nullptr);
+                          kUserSmallPageSize, UserPieceAccess(piece));
     });
   }
 }
@@ -1443,7 +1432,7 @@ bool Memory::TriggerUserWriteWatch(uint32_t window_offset) {
   uint8_t* user_membase = user_virtual_membase();
   ForEachUserPieceShowing(physical_page, [&](uint32_t piece) {
     xe::memory::Protect(user_membase + size_t(piece) * kUserSmallPageSize,
-                        kUserSmallPageSize, UserPieceAccess(piece), nullptr);
+                        kUserSmallPageSize, UserPieceAccess(piece));
   });
   for (auto callback : physical_memory_invalidation_callbacks_) {
     callback->first(callback->second, physical_page * kUserSmallPageSize,
@@ -1463,9 +1452,9 @@ void Memory::FlushUserPageTable() {
        ++index) {
     uint8_t* view = user_membase + size_t(index) * kUserPageSize;
     if (xe_user_page_is_split(user_pages_, index)) {
-      xe::memory::ReleaseFileViewPages(mapping_, view, kUserPageSize);
+      xe_host_view_pages_release(view, kUserPageSize);
     } else {
-      xe::memory::UnmapFileView(mapping_, view, kUserPageSize);
+      xe_host_view_unmap(view, kUserPageSize);
     }
     xe_user_page_unmap(user_pages_, index);
   }
@@ -1565,27 +1554,6 @@ bool Memory::Restore(ByteStream* stream) {
   for(i=0;i<9;++i) if(!heaps[i]->PrepareRestore(stream,i<5,&views[i])) return false;
   for(i=0;i<9;++i) if(!heaps[i]->RestorePrepared(views[i])) return false;
   return true;
-}
-
-uint32_t FromPageAccess(xe::memory::PageAccess protect) {
-  switch (protect) {
-    case memory::PageAccess::kNoAccess:
-      return kMemoryProtectNoAccess;
-    case memory::PageAccess::kReadOnly:
-      return kMemoryProtectRead;
-    case memory::PageAccess::kReadWrite:
-      return kMemoryProtectRead | kMemoryProtectWrite;
-    case memory::PageAccess::kExecuteReadOnly:
-      // Guest memory cannot be executable - this should never happen :)
-      assert_always();
-      return kMemoryProtectRead;
-    case memory::PageAccess::kExecuteReadWrite:
-      // Guest memory cannot be executable - this should never happen :)
-      assert_always();
-      return kMemoryProtectRead | kMemoryProtectWrite;
-  }
-
-  return kMemoryProtectNoAccess;
 }
 
 BaseHeap::BaseHeap()
@@ -1697,13 +1665,16 @@ bool BaseHeap::Save(ByteStream* stream, bool contents) {
       stream->Require(page_size_);
       void* addr = TranslateRelative(i * page_size_);
 
-      memory::PageAccess old_access;
-      if (!memory::Protect(addr, page_size_, memory::PageAccess::kReadOnly,
-                           &old_access)) return false;
+      if (!memory::Protect(addr, page_size_, memory::PageAccess::kReadOnly)) {
+        return false;
+      }
 
       stream->Write(addr, page_size_);
 
-      if (!memory::Protect(addr, page_size_, old_access, nullptr)) return false;
+      if (!ApplyHostProtect(uint32_t(i), uint32_t(i),
+                            xe_page_protect(table_.pages[i]))) {
+        return false;
+      }
     }
   }
 
@@ -1745,7 +1716,7 @@ bool BaseHeap::RestorePrepared(const xe_heap_state& view) {
     do { ++i; } while (i < table_.page_count &&
         (xe_page_state(table_.pages[i]) & kMemoryAllocationCommit) &&
         xe_page_protect(table_.pages[i]) == protect);
-    if (!ApplyHostProtect(first, i - 1, protect, nullptr)) return false;
+    if (!ApplyHostProtect(first, i - 1, protect)) return false;
   }
   return true;
 }
@@ -1931,18 +1902,14 @@ bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
 }
 
 bool BaseHeap::ApplyHostProtect(uint32_t start_page_number,
-                                uint32_t end_page_number, uint32_t protect,
-                                uint32_t* old_protect) {
+                                uint32_t end_page_number, uint32_t protect) {
   const uint32_t xe_page_size = static_cast<uint32_t>(xe::memory::page_size());
   const uint32_t page_size_mask = xe_page_size - 1;
   const uint32_t page_count = end_page_number - start_page_number + 1;
   const bool host_offset_aligned = (host_address_offset_ & page_size_mask) == 0;
 
   if (skip_host_protect_) {
-    // Host is pinned writable - report the tracked protection.
-    if (old_protect) {
-      *old_protect = xe_page_protect(table_.pages[start_page_number]);
-    }
+    // The host's stays writable.
     return true;
   }
 
@@ -1951,18 +1918,9 @@ bool BaseHeap::ApplyHostProtect(uint32_t start_page_number,
       (host_offset_aligned &&
        (((page_count << page_size_shift_) & page_size_mask) == 0) &&
        (((start_page_number << page_size_shift_) & page_size_mask) == 0))) {
-    memory::PageAccess old_protect_access;
-    if (!xe::memory::Protect(
-            TranslateRelative(start_page_number << page_size_shift_),
-            page_count << page_size_shift_, ToPageAccess(protect),
-            old_protect ? &old_protect_access : nullptr)) {
-      XELOGE("BaseHeap::Protect failed due to host VirtualProtect failure");
-      return false;
-    }
-    if (old_protect) {
-      *old_protect = FromPageAccess(old_protect_access);
-    }
-    return true;
+    return xe::memory::Protect(
+        TranslateRelative(start_page_number << page_size_shift_),
+        page_count << page_size_shift_, ToPageAccess(protect));
   }
 
   // If the host page size is larger than the guest page size, align protection
@@ -2014,19 +1972,13 @@ bool BaseHeap::ApplyHostProtect(uint32_t start_page_number,
       xe::memory::Protect(
           reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(membase_) +
                                   heap_base_ + host_offset),
-          xe_page_size, host_access, nullptr);
+          xe_page_size, host_access);
     }
 
-    if (old_protect) {
-      *old_protect = xe_page_protect(table_.pages[start_page_number]);
-    }
     return true;
   }
 
   XELOGW("BaseHeap::Protect: unaligned to host page size; skipping mprotect");
-  if (old_protect) {
-    *old_protect = xe_page_protect(table_.pages[start_page_number]);
-  }
 #if XE_PLATFORM_MAC
   return true;
 #else
@@ -2055,21 +2007,20 @@ bool BaseHeap::CommitHostPages(uint32_t start_page_number, uint32_t page_count,
   // protection of the guest pages sharing it.
   if (page_size_ >= xe_page_size &&
       (host_address_offset_ & page_size_mask) == 0) {
-    void* result = xe::memory::AllocFixed(
-        TranslateRelative(start_page_number * page_size_),
-        page_count * page_size_, xe::memory::AllocationType::kCommit,
-        ToPageAccess(protect));
-    if (!result) {
+    uint8_t* const host_pages =
+        TranslateRelative(start_page_number * page_size_);
+    if (!xe::memory::Commit(host_pages, page_count * page_size_,
+                            ToPageAccess(protect))) {
       return false;
     }
     if (cvars::scribble_heap && IsWritableProtect(protect)) {
-      RandomizeMemory(result, page_count * page_size_);
+      RandomizeMemory(host_pages, page_count * page_size_);
     }
     return true;
   }
 
   if (!ApplyHostProtect(start_page_number, start_page_number + page_count - 1,
-                        protect, nullptr)) {
+                        protect)) {
     return false;
   }
   if (cvars::scribble_heap && IsWritableProtect(protect)) {
@@ -2117,12 +2068,14 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
   }
   // Titles say that they are about to write, for each buffer they fill, where
   // they could all along. The host has to change nothing then.
-  if (HasAccess(first, last, ToPageAccess(protect))) {
-    if (old_protect) {
-      *old_protect = xe_page_protect(table_.pages[first]);
-    }
-  } else if (!ApplyHostProtect(first, last, protect, old_protect)) {
+  if (!HasAccess(first, last, ToPageAccess(protect)) &&
+      !ApplyHostProtect(first, last, protect)) {
     return false;
+  }
+  // What the title set there. The host's is another while a write is watched
+  // for, and has none of the guest's flags for the caches.
+  if (old_protect) {
+    *old_protect = xe_page_protect(table_.pages[first]);
   }
   xe_page_heap_protect(&table_, first, last, protect);
   return true;
@@ -2490,13 +2443,12 @@ bool PhysicalHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
                      is_writable, true);
   }
 
-  if (!parent_heap_->Protect(GetPhysicalAddress(address), size, protect,
-                             old_protect)) {
+  if (!parent_heap_->Protect(GetPhysicalAddress(address), size, protect)) {
     XELOGE("PhysicalHeap::Protect failed due to parent heap failure");
     return false;
   }
 
-  return BaseHeap::Protect(address, size, protect);
+  return BaseHeap::Protect(address, size, protect, old_protect);
 }
 
 bool PhysicalHeap::IsRangeUnallocated(uint32_t address, uint32_t size) {

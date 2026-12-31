@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- `NtProtectVirtualMemory` tells a title what the pages were in the title's own terms. It gave the core's, in which pages to read and write are a number that asks for pages to read alone, so a title that put back what it was told could not write there any more. A few bytes on both sides of a page's bound are both pages now, where the second was left as it was.
+  - What the pages were is what the title made them. Outside Windows it was read out of the host's list of all mappings, for each such call, and without the flags for the caches.
+- GPU registers that are written together are copied together on Vulkan too (`libretro/core_register_writes.h`), and both renderers have the same code for it. On Vulkan each went through three calls by itself.
+  - On D3D12 a write that went on from one kind of registers to the next took more than there was in the packet, and wrote it to the registers after the last.
+  - On D3D12 shader constants that were written in part, or from the vertex shader's on to the pixel shader's, could go unnoticed, and the shader kept the ones from before.
+- The host's pages are in C89 (`libretro/core_host_memory.h`), with one behavior on every host: reserved, committed, protected and shown at two addresses. It takes no lock and no memory of its own. Outside Windows every view and every reservation was in a list under a lock, also where a fault was being handled.
+- Copies that turn the guest's bytes round, and those past the caches, are in C89 (`libretro/core_byte_copy.h`), with AVX2 for all of them where there is it. Short ones take half the time.
 - A path of the host's is UTF-8 text everywhere in the core (`src/xenia/base/host_path.h`, on the C89 of `libretro/core_path.h`), and `std::filesystem` is gone from it.
   - On Windows a title that starts another of its executables does so from a folder with any name. The path was read in the system's code page there, and one with an accent or in Japanese led nowhere.
   - A slash or a backslash is the guest's in the guest's paths, and the host's rules are not applied to them.

@@ -104,21 +104,18 @@ class CodeCacheBase : public CodeCache {
  public:
   ~CodeCacheBase() override {
     if (indirection_table_base_) {
-      xe::memory::DeallocFixed(indirection_table_base_, kIndirectionTableSize,
-                               xe::memory::DeallocationType::kRelease);
+      xe_host_memory_release(indirection_table_base_, kIndirectionTableSize);
     }
-    if (mapping_ != xe::memory::kFileMappingHandleInvalid) {
+    if (mapping_ != XE_HOST_SHARED_NONE) {
       if (generated_code_write_base_ &&
           generated_code_write_base_ != generated_code_execute_base_) {
-        xe::memory::UnmapFileView(mapping_, generated_code_write_base_,
-                                  kGeneratedCodeSize);
+        xe_host_view_unmap(generated_code_write_base_, kGeneratedCodeSize);
       }
       if (generated_code_execute_base_) {
-        xe::memory::UnmapFileView(mapping_, generated_code_execute_base_,
-                                  kGeneratedCodeSize);
+        xe_host_view_unmap(generated_code_execute_base_, kGeneratedCodeSize);
       }
-      xe::memory::CloseFileMappingHandle(mapping_);
-      mapping_ = xe::memory::kFileMappingHandleInvalid;
+      xe_host_shared_close(mapping_);
+      mapping_ = XE_HOST_SHARED_NONE;
     }
   }
 
@@ -172,15 +169,13 @@ class CodeCacheBase : public CodeCache {
   // Virtual so that platform-specific derived classes (Win32/POSIX) can
   // override and chain up to add unwind registration.
   virtual bool Initialize() {
-    mapping_ = xe::memory::CreateFileMappingHandle(
-        fmt::format("xenia_code_cache_{}", xe_clock_ns()).c_str(),
-        kGeneratedCodeSize, xe::memory::PageAccess::kExecuteReadWrite, false);
-    if (mapping_ == xe::memory::kFileMappingHandleInvalid) {
+    mapping_ = xe_host_shared_create(kGeneratedCodeSize, 1);
+    if (mapping_ == XE_HOST_SHARED_NONE) {
       XELOGE("Unable to create code cache mmap");
       return false;
     }
 
-    const bool wx_preferred = xe::memory::IsWritableExecutableMemoryPreferred();
+    const bool wx_preferred = xe::memory::IsWritableExecutableMemorySupported();
 
     // Fast path: fixed-VA table + code cache, slots hold raw 32-bit targets.
     // Disabled on macOS x86_64 (Rosetta): shm+PROT_EXEC mapping appears to
@@ -191,25 +186,20 @@ class CodeCacheBase : public CodeCache {
     try_fast_indirection = false;
 #endif
     if (try_fast_indirection) {
-      indirection_table_base_ =
-          reinterpret_cast<uint8_t*>(xe::memory::AllocFixed(
-              reinterpret_cast<void*>(kIndirectionTableBase),
-              kIndirectionTableSize, xe::memory::AllocationType::kReserve,
-              xe::memory::PageAccess::kNoAccess));
+      indirection_table_base_ = reinterpret_cast<uint8_t*>(
+          xe_host_memory_reserve(reinterpret_cast<void*>(kIndirectionTableBase),
+                                 kIndirectionTableSize));
       if (indirection_table_base_) {
-        uint8_t* exec = reinterpret_cast<uint8_t*>(xe::memory::MapFileView(
+        uint8_t* exec = reinterpret_cast<uint8_t*>(xe_host_view_map(
             mapping_, reinterpret_cast<void*>(kGeneratedCodeExecuteBase),
             kGeneratedCodeSize,
-            wx_preferred ? xe::memory::PageAccess::kExecuteReadWrite
-                         : xe::memory::PageAccess::kExecuteReadOnly,
-            0));
+            wx_preferred ? XE_HOST_PAGE_WRITE_RUN : XE_HOST_PAGE_RUN, 0));
         uint8_t* write = exec;
         if (exec && !wx_preferred) {
-          write = reinterpret_cast<uint8_t*>(
-              xe::memory::MapFileView(mapping_, nullptr, kGeneratedCodeSize,
-                                      xe::memory::PageAccess::kReadWrite, 0));
+          write = reinterpret_cast<uint8_t*>(xe_host_view_map(
+              mapping_, nullptr, kGeneratedCodeSize, XE_HOST_PAGE_WRITE, 0));
           if (!write) {
-            xe::memory::UnmapFileView(mapping_, exec, kGeneratedCodeSize);
+            xe_host_view_unmap(exec, kGeneratedCodeSize);
             exec = nullptr;
           }
         }
@@ -222,17 +212,15 @@ class CodeCacheBase : public CodeCache {
           generated_code_map_.reserve(kMaximumFunctionCount);
           return true;
         }
-        xe::memory::DeallocFixed(indirection_table_base_, kIndirectionTableSize,
-                                 xe::memory::DeallocationType::kRelease);
+        xe_host_memory_release(indirection_table_base_, kIndirectionTableSize);
         indirection_table_base_ = nullptr;
       }
     }
 
     // Encoded path: OS-chosen allocation, slots hold rel32 + tagged external.
     encoded_indirection_ = true;
-    indirection_table_base_ = reinterpret_cast<uint8_t*>(xe::memory::AllocFixed(
-        nullptr, kIndirectionTableSize, xe::memory::AllocationType::kReserve,
-        xe::memory::PageAccess::kNoAccess));
+    indirection_table_base_ = reinterpret_cast<uint8_t*>(
+        xe_host_memory_reserve(nullptr, kIndirectionTableSize));
     if (!indirection_table_base_) {
       XELOGE("Unable to reserve indirection table at any address (size=0x{:X})",
              static_cast<uint64_t>(kIndirectionTableSize));
@@ -260,42 +248,37 @@ class CodeCacheBase : public CodeCache {
 #if XE_PLATFORM_MAC
       // macOS allows RWX only on anonymous MAP_JIT regions; the W^X gate
       // happens via pthread_jit_write_protect_np in PlaceGuestCode.
-      generated_code_execute_base_ = reinterpret_cast<uint8_t*>(
-          xe::memory::AllocFixed(nullptr, kGeneratedCodeSize,
-                                 xe::memory::AllocationType::kReserveCommit,
-                                 xe::memory::PageAccess::kExecuteReadWrite));
+      generated_code_execute_base_ =
+          reinterpret_cast<uint8_t*>(xe_host_memory_allocate(
+              nullptr, kGeneratedCodeSize, XE_HOST_PAGE_WRITE_RUN));
       generated_code_write_base_ = generated_code_execute_base_;
       // mmap maps the whole region RWX already. EnsureCommitted's mprotect
       // would fail with EACCES, macOS refuses it on MAP_JIT pages.
       generated_code_commit_mark_ = kGeneratedCodeSize;
 #else
       generated_code_execute_base_ =
-          reinterpret_cast<uint8_t*>(xe::memory::MapFileView(
+          reinterpret_cast<uint8_t*>(xe_host_view_map(
               mapping_, reinterpret_cast<void*>(kGeneratedCodeExecuteBase),
-              kGeneratedCodeSize, xe::memory::PageAccess::kExecuteReadWrite,
-              0));
+              kGeneratedCodeSize, XE_HOST_PAGE_WRITE_RUN, 0));
       if (!generated_code_execute_base_) {
-        generated_code_execute_base_ =
-            reinterpret_cast<uint8_t*>(xe::memory::MapFileView(
-                mapping_, nullptr, kGeneratedCodeSize,
-                xe::memory::PageAccess::kExecuteReadWrite, 0));
+        generated_code_execute_base_ = reinterpret_cast<uint8_t*>(
+            xe_host_view_map(mapping_, nullptr, kGeneratedCodeSize,
+                             XE_HOST_PAGE_WRITE_RUN, 0));
       }
       generated_code_write_base_ = generated_code_execute_base_;
 #endif
     } else {
       generated_code_execute_base_ =
-          reinterpret_cast<uint8_t*>(xe::memory::MapFileView(
+          reinterpret_cast<uint8_t*>(xe_host_view_map(
               mapping_, reinterpret_cast<void*>(kGeneratedCodeExecuteBase),
-              kGeneratedCodeSize, xe::memory::PageAccess::kExecuteReadOnly, 0));
+              kGeneratedCodeSize, XE_HOST_PAGE_RUN, 0));
       if (!generated_code_execute_base_) {
         generated_code_execute_base_ =
-            reinterpret_cast<uint8_t*>(xe::memory::MapFileView(
-                mapping_, nullptr, kGeneratedCodeSize,
-                xe::memory::PageAccess::kExecuteReadOnly, 0));
+            reinterpret_cast<uint8_t*>(xe_host_view_map(
+                mapping_, nullptr, kGeneratedCodeSize, XE_HOST_PAGE_RUN, 0));
       }
-      generated_code_write_base_ = reinterpret_cast<uint8_t*>(
-          xe::memory::MapFileView(mapping_, nullptr, kGeneratedCodeSize,
-                                  xe::memory::PageAccess::kReadWrite, 0));
+      generated_code_write_base_ = reinterpret_cast<uint8_t*>(xe_host_view_map(
+          mapping_, nullptr, kGeneratedCodeSize, XE_HOST_PAGE_WRITE, 0));
     }
     if (!generated_code_execute_base_ || !generated_code_write_base_) {
       XELOGE("Unable to allocate code cache generated code storage");
@@ -618,8 +601,7 @@ class CodeCacheBase : public CodeCache {
   void OnCodePlaced(uint32_t guest_address, GuestFunction* function_info,
                     void* code_execute_address, size_t code_size) {}
 
-  xe::memory::FileMappingHandle mapping_ =
-      xe::memory::kFileMappingHandleInvalid;
+  xe_host_shared mapping_ = XE_HOST_SHARED_NONE;
   xe::global_critical_region global_critical_region_;
   uint32_t indirection_default_value_ = 0xFEEDF00D;
   uint8_t* indirection_table_base_ = nullptr;
@@ -666,9 +648,8 @@ class CodeCacheBase : public CodeCache {
       const size_t offset = chunk * kIndirectionChunkSize;
       const size_t length =
           std::min(kIndirectionChunkSize, kIndirectionTableSize - offset);
-      if (!xe::memory::AllocFixed(indirection_table_base_ + offset, length,
-                                  xe::memory::AllocationType::kCommit,
-                                  xe::memory::PageAccess::kReadWrite)) {
+      if (!xe::memory::Commit(indirection_table_base_ + offset, length,
+                              xe::memory::PageAccess::kReadWrite)) {
         XELOGE("Unable to commit the indirection table chunk at 0x{:X}",
                offset);
         return false;
@@ -694,18 +675,17 @@ class CodeCacheBase : public CodeCache {
       if (high_mark <= old_commit_mark) {
         break;
       }
-      new_commit_mark = old_commit_mark + 16_MiB;
+      new_commit_mark =
+          std::min(old_commit_mark + 16_MiB, size_t(kGeneratedCodeSize));
+      const size_t length = new_commit_mark - old_commit_mark;
       if (generated_code_execute_base_ == generated_code_write_base_) {
-        xe::memory::AllocFixed(generated_code_execute_base_, new_commit_mark,
-                               xe::memory::AllocationType::kCommit,
-                               xe::memory::PageAccess::kExecuteReadWrite);
+        xe::memory::Commit(generated_code_execute_base_ + old_commit_mark,
+                           length, xe::memory::PageAccess::kExecuteReadWrite);
       } else {
-        xe::memory::AllocFixed(generated_code_execute_base_, new_commit_mark,
-                               xe::memory::AllocationType::kCommit,
-                               xe::memory::PageAccess::kExecuteReadOnly);
-        xe::memory::AllocFixed(generated_code_write_base_, new_commit_mark,
-                               xe::memory::AllocationType::kCommit,
-                               xe::memory::PageAccess::kReadWrite);
+        xe::memory::Commit(generated_code_execute_base_ + old_commit_mark,
+                           length, xe::memory::PageAccess::kExecuteReadOnly);
+        xe::memory::Commit(generated_code_write_base_ + old_commit_mark, length,
+                           xe::memory::PageAccess::kReadWrite);
       }
     } while (generated_code_commit_mark_.compare_exchange_weak(
         old_commit_mark, new_commit_mark));
