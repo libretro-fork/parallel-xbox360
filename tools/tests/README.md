@@ -283,8 +283,10 @@ covers `core_waitable.h`: events and semaphores waited for alone, any of
 several and all of several, two threads that take turns, 30,000 releases for
 four waiters of both kinds, a table where each guest needs two forks at once,
 events that are freed as soon as the wait is over, and waiters that have to
-sleep and not look again meanwhile. On Linux 400 threads are cancelled in a
-wait.
+sleep and not look again meanwhile, and 3,000 waits ended by an alert.
+`core_host_thread_test.c` covers `core_host_thread.h`: 600 threads held back or
+not that return or end themselves, 200 that nobody waits for, and one that is
+alerted 2,000 times.
 
 `core_dpc_queue_test.c`, run by the same scripts, covers `core_dpc_queue.h`:
 procedure calls queued once, in order and with their first arguments, taken
@@ -294,9 +296,8 @@ runs them, where every one queued ends once, and things due later.
 procedure call behind them.
 
 `host_thread_test.cc`, run by `run_host_thread_tests.sh` under both
-sanitizers, covers `xe::threading` as the platform has it: wait handles,
-timers set and gone while they run, and threads that are made suspended,
-suspended as they start, as they suspend themselves and anywhere else, waited for and ended in a wait. With `MEASURE=1` it
+sanitizers, covers `xe::threading` on top of those: wait handles, pulses,
+alertable waits, and threads that return, end themselves or throw. With `MEASURE=1` it
 prints what a signal takes. `CXX` may be MinGW's, with `RUN` to run it.
 
 `core_net_socket_test.c`, run by `run_net_socket_tests.sh` and `.cmd` under
@@ -475,7 +476,8 @@ sections that are entered before they are initialized. The eighth group has a na
 first handle is closed, one object given twice to a wait, listeners that are closed, and
 procedure calls taken back before they run. The last two have timers that come due
 and are set again, and host calls with three of the I/O workers held up. A number after the test's name runs one group.
-Group 13 has a wait, a delay and a timer last until a date.
+Group 13 has a wait, a delay and a timer last until a date, and group 14 an APC for a
+thread of the system's that is in a delay and in a wait.
 
 `run_guest_music_tests.sh` and `.cmd` send the music player's messages as a title
 does, with silent songs and a sound device that takes blocks when it is let: lists,

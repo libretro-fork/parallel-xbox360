@@ -41,12 +41,7 @@ class XTimer : public XObject {
   static void CancelAll();
 
  protected:
-  xe::threading::WaitHandle* GetWaitHandle() override {
-    if (signal_) {
-      return signal_.get();
-    }
-    return timer_.get();
-  }
+  xe::threading::WaitHandle* GetWaitHandle() override { return &signal_; }
 
  private:
   // Callers must cancel the host timer first.
@@ -54,10 +49,9 @@ class XTimer : public XObject {
   // On the timer queue's thread.
   void Expire();
 
-  std::unique_ptr<xe::threading::Timer> timer_;
-  // Guest scheduler only. Set by the expiry callback, so a waiter it wakes
-  // finds it signaled.
-  std::unique_ptr<xe::threading::Event> signal_;
+  xe::threading::TimerRef timer_;
+  // Set by the expiry, so a waiter it wakes finds it signaled.
+  xe::threading::Event signal_{true, false};
   std::mutex timer_lock_;
 
   // Reused across expiries like the KAPC a KTIMER embeds.

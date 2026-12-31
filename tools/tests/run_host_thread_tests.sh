@@ -32,7 +32,7 @@ for san in ${SANITIZER:--fsanitize=address,undefined -fsanitize=thread}; do
       $common/string/stdstring $common/encodings/encoding_utf \
       $common/streams/file_stream $common/vfs/vfs_implementation \
       $common/file/file_path $common/file/file_path_io $common/time/rtime \
-      $common/string/rstrtod libretro/core_clock libretro/core_waitable libretro/core_timer_queue \
+      $common/string/rstrtod libretro/core_clock libretro/core_waitable libretro/core_host_thread libretro/core_timer_queue \
       libretro/core_pause_gate; do
     object="$out/$(basename $file).o"
     ${CC:-cc} -w -O1 -g $san $flags -c $file.c -o "$object"

@@ -31,18 +31,14 @@ XFile::XFile(KernelState* kernel_state, vfs::File* file, bool synchronous,
       file_(file),
       is_synchronous_(synchronous),
       is_alertable_(alertable) {
-  async_event_ = threading::Event::CreateManualResetEvent(false);
-  assert_not_null(async_event_);
 }
 
 XFile::XFile() : XObject(kObjectType) {
-  async_event_ = threading::Event::CreateManualResetEvent(false);
-  assert_not_null(async_event_);
 }
 
 XFile::~XFile() {
   // TODO(benvanik): signal that the file is closing?
-  async_event_->Set();
+  async_event_.Set();
   for (CompletionPort* port = completion_ports_.load(); port;) {
     delete std::exchange(port, port->next);
   }
@@ -550,7 +546,7 @@ void XFile::NotifyCompletion(X_STATUS status, uint32_t num_bytes,
   notify.num_bytes = num_bytes;
   notify.status = status;
   NotifyIOCompletionPorts(notify);
-  async_event_->Set();
+  async_event_.Set();
 }
 
 void XFile::NotifyIOCompletionPorts(

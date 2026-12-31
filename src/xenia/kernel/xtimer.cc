@@ -47,29 +47,15 @@ XTimer::~XTimer() {
       next_live_->previous_live_ = previous_live_;
     }
   }
-  if (timer_) {
-    timer_->Cancel();
-  }
+  timer_.Disarm();
   RemoveApc();
   memory()->SystemHeapFree(apc_ptr_);
 }
 
 void XTimer::Initialize(uint32_t timer_type) {
-  assert_false(timer_);
-  switch (timer_type) {
-    case 0:  // NotificationTimer
-      timer_ = xe::threading::Timer::CreateManualResetTimer();
-      signal_ = xe::threading::Event::CreateManualResetEvent(false);
-      break;
-    case 1:  // SynchronizationTimer
-      timer_ = xe::threading::Timer::CreateSynchronizationTimer();
-      signal_ = xe::threading::Event::CreateAutoResetEvent(false);
-      break;
-    default:
-      assert_always();
-      break;
-  }
-  assert_not_null(timer_);
+  // NotificationTimer, or else SynchronizationTimer.
+  assert_true(timer_type <= 1);
+  signal_.Initialize(timer_type == 0, false);
 }
 
 void XTimer::InitializeNative(void* native_ptr,
@@ -84,9 +70,7 @@ void XTimer::CancelAll() {
   auto global_lock = xe::global_critical_region::AcquireDirect();
   std::lock_guard<std::mutex> lock(LiveTimersLock());
   for (XTimer* timer = live_timers; timer; timer = timer->next_live_) {
-    if (timer->timer_) {
-      timer->Cancel();
-    }
+    timer->Cancel();
   }
 }
 
@@ -112,12 +96,10 @@ X_STATUS XTimer::SetTimer(int64_t due_time, uint32_t period_ms,
   const uint64_t delay = expiry > now ? expiry - now : 0;
 
   // The previous expiry must not be able to queue the APC while it is reused.
-  timer_->Cancel();
+  timer_.Disarm();
   RemoveApc();
-  if (signal_) {
-    // KeSetTimer clears the signal state.
-    signal_->Reset();
-  }
+  // KeSetTimer clears the signal state.
+  signal_.Reset();
 
   if (routine) {
     if (!apc_ptr_) {
@@ -134,19 +116,17 @@ X_STATUS XTimer::SetTimer(int64_t due_time, uint32_t period_ms,
   }
   dpc_ = dpc;
   periodic_ = period_ms != 0;
-  const bool expires = routine || signal_ || dpc || guest_object();
-  const bool result = timer_->Set(
-      delay, period_ms,
-      expires ? [](void* timer) { static_cast<XTimer*>(timer)->Expire(); }
-              : xe::threading::TimerCallback(nullptr),
-      this);
+  // Rounded up, so that it is never early.
+  timer_ = xe::threading::QueueTimer(
+      [](void* timer) { static_cast<XTimer*>(timer)->Expire(); }, this,
+      int64_t(delay / 10 + (delay % 10 != 0)), int64_t(period_ms) * 1000);
 
   if (resume) {
     XThread::SetLastError(X_ERROR_NOT_SUPPORTED);
     return X_STATUS_TIMER_RESUME_IGNORED;
   }
 
-  return result ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
+  return timer_ ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
 }
 
 void XTimer::Expire() {
@@ -160,9 +140,7 @@ void XTimer::Expire() {
     }
   }
   // Signal and unwait cooperative waiters, as the timer DPC does.
-  if (signal_) {
-    signal_->Set();
-  }
+  signal_.Set();
   if (dpc_ || apc_thread_) {
     // The time it expired at is the system arguments of either.
     const uint64_t time = xe_guest_system_time();
@@ -175,16 +153,14 @@ void XTimer::Expire() {
       apc_thread_->InsertOwnedApc(apc_ptr_, low, high);
     }
   }
-  if (signal_) {
-    WakeCooperativeWaiters();
-  }
+  WakeCooperativeWaiters();
 }
 
 X_STATUS XTimer::Cancel() {
   std::lock_guard<std::mutex> lock(timer_lock_);
-  bool result = timer_->Cancel();
+  timer_.Disarm();
   RemoveApc();
-  return result ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
+  return X_STATUS_SUCCESS;
 }
 
 void XTimer::RemoveApc() {

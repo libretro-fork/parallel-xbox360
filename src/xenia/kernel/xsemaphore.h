@@ -40,9 +40,7 @@ class XSemaphore : public XObject {
   void SyncFromGuest() override;
 
  protected:
-  xe::threading::WaitHandle* GetWaitHandle() override {
-    return semaphore_.get();
-  }
+  xe::threading::WaitHandle* GetWaitHandle() override { return &semaphore_; }
   void WaitCallback() override;
 
   void CooperativeWaitBegin(XThread* thread) override;
@@ -50,7 +48,7 @@ class XSemaphore : public XObject {
   bool CooperativeMayAcquire(XThread* thread) override;
 
  private:
-  std::unique_ptr<xe::threading::Semaphore> semaphore_;
+  xe::threading::Semaphore semaphore_{0, 1};
   // Guards the count, the guest header it mirrors into and the host semaphore
   // together, so a reconcile never samples a kernel write half done, as in
   // XEvent.

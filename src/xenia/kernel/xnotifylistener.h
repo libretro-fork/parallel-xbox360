@@ -61,12 +61,10 @@ class XNotifyListener : public XObject {
                                              ByteStream* stream);
 
  protected:
-  xe::threading::WaitHandle* GetWaitHandle() override {
-    return wait_handle_.get();
-  }
+  xe::threading::WaitHandle* GetWaitHandle() override { return &wait_handle_; }
 
  private:
-  std::unique_ptr<xe::threading::Event> wait_handle_;
+  xe::threading::Event wait_handle_{true, false};
   xe::global_critical_region global_critical_region_;
   struct Notification {
     XNotificationID id;

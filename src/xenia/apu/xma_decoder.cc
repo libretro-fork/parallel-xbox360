@@ -116,8 +116,6 @@ X_STATUS XmaDecoder::Setup(kernel::KernelState* kernel_state) {
   }
 
   retro_atomic_store_release_int(&worker_running_, 1);
-  work_event_ = xe::threading::Event::CreateAutoResetEvent(false);
-  assert_not_null(work_event_);
   worker_thread_ =
       kernel::object_ref<kernel::XHostThread>(new kernel::XHostThread(
           kernel_state, 128 * 1024, 0,
@@ -332,7 +330,7 @@ void XmaDecoder::WorkerThreadMain() {
     if (did_work) {
       continue;
     }
-    xe::threading::Wait(work_event_.get(), false);
+    xe::threading::Wait(&work_event_, false);
   }
 }
 
@@ -340,9 +338,7 @@ void XmaDecoder::Shutdown() {
   retro_atomic_store_release_int(&worker_running_, 0);
   xe_pause_gate_stop(pause_gate_.get());
 
-  if (work_event_) {
-    work_event_->Set();
-  }
+  work_event_.Set();
 
   if (worker_thread_) {
     // Wait for work thread.
@@ -474,7 +470,7 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
       value &= value - 1;
     }
     // Signal the decoder thread to start processing.
-    work_event_->SetBoostPriority();
+    work_event_.Set();
   } else if (r >= XmaRegister::Context0Lock && r <= XmaRegister::Context9Lock) {
     // Context lock command.
     // This requests a lock by flagging the context.

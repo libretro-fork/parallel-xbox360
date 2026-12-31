@@ -239,7 +239,7 @@ class GuestScheduler {
     XThread* exited_thread = nullptr;
     std::unique_ptr<xe::threading::Thread> host_thread;
     std::unique_ptr<xe::threading::Fiber> idle_fiber;
-    std::unique_ptr<xe::threading::Event> ready_event;
+    xe::threading::Event ready_event{false, false};
     // Hint read lock-free by WakeAll so it only wakes CPUs with a parked
     // waiter. A stale value costs a spurious wake or one backoff interval.
     std::atomic<bool> has_blocked{false};
@@ -325,7 +325,7 @@ class GuestScheduler {
   // Minimum spacing between windows, in raw host ticks.
   uint64_t background_period_ticks_ = 0;
   std::unique_ptr<xe::threading::Thread> watchdog_thread_;
-  std::unique_ptr<xe::threading::Event> watchdog_event_;
+  xe::threading::Event watchdog_event_{false, false};
   // No-progress detection. The stall detector above only catches a CPU that
   // stops switching fibers; the other wedge mode has every CPU rotating
   // healthily while the guest presents no frames, because the fibers are all
@@ -395,14 +395,14 @@ class GuestScheduler {
   std::atomic<bool> io_started_{false};
   xe_io_mailbox* io_mailbox_ = nullptr;
   std::unique_ptr<xe::threading::Thread> io_thread_;
-  std::unique_ptr<xe::threading::Event> io_event_;
+  xe::threading::Event io_event_{false, false};
 
   // Pool for the calls a device lets overlap, grown on demand. The workers
   // sit blocked in a host read, so the bound is not a host core count.
   static constexpr int kMaxIoPoolThreads = 4;
   struct IoPoolWorker {
     std::once_flag once;
-    std::unique_ptr<xe::threading::Event> event;
+    xe::threading::Event event{false, false};
     std::unique_ptr<xe::threading::Thread> thread;
   };
   IoPoolWorker io_pool_[kMaxIoPoolThreads];

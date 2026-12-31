@@ -24,36 +24,37 @@ typedef struct xe_waitable {
 /* More than Windows waits for at once is refused. */
 #define XE_WAITABLE_MOST 64
 
-enum { XE_WAIT_DONE = 0, XE_WAIT_TIMEOUT, XE_WAIT_REFUSED };
+enum { XE_WAIT_DONE = 0, XE_WAIT_TIMEOUT, XE_WAIT_REFUSED, XE_WAIT_ALERTED };
 
 RETRO_BEGIN_DECLS
 
 /* Before any other call that signals or waits. Once is enough. */
 void xe_waitables_start(void);
 
-/* Called by a thread each time it is about to sleep, and may end it there.
- * NULL to begin with, and to be set before anyone waits. */
-extern void (*xe_waitable_before_sleep)(void);
-/* Has every thread that sleeps look again, and pass by there. */
+/* Has every thread that sleeps look again, as after an alert was set. */
 void xe_waitables_wake_all(void);
 
 void xe_waitable_init_event(xe_waitable *w, int manual, int signaled);
 void xe_waitable_init_semaphore(xe_waitable *w, uint32_t count, uint32_t most);
 
-void xe_waitable_set(xe_waitable *w);
+/* Nonzero if anyone slept for it. */
+int xe_waitable_set(xe_waitable *w);
 void xe_waitable_reset(xe_waitable *w);
 /* Zero, with nothing changed, when it would be more than the most. */
 int xe_waitable_release(xe_waitable *w, uint32_t count, uint32_t *before);
 
 /* Nonzero when a wait would not have to: the wait is over then. */
 int xe_waitable_try(xe_waitable *w);
-/* Waits as long as it takes when @timeout_ms is negative. */
-int xe_waitable_wait(xe_waitable *w, int64_t timeout_ms);
+/* Waits as long as it takes when @timeout_ms is negative. If @alert is not
+ * NULL and gets to be nonzero, a wait that is not over yet ends, and it is
+ * zero again. */
+int xe_waitable_wait(xe_waitable *w, int64_t timeout_ms,
+    retro_atomic_int_t *alert);
 /* Waits for one of them, the first in the list if there is a choice, or for
  * all of them at one time, and changes none until then. *@index is the one it
  * was. All of them is refused for a list with one in it twice. */
 int xe_waitable_wait_many(xe_waitable *const *list, unsigned count, int all,
-    int64_t timeout_ms, unsigned *index);
+    int64_t timeout_ms, retro_atomic_int_t *alert, unsigned *index);
 
 RETRO_END_DECLS
 

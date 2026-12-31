@@ -369,15 +369,12 @@ static X_STATUS SignalObjectCooperatively(XObject* object) {
 // Stand-in for an object the caller already satisfies, one per wait-array slot
 // since a host wait rejects the same handle listed twice.
 static xe::threading::WaitHandle* AlwaysSignaledHandle(size_t slot) {
-  static const auto pool = []() {
-    std::array<std::unique_ptr<xe::threading::Event>, 64> events;
-    for (auto& event : events) {
-      event = xe::threading::Event::CreateManualResetEvent(true);
-    }
-    return events;
-  }();
-  assert_true(slot < pool.size());
-  return pool[slot < pool.size() ? slot : 0].get();
+  struct Signaled : xe::threading::Event {
+    Signaled() : Event(true, true) {}
+  };
+  static Signaled pool[XE_WAITABLE_MOST];
+  assert_true(slot < XE_WAITABLE_MOST);
+  return &pool[slot % XE_WAITABLE_MOST];
 }
 
 void CooperativeWaiterFifo::Add(XThread* thread) {
@@ -501,7 +498,6 @@ std::optional<X_STATUS> XObject::PollCooperativeWait(XThread* self, bool parked,
     case xe::threading::WaitResult::kTimeout:
       return std::nullopt;  // not signaled yet
     default:
-    case xe::threading::WaitResult::kAbandoned:
     case xe::threading::WaitResult::kFailed:
       return X_STATUS_ABANDONED_WAIT_0;
   }
@@ -604,7 +600,6 @@ X_STATUS XObject::Wait(uint32_t wait_reason, uint32_t processor_mode,
       WaitExit(kthread, X_STATUS_TIMEOUT);
       return X_STATUS_TIMEOUT;
     default:
-    case xe::threading::WaitResult::kAbandoned:
     case xe::threading::WaitResult::kFailed:
       WaitExit(kthread, X_STATUS_ABANDONED_WAIT_0);
       return X_STATUS_ABANDONED_WAIT_0;
@@ -668,10 +663,14 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
   const uint64_t deadline_ms = timeout_ms == xe::threading::kForever
                                    ? UINT64_MAX
                                    : xe_clock_ms() + timeout_ms;
-  auto result = xe::threading::SignalAndWait(
-      signal_object->GetWaitHandle(),
-      wait_object->GetWaitHandleForCurrentThread(0), alertable ? true : false,
-      timeout_ms);
+  const X_STATUS signal_status = SignalObjectCooperatively(signal_object);
+  if (XFAILED(signal_status)) {
+    WaitExit(kthread, signal_status);
+    return signal_status;
+  }
+  auto result =
+      xe::threading::Wait(wait_object->GetWaitHandleForCurrentThread(0),
+                          alertable ? true : false, timeout_ms);
   // A kernel APC that woke the wait runs and the wait goes on, without
   // signaling again.
   while (result == xe::threading::WaitResult::kUserCallback &&
@@ -703,7 +702,6 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
       WaitExit(kthread, X_STATUS_TIMEOUT);
       return X_STATUS_TIMEOUT;
     default:
-    case xe::threading::WaitResult::kAbandoned:
     case xe::threading::WaitResult::kFailed:
       WaitExit(kthread, X_STATUS_ABANDONED_WAIT_0);
       return X_STATUS_ABANDONED_WAIT_0;
@@ -820,8 +818,6 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
                   return X_STATUS_USER_APC;
                 case xe::threading::WaitResult::kTimeout:
                   return std::nullopt;
-                case xe::threading::WaitResult::kAbandoned:
-                  return X_STATUS(X_STATUS_ABANDONED_WAIT_0 + r.second);
                 default:
                 case xe::threading::WaitResult::kFailed:
                   return X_STATUS_UNSUCCESSFUL;
@@ -852,7 +848,6 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
               case xe::threading::WaitResult::kTimeout:
                 return std::nullopt;
               default:
-              case xe::threading::WaitResult::kAbandoned:
               case xe::threading::WaitResult::kFailed:
                 return X_STATUS_ABANDONED_WAIT_0;
             }
@@ -908,9 +903,6 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
         xe::threading::MaybeYield();
         status = X_STATUS_TIMEOUT;
         break;
-      case xe::threading::WaitResult::kAbandoned:
-        status = X_STATUS(X_STATUS_ABANDONED_WAIT_0 + result.second);
-        break;
       default:
       case xe::threading::WaitResult::kFailed:
         status = X_STATUS_UNSUCCESSFUL;
@@ -947,7 +939,6 @@ X_STATUS XObject::WaitMultiple(uint32_t count, XObject** objects,
         status = X_STATUS_TIMEOUT;
         break;
       default:
-      case xe::threading::WaitResult::kAbandoned:
       case xe::threading::WaitResult::kFailed:
         status = X_STATUS_ABANDONED_WAIT_0;
         break;

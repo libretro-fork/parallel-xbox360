@@ -121,11 +121,9 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
       graphics_system_(graphics_system),
       register_file_(graphics_system_->register_file()),
       worker_running_(1),
-      write_ptr_index_event_(xe::threading::Event::CreateAutoResetEvent(false)),
       write_ptr_index_(0) {
-  assert_not_null(write_ptr_index_event_);
   pending_tasks_.reset(xe_gpu_tasks_new([](void* context) noexcept {
-    static_cast<CommandProcessor*>(context)->write_ptr_index_event_->Set();
+    static_cast<CommandProcessor*>(context)->write_ptr_index_event_.Set();
   },this));
   if (!pending_tasks_) throw std::bad_alloc();
   pause_gate_.reset(xe_pause_gate_new());
@@ -192,7 +190,7 @@ void CommandProcessor::Shutdown() {
 
   retro_atomic_store_release_int(&worker_running_, 0);
   xe_pause_gate_stop(pause_gate_.get());
-  write_ptr_index_event_->Set();
+  write_ptr_index_event_.Set();
   worker_thread_->Wait(0, 0, 0, nullptr);
   xe_gpu_tasks_set_owner(pending_tasks_.get(),nullptr);
   worker_thread_.reset();
@@ -309,7 +307,7 @@ void CommandProcessor::WorkerThreadMain() {
         // If we spin around too much, revert to a "low-power" state.
         if (loop_count > 500) {
           constexpr int wait_time_ms = 2;
-          xe::threading::Wait(write_ptr_index_event_.get(), true,
+          xe::threading::Wait(&write_ptr_index_event_, true,
                               wait_time_ms);
           // Strict ZPD may still owe the guest a report it's spinning on with
           // nothing left in the ring.
@@ -454,7 +452,7 @@ void CommandProcessor::EnableReadPointerWriteBack(uint32_t ptr,
 
 void CommandProcessor::UpdateWritePointer(uint32_t value) {
   retro_atomic_store_release_int(&write_ptr_index_, static_cast<int>(value));
-  write_ptr_index_event_->SetBoostPriority();
+  write_ptr_index_event_.Set();
 }
 
 void CommandProcessor::HandleSpecialRegisterWrite(uint32_t index,

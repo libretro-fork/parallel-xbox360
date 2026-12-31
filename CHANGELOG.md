@@ -4,6 +4,17 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Everything the core keeps is in `system/parallel-xbox360/`. It was in `system/Xenia-Edge/`, which is renamed the first time the core is loaded, with the saves and everything else in it.
+- Events, semaphores, waits and the core's threads are the same C89 on Windows as elsewhere (`libretro/core_waitable.h`, `core_host_thread.h`).
+  - On Windows each event was an object of the system's, and each signal and each look at one a call to it. A signal nobody sleeps for takes 0.02 microseconds now, and one that wakes a thread is one call. Under Wine a signal and the wait for it took 49 microseconds, and a turn between two threads 70, which are 0.02 and about 2.
+  - A wait on Windows with a time to end by ends on time, where the system has timers that can. It ended with the next tick of the system's timer.
+  - A guest object keeps its event or semaphore inside, where it took memory of its own, and on Windows a handle too.
+- An APC for a thread of the system's ends the alertable wait or delay it is in on every host. Outside Windows it did not, and the thread slept on.
+- A title's timer is one timer, not two on Windows, and `NtSignalAndWaitForSingleObjectEx` on a thread of the system's changes what the title sees of the object it signals.
+- The core's threads no longer stop or end each other by signals or by the system's means, which only a title that meant a thread of the system's could cause. It is refused with `STATUS_ACCESS_DENIED`. A thread that ends gives back what it slept on, which it kept on Windows, two handles for each.
+- A title that starts another of its executables does so on macOS too. It was ended there.
+- A frame that takes more than 100 milliseconds to show no longer pauses the title for the rest of it. What counts is how long the frontend has not run the core, and it was running it.
+- The core leaves the frontend's processor affinity as it is. It set it to all processors on Windows.
 - Time is in C89 (`libretro/core_clock.h`), and the title's clock runs at its speed however often it is read.
   - Outside Windows each reading dropped what it rounded off. A title that waits by looking at the clock had time pass at three quarters of its speed, so it waited a third too long. It is worked out from the start each time now.
   - Reading it takes no lock, so threads no longer wait for each other to know what time it is. A reading takes 26 nanoseconds on the machine it was measured on, where it took 41.

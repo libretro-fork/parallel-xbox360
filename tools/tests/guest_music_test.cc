@@ -7,10 +7,24 @@
 #include <atomic>
 #include <ctime>
 #include <vector>
+#ifdef _WIN32
+#include "xenia/base/platform_win.h"
+#endif
 
 static std::atomic<unsigned> frames_heard, frames_paused, drivers_made, drivers_there;
 static std::atomic<float> volume_heard;
 static std::atomic<bool> device_runs, device_paused;
+
+// What the process used of the processors, which clock() is not on Windows.
+static double ProcessorSeconds() {
+#ifdef _WIN32
+  FILETIME made, ended, kernel, user;
+  GetProcessTimes(GetCurrentProcess(), &made, &ended, &kernel, &user);
+  return (double(kernel.dwLowDateTime) + double(user.dwLowDateTime)) / 1e7;
+#else
+  return double(std::clock()) / CLOCKS_PER_SEC;
+#endif
+}
 
 class TestDriver final : public xe::apu::AudioDriver {
  public:
@@ -146,9 +160,9 @@ static void TestNothing(uint32_t a) {
   for (unsigned i = 0; i < 2; ++i) {
     CHECK(!Send(0x00070002, {kGame, a, Get32(scratch + 0x100) + i}));
     xe::threading::SleepMs(50);
-    const std::clock_t before = std::clock();
+    const double before = ProcessorSeconds();
     xe::threading::SleepMs(300);
-    CHECK(std::clock() - before < CLOCKS_PER_SEC / 10);  // it was tried once
+    CHECK(ProcessorSeconds() - before < 0.1);  // it was tried once
     CHECK(!State());
   }
   CHECK(!Send(0x00070013, {kGame, a}));

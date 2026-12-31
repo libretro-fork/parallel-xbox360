@@ -172,7 +172,7 @@ class XFile : public XObject {
   GuestScheduler::BlockingCallClass io_call_class() const;
   // Cleared at issue, as NT clears the file object event, so a wait on the
   // handle cannot return on an earlier request's completion.
-  void ResetWaitState() { async_event_->Reset(); }
+  void ResetWaitState() { async_event_.Reset(); }
   // Signals the completion ports and this file's wait handle.
   void NotifyCompletion(X_STATUS status, uint32_t num_bytes,
                         uint32_t apc_context);
@@ -199,9 +199,7 @@ class XFile : public XObject {
  protected:
   void NotifyIOCompletionPorts(XIOCompletion::IONotification& notification);
 
-  xe::threading::WaitHandle* GetWaitHandle() override {
-    return async_event_.get();
-  }
+  xe::threading::WaitHandle* GetWaitHandle() override { return &async_event_; }
 
  private:
   XFile();
@@ -242,7 +240,7 @@ class XFile : public XObject {
   vfs::File* file_ = nullptr;
   // The handle's wait state. Manual reset like NT's file object event, so every
   // wait after a completion returns until the next request clears it.
-  std::unique_ptr<threading::Event> async_event_ = nullptr;
+  threading::Event async_event_{true, false};
 
   mutable std::mutex file_lock_;
   // Told of each request, from any thread. One that is in the list stays there

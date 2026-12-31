@@ -90,7 +90,7 @@ extern "C" int xe_apu_system_unallocated(void *p,uint32_t address) {
   SystemFixture *f=static_cast<SystemFixture*>(p);return f->memory.LookupHeap(address)->IsRangeUnallocated(address,4);
 }
 extern "C" const void *xe_apu_system_argument(void *p,uint32_t address) {return static_cast<SystemFixture*>(p)->memory.TranslateVirtual(address);}
-extern "C" void *xe_apu_legacy_credit_new(void) {return xe::threading::Semaphore::Create(1,1).release();}
+extern "C" void *xe_apu_legacy_credit_new(void) {return new xe::threading::Semaphore(1,1);}
 extern "C" void xe_apu_legacy_credit_free(void *p) {delete static_cast<xe::threading::Semaphore*>(p);}
 extern "C" int xe_apu_legacy_credit_step(void *p) {
   xe::threading::Semaphore *semaphore=static_cast<xe::threading::Semaphore*>(p);

@@ -24,9 +24,12 @@ for san in ${SANITIZER:--fsanitize=address,undefined -fsanitize=thread}; do
     ${CC:-cc} -w -O1 -g $san $flags -c $common/$file.c -o "$object"
     objects="$objects $object"
   done
-  for name in core_waitable core_dpc_queue core_timer_queue core_call_ring; do
+  for name in core_waitable core_host_thread core_dpc_queue core_timer_queue core_call_ring; do
     more=
-    case $name in core_waitable|core_dpc_queue) more=libretro/$name.c ;; esac
+    case $name in
+      core_dpc_queue) more=libretro/$name.c ;;
+      core_host_thread) more="libretro/$name.c libretro/core_waitable.c" ;;
+    esac
     if [ $name = core_timer_queue ]; then
       more="libretro/core_timer_queue.c libretro/core_pause_gate.c"
     fi

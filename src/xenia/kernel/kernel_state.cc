@@ -68,8 +68,6 @@ KernelState::KernelState(Emulator* emulator)
       kernel_trampoline_group_(emulator->processor()->backend()) {
   assert_null(shared_kernel_state_);
   xe_pointer_pool_init(&idle_io_events_);
-  dispatch_event_ = xe::threading::Event::CreateAutoResetEvent(false);
-  if (!dispatch_event_) throw std::bad_alloc();
   xe_dpc_queue_init(&dispatch_dpcs_);
   xe_later_queue_init(&dispatch_requests_);
   for (auto& dpcs : processor_dpcs_) {
@@ -100,6 +98,8 @@ KernelState::KernelState(Emulator* emulator)
 }
 
 KernelState::~KernelState() {
+  // It writes to memory that is freed after this.
+  timestamp_timer_.Disarm();
   // Before anything a timer callback touches goes away.
   XTimer::CancelAll();
 
@@ -250,7 +250,7 @@ void KernelState::ReleaseIoEvent(object_ref<XEvent> event) {
 void KernelState::ShutdownDispatchThread() {
   if (dispatch_thread_running_) {
     dispatch_thread_running_ = false;
-    dispatch_event_->Set();
+    dispatch_event_.Set();
     dispatch_thread_->Wait(0, 0, 0, nullptr);
   }
 }
@@ -1169,7 +1169,7 @@ void KernelState::DeferOverlapped(std::unique_ptr<DeferredOverlapped> request,
   xe_later_queue_push(
       &dispatch_requests_, &request.release()->link,
       cpu_features_get_time_usec() + kDeferredOverlappedDelayUs);
-  dispatch_event_->Set();
+  dispatch_event_.Set();
 }
 
 void KernelState::RunDispatchThread() {
@@ -1187,7 +1187,7 @@ void KernelState::RunDispatchThread() {
     }
     // Until the next is due, or something is queued.
     xe::threading::Wait(
-        dispatch_event_.get(), false,
+        &dispatch_event_, false,
         wait_us < 0 ? xe::threading::kForever : (wait_us + 999) / 1000);
   }
 }
@@ -1286,7 +1286,7 @@ uint32_t KernelState::CreateKeTimestampBundle() {
   if (ke_timestamp_bundle_ptr_) {
     // Already initialized during InitializeKernelGuestGlobals
     // Timer should also already be running
-    assert_not_null(timestamp_timer_);
+    assert_true(bool(timestamp_timer_));
     return ke_timestamp_bundle_ptr_;
   }
 
@@ -1368,7 +1368,7 @@ void KernelState::QueueDpc(uint32_t dpc_ptr, uint32_t arg1, uint32_t arg2) {
     return;
   }
   if (xe_dpc_queue_push(&dispatch_dpcs_, dpc_ptr, arg1, arg2)) {
-    dispatch_event_->Set();
+    dispatch_event_.Set();
   }
 }
 
@@ -1753,12 +1753,11 @@ void KernelState::InitializeKernelGuestGlobals() {
   ke_timestamp_bundle_ptr_ = pKeTimeStampBundle;
 
   // Start the update timer
-  timestamp_timer_ = xe::threading::HighResolutionTimer::CreateRepeating(
-      1,
+  timestamp_timer_ = xe::threading::QueueTimer(
       [](void* context) {
         static_cast<KernelState*>(context)->UpdateKeTimestampBundle();
       },
-      this);
+      this, 0, 1000);
 }
 
 uint32_t KernelState::GuestObjectType(XObject::Type type) const {

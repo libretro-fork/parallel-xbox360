@@ -12,15 +12,12 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "libretro/core_ready_list.h"
 #include "xenia/base/mutex.h"
-#if !XE_PLATFORM_WIN32
-#include <csignal>
-#include <mutex>
-#endif
 #if XE_PLATFORM_WIN32
 #include <csetjmp>
 #endif
@@ -528,13 +525,6 @@ class XThread : public XObject, public cpu::Thread {
   X_STATUS Delay(uint32_t processor_mode, uint32_t alertable,
                  uint64_t interval);
 
-#if !XE_PLATFORM_WIN32
-  // Performs self-suspension: increments suspend_count and blocks until
-  // another thread calls Resume() and suspend_count reaches 0.
-  // Returns the previous suspend_count value.
-  uint32_t SelfSuspend();
-#endif
-
   xe::threading::Thread* thread() { return thread_.get(); }
 
   // The fiber this guest thread runs on when the cooperative scheduler is
@@ -810,7 +800,7 @@ class XThread : public XObject, public cpu::Thread {
     if (thread_) {
       return thread_.get();
     }
-    return fiber_exit_event_.get();
+    return &fiber_exit_event_;
   }
 
   CreationParams creation_params_ = {0};
@@ -842,7 +832,7 @@ class XThread : public XObject, public cpu::Thread {
   int32_t base_priority_ = 0;  // priority floor — decay never goes below this
   int32_t boost_amount_ = 0;   // accumulated priority boost above base
 
-  // Signalled when the last suspension is taken back, for SelfSuspend.
+  // Signaled when the last suspension of a host thread is taken back.
   xe_waitable resumed_;
 
   // Reentry mechanism for fiber-based stack switching.
@@ -868,7 +858,7 @@ class XThread : public XObject, public cpu::Thread {
   retro_atomic_int_t posted_io_{0};
   // Signaled when a fiber-backed thread exits, so waits on the thread object
   // resolve (the host thread handle that normally serves this role is absent).
-  std::unique_ptr<xe::threading::Event> fiber_exit_event_;
+  xe::threading::Event fiber_exit_event_{true, false};
 
   std::mutex thread_lock_;
 };

@@ -41,10 +41,9 @@ AudioMediaPlayer::AudioMediaPlayer(apu::AudioSystem* audio_system,
 
 AudioMediaPlayer::~AudioMediaPlayer() {
   xe_xmp_stop(&control_, 0, 0);
-  // Thread::reset() only closes the handle; must wait for the worker to exit.
   retro_atomic_store_release_int(&worker_running_, 0);
   if (worker_thread_) {
-    wake_->Set();
+    wake_.Set();
     xe::threading::Wait(worker_thread_.get(), false);
     worker_thread_.reset();
   }
@@ -53,10 +52,6 @@ AudioMediaPlayer::~AudioMediaPlayer() {
 
 void AudioMediaPlayer::Setup() {
   if (!cvars::enable_xmp) {
-    return;
-  }
-  wake_ = xe::threading::Event::CreateAutoResetEvent(false);
-  if (!wake_) {
     return;
   }
   retro_atomic_store_release_int(&worker_running_, 1);
@@ -71,7 +66,7 @@ void AudioMediaPlayer::WorkerThreadMain() {
     uint32_t turn;
     const uint32_t song = xe_xmp_take(&control_, &turn);
     if (!song) {
-      xe::threading::Wait(wake_.get(), false);
+      xe::threading::Wait(&wake_, false);
       continue;
     }
     bool heard = false;
@@ -93,7 +88,7 @@ void AudioMediaPlayer::WorkerThreadMain() {
         driver_->Pause();
         paused = true;
       }
-      xe::threading::Wait(wake_.get(), false);
+      xe::threading::Wait(&wake_, false);
     }
     if (ended && finished) {
       // Its last samples play on, and the next song follows them on the same
@@ -158,8 +153,7 @@ bool AudioMediaPlayer::PlaySong(uint32_t song, uint32_t turn, bool* heard) {
   bool paused = false;
   const float* pcm = nullptr;
   size_t frames = 0;
-  xe::threading::WaitHandle* const handles[] = {wake_.get(),
-                                                driver_semaphore_.get()};
+  xe::threading::WaitHandle* const handles[] = {&wake_, &driver_semaphore_};
   // The driver is this thread's alone: what the title asks for is seen here
   // before each block, and a wait for the driver ends for it.
   for (;;) {
@@ -177,7 +171,7 @@ bool AudioMediaPlayer::PlaySong(uint32_t song, uint32_t turn, bool* heard) {
       driver_->SetVolume(volume);
     }
     if (paused) {
-      xe::threading::Wait(wake_.get(), false);
+      xe::threading::Wait(&wake_, false);
       continue;
     }
     if (!pcm) {
@@ -388,13 +382,10 @@ bool AudioMediaPlayer::SetupDriver(uint32_t sample_rate, uint32_t channels) {
   }
   DeleteDriver();
 
-  driver_semaphore_ = xe::threading::Semaphore::Create(
-      AudioSystem::kMaximumQueuedFrames, AudioSystem::kMaximumQueuedFrames);
-  if (!driver_semaphore_) {
-    return false;
-  }
+  driver_semaphore_.Initialize(AudioSystem::kMaximumQueuedFrames,
+                               AudioSystem::kMaximumQueuedFrames);
   driver_ = std::unique_ptr<AudioDriver>(audio_system_->CreateDriver(
-      driver_semaphore_.get(), sample_rate, channels, false));
+      &driver_semaphore_, sample_rate, channels, false));
   if (!driver_ || !driver_->Initialize()) {
     DeleteDriver();
     return false;
@@ -409,8 +400,6 @@ void AudioMediaPlayer::DeleteDriver() {
     driver_->Shutdown();
     driver_.reset();
   }
-  // The driver's until it is gone.
-  driver_semaphore_.reset();
 }
 
 }  // namespace apu

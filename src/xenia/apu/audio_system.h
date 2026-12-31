@@ -54,7 +54,7 @@ class AudioSystem {
   // Wake output submissions before dependent workers are joined.
   virtual void CancelPendingOutput() {}
   // Called after frontend consumption makes output capacity available.
-  void NotifyOutputSpace() { pending_work_event_->Set(); }
+  void NotifyOutputSpace() { pending_work_event_.Set(); }
 
   X_STATUS RegisterClient(uint32_t callback, uint32_t callback_arg,
                           size_t* out_index);
@@ -126,7 +126,7 @@ class AudioSystem {
   void CleanupClient(size_t index,uint64_t token);
   void ClearClientSlot(size_t index);
   // Wakes the worker to re-scan clients on register, shutdown, and pause.
-  std::unique_ptr<xe::threading::Event> pending_work_event_;
+  xe::threading::Event pending_work_event_{false, false};
 
   std::unique_ptr<xe_pause_gate, decltype(&xe_pause_gate_free)> pause_gate_{
       nullptr, &xe_pause_gate_free};

@@ -184,7 +184,9 @@ KDPCs that a timer queues, and those for another processor, wait in a `libretro/
 
 Time comes from `libretro/core_clock.h`. `xe_clock_ns` is the host's, in nanoseconds that only go up, and all waits and deadlines count by it. The title's (`xe_guest_ticks`, `xe_guest_system_time`, `xe_guest_uptime_ms`) is one number, when it started on the host's clock or how much of it there was when it was paused, so it is read without a lock and nothing is rounded off twice. `xe_guest_wait_ms` turns what a title gives a wait, a time from now or a date, into milliseconds.
 
-What host threads wait for outside Windows is a `libretro/core_waitable.h` object: an event or a semaphore in one word, which also says whether anyone sleeps for it. Who sleeps does so on eventcounts of the process, so a signal never looks at an object again after its one step, and a waiter may free it at once. `xe::threading::Fence` is one on every host. `xe::threading::Event`, `Semaphore`, `Timer` and `Thread` are the host's own on Windows and these elsewhere. A thread that `Terminate` is called for ends where it goes to sleep.
+What host threads wait for is a `libretro/core_waitable.h` object, on Windows as elsewhere: an event or a semaphore in one word, which also says whether anyone sleeps for it. Who sleeps does so on eventcounts of the process, so a signal never looks at an object again after its one step, and a waiter may free it at once. `xe::threading::Event`, `Semaphore` and `Fence` are such objects by value. The host makes nothing for one, and a signal nobody sleeps for is no call to it.
+
+The threads are `libretro/core_host_thread.h`'s, which `xe::threading::Thread` holds. One ends when its routine returns or when it ends itself. No other thread suspends or ends it, which could leave a lock taken for good: a title that tries that with a thread of the system's is refused. A guest thread is a fiber and is suspended by the scheduler. An alert, which ends an alertable wait for an APC, is a flag of the thread that its waits look at.
 
 A guest socket's host socket is made and used by `libretro/core_net_host.c`: non-blocking always, with Winsock's error numbers and habits on every host. `XSocket::Run` turns that into a call that waits, for a title that wants one. `libretro/core_net_socket.c` counts who is using a socket, so that one closed by another thread goes when the last has left, and has the one thread that waits for the events titles select with `WSAEventSelect`. That thread starts with the first of them. Neither file takes a lock.
 
@@ -383,7 +385,7 @@ The [draw-path compilation contract](AGENTS.md#top-priority-eliminate-draw-path-
 
 GPU trace capture and its Snappy compression dependency have been removed; the core does not record GPU trace files.
 
-Everything the core keeps is in `system/Xenia-Edge/`: saves, title updates and DLC under `content/`, laid out as in standalone Xenia's content folder; the shader and other caches under `cache/`. Warnings and errors go directly to the frontend log; the core creates no separate log file, logging worker or payload queue. Routine diagnostic calls are compiled out before argument evaluation. The core option Apply Title Updates turns updates off. Of several installed updates the newest that was made for the game's own build is used, and one that has files but no code only if there is no other.
+Everything the core keeps is in `system/parallel-xbox360/`, which was `system/Xenia-Edge/` and is renamed when there is one from before: saves, title updates and DLC under `content/`, laid out as in standalone Xenia's content folder; the shader and other caches under `cache/`. Warnings and errors go directly to the frontend log; the core creates no separate log file, logging worker or payload queue. Routine diagnostic calls are compiled out before argument evaluation. The core option Apply Title Updates turns updates off. Of several installed updates the newest that was made for the game's own build is used, and one that has files but no code only if there is no other.
 
 Fibers use owned libretro-common libco AMD64/ARM64 backends, including direct AMD64 switching under MSVC. A C89 lifecycle adapter reuses guarded stack allocations on restart without copying stack contents. On Windows, the fiber stack exception callback is removed when the last stack is released and explicitly detached after emulator shutdown, including when retired guest frames retain stack owners. Any retained owners are reported through the frontend log.
 
@@ -470,7 +472,7 @@ Runtime SHA-NI dispatch is supported by modern MSVC as well as GCC/Clang.
 
 ZArchive uses libretro-common rzstd for its complete 64 KiB blocks. Existing standard frames remain readable; newly compressed output may have a different size. Each reader allocates decoder scratch on its first compressed block and reuses it, writing output into the archive cache. Raw blocks need no decoder scratch. The old Zstandard dependency is removed.
 
-Games that need a signed-in profile get one: the core signs in the first profile under `content/`, or creates one when there is none, named after the first line of `system/Xenia-Edge/xbl_profilename.txt` ("Player" if the file is missing, which the core then writes there).
+Games that need a signed-in profile get one: the core signs in the first profile under `content/`, or creates one when there is none, named after the first line of `system/parallel-xbox360/xbl_profilename.txt` ("Player" if the file is missing, which the core then writes there).
 
 ## Building
 
@@ -624,8 +626,8 @@ directories. `DEBUG=1` enables a debug build; `LTO=1` enables compiler-appropria
 shared host tools remain for other targets. `make help` lists the selections.
 The fixed zlib-ng configuration uses its portable C implementation.
 
-The CMake build remains available and produces the same renamed core. Existing
-`system/Xenia-Edge/` content and `xenia_*` option keys are retained.
+The CMake build remains available and produces the same renamed core. `xenia_*`
+option keys are retained.
 
 The CI workflow `.github/workflows/libretro.yml` builds every platform, including the Android cross build.
 

@@ -11,13 +11,6 @@
 
 #include "libretro/core_tls.h"
 
-#if XE_PLATFORM_LINUX || XE_PLATFORM_ANDROID || XE_PLATFORM_MAC
-#include <pthread.h>
-#endif
-#if !XE_PLATFORM_WIN32
-#include <signal.h>
-#endif
-
 #include "xenia/base/byte_stream.h"
 #include "libretro/core_state_wait.h"
 #include "xenia/cpu/function.h"
@@ -126,12 +119,6 @@ uint32_t XThread::GetDebugInfoAddress() {
 }
 
 thread_local XThread* current_xthread_tls_ = nullptr;
-
-namespace {
-void HostThreadExitCleanupThunk(void* argument) {
-  static_cast<XThread*>(argument)->OnHostThreadExitCleanup();
-}
-}  // namespace
 
 bool XThread::IsInThread() { return Thread::IsInThread(); }
 
@@ -470,7 +457,6 @@ X_STATUS XThread::Create() {
     // (XHostThread) stay real host threads unless created on a fiber, since
     // they run host loops and blocking calls and their thread() is used
     // elsewhere.
-    fiber_exit_event_ = xe::threading::Event::CreateManualResetEvent(false);
     xe::threading::Fiber::CreationParameters fiber_params;
     fiber_params.stack_size = 16_MiB;
     fiber_ = xe::threading::Fiber::Create(fiber_params, [this]() {
@@ -517,14 +503,8 @@ X_STATUS XThread::Create() {
       cpu::ThreadState::Bind(this->thread_state());
       running_ = true;
 
-#if XE_PLATFORM_LINUX || XE_PLATFORM_ANDROID || XE_PLATFORM_MAC
-      pthread_cleanup_push(HostThreadExitCleanupThunk, this);
+      // Ends in Exit.
       Execute();
-      pthread_cleanup_pop(1);
-#else
-      Execute();
-      OnHostThreadExitCleanup();
-#endif
     });
 
     if (!thread_) {
@@ -537,10 +517,6 @@ X_STATUS XThread::Create() {
     // Set the thread name based on host ID (for easier debugging).
     if (thread_name_.empty()) {
       set_name(fmt::format("XThread{:04X}", thread_->system_id()));
-    }
-
-    if (creation_params_.creation_flags & 0x60) {
-      thread_->set_priority(creation_params_.creation_flags & 0x20 ? 1 : 0);
     }
   }
 
@@ -619,25 +595,16 @@ X_STATUS XThread::Exit(int exit_code) {
     // our waiters, hand ourselves to the scheduler, and yield forever. The
     // dispatcher drops our last handle once it is back on the idle fiber.
     running_ = false;
-    fiber_exit_event_->Set();
+    fiber_exit_event_.Set();
     auto* scheduler = kernel_state()->guest_scheduler();
     scheduler->NotifyThreadExited(this);
     scheduler->YieldToScheduler();  // never returns
   }
 
-  // NOTE: unless PlatformExit fails, expect it to never return!
-#if !(XE_PLATFORM_LINUX || XE_PLATFORM_ANDROID || XE_PLATFORM_MAC)
-  current_xthread_tls_ = nullptr;
-  current_thread_ = nullptr;
-  xe::Profiler::ThreadExit();
-#endif
-  running_ = false;
-#if !(XE_PLATFORM_LINUX || XE_PLATFORM_ANDROID || XE_PLATFORM_MAC)
-  ReleaseHandle();
-#endif
+  OnHostThreadExitCleanup();
 
   // NOTE: this does not return!
-  xe::threading::Thread::Exit(exit_code);
+  xe::threading::Thread::Exit();
   return X_STATUS_SUCCESS;
 }
 
@@ -671,6 +638,13 @@ void XThread::RestoreInterruptedUserCr() {
 }
 
 X_STATUS XThread::Terminate(int exit_code) {
+  if (thread_ && !XThread::IsInThread(this)) {
+    // Their owners stop host threads. Ending one where it stands could leave a
+    // lock it holds taken for good.
+    XELOGW("XThread {:08X} is the system's and is not terminated", handle());
+    return X_STATUS_ACCESS_DENIED;
+  }
+
   // TODO(benvanik): inform the profiler that this thread is exiting.
 
   // Set exit code.
@@ -689,24 +663,17 @@ X_STATUS XThread::Terminate(int exit_code) {
     if (fiber_) {
       // Self-terminate on our fiber, same as Exit(), yielding forever so the
       // dispatcher reclaims our handle from the idle fiber.
-      fiber_exit_event_->Set();
+      fiber_exit_event_.Set();
       auto* scheduler = kernel_state()->guest_scheduler();
       scheduler->NotifyThreadExited(this);
       scheduler->YieldToScheduler();  // never returns
     }
-#if !(XE_PLATFORM_LINUX || XE_PLATFORM_ANDROID || XE_PLATFORM_MAC)
-    ReleaseHandle();
-#endif
-    xe::threading::Thread::Exit(exit_code);
-  } else if (thread_) {
-    thread_->Terminate(exit_code);
-#if !(XE_PLATFORM_LINUX || XE_PLATFORM_ANDROID || XE_PLATFORM_MAC)
-    ReleaseHandle();
-#endif
+    OnHostThreadExitCleanup();
+    xe::threading::Thread::Exit();
   } else {
     // Fiber-backed guest thread terminated from another host thread. Signal
     // the exit event first so waits on the thread object resolve.
-    fiber_exit_event_->Set();
+    fiber_exit_event_.Set();
     // It may be parked mid-wait, where nothing else will unwind its
     // registration and a dead entry gates every other waiter on that object.
     XObject::AbandonCooperativeWait(this);
@@ -786,13 +753,6 @@ void XThread::Execute() {
         thread_state_, address, args.data(), args.size()));
     next_address = 0;
   } catch (const FiberReentryException& e) {
-#if XE_PLATFORM_LINUX
-    // Ensure SIGRTMIN (used for thread suspend) is not left blocked.
-    sigset_t set;
-    sigemptyset(&set);
-    sigaddset(&set, SIGRTMIN);
-    pthread_sigmask(SIG_UNBLOCK, &set, nullptr);
-#endif
     next_address = e.address;
   }
 
@@ -804,12 +764,6 @@ void XThread::Execute() {
         exit_code = static_cast<int>(thread_state_->context()->r[3]);
       }
     } catch (const FiberReentryException& e) {
-#if XE_PLATFORM_LINUX
-      sigset_t set;
-      sigemptyset(&set);
-      sigaddset(&set, SIGRTMIN);
-      pthread_sigmask(SIG_UNBLOCK, &set, nullptr);
-#endif
       next_address = e.address;
     }
   }
@@ -1235,7 +1189,6 @@ uint32_t XThread::start_address() {
 
 X_STATUS XThread::Resume(uint32_t* out_suspend_count) {
   auto guest_thread = guest_object<X_KTHREAD>();
-  uint32_t unused_host_suspend_count = 0;
 
   if (fiber_) {
     // No host thread to resume, so drop the guest suspend count and unpark on a
@@ -1255,20 +1208,6 @@ X_STATUS XThread::Resume(uint32_t* out_suspend_count) {
     return X_STATUS_SUCCESS;
   }
 
-#if XE_PLATFORM_WIN32
-  uint8_t previous_suspend_count =
-      reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count)
-          ->fetch_sub(1);
-  if (out_suspend_count) {
-    *out_suspend_count = previous_suspend_count;
-  }
-
-  if (thread_->Resume(&unused_host_suspend_count)) {
-    return X_STATUS_SUCCESS;
-  } else {
-    return X_STATUS_UNSUCCESSFUL;
-  }
-#else
   auto* count =
       reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count);
   uint8_t previous = count->load();
@@ -1278,13 +1217,12 @@ X_STATUS XThread::Resume(uint32_t* out_suspend_count) {
   if (out_suspend_count) {
     *out_suspend_count = previous;
   }
-  // It waits in SelfSuspend, or is suspended on the host.
+  // It waits in Suspend, or to start.
   if (previous <= 1) {
     xe_waitable_set(&resumed_);
-    thread_->Resume(&unused_host_suspend_count);
+    thread_->Resume();
   }
   return X_STATUS_SUCCESS;
-#endif
 }
 
 X_STATUS XThread::Suspend(uint32_t* out_suspend_count) {
@@ -1308,47 +1246,24 @@ X_STATUS XThread::Suspend(uint32_t* out_suspend_count) {
     return X_STATUS_SUCCESS;
   }
 
-  uint8_t previous_suspend_count =
-      reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count)
-          ->fetch_add(1);
-  if (out_suspend_count) {
-    *out_suspend_count = previous_suspend_count;
-  }
-  // If we are suspending ourselves, we can't hold the lock.
-  uint32_t unused_host_suspend_count = 0;
-
-  // If we had suspend count wrap around and go back to 0 then thread is not
-  // suspended.
-  if (guest_thread->suspend_count == 0) {
-    return X_STATUS_SUCCESS;
+  if (!XThread::IsInThread(this)) {
+    // One of the system's stands still only where it says so.
+    XELOGW("XThread {:08X} is the system's and is not suspended", handle());
+    return X_STATUS_ACCESS_DENIED;
   }
 
-  if (thread_->Suspend(&unused_host_suspend_count)) {
-    return X_STATUS_SUCCESS;
-  } else {
-    return X_STATUS_UNSUCCESSFUL;
-  }
-}
-
-#if !XE_PLATFORM_WIN32
-uint32_t XThread::SelfSuspend() {
-  auto guest_thread = guest_object<X_KTHREAD>();
-  if (fiber_) {
-    // Waiting on the condition variable would block the whole dispatch thread.
-    uint32_t previous = 0;
-    Suspend(&previous);
-    return previous;
-  }
   auto* count =
       reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count);
-  const uint32_t previous = count->fetch_add(1);
+  const uint8_t previous = count->fetch_add(1);
+  if (out_suspend_count) {
+    *out_suspend_count = previous;
+  }
   // One left over from before only has it look once more.
   while (count->load()) {
-    xe_waitable_wait(&resumed_, -1);
+    xe_waitable_wait(&resumed_, -1, nullptr);
   }
-  return previous;
+  return X_STATUS_SUCCESS;
 }
-#endif  // !XE_PLATFORM_WIN32
 
 uint32_t XThread::BeginRestartableDelay() {
   const uint32_t previous = restartable_delay_export_pc_;
@@ -1674,9 +1589,7 @@ object_ref<XThread> XThread::Restore(KernelState* kernel_state,
     context->vrsave = state.context.vrsave;
     context->vscr_vec = state.context.vscr;
 
-    thread->fiber_exit_event_ =
-        xe::threading::Event::CreateManualResetEvent(state.terminated);
-    if (!thread->fiber_exit_event_) return nullptr;
+    thread->fiber_exit_event_.Initialize(true, state.terminated);
     if (!state.terminated) {
       if (state.has_run && (!state.context.pc || (state.context.pc & 3)))
         return nullptr;

@@ -460,7 +460,7 @@ class KernelState {
   util::NativeList dpc_list_;
   // What the dispatch thread runs: KDPCs at once, and overlapped requests when
   // each is due. A timer expiry queues to it on the host's timer thread.
-  std::unique_ptr<xe::threading::Event> dispatch_event_;
+  xe::threading::Event dispatch_event_{false, false};
   xe_dpc_queue dispatch_dpcs_;
   xe_later_queue dispatch_requests_;
   void RunDispatchThread();
@@ -480,7 +480,7 @@ class KernelState {
   void RunProcessorDpcs(uint8_t cpu);
 
   uint32_t ke_timestamp_bundle_ptr_ = 0;
-  std::unique_ptr<xe::threading::HighResolutionTimer> timestamp_timer_;
+  xe::threading::TimerRef timestamp_timer_;
   uint32_t quantum_timer_counter_ = 0;
   cpu::backend::GuestTrampolineGroup kernel_trampoline_group_;
   // fixed address referenced by dashboards. Data is currently unknown

@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "libretro/core_data_folder.h"
 #include "libretro/core_dir_list.h"
 #include "libretro/core_file_time.h"
 #include "libretro/core_host_file.h"
@@ -128,6 +129,30 @@ static void test_names(void) {
   CHECK(xe_host_directory_empty(box) == 1);
 }
 
+/* What was kept under the name from before is found under the new one. */
+static void test_data_folder(void) {
+  char path[600], again[600], small[8];
+  sprintf(path, "%s/" XE_DATA_FOLDER "/save", box);
+  xe_host_remove_file(path);
+  xe_host_remove_directory(in_box(XE_DATA_FOLDER));
+  CHECK(!xe_data_folder(box, small, sizeof(small)));
+  CHECK(xe_data_folder(box, path, sizeof(path)) && !xe_host_exists(path));
+  CHECK(!strcmp(path, in_box(XE_DATA_FOLDER)));
+  CHECK(xe_host_make_directory(in_box(XE_DATA_FOLDER_BEFORE), NULL));
+  sprintf(again, "%s/" XE_DATA_FOLDER_BEFORE "/save", box);
+  CHECK(xe_host_make_file(again));
+  CHECK(xe_data_folder(box, again, sizeof(again)) && !strcmp(path, again));
+  CHECK(!xe_host_exists(in_box(XE_DATA_FOLDER_BEFORE)));
+  strcat(again, "/save");
+  CHECK(xe_host_exists(again) == 1);
+  /* With both the new one is it, and the other is left alone. */
+  CHECK(xe_host_make_directory(in_box(XE_DATA_FOLDER_BEFORE), NULL));
+  CHECK(xe_data_folder(box, path, sizeof(path)) && !strcmp(path, in_box(XE_DATA_FOLDER)));
+  CHECK(xe_host_exists(in_box(XE_DATA_FOLDER_BEFORE)) == 1);
+  CHECK(xe_host_remove_file(again) && xe_host_remove_directory(path));
+  CHECK(xe_host_remove_directory(in_box(XE_DATA_FOLDER_BEFORE)));
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   sprintf(box, "%s/host-file-box", argv[1]);
@@ -137,6 +162,7 @@ int main(int argc, char **argv) {
   xe_host_make_directory(box, NULL);
   test_files();
   test_names();
+  test_data_folder();
   CHECK(xe_host_remove_directory(box) && !xe_host_exists(box));
   puts("PASS: host files and names");
   return 0;

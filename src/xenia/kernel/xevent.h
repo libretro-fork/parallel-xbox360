@@ -50,7 +50,7 @@ class XEvent : public XObject {
   void SyncFromGuest() override;
 
  protected:
-  xe::threading::WaitHandle* GetWaitHandle() override { return event_.get(); }
+  xe::threading::WaitHandle* GetWaitHandle() override { return &event_; }
   void WaitCallback() override;
 
   void CooperativeWaitBegin(XThread* thread) override;
@@ -64,7 +64,7 @@ class XEvent : public XObject {
   bool SignalWaiters();
 
   bool manual_reset_ = false;
-  std::unique_ptr<xe::threading::Event> event_;
+  xe::threading::Event event_{true, false};
   // Guards the guest header, the mirror below and the host event together, so
   // a reconcile never samples a kernel write half done. SyncFromGuest already
   // runs under the region, and a header access can fault into the watch handler,

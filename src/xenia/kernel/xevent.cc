@@ -24,8 +24,6 @@ XEvent::XEvent(KernelState* kernel_state, bool host_object)
 XEvent::~XEvent() = default;
 
 void XEvent::Initialize(bool manual_reset, bool initial_state) {
-  assert_false(event_);
-
   manual_reset_ = manual_reset;
   CreateNative<X_KEVENT>();
   auto* kevent = memory()->TranslateVirtual<X_KEVENT*>(guest_object());
@@ -36,18 +34,11 @@ void XEvent::Initialize(bool manual_reset, bool initial_state) {
   kevent->header.signal_state = initial_state ? 1 : 0;
   host_signaled_ = initial_state;
 
-  if (manual_reset) {
-    event_ = xe::threading::Event::CreateManualResetEvent(initial_state);
-  } else {
-    event_ = xe::threading::Event::CreateAutoResetEvent(initial_state);
-  }
-  assert_not_null(event_);
+  event_.Initialize(manual_reset, initial_state);
 }
 
 void XEvent::InitializeNative(void* native_ptr,
                               const X_DISPATCH_HEADER* header) {
-  assert_false(event_);
-
   switch (header->type) {
     case X_OBJECT_TYPES::EventNotificationObject:
       manual_reset_ = true;
@@ -62,12 +53,7 @@ void XEvent::InitializeNative(void* native_ptr,
 
   bool initial_state = header->signal_state ? true : false;
   host_signaled_ = initial_state;
-  if (manual_reset_) {
-    event_ = xe::threading::Event::CreateManualResetEvent(initial_state);
-  } else {
-    event_ = xe::threading::Event::CreateAutoResetEvent(initial_state);
-  }
-  assert_not_null(event_);
+  event_.Initialize(manual_reset_, initial_state);
   SetNativePointer(memory()->HostToGuestVirtual(native_ptr), true);
 }
 
@@ -77,14 +63,11 @@ void XEvent::ReinitializeNative(X_DISPATCH_HEADER* header) {
   const bool signaled = header->signal_state ? true : false;
   if (manual_reset != manual_reset_) {
     manual_reset_ = manual_reset;
-    event_ = manual_reset
-                 ? xe::threading::Event::CreateManualResetEvent(signaled)
-                 : xe::threading::Event::CreateAutoResetEvent(signaled);
-    assert_not_null(event_);
+    event_.Initialize(manual_reset, signaled);
   } else if (signaled) {
-    event_->Set();
+    event_.Set();
   } else {
-    event_->Reset();
+    event_.Reset();
   }
   host_signaled_ = signaled;
   set_priority_increment(0);
@@ -102,7 +85,7 @@ int32_t XEvent::Set(uint32_t priority_increment, bool wait) {
     if (!SignalWaiters()) {
       kevent->header.signal_state = 1;
       host_signaled_ = true;
-      event_->Set();
+      event_.Set();
     }
   }
   WakeCooperativeWaiters();
@@ -119,9 +102,9 @@ int32_t XEvent::Pulse(uint32_t priority_increment, bool wait) {
     old_signal_state = kevent->header.signal_state;
     // Pulsing an event that is already set only resets it.
     if (!old_signal_state && SignalWaiters()) {
-      event_->Reset();
+      event_.Reset();
     } else {
-      event_->Pulse();
+      event_.Pulse();
     }
     // Pulse leaves the event reset after releasing waiters.
     kevent->header.signal_state = 0;
@@ -138,7 +121,7 @@ int32_t XEvent::Reset() {
   const int32_t old_signal_state = kevent->header.signal_state;
   kevent->header.signal_state = 0;
   host_signaled_ = false;
-  event_->Reset();
+  event_.Reset();
   return old_signal_state;
 }
 
@@ -166,9 +149,9 @@ void XEvent::SyncFromGuest() {
     }
     host_signaled_ = guest_signaled;
     if (guest_signaled) {
-      event_->Set();
+      event_.Set();
     } else {
-      event_->Reset();
+      event_.Reset();
     }
   }
   if (guest_signaled) {
@@ -205,7 +188,7 @@ bool XEvent::Save(ByteStream* stream) {
   SaveObject(stream);
 
   bool signaled = true;
-  auto result = xe::threading::Wait(event_.get(), false, 0);
+  auto result = xe::threading::Wait(&event_, false, 0);
   if (result == xe::threading::WaitResult::kSuccess) {
     signaled = true;
   } else if (result == xe::threading::WaitResult::kTimeout) {
@@ -216,7 +199,7 @@ bool XEvent::Save(ByteStream* stream) {
 
   if (signaled) {
     // Reset the event in-case it's an auto-reset.
-    event_->Set();
+    event_.Set();
   }
 
   stream->Write<bool>(signaled);
@@ -234,16 +217,7 @@ object_ref<XEvent> XEvent::Restore(KernelState* kernel_state,
   bool signaled = stream->Read<bool>();
   evt->manual_reset_ = stream->Read<bool>();
 
-  if (evt->manual_reset_) {
-    evt->event_ = xe::threading::Event::CreateManualResetEvent(false);
-  } else {
-    evt->event_ = xe::threading::Event::CreateAutoResetEvent(false);
-  }
-  assert_not_null(evt->event_);
-
-  if (signaled) {
-    evt->event_->Set();
-  }
+  evt->event_.Initialize(evt->manual_reset_, signaled);
   evt->host_signaled_ = signaled;
 
   return object_ref<XEvent>(evt);

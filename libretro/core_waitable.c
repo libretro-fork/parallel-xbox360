@@ -26,8 +26,6 @@ static place places[PLACES];
 static place many_place;
 static int started;
 
-void (*xe_waitable_before_sleep)(void);
-
 void xe_waitables_start(void) {
   unsigned i;
   if (started) return;
@@ -78,7 +76,7 @@ void xe_waitable_init_semaphore(xe_waitable *w, uint32_t count,
   init(w, count, most, 0);
 }
 
-void xe_waitable_set(xe_waitable *w) {
+int xe_waitable_set(xe_waitable *w) {
   retro_eventcount_t *place = place_of(w);
   uint64_t old;
   /* Also when it is set already: what the caller did before belongs to the
@@ -87,6 +85,7 @@ void xe_waitable_set(xe_waitable *w) {
     old = load(w);
   } while (!swap(w, old, ((old & ~(COUNT | FLAGS)) | ONE) + VERSION_ONE));
   wake(place, old & FLAGS);
+  return (old & FLAGS) != 0;
 }
 
 void xe_waitable_reset(xe_waitable *w) {
@@ -151,9 +150,6 @@ static int sleep_until(retro_eventcount_t *place, int key, int64_t until) {
       return 0;
     }
   }
-  /* A thread that ends here leaves its window open, which costs those who
-   * wake others at this place a call to the host now and then. */
-  if (xe_waitable_before_sleep) xe_waitable_before_sleep();
   if (until >= 0) {
     retro_eventcount_commit_wait_timeout(place, key, left);
   } else {
@@ -169,15 +165,28 @@ static int64_t time_after(int64_t timeout_ms) {
   return (int64_t)cpu_features_get_time_usec() + timeout_ms * 1000;
 }
 
-int xe_waitable_wait(xe_waitable *w, int64_t timeout_ms) {
+/* Whether one waited, which is over by that. */
+static INLINE int alerted(retro_atomic_int_t *alert) {
+  return alert && retro_atomic_load_acquire_int(alert) &&
+      retro_atomic_exchange_int(alert, 0);
+}
+
+int xe_waitable_wait(xe_waitable *w, int64_t timeout_ms,
+    retro_atomic_int_t *alert) {
   retro_eventcount_t *place;
   int64_t until;
   if (xe_waitable_try(w)) return XE_WAIT_DONE;
+  if (alerted(alert)) return XE_WAIT_ALERTED;
   if (!timeout_ms) return XE_WAIT_TIMEOUT;
   until = time_after(timeout_ms);
   place = place_of(w);
   for (;;) {
     int key = retro_eventcount_prepare_wait(place);
+    /* Whoever alerts does so before it looks who sleeps. */
+    if (alerted(alert)) {
+      retro_eventcount_cancel_wait(place);
+      return XE_WAIT_ALERTED;
+    }
     if (!announce(w, SLEEPS_ALONE)) {
       retro_eventcount_cancel_wait(place);
     } else if (!sleep_until(place, key, until)) {
@@ -232,14 +241,14 @@ static int take_all(xe_waitable *const *list, unsigned count,
 }
 
 int xe_waitable_wait_many(xe_waitable *const *list, unsigned count, int all,
-    int64_t timeout_ms, unsigned *index) {
+    int64_t timeout_ms, retro_atomic_int_t *alert, unsigned *index) {
   retro_eventcount_t *place = &many_place.ec;
   int64_t until = -2;
   unsigned i, j;
   int key = 0, open = 0;
   *index = 0;
   if (!count || count > XE_WAITABLE_MOST) return XE_WAIT_REFUSED;
-  if (count == 1) return xe_waitable_wait(list[0], timeout_ms);
+  if (count == 1) return xe_waitable_wait(list[0], timeout_ms, alert);
   if (all) {
     for (i = 1; i < count; ++i)
       for (j = 0; j < i; ++j)
@@ -265,6 +274,10 @@ int xe_waitable_wait_many(xe_waitable *const *list, unsigned count, int all,
       open = 0;
       if (done) return XE_WAIT_DONE;
       continue;
+    }
+    if (alerted(alert)) {
+      if (open) retro_eventcount_cancel_wait(place);
+      return XE_WAIT_ALERTED;
     }
     if (!open) {
       /* Once more, with the window open: what is signalled from here on ends

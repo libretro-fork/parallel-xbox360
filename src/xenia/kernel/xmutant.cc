@@ -66,8 +66,6 @@ XMutant::XMutant() : XObject(kObjectType) {}
 XMutant::~XMutant() = default;
 
 void XMutant::Initialize(bool initial_owner) {
-  assert_false(free_signal_);
-
   // Skip on the Restore path -- RestoreObject already populated guest_object_.
   if (guest_object() == 0) {
     CreateNative<X_KMUTANT>();
@@ -77,8 +75,7 @@ void XMutant::Initialize(bool initial_owner) {
     kmutant->header.signal_state = initial_owner ? 0 : 1;
   }
 
-  free_signal_ = xe::threading::Semaphore::Create(initial_owner ? 0 : 1, 1);
-  assert_not_null(free_signal_);
+  free_signal_.Initialize(initial_owner ? 0 : 1, 1);
 
   if (initial_owner) {
     // Initial-owner acquire doesn't go through Wait, so link the chain here.
@@ -93,14 +90,11 @@ void XMutant::Initialize(bool initial_owner) {
 
 void XMutant::InitializeNative(void* native_ptr,
                                const X_DISPATCH_HEADER* header) {
-  assert_false(free_signal_);
-
   auto* kmutant = reinterpret_cast<X_KMUTANT*>(native_ptr);
   // signal_state: 1 free, 0 held once, negative for recursive holds.
   int32_t signal_state = kmutant->header.signal_state;
   bool initial_owner = signal_state <= 0;
-  free_signal_ = xe::threading::Semaphore::Create(initial_owner ? 0 : 1, 1);
-  assert_not_null(free_signal_);
+  free_signal_.Initialize(initial_owner ? 0 : 1, 1);
   SetNativePointer(memory()->HostToGuestVirtual(native_ptr), true);
 
   if (initial_owner) {
@@ -160,7 +154,7 @@ X_STATUS XMutant::ReleaseMutant(uint32_t priority_increment, bool abandon,
 
   if (freed) {
     RemoveMutantOwned(memory(), this);
-    free_signal_->Release(1, nullptr);
+    free_signal_.Release(1, nullptr);
     WakeCooperativeWaiters();
   }
   return X_STATUS_SUCCESS;
@@ -231,7 +225,7 @@ void XMutant::AbandonAllOwnedByThread(KernelState* ks, XThread* thread) {
       if (obj && obj->owning_thread_.exchange(nullptr)) {
         // Only the thread that held it releases, however deep its recursion.
         obj->recursion_count_ = 0;
-        obj->free_signal_->Release(1, nullptr);
+        obj->free_signal_.Release(1, nullptr);
         obj->WakeCooperativeWaiters();
       }
     }
@@ -306,7 +300,7 @@ void XMutant::SyncFromGuest() {
     }
     recursion_count_ = 0;
     RemoveMutantOwned(memory(), this);
-    free_signal_->Release(1, nullptr);
+    free_signal_.Release(1, nullptr);
   }
   WakeCooperativeWaiters();
 }

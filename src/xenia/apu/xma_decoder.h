@@ -60,11 +60,7 @@ class XmaDecoder {
   bool CommitState(xe_xma_decoder_stage* stage);
   static void DiscardState(xe_xma_decoder_stage* stage);
 
-  void SignalWork() {
-    if (work_event_) {
-      work_event_->Set();
-    }
-  }
+  void SignalWork() { work_event_.Set(); }
 
  protected:
   int GetContextId(uint32_t guest_ptr);
@@ -92,7 +88,7 @@ class XmaDecoder {
 
   retro_atomic_int_t worker_running_{0};
   kernel::object_ref<kernel::XHostThread> worker_thread_;
-  std::unique_ptr<xe::threading::Event> work_event_ = nullptr;
+  xe::threading::Event work_event_{false, false};
 
   std::unique_ptr<xe_pause_gate, decltype(&xe_pause_gate_free)> pause_gate_{
       nullptr, &xe_pause_gate_free};

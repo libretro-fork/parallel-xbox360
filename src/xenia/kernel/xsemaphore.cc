@@ -24,8 +24,6 @@ XSemaphore::XSemaphore(KernelState* kernel_state, bool host_object)
 XSemaphore::~XSemaphore() = default;
 
 bool XSemaphore::Initialize(int32_t initial_count, int32_t maximum_count) {
-  assert_false(semaphore_);
-
   CreateNative(sizeof(X_KSEMAPHORE));
   auto* ksem = memory()->TranslateVirtual<X_KSEMAPHORE*>(guest_object());
   // Don't touch header.wait_list: SetNativePointer stashes the handle there.
@@ -35,20 +33,15 @@ bool XSemaphore::Initialize(int32_t initial_count, int32_t maximum_count) {
   ksem->limit = maximum_count;
 
   maximum_count_ = maximum_count;
-  semaphore_ = xe::threading::Semaphore::Create(initial_count, maximum_count);
-  return !!semaphore_;
+  return semaphore_.Initialize(initial_count, maximum_count);
 }
 
 bool XSemaphore::InitializeNative(void* native_ptr,
                                   const X_DISPATCH_HEADER* header) {
-  assert_false(semaphore_);
-
   auto semaphore = reinterpret_cast<X_KSEMAPHORE*>(native_ptr);
   maximum_count_ = semaphore->limit;
   host_count_ = static_cast<int32_t>(semaphore->header.signal_state);
-  semaphore_ = xe::threading::Semaphore::Create(semaphore->header.signal_state,
-                                                semaphore->limit);
-  if (!semaphore_) {
+  if (!semaphore_.Initialize(host_count_, int32_t(maximum_count_))) {
     return false;
   }
   SetNativePointer(memory()->HostToGuestVirtual(native_ptr), true);
@@ -61,7 +54,7 @@ bool XSemaphore::ReleaseSemaphore(int32_t release_count,
   bool success = false;
   {
     auto global_lock = global_critical_region_.Acquire();
-    success = semaphore_->Release(release_count, &previous_count);
+    success = semaphore_.Release(release_count, &previous_count);
     if (success) {
       host_count_ += release_count;
       memory()
@@ -114,7 +107,7 @@ void XSemaphore::SyncFromGuest() {
     // came from the guest, such as an in-place re-initialize.
     if (guest_count > host_count_) {
       int32_t delta = guest_count - host_count_;
-      if (!semaphore_->Release(delta, nullptr)) {
+      if (!semaphore_.Release(delta, nullptr)) {
         return;  // over the limit, leave the host count alone
       }
       host_count_ += delta;
@@ -124,9 +117,8 @@ void XSemaphore::SyncFromGuest() {
       // already claimed.
       int32_t delta = host_count_ - guest_count;
       int32_t drained = 0;
-      while (drained < delta &&
-             xe::threading::Wait(semaphore_.get(), false, 0) ==
-                 xe::threading::WaitResult::kSuccess) {
+      while (drained < delta && xe::threading::Wait(&semaphore_, false, 0) ==
+                                    xe::threading::WaitResult::kSuccess) {
         ++drained;
       }
       host_count_ -= drained;
@@ -145,7 +137,7 @@ bool XSemaphore::Save(ByteStream* stream) {
 
   // Get the free number of slots from the semaphore.
   uint32_t free_count = 0;
-  while (threading::Wait(semaphore_.get(), false, 0) ==
+  while (threading::Wait(&semaphore_, false, 0) ==
          threading::WaitResult::kSuccess) {
     free_count++;
   }
@@ -154,7 +146,7 @@ bool XSemaphore::Save(ByteStream* stream) {
          maximum_count_);
 
   // Restore the semaphore back to its previous count.
-  semaphore_->Release(free_count, nullptr);
+  semaphore_.Release(free_count, nullptr);
 
   stream->Write(maximum_count_);
   stream->Write(free_count);
@@ -176,9 +168,10 @@ object_ref<XSemaphore> XSemaphore::Restore(KernelState* kernel_state,
   XELOGD("XSemaphore {:08X} (count {}/{})", sem->handle(), free_count,
          sem->maximum_count_);
 
-  sem->semaphore_ =
-      threading::Semaphore::Create(free_count, sem->maximum_count_);
-  assert_not_null(sem->semaphore_);
+  if (!sem->semaphore_.Initialize(int32_t(free_count),
+                                  int32_t(sem->maximum_count_))) {
+    return nullptr;
+  }
   sem->host_count_ = static_cast<int32_t>(free_count);
 
   return object_ref<XSemaphore>(sem);

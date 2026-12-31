@@ -122,11 +122,7 @@ class AudioMediaPlayer {
   void Start(uint32_t song);
   X_STATUS Skip(int step);
   void WaitForFile();
-  void Wake() {
-    if (wake_) {
-      wake_->Set();
-    }
-  }
+  void Wake() { wake_.Set(); }
 
   bool xmp_override_ = false;
   retro_atomic_int_t playback_mode_{int(XmpApp::PlaybackMode::kInOrder)};
@@ -150,11 +146,11 @@ class AudioMediaPlayer {
 
   retro_atomic_int_t worker_running_{0};
   std::unique_ptr<threading::Thread> worker_thread_;
-  std::unique_ptr<threading::Event> wake_;  // something was asked for
+  threading::Event wake_{false, false};     // something was asked for
   xe::threading::Fence closed_fence_;       // the worker has closed its file
 
   // The worker's.
-  std::unique_ptr<threading::Semaphore> driver_semaphore_;
+  threading::Semaphore driver_semaphore_{0, 1};
   std::unique_ptr<AudioDriver> driver_;
   uint32_t driver_rate_ = 0;
   uint32_t driver_channels_ = 0;

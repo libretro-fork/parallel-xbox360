@@ -19,8 +19,6 @@ namespace kernel {
 
 XIOCompletion::XIOCompletion(KernelState* kernel_state)
     : XObject(kernel_state, kObjectType) {
-  notification_semaphore_ = threading::Semaphore::Create(0, kMaxNotifications);
-  assert_not_null(notification_semaphore_);
 }
 
 XIOCompletion::~XIOCompletion() = default;
@@ -29,7 +27,7 @@ void XIOCompletion::QueueNotification(IONotification& notification) {
   {
     std::unique_lock<std::mutex> lock(notification_lock_);
     if (notifications_.Push(notification)) {
-      notification_semaphore_->Release(1, nullptr);
+      notification_semaphore_.Release(1, nullptr);
     }
   }
   kernel_state()->guest_scheduler()->WakeAll();
@@ -45,7 +43,7 @@ bool XIOCompletion::WaitForNotification(uint64_t wait_ticks,
     auto* scheduler = kernel_state()->guest_scheduler();
     uint64_t deadline_ms = xe_clock_ms() + ms;
     while (true) {
-      auto poll = threading::Wait(notification_semaphore_.get(), false, 0);
+      auto poll = threading::Wait(&notification_semaphore_, false, 0);
       if (poll == threading::WaitResult::kSuccess) {
         break;
       }
@@ -55,7 +53,7 @@ bool XIOCompletion::WaitForNotification(uint64_t wait_ticks,
       scheduler->BlockCurrentThread();
     }
   } else {
-    auto res = threading::Wait(notification_semaphore_.get(), false, ms);
+    auto res = threading::Wait(&notification_semaphore_, false, ms);
     if (res != threading::WaitResult::kSuccess) {
       return false;
     }

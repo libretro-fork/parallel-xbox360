@@ -26,10 +26,6 @@ XNotifyListener::~XNotifyListener() {
 
 void XNotifyListener::Initialize(uint64_t mask, uint32_t is_system,
                                  uint32_t max_version) {
-  assert_false(wait_handle_);
-
-  wait_handle_ = xe::threading::Event::CreateManualResetEvent(false);
-  assert_not_null(wait_handle_);
   mask_ = mask;
   is_system_ = is_system;
   max_version_ = max_version;
@@ -49,7 +45,7 @@ void XNotifyListener::EnqueueNotification(XNotificationID id, uint32_t data) {
   }
   auto global_lock = global_critical_region_.Acquire();
   if (notifications_.Push({id, data})) {
-    wait_handle_->Set();
+    wait_handle_.Set();
   }
 }
 
@@ -63,7 +59,7 @@ bool XNotifyListener::DequeueNotification(XNotificationID* out_id,
   *out_id = notification.id;
   *out_data = notification.data;
   if (!notifications_.count()) {
-    wait_handle_->Reset();
+    wait_handle_.Reset();
   }
   return true;
 }
@@ -78,7 +74,7 @@ bool XNotifyListener::DequeueNotification(XNotificationID id,
   *out_data = notifications_[index].data;
   notifications_.Remove(index);
   if (!notifications_.count()) {
-    wait_handle_->Reset();
+    wait_handle_.Reset();
   }
   return true;
 }

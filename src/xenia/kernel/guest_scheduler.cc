@@ -201,7 +201,7 @@ void GuestScheduler::SetPaused(bool paused) {
   for (Cpu& cpu : cpus_) {
     if (cpu.current_thread)
       cpu.current_thread->thread_state()->context()->preempt_requested = 1;
-    if (cpu.ready_event) cpu.ready_event->Set();
+    cpu.ready_event.Set();
   }
 }
 
@@ -246,11 +246,7 @@ void GuestScheduler::EnsureStarted() {
                            : "host tick counter did not calibrate");
   }
 
-  for (int i = 0; i < kMaxCpus; ++i) {
-    cpus_[i].ready_event = xe::threading::Event::CreateAutoResetEvent(false);
-  }
   if (quantum_ticks_) {
-    watchdog_event_ = xe::threading::Event::CreateAutoResetEvent(false);
     xe::threading::Thread::CreationParameters params;
     watchdog_thread_ =
         xe::threading::Thread::Create(params, [this]() { WatchdogLoop(); });
@@ -276,16 +272,10 @@ void GuestScheduler::Shutdown() {
   shutting_down_.store(true);
   xe_pause_gate_stop(pause_gate_);
   for (Cpu& cpu : cpus_) {
-    if (cpu.ready_event) {
-      cpu.ready_event->Set();
-    }
+    cpu.ready_event.Set();
   }
-  if (io_event_) {
-    io_event_->Set();
-  }
-  if (watchdog_event_) {
-    watchdog_event_->Set();
-  }
+  io_event_.Set();
+  watchdog_event_.Set();
   for (Cpu& cpu : cpus_) {
     if (!cpu.host_thread) {
       continue;
@@ -305,9 +295,7 @@ void GuestScheduler::Shutdown() {
         }
       }
       for (int i = 0; i < kMaxCpus; ++i) {
-        if (cpus_[i].ready_event) {
-          cpus_[i].ready_event->Set();
-        }
+        cpus_[i].ready_event.Set();
       }
       waited_ms += 50;
       if (waited_ms % 2000 == 0) {
@@ -337,7 +325,7 @@ void GuestScheduler::Shutdown() {
     // As above, for this one.
     std::call_once(worker.once, [] {});
     if (worker.thread) {
-      worker.event->Set();
+      worker.event.Set();
       xe::threading::Wait(worker.thread.get(), false);
       worker.thread.reset();
     }
@@ -413,8 +401,8 @@ void GuestScheduler::EnqueueReady(XThread* thread, int cpu_index,
     }
   }
   // Only a parked dispatch thread needs the syscall.
-  if (cpus_[cpu_index].parked.load() && cpus_[cpu_index].ready_event) {
-    cpus_[cpu_index].ready_event->Set();
+  if (cpus_[cpu_index].parked.load()) {
+    cpus_[cpu_index].ready_event.Set();
   }
 }
 
@@ -573,8 +561,8 @@ void GuestScheduler::MigrateForAffinity(XThread* thread) {
     links.cpu = target;
     LinkReadyLocked(cpus_[target], thread, TakeHeadRequeue(links));
   }
-  if (cpus_[target].parked.load() && cpus_[target].ready_event) {
-    cpus_[target].ready_event->Set();
+  if (cpus_[target].parked.load()) {
+    cpus_[target].ready_event.Set();
   }
 }
 
@@ -633,9 +621,8 @@ bool GuestScheduler::TerminateThread(XThread* thread) {
     // A queued thread diverts at its resume point, and one that already
     // exited or crashed is the dispatcher's to reclaim.
   }
-  if (wake_cpu >= 0 && cpus_[wake_cpu].parked.load() &&
-      cpus_[wake_cpu].ready_event) {
-    cpus_[wake_cpu].ready_event->Set();
+  if (wake_cpu >= 0 && cpus_[wake_cpu].parked.load()) {
+    cpus_[wake_cpu].ready_event.Set();
   }
   return false;
 }
@@ -860,7 +847,6 @@ void GuestScheduler::SpinYield(uint32_t host_sleep_ms) {
 
 void GuestScheduler::EnsureIoWorker() {
   std::call_once(io_once_, [this]() {
-    io_event_ = xe::threading::Event::CreateAutoResetEvent(false);
     xe::threading::Thread::CreationParameters params;
     io_thread_ =
         xe::threading::Thread::Create(params, [this]() { IoWorkerLoop(); });
@@ -923,7 +909,7 @@ bool GuestScheduler::EnqueueBlockingCall(HostCall* call,
   EnsureIoWorker();
   if (shutting_down_.load()) return false;
   xe_io_mailbox_push(io_mailbox_, &call->message);
-  io_event_->Set();
+  io_event_.Set();
   return true;
 }
 
@@ -953,7 +939,7 @@ void GuestScheduler::IoWorkerLoop() {
   while (!shutting_down_.load()) {
     xe_io_message* message = xe_io_mailbox_take(io_mailbox_);
     if (!message) {
-      xe::threading::Wait(io_event_.get(), false);
+      xe::threading::Wait(&io_event_, false);
       continue;
     }
     RunBlockingCall(static_cast<HostCall*>(message->context));
@@ -975,7 +961,7 @@ void GuestScheduler::DropPoolCalls() {
 void GuestScheduler::WakePoolWorker() {
   const int idle = xe_call_ring_wake(&io_pool_calls_);
   if (idle >= 0) {
-    io_pool_[idle].event->Set();
+    io_pool_[idle].event.Set();
     return;
   }
   // All that there are have a call that may take long.
@@ -988,7 +974,6 @@ void GuestScheduler::WakePoolWorker() {
   }
   IoPoolWorker& worker = io_pool_[index];
   std::call_once(worker.once, [this, &worker, index]() {
-    worker.event = xe::threading::Event::CreateAutoResetEvent(false);
     xe::threading::Thread::CreationParameters params;
     worker.thread = xe::threading::Thread::Create(
         params, [this, index]() { IoPoolWorkerLoop(index); });
@@ -1019,7 +1004,7 @@ void GuestScheduler::IoPoolWorkerLoop(int index) {
       xe_call_ring_sleep(&io_pool_calls_, index);
       call = xe_call_ring_take(&io_pool_calls_);
       if (!call && !shutting_down_.load()) {
-        xe::threading::Wait(io_pool_[index].event.get(), false);
+        xe::threading::Wait(&io_pool_[index].event, false);
       }
       const bool woken = !xe_call_ring_stay(&io_pool_calls_, index);
       if (!call) {
@@ -1071,8 +1056,8 @@ void GuestScheduler::WakeAll() {
   }
   for (int i = 0; i < kMaxCpus; ++i) {
     if (cpus_[i].has_blocked.load(std::memory_order_relaxed) &&
-        cpus_[i].parked.load() && cpus_[i].ready_event) {
-      cpus_[i].ready_event->Set();
+        cpus_[i].parked.load()) {
+      cpus_[i].ready_event.Set();
     }
   }
 }
@@ -1136,8 +1121,8 @@ void GuestScheduler::WakeForSignal(const XObject* object) {
     }
   }
   for (int i = 0; i < kMaxCpus; ++i) {
-    if (wake[i] && cpus_[i].parked.load() && cpus_[i].ready_event) {
-      cpus_[i].ready_event->Set();
+    if (wake[i] && cpus_[i].parked.load()) {
+      cpus_[i].ready_event.Set();
     }
   }
 }
@@ -1332,9 +1317,8 @@ void GuestScheduler::RereadyBlocked(int cpu_index) {
   }
   // Wake any other dispatch thread that received a ready fiber (this one runs).
   for (int i = 0; i < kMaxCpus; ++i) {
-    if ((wake_mask & (uint32_t(1) << i)) && cpus_[i].parked.load() &&
-        cpus_[i].ready_event) {
-      cpus_[i].ready_event->Set();
+    if ((wake_mask & (uint32_t(1) << i)) && cpus_[i].parked.load()) {
+      cpus_[i].ready_event.Set();
     }
   }
 }
@@ -1376,8 +1360,8 @@ void GuestScheduler::RunLoop(int cpu_index) {
           links.cpu = home;
           LinkReadyLocked(cpus_[home], next, TakeHeadRequeue(links));
         }
-        if (cpus_[home].parked.load() && cpus_[home].ready_event) {
-          cpus_[home].ready_event->Set();
+        if (cpus_[home].parked.load()) {
+          cpus_[home].ready_event.Set();
         }
         XELOGD("GuestScheduler: migrated tid={:08X} to CPU {}",
                next->thread_id(), home);
@@ -1418,12 +1402,12 @@ void GuestScheduler::RunLoop(int cpu_index) {
     }
     if (!have_blocked) {
       if (dispatched_any_.load()) {
-        xe::threading::Wait(cpu.ready_event.get(), false);
+        xe::threading::Wait(&cpu.ready_event, false);
         cpu.parked.store(false);
         continue;
       }
       // Nothing has ever run, so poll instead of sleeping forever and say so.
-      xe::threading::Wait(cpu.ready_event.get(), false, 1000);
+      xe::threading::Wait(&cpu.ready_event, false, 1000);
       cpu.parked.store(false);
       bool warned = false;
       if (!dispatched_any_.load() &&
@@ -1437,7 +1421,7 @@ void GuestScheduler::RunLoop(int cpu_index) {
     now = xe_clock_ms();
     uint64_t due = cpu.next_timed_repoll_ms;
     uint64_t sleep_ms = due > now ? due - now : 0;
-    xe::threading::Wait(cpu.ready_event.get(), false, sleep_ms);
+    xe::threading::Wait(&cpu.ready_event, false, sleep_ms);
     cpu.parked.store(false);
   }
   XELOGI("GuestScheduler: CPU {} dispatch loop exited (shutting_down={})",
@@ -1616,7 +1600,7 @@ void GuestScheduler::WatchdogLoop() {
   while (!shutting_down_.load()) {
     if (period_us >= 1000) {
       // Event wait so Shutdown's Set is observed immediately.
-      xe::threading::Wait(watchdog_event_.get(), false, period_us / 1000);
+      xe::threading::Wait(&watchdog_event_, false, period_us / 1000);
     } else {
       // Wait only takes milliseconds, so a sub-millisecond period sleeps
       // instead. Shutdown latency is then bounded by the period itself.

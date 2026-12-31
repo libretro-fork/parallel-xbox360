@@ -45,9 +45,7 @@ class XMutant : public XObject {
   void SyncFromGuest() override;
 
  protected:
-  xe::threading::WaitHandle* GetWaitHandle() override {
-    return free_signal_.get();
-  }
+  xe::threading::WaitHandle* GetWaitHandle() override { return &free_signal_; }
   void WaitCallback() override;
   bool IsReenteredByCurrentThread() override;
   X_STATUS AcquireStatus() override;
@@ -61,7 +59,7 @@ class XMutant : public XObject {
 
   // Signaled while unowned. A count rather than a host mutant, whose owner is
   // the host thread, which many guest threads share and can migrate between.
-  std::unique_ptr<xe::threading::Semaphore> free_signal_;
+  xe::threading::Semaphore free_signal_{1, 1};
   // Guards the guest header and the owner together, so SyncFromGuest never
   // takes a release half done for a guest write.
   xe::global_critical_region global_critical_region_;

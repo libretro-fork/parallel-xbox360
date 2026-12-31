@@ -225,10 +225,6 @@ X_STATUS Emulator::Setup(bool require_cpu_backend,
   // The guest's time starts here.
   xe_guest_clock_start(xe_clock_system_time());
 
-  // Before we can set thread affinity we must enable the process to use all
-  // logical processors.
-  xe::threading::EnableAffinityConfiguration();
-
   XELOGI("{}: Initializing Memory...", __func__);
   // Create memory system first, as it is required for other systems.
   memory_ = std::make_unique<Memory>();

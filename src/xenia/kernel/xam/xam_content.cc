@@ -839,23 +839,17 @@ dword_result_t XamContentLaunchImageFromFileInternal_entry(
       entry, kernel_state()->emulator()->content_root());
   if (XFAILED(extraction)) return extraction;
 
-  // In-process relaunch is disabled on macOS — see XamLoaderLaunchTitle.
-#if !XE_PLATFORM_MAC
   auto* emulator = kernel_state()->emulator();
   auto host_path_utf8 = xe::path_to_utf8(host_path);
   std::thread([emulator, host_path_utf8, module = xex_name_]() mutable {
     emulator->RelaunchTitle(host_path_utf8, module, 0, {});
   }).detach();
-  // Park off guest code until RelaunchTitle terminates us (Suspend can return
-  // on POSIX).
+  // Park off guest code until RelaunchTitle terminates us (Suspend returns
+  // if somebody resumes us).
   XThread::GetCurrentThread()->Suspend(nullptr);
   while (true) {
     xe::threading::NanoSleep(int64_t(1'000'000'000));
   }
-#endif  // !XE_PLATFORM_MAC
-
-  kernel_state()->TerminateTitle();
-  return X_ERROR_SUCCESS;
 }
 
 DECLARE_XAM_EXPORT1(XamContentLaunchImageFromFileInternal, kContent, kStub);
@@ -889,23 +883,17 @@ dword_result_t XamContentLaunchImageInternal_entry(lpvoid_t content_data_ptr,
       entry, kernel_state()->emulator()->content_root());
   if (XFAILED(extraction)) return extraction;
 
-  // In-process relaunch is disabled on macOS — see XamLoaderLaunchTitle.
-#if !XE_PLATFORM_MAC
   auto* emulator = kernel_state()->emulator();
   auto host_path_utf8 = xe::path_to_utf8(host_path);
   std::thread([emulator, host_path_utf8, module = xex_path.value()]() mutable {
     emulator->RelaunchTitle(host_path_utf8, module, 0, {});
   }).detach();
-  // Park off guest code until RelaunchTitle terminates us (Suspend can return
-  // on POSIX).
+  // Park off guest code until RelaunchTitle terminates us (Suspend returns
+  // if somebody resumes us).
   XThread::GetCurrentThread()->Suspend(nullptr);
   while (true) {
     xe::threading::NanoSleep(int64_t(1'000'000'000));
   }
-#endif  // !XE_PLATFORM_MAC
-
-  kernel_state()->TerminateTitle();
-  return X_ERROR_SUCCESS;
 }
 
 DECLARE_XAM_EXPORT1(XamContentLaunchImageInternal, kContent, kStub);

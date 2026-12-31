@@ -51,8 +51,6 @@ AudioSystem::AudioSystem(cpu::Processor* processor)
 
   client_lifetimes_.reset(xe_apu_clients_new(queued_frames_));
   if (!client_lifetimes_) throw std::bad_alloc();
-  pending_work_event_ = xe::threading::Event::CreateAutoResetEvent(false);
-  if (!pending_work_event_) throw std::bad_alloc();
 
   xma_decoder_ = std::make_unique<xe::apu::XmaDecoder>(processor_);
   static const xe_state_stage stages[] = {
@@ -61,7 +59,7 @@ AudioSystem::AudioSystem(cpu::Processor* processor)
        auto* self=static_cast<AudioSystem*>(p);
        try {
          xe_pause_gate_set(self->pause_gate_.get(),1);
-         if(self->pending_work_event_) self->pending_work_event_->Set();
+         self->pending_work_event_.Set();
          return !retro_atomic_load_acquire_int(&self->worker_running_) ||
              xe_pause_gate_wait_workers(self->pause_gate_.get(),1,timeout);
        } catch(...) {return 0;}
@@ -150,7 +148,7 @@ void AudioSystem::WorkerThreadMain() {
 
     // No clients yet: park until one registers or we're told to stop.
     if (client_index == kMaximumClientCount) {
-      xe::threading::Wait(pending_work_event_.get(), true);
+      xe::threading::Wait(&pending_work_event_, true);
 
       continue;
     }
@@ -161,8 +159,7 @@ void AudioSystem::WorkerThreadMain() {
                                         : 0;
     if (wake_target_us > now) {
       const uint64_t timeout = (wake_target_us - now) / 1000;
-      auto result =
-          xe::threading::Wait(pending_work_event_.get(), true, timeout);
+      auto result = xe::threading::Wait(&pending_work_event_, true, timeout);
       if (result == xe::threading::WaitResult::kSuccess) {
 
         continue;
@@ -205,7 +202,7 @@ void AudioSystem::Initialize() {}
 void AudioSystem::StopWorker() {
   xe_state_control_stop(&pause_control_);
   retro_atomic_store_release_int(&worker_running_, 0);
-  pending_work_event_->Set();
+  pending_work_event_.Set();
   // A paused worker waits for the resume.
   xe_pause_gate_stop(pause_gate_.get());
   if (worker_thread_) {
@@ -277,7 +274,7 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg,
     xe_apu_clients_abandon(client_lifetimes_.get(), index, token);
     return X_STATUS_UNSUCCESSFUL;
   }
-  pending_work_event_->Set();
+  pending_work_event_.Set();
   if (out_index) *out_index = index;
   return X_STATUS_SUCCESS;
 }

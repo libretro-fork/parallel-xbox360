@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "libretro/core_host_thread.h"
 #include "libretro/core_waitable.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/literals.h"
@@ -43,7 +44,7 @@ class Fence {
   void Signal() { xe_waitable_set(&signal_); }
   // Consumes a pending signal and returns true, or returns false.
   bool TryWait() { return xe_waitable_try(&signal_) != 0; }
-  void Wait() { xe_waitable_wait(&signal_, -1); }
+  void Wait() { xe_waitable_wait(&signal_, -1, nullptr); }
 
  private:
   xe_waitable signal_;
@@ -52,10 +53,6 @@ class Fence {
 // Returns the total number of logical processors in the host system.
 uint32_t logical_processor_count();
 
-// Enables the current process to set thread affinity.
-// Must be called at startup before attempting to set thread affinity.
-void EnableAffinityConfiguration();
-
 // Gets a stable thread-specific ID, but may not be. Use for informative
 // purposes only.
 uint32_t current_thread_system_id();
@@ -63,7 +60,7 @@ uint32_t current_thread_system_id();
 void set_current_thread_id(uint32_t id);
 
 // Sets the current thread name.
-void set_name(const std::string_view name);
+void set_name(const std::string& name);
 
 // Yields the current thread to the scheduler. Maybe.
 void MaybeYield();
@@ -98,33 +95,6 @@ bool FreeTlsHandle(TlsHandle handle);
 uintptr_t GetTlsValue(TlsHandle handle);
 bool SetTlsValue(TlsHandle handle, uintptr_t value);
 
-// A high-resolution timer capable of firing at millisecond-precision. All
-// timers created in this way are executed in the same thread so callbacks must
-// be kept short or else all timers will be impacted. This is a simplified
-// wrapper around QueueTimer which automatically cancels the timer on
-// destruction.
-// only used by XboxkrnlModule::XboxkrnlModule
-class HighResolutionTimer {
-  HighResolutionTimer(uint32_t period_ms, TimerCallback callback,
-                      void* userdata)
-      : timer_(QueueTimer(callback, userdata, 0, int64_t(period_ms) * 1000)) {}
-
- public:
-  ~HighResolutionTimer() { timer_.Disarm(); }
-
-  // Creates a new repeating timer with the given period.
-  // The given function will be called back as close to the given period as
-  // possible.
-  static std::unique_ptr<HighResolutionTimer> CreateRepeating(
-      uint32_t period_ms, TimerCallback callback, void* userdata) {
-    return std::unique_ptr<HighResolutionTimer>(
-        new HighResolutionTimer(period_ms, callback, userdata));
-  }
-
- private:
-  TimerRef timer_;
-};
-
 // Results for a WaitHandle operation.
 enum class WaitResult {
   // The state of the specified object is signaled.
@@ -136,27 +106,27 @@ enum class WaitResult {
   kUserCallback,
   // The time-out interval elapsed, and the object's state is nonsignaled.
   kTimeout,
-  // The specified object is a mutex object that was not released by the thread
-  // that owned the mutex object before the owning thread terminated. Ownership
-  // of the mutex object is granted to the calling thread and the mutex is set
-  // to nonsignaled.
-  // In a WaitAny the tuple will contain the index of the wait handle that
-  // caused the wait to be abandoned.
-  kAbandoned,
   // The function has failed.
   kFailed,
 };
 
+// What can be waited for, on libretro/core_waitable.h.
 class WaitHandle {
  public:
-  virtual ~WaitHandle() = default;
+  WaitHandle(const WaitHandle&) = delete;
+  WaitHandle& operator=(const WaitHandle&) = delete;
 
-  // Returns the native handle of the object on the host system.
-  // This value is platform specific.
-  virtual void* native_handle() const = 0;
+  xe_waitable* waitable() const { return waitable_; }
+  // To end with once it was waited for, or null.
+  xe_host_thread* thread() const { return thread_; }
 
  protected:
-  WaitHandle() = default;
+  explicit WaitHandle(xe_waitable* waitable, xe_host_thread* thread = nullptr)
+      : waitable_(waitable), thread_(thread) {}
+  ~WaitHandle() = default;
+
+  xe_waitable* const waitable_;
+  xe_host_thread* const thread_;
 };
 
 // As a time to wait: until it is over.
@@ -168,15 +138,6 @@ constexpr uint64_t kForever = UINT64_MAX;
 // and if the timeout is kForever the wait will not time out.
 WaitResult Wait(WaitHandle* wait_handle, bool is_alertable,
                 uint64_t timeout_ms = kForever);
-
-// Signals one object and waits on another object as a single operation.
-// Waits until the wait handle is in the signaled state, an alert triggers and
-// a user callback is queued to the thread, or the timeout interval elapses.
-// If the timeout is zero the call will return immediately instead of waiting
-// and if the timeout is kForever the wait will not time out.
-WaitResult SignalAndWait(WaitHandle* wait_handle_to_signal,
-                         WaitHandle* wait_handle_to_wait_on, bool is_alertable,
-                         uint64_t timeout_ms = kForever);
 
 std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[],
                                            size_t wait_handle_count,
@@ -207,179 +168,109 @@ inline std::pair<WaitResult, size_t> WaitAny(WaitHandle* wait_handles[],
   return WaitMultiple(wait_handles, wait_handle_count, false, is_alertable,
                       timeout_ms);
 }
-struct EventInfo {
-  uint32_t type;
-  uint32_t state;
-};
+
 // Models a Win32-like event object.
 // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682396(v=vs.85).aspx
 class Event : public WaitHandle {
  public:
-  // Creates a manual-reset event object, which requires the use of the
-  // Reset() function to set the event state to nonsignaled.
-  // If initial_state is true the event will start in the signaled state.
-  static std::unique_ptr<Event> CreateManualResetEvent(bool initial_state);
+  // One that is not |manual_reset| lets one wait through each time it is set.
+  Event(bool manual_reset, bool signaled) : WaitHandle(&event_) {
+    Initialize(manual_reset, signaled);
+  }
 
-  // Creates an auto-reset event object, and system automatically resets the
-  // event state to nonsignaled after a single waiting thread has been released.
-  // If initial_state is true the event will start in the signaled state.
-  static std::unique_ptr<Event> CreateAutoResetEvent(bool initial_state);
+  // Makes it another. Not while it is waited for.
+  void Initialize(bool manual_reset, bool signaled) {
+    xe_waitable_init_event(&event_, manual_reset, signaled);
+  }
 
-  // Sets the specified event object to the signaled state.
-  // If this is a manual reset event the event stays signaled until Reset() is
-  // called. If this is an auto reset event until exactly one wait is satisfied.
-  virtual void Set() = 0;
+  void Set() { xe_waitable_set(&event_); }
+  void Reset() { xe_waitable_reset(&event_); }
+  // Lets those through that wait now, and is not signaled after.
+  void Pulse();
 
-  // Sets the specified event object to the nonsignaled state.
-  // Resetting an event that is already reset has no effect.
-  virtual void Reset() = 0;
-
-  // Sets the specified event object to the signaled state and then resets it to
-  // the nonsignaled state after releasing the appropriate number of waiting
-  // threads.
-  virtual void Pulse() = 0;
-
-  virtual EventInfo Query() = 0;
-#if XE_PLATFORM_WIN32 == 1
-  // SetEvent, but if there is a waiter we immediately transfer execution to it
-  virtual void SetBoostPriority() = 0;
-#else
-  void SetBoostPriority() { Set(); }
-#endif
+ private:
+  xe_waitable event_;
 };
 
 // Models a Win32-like semaphore object.
 // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682438(v=vs.85).aspx
 class Semaphore : public WaitHandle {
  public:
-  // Creates a new semaphore object.
-  // The initial_count must be greater than or equal to zero and less than or
-  // equal to maximum_count. The state of a semaphore is signaled when its count
-  // is greater than zero and nonsignaled when it is zero. The count is
-  // decreased by one whenever a wait function releases a thread that was
-  // waiting for the semaphore. The count is increased  by a specified amount by
-  // calling the Release() function.
-  static std::unique_ptr<Semaphore> Create(int initial_count,
-                                           int maximum_count);
+  Semaphore(int count, int most) : WaitHandle(&semaphore_) {
+    Initialize(count, most);
+  }
 
-  // Increases the count of the specified semaphore object by a specified
-  // amount.
-  // release_count must be greater than zero.
-  // Returns false if adding release_count would set the semaphore over the
-  // initially specified maximum_count.
-  virtual bool Release(int release_count, int* out_previous_count) = 0;
+  // Makes it another. Not while it is waited for. False, with one that is never
+  // signaled, for counts there is none with.
+  bool Initialize(int count, int most) {
+    const bool valid = most > 0 && count >= 0 && count <= most;
+    xe_waitable_init_semaphore(&semaphore_, valid ? uint32_t(count) : 0,
+                               valid ? uint32_t(most) : 0);
+    return valid;
+  }
+
+  // False if that is none, or would be more than the most.
+  bool Release(int count, int* out_previous_count) {
+    uint32_t before;
+    if (count < 1 ||
+        !xe_waitable_release(&semaphore_, uint32_t(count), &before)) {
+      return false;
+    }
+    if (out_previous_count) {
+      *out_previous_count = int(before);
+    }
+    return true;
+  }
+
+ private:
+  xe_waitable semaphore_;
 };
 
-// Models a Win32-like timer object.
-// https://msdn.microsoft.com/en-us/library/windows/desktop/ms687012(v=vs.85).aspx
-class Timer : public WaitHandle {
- public:
-  // Creates a timer whose state remains signaled until Set() is
-  // called to establish a new due time.
-  static std::unique_ptr<Timer> CreateManualResetTimer();
-
-  // Creates a timer whose state remains signaled until a thread completes a
-  // wait operation on the timer object.
-  static std::unique_ptr<Timer> CreateSynchronizationTimer();
-
-  // Activates the timer. After |delay| of 100 ns each, it is signaled and the
-  // optional callback is called on the timer queue's thread, which it must not
-  // hold up. With a period other than 0 it does so again each time that
-  // elapses, until the timer is canceled or set again.
-  // Returns true on success.
-  virtual bool Set(uint64_t delay, uint32_t period_ms,
-                   TimerCallback callback = nullptr,
-                   void* userdata = nullptr) = 0;
-
-  // Stops the timer before it can be set to the signaled state and cancels
-  // outstanding callbacks. Threads performing a wait operation on the timer
-  // remain waiting until they time out or the timer is reactivated and its
-  // state is set to signaled. If the timer is already in the signaled state, it
-  // remains in that state.
-  // Returns true on success.
-  virtual bool Cancel() = 0;
-};
-
-#if XE_PLATFORM_WIN32
 struct ThreadPriority {
-  static constexpr int32_t kLowest = -2;
-  static constexpr int32_t kBelowNormal = -1;
-  static constexpr int32_t kNormal = 0;
-  static constexpr int32_t kAboveNormal = 1;
-  static constexpr int32_t kHighest = 2;
+  static constexpr int32_t kLowest = XE_HOST_THREAD_LOWEST;
+  static constexpr int32_t kBelowNormal = XE_HOST_THREAD_BELOW;
+  static constexpr int32_t kNormal = XE_HOST_THREAD_NORMAL;
+  static constexpr int32_t kAboveNormal = XE_HOST_THREAD_ABOVE;
+  static constexpr int32_t kHighest = XE_HOST_THREAD_HIGHEST;
 };
-#else
-struct ThreadPriority {
-  static constexpr int32_t kLowest = 1;
-  static constexpr int32_t kBelowNormal = 8;
-  static constexpr int32_t kNormal = 16;
-  static constexpr int32_t kAboveNormal = 24;
-  static constexpr int32_t kHighest = 32;
-};
-#endif
 
-// Models a Win32-like thread object.
-// https://msdn.microsoft.com/en-us/library/windows/desktop/ms682453(v=vs.85).aspx
-class Thread : public WaitHandle {
+// A thread of the core's own, on libretro/core_host_thread.h. Letting go of
+// this does not end it.
+class Thread final : public WaitHandle {
  public:
   struct CreationParameters {
     size_t stack_size = 4_MiB;
+    // It starts with Resume.
     bool create_suspended = false;
-    int32_t initial_priority = 0;
   };
 
   // Creates a thread with the given parameters and calls the start routine from
-  // within that thread.
+  // within that thread. Null without memory or a thread.
   static std::unique_ptr<Thread> Create(CreationParameters params,
                                         std::function<void()> start_routine);
-  static Thread* GetCurrentThread();
+  ~Thread() { xe_host_thread_release(thread_); }
 
-  // Ends the calling thread.
-  // No destructors are called, and this function does not return.
-  // The state of the thread object becomes signaled, releasing any other
-  // threads that had been waiting for the thread to terminate.
-  static void Exit(int exit_code);
+  // Ends the calling thread, and does not return. It is one of these.
+  static void Exit() { xe_host_thread_exit(); }
 
-  // Returns the ID of the thread.
-  virtual uint32_t system_id() const = 0;
-
+  uint32_t system_id() const { return xe_host_thread_id(thread_); }
   // Names the thread for debuggers and the host's own lists.
-  virtual void set_name(std::string_view name) = 0;
+  void set_name(const std::string& name) {
+    xe_host_thread_set_name(thread_, name.c_str());
+  }
+  // To one of ThreadPriority's.
+  void set_priority(int32_t new_priority) {
+    xe_host_thread_set_priority(thread_, new_priority);
+  }
+  // Ends the thread's alertable wait, or its next one, which returns
+  // WaitResult::kUserCallback.
+  void InterruptAlertableWait() { xe_host_thread_interrupt(thread_); }
+  // False if it was started before.
+  bool Resume() { return xe_host_thread_let_go(thread_) != 0; }
 
-  // Returns the current priority value for the thread.
-  virtual int32_t priority() = 0;
-
-  // Sets the priority value for the thread. This value, together with the
-  // priority class of the thread's process, determines the thread's base
-  // priority level. ThreadPriority contains useful constants.
-  virtual void set_priority(int32_t new_priority) = 0;
-
-  // Returns the current processor affinity mask for the thread.
-  virtual uint64_t affinity_mask() = 0;
-
-  // Sets a processor affinity mask for the thread.
-  // A thread affinity mask is a bit vector in which each bit represents a
-  // logical processor that a thread is allowed to run on. A thread affinity
-  // mask must be a subset of the process affinity mask for the containing
-  // process of a thread.
-  virtual void set_affinity_mask(uint64_t new_affinity_mask) = 0;
-
-  // Ends the thread's alertable wait, which returns WaitResult::kUserCallback.
-  // Elsewhere than on Windows it is a signal, which a wait may go on after.
-  virtual void InterruptAlertableWait() = 0;
-
-  // Decrements a thread's suspend count. When the suspend count is decremented
-  // to zero, the execution of the thread is resumed.
-  virtual bool Resume(uint32_t* out_previous_suspend_count = nullptr) = 0;
-
-  // Suspends the specified thread.
-  virtual bool Suspend(uint32_t* out_previous_suspend_count = nullptr) = 0;
-
-  // Terminates the thread.
-  // No destructors are called, and this function does not return.
-  // The state of the thread object becomes signaled, releasing any other
-  // threads that had been waiting for the thread to terminate.
-  virtual void Terminate(int exit_code) = 0;
+ private:
+  explicit Thread(xe_host_thread* thread)
+      : WaitHandle(xe_host_thread_ended(thread), thread) {}
 };
 
 // A stackful cooperative fiber: an independent call stack + register context

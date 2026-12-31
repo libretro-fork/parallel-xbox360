@@ -43,7 +43,7 @@ class XIOCompletion : public XObject {
 
   std::mutex notification_lock_;
   xe::Fifo<IONotification> notifications_;
-  std::unique_ptr<threading::Semaphore> notification_semaphore_ = nullptr;
+  threading::Semaphore notification_semaphore_{0, kMaxNotifications};
 };
 
 }  // namespace kernel

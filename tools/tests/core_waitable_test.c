@@ -1,22 +1,23 @@
 /* Events and semaphores that are waited for alone, any of several and all of
  * several: nothing is lost, nothing is let through twice, nobody looks again
  * and again while he waits, and the object may go as soon as a wait is over. */
-#if defined(__linux__) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE
-#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef __linux__
-#include <pthread.h>
-#endif
 
 #include <features/features_cpu.h>
 #include <retro_atomic.h>
 #include <retro_timers.h>
 #include <rthreads/rthreads.h>
 
-#include "libretro/core_waitable.h"
+#include <rthreads/retro_eventcount.h>
+
+/* The module itself, with its sleeps counted. */
+static retro_atomic_int_t sleeps;
+#define retro_eventcount_commit_wait(place, key) \
+  (retro_atomic_fetch_add_int(&sleeps, 1), \
+      (retro_eventcount_commit_wait)(place, key))
+#include "libretro/core_waitable.c"
 
 #define CHECK(x) \
   do { \
@@ -31,12 +32,12 @@ static int now_ms(void) { return (int)(cpu_features_get_time_usec() / 1000); }
 
 static int wait_any(xe_waitable *const *list, unsigned count, int64_t ms) {
   unsigned index;
-  int result = xe_waitable_wait_many(list, count, 0, ms, &index);
+  int result = xe_waitable_wait_many(list, count, 0, ms, NULL, &index);
   return result == XE_WAIT_DONE ? (int)index : -result;
 }
 static int wait_all(xe_waitable *const *list, unsigned count, int64_t ms) {
   unsigned index;
-  return xe_waitable_wait_many(list, count, 1, ms, &index);
+  return xe_waitable_wait_many(list, count, 1, ms, NULL, &index);
 }
 
 static void test_alone(void) {
@@ -46,19 +47,19 @@ static void test_alone(void) {
   unsigned i;
   int start;
   xe_waitable_init_event(&a, 0, 1);
-  CHECK(xe_waitable_wait(&a, 0) == XE_WAIT_DONE);
-  CHECK(xe_waitable_wait(&a, 0) == XE_WAIT_TIMEOUT && !xe_waitable_try(&a));
+  CHECK(xe_waitable_wait(&a, 0, NULL) == XE_WAIT_DONE);
+  CHECK(xe_waitable_wait(&a, 0, NULL) == XE_WAIT_TIMEOUT && !xe_waitable_try(&a));
   start = now_ms();
-  CHECK(xe_waitable_wait(&a, 30) == XE_WAIT_TIMEOUT && now_ms() - start >= 29);
+  CHECK(xe_waitable_wait(&a, 30, NULL) == XE_WAIT_TIMEOUT && now_ms() - start >= 29);
   xe_waitable_set(&a);
   xe_waitable_set(&a);
-  CHECK(xe_waitable_wait(&a, -1) == XE_WAIT_DONE && !xe_waitable_try(&a));
+  CHECK(xe_waitable_wait(&a, -1, NULL) == XE_WAIT_DONE && !xe_waitable_try(&a));
   xe_waitable_set(&a);
   xe_waitable_reset(&a);
   CHECK(!xe_waitable_try(&a));
   xe_waitable_init_event(&b, 1, 0);
   xe_waitable_set(&b);
-  CHECK(xe_waitable_try(&b) && xe_waitable_wait(&b, -1) == XE_WAIT_DONE);
+  CHECK(xe_waitable_try(&b) && xe_waitable_wait(&b, -1, NULL) == XE_WAIT_DONE);
   xe_waitable_reset(&b);
   CHECK(!xe_waitable_try(&b));
   xe_waitable_init_semaphore(&s, 1, 3);
@@ -108,7 +109,7 @@ typedef struct pair {
 static void turn(pair *p, xe_waitable *w) {
   xe_waitable *list[2];
   if (!p->many) {
-    CHECK(xe_waitable_wait(w, -1) == XE_WAIT_DONE);
+    CHECK(xe_waitable_wait(w, -1, NULL) == XE_WAIT_DONE);
     return;
   }
   list[0] = &p->never;
@@ -166,7 +167,7 @@ static void taker(void *opaque) {
 static void lone_taker(void *opaque) {
   crowd *c = (crowd *)opaque;
   for (;;) {
-    if (xe_waitable_wait(&c->s[0], 5) == XE_WAIT_DONE)
+    if (xe_waitable_wait(&c->s[0], 5, NULL) == XE_WAIT_DONE)
       retro_atomic_fetch_add_int(&c->taken, 1);
     else if (xe_waitable_try(&c->stop))
       return;
@@ -271,7 +272,7 @@ static void test_freed(void) {
     thread = sthread_create(set_it, w);
     CHECK(thread);
     if (i % 3) {
-      CHECK(xe_waitable_wait(w, -1) == XE_WAIT_DONE);
+      CHECK(xe_waitable_wait(w, -1, NULL) == XE_WAIT_DONE);
     } else {
       while (!xe_waitable_try(w)) {
       }
@@ -283,8 +284,6 @@ static void test_freed(void) {
 }
 
 /* ---- Who waits sleeps, and is not up every millisecond to look. */
-static retro_atomic_int_t sleeps;
-static void count_sleep(void) { retro_atomic_fetch_add_int(&sleeps, 1); }
 typedef struct idler {
   xe_waitable a, b;
   retro_atomic_int_t done;
@@ -295,14 +294,13 @@ static void idle(void *opaque) {
   xe_waitable *list[2];
   list[0] = &w->a;
   list[1] = &w->b;
-  if (w->alone) CHECK(xe_waitable_wait(&w->a, -1) == XE_WAIT_DONE);
+  if (w->alone) CHECK(xe_waitable_wait(&w->a, -1, NULL) == XE_WAIT_DONE);
   else if (w->all) CHECK(wait_all(list, 2, -1) == XE_WAIT_DONE);
   else CHECK(wait_any(list, 2, -1) == 1);
   retro_atomic_store_release_int(&w->done, 1);
 }
 static void test_sleep(void) {
   int kind;
-  xe_waitable_before_sleep = count_sleep;
   for (kind = 0; kind < 3; ++kind) {
     idler w;
     sthread_t *thread;
@@ -328,45 +326,62 @@ static void test_sleep(void) {
     xe_waitable_set(kind ? &w.b : &w.a);
     sthread_join(thread);
   }
-  xe_waitable_before_sleep = NULL;
 }
 
-#ifdef __linux__
-/* ---- A thread that is ended while it sleeps ends, and others go on. */
-static void *sleep_for_good(void *opaque) {
-  idler *w = (idler *)opaque;
+/* ---- An alert ends a wait that is not over, once, and no other. */
+typedef struct alerted_one {
+  xe_waitable a, b;
+  retro_atomic_int_t alert, there;
+  int kind, result;
+} alerted_one;
+static int wait_kind(alerted_one *w, int64_t ms) {
   xe_waitable *list[2];
   unsigned index;
   list[0] = &w->a;
   list[1] = &w->b;
-  retro_atomic_store_release_int(&w->done, 1);
-  if (w->alone) xe_waitable_wait(&w->a, -1);
-  else xe_waitable_wait_many(list, 2, 0, -1, &index);
-  return NULL;
+  if (!w->kind) return xe_waitable_wait(&w->a, ms, &w->alert);
+  return xe_waitable_wait_many(list, 2, w->kind == 2, ms, &w->alert, &index);
 }
-static void test_ended(void) {
+static void be_alerted(void *opaque) {
+  alerted_one *w = (alerted_one *)opaque;
+  retro_atomic_store_release_int(&w->there, 1);
+  w->result = wait_kind(w, -1);
+}
+static void test_alert(void) {
   int i;
-  xe_waitable_before_sleep = pthread_testcancel;
-  for (i = 0; i < 400; ++i) {
-    idler w;
-    pthread_t thread;
-    void *result = NULL;
+  for (i = 0; i < 3000; ++i) {
+    alerted_one w;
+    sthread_t *thread;
+    w.kind = i % 3;
+    w.result = -1;
     xe_waitable_init_event(&w.a, 0, 0);
     xe_waitable_init_event(&w.b, 0, 0);
-    retro_atomic_int_init(&w.done, 0);
-    w.alone = i & 1;
-    CHECK(!pthread_create(&thread, NULL, sleep_for_good, &w));
-    while (i % 4 < 2 && !retro_atomic_load_acquire_int(&w.done)) {
+    retro_atomic_int_init(&w.alert, 0);
+    retro_atomic_int_init(&w.there, 0);
+    if (i < 3) {
+      CHECK(wait_kind(&w, 0) == XE_WAIT_TIMEOUT);
+      /* One from before the wait counts, but not more than a signal. */
+      (void)retro_atomic_exchange_int(&w.alert, 1);
+      xe_waitable_set(&w.a);
+      xe_waitable_set(&w.b);
+      CHECK(wait_kind(&w, 0) == XE_WAIT_DONE);
+      xe_waitable_reset(&w.a);
+      xe_waitable_reset(&w.b);
+      CHECK(wait_kind(&w, i ? -1 : 0) == XE_WAIT_ALERTED);
+      CHECK(wait_kind(&w, 1) == XE_WAIT_TIMEOUT);
     }
-    if (i % 8 < 2) retro_sleep(1);
-    pthread_cancel(thread);
+    thread = sthread_create(be_alerted, &w);
+    CHECK(thread);
+    while (i % 4 < 2 && !retro_atomic_load_acquire_int(&w.there)) {
+    }
+    if (i % 100 == 7) retro_sleep(1);
+    (void)retro_atomic_exchange_int(&w.alert, 1);
     xe_waitables_wake_all();
-    CHECK(!pthread_join(thread, &result) && result == PTHREAD_CANCELED);
+    sthread_join(thread);
+    CHECK(w.result == XE_WAIT_ALERTED);
+    CHECK(!retro_atomic_load_acquire_int(&w.alert));
   }
-  xe_waitable_before_sleep = NULL;
-  test_turns(0);
 }
-#endif
 
 int main(void) {
   xe_waitables_start();
@@ -378,10 +393,8 @@ int main(void) {
   test_table();
   test_freed();
   test_sleep();
-#ifdef __linux__
-  test_ended();
-#endif
+  test_alert();
   puts("PASS: events and semaphores, alone, any and all, turns, crowds, "
-      "freed at once, asleep and ended");
+      "freed at once, asleep and alerted");
   return 0;
 }

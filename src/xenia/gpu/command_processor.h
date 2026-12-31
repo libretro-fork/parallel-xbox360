@@ -500,7 +500,7 @@ class CommandProcessor {
   uint32_t read_ptr_update_freq_ = 0;
   uint32_t read_ptr_writeback_ptr_ = 0;
 
-  std::unique_ptr<xe::threading::Event> write_ptr_index_event_;
+  xe::threading::Event write_ptr_index_event_{false, false};
   retro_atomic_int_t write_ptr_index_;
 
   uint64_t bin_select_ = 0xFFFFFFFFull;

@@ -7,9 +7,13 @@ set OUT=build\tests\scheduler-queues-msvc
 if not exist "%OUT%" mkdir "%OUT%"
 set FLAGS=/nologo /TC /MD /O2 /W4 /WX /DHAVE_THREADS /DHAVE_THREAD_STORAGE /DRETRO_ATOMIC_FORCE_MSVC /I. /Ithird_party\libretro-common\include
 set LIBS="%SCHEDULER_QUEUE_BUILD%\obj\Windows\retro-common.lib" winmm.lib ws2_32.lib bcrypt.lib
-cl %FLAGS% tools\tests\core_waitable_test.c libretro\core_waitable.c /Fo"%OUT%\\" /Fe"%OUT%\waitable.exe" /link %LIBS%
+cl %FLAGS% tools\tests\core_waitable_test.c /Fo"%OUT%\\" /Fe"%OUT%\waitable.exe" /link %LIBS%
 if errorlevel 1 goto fail
 "%OUT%\waitable.exe"
+if errorlevel 1 goto fail
+cl %FLAGS% tools\tests\core_host_thread_test.c libretro\core_host_thread.c libretro\core_waitable.c /Fo"%OUT%\\" /Fe"%OUT%\host_thread.exe" /link %LIBS%
+if errorlevel 1 goto fail
+"%OUT%\host_thread.exe"
 if errorlevel 1 goto fail
 cl %FLAGS% tools\tests\core_dpc_queue_test.c libretro\core_dpc_queue.c /Fo"%OUT%\\" /Fe"%OUT%\dpc.exe" /link %LIBS%
 if errorlevel 1 goto fail

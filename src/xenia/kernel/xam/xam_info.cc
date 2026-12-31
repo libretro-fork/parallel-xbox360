@@ -609,11 +609,7 @@ static void LaunchTitle(std::string path, std::string_view d_drive_path,
     XELOGI("XamLoaderLaunchTitle: normalized host_path={}, launch_path={}",
            xe::path_to_utf8(host_path), launch_path);
 
-    // Handle title launch in-process via full Shutdown/Setup cycle. Disabled
-    // on macOS — pthread_cancel there doesn't run C++ destructors, so
-    // force-terminated guest threads leak locks and deadlock teardown; spawn a
-    // fresh process instead.
-#if !XE_PLATFORM_MAC
+    // Handle title launch in-process via full Shutdown/Setup cycle.
     auto emulator = kernel_state()->emulator();
 
     XELOGI("XamLoaderLaunchTitle: in-process relaunch to '{}'",
@@ -634,16 +630,12 @@ static void LaunchTitle(std::string path, std::string_view d_drive_path,
                               std::move(new_data));
     }).detach();
 
-    // Stop running guest code; RelaunchTitle terminates us. Suspend can
-    // return on POSIX, so park rather than fall through to spawn.
+    // Stop running guest code; RelaunchTitle terminates us. Suspend
+    // returns if somebody resumes us, so park.
     current_thread->Suspend(nullptr);
     while (true) {
       xe::threading::NanoSleep(int64_t(1'000'000'000));
     }
-#endif  // !XE_PLATFORM_MAC
-
-    XELOGI("XamLoaderLaunchTitle: terminating to launch new title");
-    kernel_state()->TerminateTitle();  // Does not return.
   }
 
   XELOGI("XamLoaderLaunchTitle: game requested exit to dashboard");

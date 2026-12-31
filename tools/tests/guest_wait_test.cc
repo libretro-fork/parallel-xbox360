@@ -4,6 +4,7 @@
 #include "guest_export_harness.h"
 #include "libretro/core_clock.h"
 #include "xenia/kernel/guest_scheduler.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xmutant.h"
 #include "xenia/kernel/xnotifylistener.h"
@@ -399,7 +400,6 @@ static void DeferredRequests() {
 // A thread of its own that suspends itself goes on when it is resumed as often
 // as it was suspended.
 static void SelfSuspended() {
-#ifndef _WIN32
   const uint32_t rounds = 300;
   std::atomic<uint32_t> passed{0};
   xe::kernel::XThread* self = nullptr;
@@ -409,7 +409,8 @@ static void SelfSuspended() {
         self = xe::kernel::XThread::GetCurrentThread();
         there = true;
         for (uint32_t i = 0; i < rounds; ++i) {
-          CHECK(!self->SelfSuspend());
+          uint32_t before = 9;
+          CHECK(self->Suspend(&before) == X_STATUS_SUCCESS && !before);
           ++passed;
         }
         return 0;
@@ -431,7 +432,50 @@ static void SelfSuspended() {
   }
   xe::threading::Wait(thread->thread(), false);
   CHECK(passed == rounds);
-#endif
+}
+
+// A thread of the system's is alerted out of a delay and a wait, and neither
+// stopped nor ended from outside.
+static void Alerted() {
+  using namespace xe::kernel::xboxkrnl;
+  auto* state = emulator->kernel_state();
+  const uint32_t at = scratch + 0x2800;
+  auto never = object_ref<XEvent>(new XEvent(state));
+  never->Initialize(true, false);
+  std::atomic<int> stage{0};
+  X_STATUS ended[2] = {};
+  auto thread = object_ref<XHostThread>(new XHostThread(state, 128 * 1024, 0, [&]() {
+    auto* self = XThread::GetCurrentThread();
+    uint64_t long_time = uint64_t(Ms(20000));
+    for (int i = 0; i < 2; ++i) {
+      stage = i * 2 + 1;
+      ended[i] = i ? never->Wait(3, 1, 1, &long_time) : self->Delay(1, 1, long_time);
+      CHECK(xeKeRemoveQueueApc(emulator->memory()->TranslateVirtual<XAPC*>(at),
+                               self->thread_state()->context()));
+      stage = i * 2 + 2;
+      while (stage == i * 2 + 2) xe::threading::SleepMs(1);
+    }
+    return 0;
+  }, state->GetSystemProcess()));
+  CHECK(thread->Create() == X_STATUS_SUCCESS);
+  const uint64_t start = xe_clock_ms();
+  for (int i = 0; i < 2; ++i) {
+    while (stage != i * 2 + 1) xe::threading::SleepMs(1);
+    xe::threading::SleepMs(i * 20);
+    CHECK(thread->Suspend() == X_STATUS_ACCESS_DENIED);
+    CHECK(thread->Terminate(1) == X_STATUS_ACCESS_DENIED);
+    auto* apc = emulator->memory()->TranslateVirtual<XAPC*>(at);
+    xeKeInitializeApc(apc, thread->guest_object(), 0, 0, 0x82000000, 1, 0);
+    CHECK(xeInsertQueueApcAndWake(thread.get(), apc, 0, 0,
+                                  XThread::GetCurrentThread()->thread_state()->context()));
+    while (stage != i * 2 + 2) {
+      CHECK(xe_clock_ms() - start < 10000);
+      xe::threading::SleepMs(1);
+    }
+    CHECK(ended[i] == X_STATUS_USER_APC);
+    stage = 0;
+  }
+  xe::threading::Wait(thread->thread(), false);
 }
 
 // Timers as they come due, again and again, set anew, and taken back.
@@ -541,6 +585,7 @@ static void Test(const fs::path&) {
   if (!group || group == 11) DeferredRequests();
   if (!group || group == 12) SelfSuspended();
   if (!group || group == 13) Dates();
+  if (!group || group == 14) Alerted();
 }
 
 int main(int argc, char** argv) {

@@ -57,6 +57,7 @@
 #include "xenia/base/threading_timer_queue.h"
 #include "xenia/memory.h"
 #include "libretro/core_clock.h"
+#include "libretro/core_data_folder.h"
 #include "xenia/base/filesystem.h"
 #include "libretro/core_utf8.h"
 #include "xenia/base/cvar.h"
@@ -983,10 +984,8 @@ static const char *opt_get(const char *key) {
 // Dialog Notifications: whether an answered dialog is shown as one
 static retro_atomic_int_t s_dialog_notices = 1;
 
-// system/Xenia-Edge, where the core keeps everything (xenia_setup_and_launch)
-static std::filesystem::path xenia_root_dir(void) {
-    return std::filesystem::path(core_state.system_dir) / "Xenia-Edge";
-}
+// Where the core keeps everything, system/parallel-xbox360
+static std::filesystem::path xenia_root;
 
 // The Graphics API option is hidden, at every publish, where Vulkan is the
 // only backend there is and so what every value means: off Windows, and on a
@@ -1107,7 +1106,7 @@ static void apply_core_options(void) {
         // unlock list gives its title, if it lists it (NNshi)
         if (const char *u = opt_get(XENIA_OPT_UNLOCK_FRAMERATE);
             u && strcmp(u, "enabled") == 0) {
-            switch (gamedb::unlock_for(xenia_root_dir(), core_state.title_id)) {
+            switch (gamedb::unlock_for(xenia_root, core_state.title_id)) {
             case gamedb::Unlock::k30to60:   v = "30to60";   break;
             case gamedb::Unlock::k60to120:  v = "120";      break;
             case gamedb::Unlock::kUncapped: v = "uncapped"; break;
@@ -1678,16 +1677,13 @@ static xe::X_STATUS xenia_launch_path_seh(const std::filesystem::path &p) {
 // A profile signed in to the first slot, as many titles ask for one before
 // they start: standalone makes them in its UI, the core makes one itself,
 // named after the frontend's username, and signs in the first it has after
-// system/Xenia-Edge, set in xenia_setup_and_launch
-static std::filesystem::path xenia_root;
-
 // Guest swaps and vblanks (command_processor.cc), for the run stats
 namespace xe { namespace gpu { extern retro_atomic_size_t g_guest_swaps, g_guest_vblanks; } }
 using xe::gpu::g_guest_swaps;
 using xe::gpu::g_guest_vblanks;
 
 static void xenia_sign_in(void) {
-    // system/Xenia-Edge/xbl_profilename.txt is there to be edited: made with
+    // system/parallel-xbox360/xbl_profilename.txt is there to be edited: made with
     // the default name whenever it is missing, never overwritten (NNshi)
     const std::filesystem::path name_file = xenia_root / "xbl_profilename.txt";
     {
@@ -1704,7 +1700,7 @@ static void xenia_sign_in(void) {
         profiles->Login(profiles->GetAccounts()->begin()->first, 0);
         return;
     }
-    // The name from system/Xenia-Edge/xbl_profilename.txt, its first line,
+    // The name from system/parallel-xbox360/xbl_profilename.txt, its first line,
     // rather than RetroArch's username (NNshi); "Player" when there is none.
     // A gamertag: letters, digits and single spaces, starting with a letter,
     // 15 at most
@@ -1742,8 +1738,7 @@ static bool xenia_setup_and_launch(const char *path) {
         // title updates, DLC), caches and its log - in a folder of its own in
         // the system directory, as the other cores do (NNshi); nothing in the
         // frontend's own folder.
-        fs::path root    = fs::path(core_state.system_dir) / "Xenia-Edge";
-        xenia_root = root;
+        const fs::path root = xenia_root;
         fs::path storage = root;
         fs::path content = root / "content";
         fs::path cache   = root / "cache";
@@ -1900,7 +1895,10 @@ static bool xenia_setup_and_launch(const char *path) {
 static std::thread s_pause_watchdog;
 static xe_waitable s_pause_watchdog_stop;
 static retro_atomic_int_t s_guest_paused;
+// When the last retro_run was over, or far off while there is one: what the
+// frontend takes over a frame is no pause
 static retro_atomic_64_t s_last_run_ms;
+static const int64_t RUNNING = INT64_MAX / 2;
 
 static int64_t steady_ms(void) {
     return (int64_t)xe_clock_ms();
@@ -1929,7 +1927,7 @@ enum { PAUSE_AFTER_MS = 100 };
 static void pause_watchdog_run(void) {
     // Looks again when it would be due, not all the time
     int64_t wait_ms = PAUSE_AFTER_MS;
-    while (xe_waitable_wait(&s_pause_watchdog_stop, wait_ms) == XE_WAIT_TIMEOUT) {
+    while (xe_waitable_wait(&s_pause_watchdog_stop, wait_ms, NULL) == XE_WAIT_TIMEOUT) {
         const int64_t since = steady_ms() - retro_atomic_load_acquire_64(&s_last_run_ms);
         wait_ms = PAUSE_AFTER_MS;
         if (!game_loaded || retro_atomic_load_acquire_int(&s_guest_paused))
@@ -2198,7 +2196,15 @@ RETRO_API bool retro_load_game(const struct retro_game_info *info) {
     // The game's title ID before anything is set up: the unlock list's rate
     // and the output rate RetroArch asks for right after this depend on it.
     // And the unlock list, made when missing.
-    gamedb::install_files(xenia_root_dir());
+    {
+        char root[4096];
+        if (!xe_data_folder(core_state.system_dir, root, sizeof(root))) {
+            xenia_log(RETRO_LOG_ERROR, "The path of the system folder is too long\n");
+            return fail_content_load();
+        }
+        xenia_root = xe::to_path(std::string_view(root));
+    }
+    gamedb::install_files(xenia_root);
     core_state.title_id = gamedb::title_id_of(xe::to_path(std::string_view(core_state.game_path)));
     xenia_log(RETRO_LOG_INFO, "title ID %08X\n", core_state.title_id);
 
@@ -2484,7 +2490,7 @@ RETRO_API void retro_run(void) {
             (double)(run_start - s_run_stats.last_run) / 1e6);
     s_run_stats.last_run = run_start;
 
-    retro_atomic_store_release_64(&s_last_run_ms, steady_ms());
+    retro_atomic_store_release_64(&s_last_run_ms, RUNNING);
     if (retro_atomic_load_acquire_int(&s_guest_paused))
         guest_set_paused(false);
     // Input first, so the frame the vblank below starts reads this run's
@@ -2534,6 +2540,7 @@ RETRO_API void retro_run(void) {
     }
 
     run_stats_end(run_start, video_ms);
+    retro_atomic_store_release_64(&s_last_run_ms, steady_ms());
 }
 
 RETRO_API void retro_cheat_reset(void) {}
