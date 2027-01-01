@@ -56,7 +56,13 @@ class XSemaphore : public XObject {
   xe::global_critical_region global_critical_region_;
   // Last count this kernel wrote, so SyncFromGuest can tell a guest write from
   // one of ours. Guarded by the region.
-  int32_t host_count_ = 0;
+  int32_t host_count() const {
+    return retro_atomic_load_acquire_int(&host_count_);
+  }
+  void set_host_count(int32_t count) {
+    retro_atomic_store_release_int(&host_count_, count);
+  }
+  retro_atomic_int_t host_count_{0};
   // Fibers waiting cooperatively, in order, for fair permit handout.
   CooperativeWaiterFifo waiters_;
   uint32_t maximum_count_ = 0;

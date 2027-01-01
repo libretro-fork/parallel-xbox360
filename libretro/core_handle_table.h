@@ -2,9 +2,11 @@
 #define XENIA_LIBRETRO_CORE_HANDLE_TABLE_H_
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <retro_atomic.h>
 #include <retro_inline.h>
 
 /* The kernel's handle slots and the list of handles an object goes by.
@@ -16,24 +18,34 @@
  * first free one from the bottom, which is the order a walk over the slots
  * themselves would find them in, a word of slots at a time.
  *
- * No locking: the caller holds whatever lock guards the table. */
+ * What changes the table is for one thread at a time. An object is looked up by
+ * any thread meanwhile, see xe_handle_slot_borrow: slots stay where they are. */
 
-/* A test may set a smaller first size to go through many growths. */
+/* A power of two. A test may set a smaller one to go through many growths. */
 #ifndef XE_HANDLE_TABLE_FIRST_CAPACITY
 #define XE_HANDLE_TABLE_FIRST_CAPACITY (16 * 1024)
 #endif
 #define XE_HANDLE_TABLE_WORD_BITS 32
 
+/* The object's address, which ends in zeroes, and in their place how many
+ * threads are looking it up. */
+#define XE_HANDLE_OBJECT_ALIGN 64
+#define XE_HANDLE_LOOKUPS ((int64_t)XE_HANDLE_OBJECT_ALIGN - 1)
+
 typedef struct xe_handle_slot {
-  void *object;
+  retro_atomic_64_t held;
   int ref_count;
 } xe_handle_slot;
 
+/* The first has XE_HANDLE_TABLE_FIRST_CAPACITY slots and each other one as many
+ * as all before it. */
+#define XE_HANDLE_TABLE_PARTS 18
+
 typedef struct xe_handle_table {
-  xe_handle_slot *slots;
+  retro_atomic_ptr_t parts[XE_HANDLE_TABLE_PARTS];
   /* A set bit is a slot with an object. */
   unsigned *used;
-  unsigned capacity;
+  retro_atomic_int_t capacity;
   /* Where the search for a free slot starts. It moves when the table
    * grows, to the first slot of the new part. */
   unsigned mark;
@@ -44,17 +56,21 @@ typedef struct xe_handle_table {
 
 static INLINE void xe_handle_table_init(xe_handle_table *table,
     int keeps_zero_free) {
-  table->slots = NULL;
+  int i;
+  for (i = 0; i < XE_HANDLE_TABLE_PARTS; ++i)
+    retro_atomic_ptr_init(&table->parts[i], NULL);
   table->used = NULL;
-  table->capacity = 0;
+  retro_atomic_int_init(&table->capacity, 0);
   table->mark = 0;
   table->keeps_zero_free = keeps_zero_free;
 }
 
 /* Frees the slots. Whatever they pointed at is the caller's to release
- * first. */
+ * first, and nobody looks up anything any more. */
 static INLINE void xe_handle_table_free(xe_handle_table *table) {
-  free(table->slots);
+  int i;
+  for (i = 0; i < XE_HANDLE_TABLE_PARTS; ++i)
+    free(retro_atomic_load_relaxed_ptr(&table->parts[i]));
   free(table->used);
   xe_handle_table_init(table, table->keeps_zero_free);
 }
@@ -64,10 +80,53 @@ static INLINE size_t xe_handle_table_words(unsigned capacity) {
          XE_HANDLE_TABLE_WORD_BITS;
 }
 
-/* The slot, or NULL for one the table does not have. */
+static INLINE unsigned xe_handle_table_capacity(const xe_handle_table *table) {
+  return (unsigned)retro_atomic_load_acquire_int(&table->capacity);
+}
+
+/* The slot, or NULL for one the table does not have. For any thread. */
 static INLINE xe_handle_slot *xe_handle_table_slot(
     const xe_handle_table *table, unsigned slot) {
-  return slot < table->capacity ? &table->slots[slot] : NULL;
+  unsigned part = 0, first = 0, end = XE_HANDLE_TABLE_FIRST_CAPACITY;
+  if (slot >= xe_handle_table_capacity(table)) return NULL;
+  for (; slot >= end; ++part) {
+    first = end;
+    end *= 2;
+  }
+  return (xe_handle_slot *)retro_atomic_load_acquire_ptr(
+      &table->parts[part]) + (slot - first);
+}
+
+static INLINE void *xe_handle_slot_object(const xe_handle_slot *slot) {
+  return (void *)(uintptr_t)(retro_atomic_load_acquire_64(&slot->held) &
+      ~XE_HANDLE_LOOKUPS);
+}
+
+/* For any thread: the object, or NULL. It is not freed until it is given back
+ * with xe_handle_slot_return, which is to be soon, and after the caller took a
+ * reference to it. */
+static INLINE void *xe_handle_slot_borrow(xe_handle_slot *slot) {
+  for (;;) {
+    const int64_t held = retro_atomic_load_acquire_64(&slot->held);
+    if (!(held & ~XE_HANDLE_LOOKUPS)) return NULL;
+    /* As many threads at once as there are numbers for are not met with. */
+    if ((held & XE_HANDLE_LOOKUPS) != XE_HANDLE_LOOKUPS &&
+        retro_atomic_cas_64(&slot->held, held, held + 1))
+      return (void *)(uintptr_t)(held & ~XE_HANDLE_LOOKUPS);
+  }
+}
+
+/* Returns 0 if the object was taken out meanwhile. Then the caller has one
+ * reference to it more than he took, see xe_handle_table_take. */
+static INLINE int xe_handle_slot_return(xe_handle_slot *slot,
+    const void *object) {
+  for (;;) {
+    const int64_t held = retro_atomic_load_acquire_64(&slot->held);
+    if ((held & ~XE_HANDLE_LOOKUPS) != (int64_t)(uintptr_t)object ||
+        !(held & XE_HANDLE_LOOKUPS))
+      return 0;
+    if (retro_atomic_cas_64(&slot->held, held, held - 1)) return 1;
+  }
 }
 
 /* The most references a slot counts. */
@@ -89,48 +148,63 @@ static INLINE int xe_handle_slot_retain(xe_handle_slot *slot,
 /* The object in the slot, NULL for a free slot or one outside the table. */
 static INLINE void *xe_handle_table_object(const xe_handle_table *table,
     unsigned slot) {
-  return slot < table->capacity ? table->slots[slot].object : NULL;
+  const xe_handle_slot *at = xe_handle_table_slot(table, slot);
+  return at ? xe_handle_slot_object(at) : NULL;
 }
 
-/* Puts @object in the slot, or empties it with NULL. The reference count is
- * the caller's. Returns 0 for a slot outside the table. */
+/* Puts @object in the slot. The reference count is the caller's. Returns 0 for
+ * a slot outside the table. */
 static INLINE int xe_handle_table_set(xe_handle_table *table, unsigned slot,
     void *object) {
-  unsigned bit;
-  if (slot >= table->capacity) return 0;
-  bit = 1u << (slot % XE_HANDLE_TABLE_WORD_BITS);
-  table->slots[slot].object = object;
-  if (object)
-    table->used[slot / XE_HANDLE_TABLE_WORD_BITS] |= bit;
-  else
-    table->used[slot / XE_HANDLE_TABLE_WORD_BITS] &= ~bit;
+  xe_handle_slot *at = xe_handle_table_slot(table, slot);
+  if (!at) return 0;
+  table->used[slot / XE_HANDLE_TABLE_WORD_BITS] |=
+      1u << (slot % XE_HANDLE_TABLE_WORD_BITS);
+  retro_atomic_store_release_64(&at->held, (int64_t)(uintptr_t)object);
   return 1;
 }
 
-/* Grows the table to @capacity slots, the new ones free with a count of
+/* Empties the slot, which the table has. Returns how many threads are looking
+ * the object up. Each of them finds that it has one of the XE_HANDLE_LOOKUPS
+ * references that the caller added before this. He takes back the others. */
+static INLINE int xe_handle_table_take(xe_handle_table *table, unsigned slot) {
+  xe_handle_slot *at = xe_handle_table_slot(table, slot);
+  int64_t held;
+  do {
+    held = retro_atomic_load_acquire_64(&at->held);
+  } while (!retro_atomic_cas_64(&at->held, held, 0));
+  table->used[slot / XE_HANDLE_TABLE_WORD_BITS] &=
+      ~(1u << (slot % XE_HANDLE_TABLE_WORD_BITS));
+  return (int)(held & XE_HANDLE_LOOKUPS);
+}
+
+/* Grows the table to @wanted slots or more, the new ones free with a count of
  * zero. A table is never made smaller: that returns 1 and changes nothing.
- * Returns 0 when there is no memory, with the table as it was. */
+ * Returns 0 when there is no memory, and the table may have grown by less. */
 static INLINE int xe_handle_table_grow(xe_handle_table *table,
-    unsigned capacity) {
-  xe_handle_slot *slots;
-  unsigned *used;
-  size_t old_words, new_words;
-  if (capacity <= table->capacity) return 1;
-  if (capacity > (unsigned)-1 / sizeof(xe_handle_slot)) return 0;
-  old_words = xe_handle_table_words(table->capacity);
-  new_words = xe_handle_table_words(capacity);
-  slots = (xe_handle_slot *)realloc(table->slots,
-      (size_t)capacity * sizeof(xe_handle_slot));
-  if (!slots) return 0;
-  table->slots = slots;
-  used = (unsigned *)realloc(table->used, new_words * sizeof(unsigned));
-  if (!used) return 0;
-  table->used = used;
-  memset(slots + table->capacity, 0,
-      (size_t)(capacity - table->capacity) * sizeof(xe_handle_slot));
-  memset(used + old_words, 0, (new_words - old_words) * sizeof(unsigned));
-  table->mark = table->capacity;
-  table->capacity = capacity;
+    unsigned wanted) {
+  const unsigned old = xe_handle_table_capacity(table);
+  unsigned capacity = old, part = 0, end;
+  for (end = XE_HANDLE_TABLE_FIRST_CAPACITY; end <= old; end *= 2) ++part;
+  while (capacity < wanted) {
+    const unsigned more = capacity ? capacity : XE_HANDLE_TABLE_FIRST_CAPACITY;
+    const size_t words = xe_handle_table_words(capacity);
+    unsigned *used;
+    xe_handle_slot *slots;
+    if (part == XE_HANDLE_TABLE_PARTS) return 0;
+    used = (unsigned *)realloc(table->used,
+        xe_handle_table_words(capacity + more) * sizeof(unsigned));
+    if (!used) return 0;
+    table->used = used;
+    memset(used + words, 0,
+        (xe_handle_table_words(capacity + more) - words) * sizeof(unsigned));
+    slots = (xe_handle_slot *)calloc(more, sizeof(*slots));
+    if (!slots) return 0;
+    retro_atomic_store_release_ptr(&table->parts[part++], slots);
+    capacity += more;
+    table->mark = old;
+    retro_atomic_store_release_int(&table->capacity, (int)capacity);
+  }
   return 1;
 }
 
@@ -162,10 +236,10 @@ static INLINE unsigned xe_handle_table_first_free(
  * Returns 0 when there is no memory. */
 static INLINE int xe_handle_table_find(xe_handle_table *table,
     unsigned *out_slot) {
-  unsigned capacity = table->capacity;
+  unsigned capacity = xe_handle_table_capacity(table);
   unsigned bottom = table->keeps_zero_free ? 1 : 0;
   unsigned mark = table->mark;
-  unsigned slot, grown;
+  unsigned slot;
   if (mark < bottom) mark = bottom;
   if (mark < capacity) {
     slot = xe_handle_table_first_free(table, mark, capacity);
@@ -180,11 +254,7 @@ static INLINE int xe_handle_table_find(xe_handle_table *table,
     *out_slot = slot;
     return 1;
   }
-  if (capacity > (unsigned)-1 / 2) return 0;
-  grown = capacity * 2;
-  if (grown < XE_HANDLE_TABLE_FIRST_CAPACITY)
-    grown = XE_HANDLE_TABLE_FIRST_CAPACITY;
-  if (!xe_handle_table_grow(table, grown)) return 0;
+  if (!xe_handle_table_grow(table, capacity + 1)) return 0;
   /* The first slot of the new part, or the one after it in a table that
    * keeps slot 0 free, where the new part may start at slot 0. The mark
    * ends up one past the first new slot either way. */

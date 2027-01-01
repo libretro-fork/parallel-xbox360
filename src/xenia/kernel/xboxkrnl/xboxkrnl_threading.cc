@@ -1177,8 +1177,8 @@ uint32_t xeNtWaitForMultipleObjectsEx(uint32_t count, xe::be<uint32_t>* handles,
     auto crit = global_critical_region::AcquireDirect();
     for (uint32_t n = 0; n < count; n++) {
       uint32_t object_handle = handles[n];
-      auto object = kernel_state()->object_table()->LookupObject<XObject>(
-          object_handle, true);
+      auto object =
+          kernel_state()->object_table()->LookupObject<XObject>(object_handle);
       if (!object) {
         return X_STATUS_INVALID_PARAMETER;
       }
@@ -1224,10 +1224,10 @@ dword_result_t NtSignalAndWaitForSingleObjectEx_entry(dword_t signal_handle,
   // pre-lock for these two handle lookups
   global_critical_region::mutex().lock();
 
-  auto signal_object = kernel_state()->object_table()->LookupObject<XObject>(
-      signal_handle, true);
+  auto signal_object =
+      kernel_state()->object_table()->LookupObject<XObject>(signal_handle);
   auto wait_object =
-      kernel_state()->object_table()->LookupObject<XObject>(wait_handle, true);
+      kernel_state()->object_table()->LookupObject<XObject>(wait_handle);
   global_critical_region::mutex().unlock();
   if (signal_object && wait_object) {
     signal_object->SyncFromGuest();

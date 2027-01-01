@@ -1596,7 +1596,7 @@ void BaseHeap::DumpMap() {
   bool is_empty_span = false;
   uint32_t empty_span_start = 0;
   for (uint32_t i = 0; i < table_.page_count; ++i) {
-    const uint64_t page = table_.pages[i];
+    const uint64_t page = xe_page_at(&table_, i);
     const uint32_t region = std::max(xe_page_region(page), uint32_t(1));
     const uint32_t protect = xe_page_protect(page);
     if (!xe_page_state(page)) {
@@ -1645,7 +1645,7 @@ bool BaseHeap::Save(ByteStream* stream, bool contents) {
   stream->Write(table_.pages, table_.page_count * sizeof(*table_.pages));
   if (!contents) return true;
   for (size_t i = 0; i < table_.page_count; i++) {
-    if (xe_page_state(table_.pages[i]) & kMemoryAllocationCommit) {
+    if (xe_page_state(xe_page_at(&table_, i)) & kMemoryAllocationCommit) {
       if (stream->measuring()) {
         stream->Advance(page_size_);
         continue;
@@ -1662,7 +1662,7 @@ bool BaseHeap::Save(ByteStream* stream, bool contents) {
       stream->Write(addr, page_size_);
 
       if (!ApplyHostProtect(uint32_t(i), uint32_t(i),
-                            xe_page_protect(table_.pages[i]))) {
+                            xe_page_protect(xe_page_at(&table_, i)))) {
         return false;
       }
     }
@@ -1688,7 +1688,8 @@ bool BaseHeap::Restore(ByteStream* stream, bool contents) {
 }
 
 bool BaseHeap::RestorePrepared(const xe_heap_state& view) {
-  std::memcpy(table_.pages,view.entries,table_.page_count*sizeof(*table_.pages));
+  std::memcpy(static_cast<void*>(table_.pages), view.entries,
+              table_.page_count * sizeof(*table_.pages));
   xe_page_heap_rebuild(&table_);
   xe_heap_scan scan={0,0};
   xe_heap_run run;
@@ -1700,12 +1701,15 @@ bool BaseHeap::RestorePrepared(const xe_heap_state& view) {
   // Apply like protections in runs, after every neighbour's metadata is in
   // place. This also handles hosts whose page is larger than a guest page.
   for (uint32_t i = 0; i < table_.page_count;) {
-    const uint64_t page = table_.pages[i];
+    const uint64_t page = xe_page_at(&table_, i);
     if (!(xe_page_state(page) & kMemoryAllocationCommit)) { ++i; continue; }
     const uint32_t first = i, protect = xe_page_protect(page);
-    do { ++i; } while (i < table_.page_count &&
-        (xe_page_state(table_.pages[i]) & kMemoryAllocationCommit) &&
-        xe_page_protect(table_.pages[i]) == protect);
+    do {
+      ++i;
+    } while (
+        i < table_.page_count &&
+        (xe_page_state(xe_page_at(&table_, i)) & kMemoryAllocationCommit) &&
+        xe_page_protect(xe_page_at(&table_, i)) == protect);
     if (!ApplyHostProtect(first, i - 1, protect)) return false;
   }
   return true;
@@ -1947,7 +1951,7 @@ bool BaseHeap::ApplyHostProtect(uint32_t start_page_number,
       for (uint32_t p = first_guest_page; p <= last_guest_page; ++p) {
         uint32_t page_prot = (p >= start_page_number && p <= end_page_number)
                                  ? protect
-                                 : xe_page_protect(table_.pages[p]);
+                                 : xe_page_protect(xe_page_at(&table_, p));
         xe::memory::PageAccess page_access = ToPageAccess(page_prot);
         if (page_access == xe::memory::PageAccess::kReadWrite) {
           host_access = xe::memory::PageAccess::kReadWrite;
@@ -1979,7 +1983,7 @@ bool BaseHeap::ApplyHostProtect(uint32_t start_page_number,
 bool BaseHeap::HasAccess(uint32_t first, uint32_t last,
                          xe::memory::PageAccess access) const {
   for (uint32_t i = first; i <= last; ++i) {
-    if (ToPageAccess(xe_page_protect(table_.pages[i])) != access) {
+    if (ToPageAccess(xe_page_protect(xe_page_at(&table_, i))) != access) {
       return false;
     }
   }
@@ -2048,6 +2052,15 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
     return false;
   }
 
+  // Titles say that they are about to write, for each buffer they fill, where
+  // they could all along. There is nothing to change then.
+  if (xe_page_heap_is_protected(&table_, first, last, protect)) {
+    if (old_protect) {
+      *old_protect = protect & 15;
+    }
+    return true;
+  }
+
   auto global_lock = global_critical_region_.Acquire();
 
   if (!xe_page_heap_is_committed(&table_, first, last)) {
@@ -2056,8 +2069,7 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
         "uncommitted page");
     return false;
   }
-  // Titles say that they are about to write, for each buffer they fill, where
-  // they could all along. The host has to change nothing then.
+  // The same for the host may be another for the guest.
   if (!HasAccess(first, last, ToPageAccess(protect)) &&
       !ApplyHostProtect(first, last, protect)) {
     return false;
@@ -2065,7 +2077,7 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
   // What the title set there. The host's is another while a write is watched
   // for, and has none of the guest's flags for the caches.
   if (old_protect) {
-    *old_protect = xe_page_protect(table_.pages[first]);
+    *old_protect = xe_page_protect(xe_page_at(&table_, first));
   }
   xe_page_heap_protect(&table_, first, last, protect);
   return true;
@@ -2080,9 +2092,12 @@ bool BaseHeap::QueryRegionInfo(uint32_t base_address,
     return false;
   }
 
-  auto global_lock = global_critical_region_.Acquire();
-
-  const uint64_t page = table_.pages[first];
+  const uint64_t page = xe_page_at(&table_, first);
+  // How far free pages go is in what others change.
+  auto global_lock = global_critical_region_.AcquireDeferred();
+  if (!xe_page_state(page)) {
+    global_lock.lock();
+  }
   *out_info = {};
   out_info->base_address = base_address;
   if (xe_page_state(page)) {
@@ -2111,8 +2126,7 @@ bool BaseHeap::QuerySize(uint32_t address, uint32_t* out_size) {
     *out_size = 0;
     return false;
   }
-  auto global_lock = global_critical_region_.Acquire();
-  *out_size = xe_page_region(table_.pages[first]) << page_size_shift_;
+  *out_size = xe_page_region(xe_page_at(&table_, first)) << page_size_shift_;
   return true;
 }
 
@@ -2123,8 +2137,7 @@ bool BaseHeap::QueryProtect(uint32_t address, uint32_t* out_protect) {
     *out_protect = 0;
     return false;
   }
-  auto global_lock = global_critical_region_.Acquire();
-  *out_protect = xe_page_protect(table_.pages[first]);
+  *out_protect = xe_page_protect(xe_page_at(&table_, first));
   return true;
 }
 
@@ -2133,8 +2146,8 @@ bool BaseHeap::IsPageCommitted(uint32_t address) {
   if (!PageRange(address, 1, &first, &last)) {
     return false;
   }
-  auto global_lock = global_critical_region_.Acquire();
-  return (xe_page_state(table_.pages[first]) & kMemoryAllocationCommit) != 0;
+  return (xe_page_state(xe_page_at(&table_, first)) &
+          kMemoryAllocationCommit) != 0;
 }
 
 bool BaseHeap::IsRangeUnallocated(uint32_t address, uint32_t size) {
@@ -2153,7 +2166,6 @@ xe::memory::PageAccess BaseHeap::QueryRangeAccess(uint32_t low_address,
       !PageRange(low_address, high_address - low_address + 1, &first, &last)) {
     return xe::memory::PageAccess::kNoAccess;
   }
-  auto global_lock = global_critical_region_.Acquire();
   return xe::memory::PageAccess(
       xe_page_heap_least_access(&table_, first, last));
 }

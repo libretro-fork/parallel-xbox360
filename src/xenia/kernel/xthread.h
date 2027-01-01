@@ -692,6 +692,10 @@ class XThread : public XObject, public cpu::Thread {
   CooperativeWaitQueues& cooperative_wait_queues() {
     return cooperative_wait_queues_;
   }
+  // Whether signaled_by is there, for a look without the lock.
+  retro_atomic_int_t* cooperative_wait_signaled() {
+    return &cooperative_wait_signaled_;
+  }
 
   // Requests this thread has issued and the I/O worker has not finished. Exit
   // waits them out, as the console does: a title that waits for the thread
@@ -864,6 +868,7 @@ class XThread : public XObject, public cpu::Thread {
   // Owned by XObject::Enter/LeaveCooperativeWait.
   std::atomic<XObject*> cooperative_wait_object_{nullptr};
   CooperativeWaitQueues cooperative_wait_queues_;
+  retro_atomic_int_t cooperative_wait_signaled_{0};
   retro_atomic_int_t posted_io_{0};
   // Signaled when a fiber-backed thread exits, so waits on the thread object
   // resolve (the host thread handle that normally serves this role is absent).

@@ -139,7 +139,8 @@ static_assert_size(X_OBJECT_HEADER, 0x10);
 // Pre-header pad in CreateNative so the body lands 32-byte aligned.
 constexpr uint32_t kGuestObjectPrePad = 16;
 
-class XObject {
+// Aligned for the handle table, which counts in the low bits of its address.
+class alignas(XE_HANDLE_OBJECT_ALIGN) XObject {
  public:
   // 45410806 needs proper handle value for certain calculations
   // It gets handle value from TLS (without base handle value is 0x88)
@@ -242,6 +243,8 @@ class XObject {
   bool ReleaseHandle();
   void Retain();
   void Release();
+  // Or takes them, with one left in any case.
+  void AddReferences(int count);
   X_STATUS Delete();
 
   virtual bool Save(ByteStream* stream) { return false; }
@@ -384,8 +387,10 @@ class XObject {
 
   // Stash native pointer into X_DISPATCH_HEADER
   static void StashHandle(X_DISPATCH_HEADER* header, uint32_t handle) {
-    header->wait_list.flink_ptr = kXObjSignature;
+    // In this order for who looks without the lock.
     header->wait_list.blink_ptr = handle;
+    retro_atomic_thread_fence_release();
+    header->wait_list.flink_ptr = kXObjSignature;
   }
 
   static uint64_t TimeoutTicksToMs(int64_t timeout_ticks);

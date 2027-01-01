@@ -420,7 +420,7 @@ class PhysicalHeap : public BaseHeap {
     xe::memory::PageAccess access = xe::memory::PageAccess::kNoAccess;
     bool any_unallocated = false;
     for (uint32_t i = guest_page_first; i <= guest_page_last; ++i) {
-      const uint64_t page = table_.pages[i];
+      const uint64_t page = xe_page_at(&table_, i);
       if (!xe_page_state(page)) {
         any_unallocated = true;
         continue;

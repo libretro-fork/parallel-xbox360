@@ -4,13 +4,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <retro_atomic.h>
 #include <retro_common_api.h>
 #include <retro_inline.h>
 
 /* The page table of a guest memory heap, and the runs of free pages in it.
  * Pages are numbered from the start of the heap; what the table says is
  * applied to host memory elsewhere. Both arrays are as large as they can get
- * from the start. No locking: the callers hold the memory's. */
+ * from the start. What changes the heap is for one thread at a time. What looks
+ * at pages alone is for any, and sees each as it was before or after that. */
 
 /* A page is one 64-bit word, 0 when it is free. */
 enum {
@@ -35,12 +37,21 @@ typedef struct xe_page_free_run {
 } xe_page_free_run;
 
 typedef struct xe_page_heap {
-  uint64_t *pages;
+  retro_atomic_64_t *pages;
   xe_page_free_run *runs; /* by page, and never two that touch */
   uint32_t page_count;
   uint32_t run_count;
   uint32_t free_pages;
 } xe_page_heap;
+
+static INLINE uint64_t xe_page_at(const xe_page_heap *heap, uint32_t page) {
+  return (uint64_t)retro_atomic_load_relaxed_64(&heap->pages[page]);
+}
+
+static INLINE void xe_page_put(xe_page_heap *heap, uint32_t page,
+    uint64_t value) {
+  retro_atomic_store_relaxed_64(&heap->pages[page], (int64_t)value);
+}
 
 static INLINE uint32_t xe_page_base(uint64_t page) {
   return (uint32_t)page & XE_PAGE_MAX;
@@ -81,7 +92,7 @@ static INLINE int xe_page_heap_most_access(const xe_page_heap *heap,
     uint32_t first, uint32_t last) {
   int most = XE_ACCESS_NONE;
   for (; first <= last && most != XE_ACCESS_WRITE; ++first) {
-    uint64_t page = heap->pages[first];
+    uint64_t page = xe_page_at(heap, first);
     int access = xe_page_state(page) & XE_PAGE_COMMITTED
                      ? xe_protect_access(xe_page_protect(page))
                      : XE_ACCESS_NONE;
@@ -138,10 +149,14 @@ void xe_page_heap_decommit(xe_page_heap *heap, uint32_t first, uint32_t last);
 /* Whether the pages are all committed, and of one region. */
 int xe_page_heap_is_committed(const xe_page_heap *heap, uint32_t first,
     uint32_t last);
+/* The same, and the protection of each is @protect already. */
+int xe_page_heap_is_protected(const xe_page_heap *heap, uint32_t first,
+    uint32_t last, uint32_t protect);
 void xe_page_heap_protect(xe_page_heap *heap, uint32_t first, uint32_t last,
     uint32_t protect);
 
-/* Pages from @first on that are as it is, up to @limit (at least 1). */
+/* Pages from @first on that are as it is, up to @limit (at least 1). Not
+ * for any thread if it is free. */
 uint32_t xe_page_heap_alike(const xe_page_heap *heap, uint32_t first,
     uint32_t limit);
 

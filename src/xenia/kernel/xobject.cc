@@ -102,6 +102,10 @@ bool XObject::ReleaseHandle() {
 
 void XObject::Retain() { retro_atomic_fetch_add_int(&pointer_ref_count_, 1); }
 
+void XObject::AddReferences(int count) {
+  retro_atomic_fetch_add_int(&pointer_ref_count_, count);
+}
+
 void XObject::Release() {
   if (retro_atomic_fetch_sub_int(&pointer_ref_count_, 1) == 1) {
     delete this;
@@ -393,11 +397,13 @@ void XObject::EnterCooperativeWait(XThread* thread, XObject* const* objects,
   if (!count || (count == 1 && !objects[0]->HasCooperativeWaiters())) {
     // In no queue: nobody but the thread itself looks at this.
     thread->cooperative_wait_queues() = {};
+    retro_atomic_store_release_int(thread->cooperative_wait_signaled(), 0);
     return;
   }
   thread->cooperative_wait_queues().queued = true;
   auto global_lock = xe::global_critical_region::AcquireDirect();
   thread->cooperative_wait_queues() = {objects, count, nullptr, true};
+  retro_atomic_store_release_int(thread->cooperative_wait_signaled(), 0);
   for (uint32_t i = 0; i < count; ++i) {
     objects[i]->CooperativeWaitBegin(thread);
   }
@@ -435,6 +441,7 @@ void XObject::SatisfyCooperativeWait(XThread* thread) {
     waiting.objects[i]->CooperativeWaitEnd(thread);
   }
   queues = {nullptr, 0, this, true};
+  retro_atomic_store_release_int(thread->cooperative_wait_signaled(), 1);
 }
 
 void XObject::AbandonCooperativeWait(XThread* thread) {
@@ -460,6 +467,13 @@ std::optional<X_STATUS> XObject::PollCooperativeWait(XThread* self, bool parked,
   // leaving its queue have to be one step.
   auto global_lock = xe::global_critical_region::AcquireDeferred();
   if (type_ == Type::Event) {
+    // Most polls find nothing, for which there is no need for that. A signal
+    // that comes after this changes the epoch and has the wait polled again.
+    if (!alertable &&
+        !retro_atomic_load_acquire_int(self->cooperative_wait_signaled()) &&
+        !xe_waitable_ready(GetWaitHandle()->waitable())) {
+      return std::nullopt;
+    }
     global_lock.lock();
   }
   if (self->cooperative_wait_queues().signaled_by) {
@@ -984,11 +998,11 @@ void XObject::SetNativePointer(uint32_t native_ptr, bool uninitialized) {
     kernel_state_->object_table()->SetNative(native_ptr, this);
   }
 
+  guest_object_ptr_ = native_ptr;
+
   // Stash pointer in struct.
   // FIXME: This assumes the object has a dispatch header (some don't!)
   StashHandle(header, handle());
-
-  guest_object_ptr_ = native_ptr;
 }
 
 object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
@@ -998,6 +1012,26 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
   // A null pointer has no header to look at.
   if (!native_ptr) {
     return nullptr;
+  }
+
+  // Nearly always the header has the handle of an object that is still the one
+  // for it, which takes no lock to see. All else does.
+  {
+    auto header = reinterpret_cast<X_DISPATCH_HEADER*>(native_ptr);
+    if (header->wait_list.flink_ptr == kXObjSignature) {
+      retro_atomic_thread_fence_acquire();
+      auto object = kernel_state->object_table()->LookupObject<XObject>(
+          header->wait_list.blink_ptr);
+      const Type wanted = MapGuestTypeToHost(
+          as_type == X_OBJECT_TYPES::UndefinedObject ? header->type : as_type);
+      if (object &&
+          static_cast<const XObject*>(object.get())->guest_object() ==
+              kernel_state->memory()->HostToGuestVirtual(native_ptr) &&
+          (wanted == Type::Undefined || object->type() == wanted)) {
+        object->SyncFromGuest();
+        return object;
+      }
+    }
   }
 
   // What stood for an object at this address that has been set up again. Goes
@@ -1030,9 +1064,8 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
   if (stashed) {
     // Already initialized.
     uint32_t handle = header->wait_list.blink_ptr;
-    result = kernel_state->object_table()
-                 ->LookupObject<XObject>(handle, true)
-                 .release();
+    result =
+        kernel_state->object_table()->LookupObject<XObject>(handle).release();
     // Handles are recycled across types, so a dead object's header can name a
     // handle that now belongs to something else.
     uint32_t guest_ptr = kernel_state->memory()->HostToGuestVirtual(native_ptr);

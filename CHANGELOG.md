@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The kernel's global lock is taken far less often. In a fight of Dead or Alive 4 it was taken 10,700 times a second, more than half of them by draws, which also had it while they copied vertices to the GPU.
+  - Draws do not take it (`SharedMemory::RequestRange`), on Vulkan and on Direct3D 12.
+  - Objects are looked up by their handles without it (`libretro/core_handle_table.h`), and so are the kernel objects that a title has in memory of its own.
+  - Functions of the title are looked up without it (`core_code_entries.h`), and so is what can be done with memory (`core_page_heap.h`). To protect memory as it is already does not take it either.
+  - A wait for an event that is not set yet polls without it, and events, semaphores and mutants take it only if the title changed one in memory.
 - Most of the locks that were left are gone.
   - Callbacks for accesses to watched guest memory are called without one (`libretro/core_access_calls.h`). Each such fault took a lock that is shared by all. Which pages are watched is found 64 at a time (`core_page_watch.h`), and not page by page.
   - XMA contexts (`core_xma_turn.h`): the decoder never waits for the title. A context that the title disabled could still be decoded once more after the title was told that it was not in use, into memory that might be something else by then. This cannot happen any more.

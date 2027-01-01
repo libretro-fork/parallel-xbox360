@@ -2589,22 +2589,14 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       }
     }
 
-    if (vfetch_current_queued) {
-      // so far, i have never seen vfetch_current_queued > 4. 1 is most common,
-      // 2 happens occasionally. did not test many games though pre-acquire the
-      // critical region so we're not repeatedly re-acquiring it in requestrange
-      auto shared_memory_request_range_hoisted =
-          global_critical_region::Acquire();
-
-      for (uint32_t i = 0; i < vfetch_current_queued; ++i) {
-        if (!shared_memory_->RequestUnwatchedRange(vfetch_addresses[i] << 2,
-                                                   vfetch_sizes[i] << 2)) {
-          XELOGE(
-              "Failed to request vertex buffer at 0x{:08X} (size {}) in the "
-              "shared memory",
-              vfetch_addresses[i] << 2, vfetch_sizes[i] << 2);
-          return false;
-        }
+    for (uint32_t i = 0; i < vfetch_current_queued; ++i) {
+      if (!shared_memory_->RequestUnwatchedRange(vfetch_addresses[i] << 2,
+                                                 vfetch_sizes[i] << 2)) {
+        XELOGE(
+            "Failed to request vertex buffer at 0x{:08X} (size {}) in the "
+            "shared memory",
+            vfetch_addresses[i] << 2, vfetch_sizes[i] << 2);
+        return false;
       }
     }
   }

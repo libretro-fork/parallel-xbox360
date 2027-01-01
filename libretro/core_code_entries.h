@@ -1,7 +1,9 @@
 /* What is known of the guest's functions by their addresses: which are being
  * compiled and which are ready, and those that lie in a range. An entry stays
  * where it is until the end, also once it is taken out, for code that runs may
- * still refer to it. No locking. */
+ * still refer to it. What changes them is for one thread at a time. An address
+ * is looked up by any thread meanwhile: one that is there may be missed while
+ * they are changed, and who misses it looks again as one that changes them. */
 #ifndef XE_CORE_CODE_ENTRIES_H
 #define XE_CORE_CODE_ENTRIES_H
 
@@ -9,6 +11,7 @@
 #include <string.h>
 
 #include <boolean.h>
+#include <retro_atomic.h>
 #include <retro_inline.h>
 #include <stdint.h>
 
@@ -22,9 +25,9 @@
 typedef struct xe_code_entry {
   uint32_t address;
   uint32_t end_address; /* of its last instruction */
-  int status;           /* the user's */
   void *function;
-  struct xe_code_entry *next;       /* in the chain of its hash */
+  retro_atomic_int_t status; /* the user's. It tells that the above is there. */
+  retro_atomic_ptr_t next;   /* in the chain of its hash */
   struct xe_code_entry *next_ready; /* in its page, by address */
 } xe_code_entry;
 
@@ -34,10 +37,17 @@ typedef struct xe_code_entry_block {
   xe_code_entry entries[XE_CODE_ENTRY_BLOCK];
 } xe_code_entry_block;
 
+/* A power of two of them. Those that became too few stay until the end, for who
+ * still looks there: it leads to where the entries are now, or to nothing. */
+typedef struct xe_code_chains {
+  struct xe_code_chains *older;
+  uint32_t count;
+  retro_atomic_ptr_t heads[1];
+} xe_code_chains;
+
 /* Zeroes are an empty one. */
 typedef struct xe_code_entries {
-  xe_code_entry **chains;
-  uint32_t chain_count; /* a power of two, or 0 */
+  retro_atomic_ptr_t chains;
   uint32_t count;
   uint32_t longest; /* of the ready ones, from the first instruction */
   xe_code_entry_block *blocks;
@@ -49,42 +59,65 @@ static INLINE uint32_t xe_code_entry_hash_(uint32_t address) {
   return address ^ (address >> 15);
 }
 
+static INLINE xe_code_entry *xe_code_entry_at_(const retro_atomic_ptr_t *at) {
+  return (xe_code_entry *)retro_atomic_load_acquire_ptr(at);
+}
+
+static INLINE xe_code_chains *xe_code_entry_chains_(
+    const xe_code_entries *entries) {
+  return (xe_code_chains *)retro_atomic_load_acquire_ptr(&entries->chains);
+}
+
+static INLINE retro_atomic_ptr_t *xe_code_entry_head_(xe_code_chains *chains,
+    uint32_t address) {
+  return &chains->heads[xe_code_entry_hash_(address) & (chains->count - 1)];
+}
+
+/* For any thread. */
 static INLINE xe_code_entry *xe_code_entry_find(const xe_code_entries *entries,
     uint32_t address) {
+  xe_code_chains *chains = xe_code_entry_chains_(entries);
   xe_code_entry *entry;
-  if (!entries->chain_count) return NULL;
-  entry = entries->chains[xe_code_entry_hash_(address) &
-      (entries->chain_count - 1)];
-  while (entry && entry->address != address) entry = entry->next;
+  if (!chains) return NULL;
+  entry = xe_code_entry_at_(xe_code_entry_head_(chains, address));
+  while (entry && entry->address != address)
+    entry = xe_code_entry_at_(&entry->next);
   return entry;
+}
+
+static INLINE void xe_code_entry_chain_(xe_code_chains *chains,
+    xe_code_entry *entry) {
+  retro_atomic_ptr_t *head = xe_code_entry_head_(chains, entry->address);
+  retro_atomic_store_release_ptr(&entry->next, xe_code_entry_at_(head));
+  retro_atomic_store_release_ptr(head, entry);
 }
 
 /* For an address there is none for: zeroes but for it. Null without memory. */
 static INLINE xe_code_entry *xe_code_entry_add(xe_code_entries *entries,
     uint32_t address) {
+  xe_code_chains *chains = xe_code_entry_chains_(entries);
   xe_code_entry *entry;
-  xe_code_entry **chain;
-  if (entries->count >= entries->chain_count) {
-    const uint32_t chain_count = entries->chain_count
-        ? entries->chain_count * 2 : XE_CODE_ENTRY_FIRST_CHAINS;
-    xe_code_entry **chains =
-        (xe_code_entry **)calloc(chain_count, sizeof(*chains));
+  if (!chains || entries->count >= chains->count) {
+    const uint32_t count = chains ? chains->count * 2
+                                  : XE_CODE_ENTRY_FIRST_CHAINS;
+    xe_code_chains *more = (xe_code_chains *)calloc(1, sizeof(*more) +
+        (count - 1) * sizeof(more->heads[0]));
     /* Without it the chains there are only grow longer. */
-    if (chains) {
+    if (more) {
       uint32_t i;
-      for (i = 0; i < entries->chain_count; ++i) {
-        while ((entry = entries->chains[i]) != NULL) {
-          entries->chains[i] = entry->next;
-          chain = &chains[xe_code_entry_hash_(entry->address) &
-              (chain_count - 1)];
-          entry->next = *chain;
-          *chain = entry;
+      more->older = chains;
+      more->count = count;
+      for (i = 0; chains && i < chains->count; ++i) {
+        entry = xe_code_entry_at_(&chains->heads[i]);
+        while (entry) {
+          xe_code_entry *next = xe_code_entry_at_(&entry->next);
+          xe_code_entry_chain_(more, entry);
+          entry = next;
         }
       }
-      free(entries->chains);
-      entries->chains = chains;
-      entries->chain_count = chain_count;
-    } else if (!entries->chain_count) {
+      retro_atomic_store_release_ptr(&entries->chains, more);
+      chains = more;
+    } else if (!chains) {
       return NULL;
     }
   }
@@ -97,10 +130,7 @@ static INLINE xe_code_entry *xe_code_entry_add(xe_code_entries *entries,
   }
   entry = &entries->blocks->entries[entries->blocks->used++];
   entry->address = address;
-  chain = &entries->chains[xe_code_entry_hash_(address) &
-      (entries->chain_count - 1)];
-  entry->next = *chain;
-  *chain = entry;
+  xe_code_entry_chain_(chains, entry);
   ++entries->count;
   return entry;
 }
@@ -137,11 +167,11 @@ static INLINE bool xe_code_entry_ready(xe_code_entries *entries,
 
 static INLINE void xe_code_entry_unchain_(xe_code_entries *entries,
     xe_code_entry *entry) {
-  xe_code_entry **at = &entries->chains[xe_code_entry_hash_(entry->address) &
-      (entries->chain_count - 1)];
-  while (*at != entry) at = &(*at)->next;
-  *at = entry->next;
-  entry->next = NULL;
+  retro_atomic_ptr_t *at = xe_code_entry_head_(
+      xe_code_entry_chains_(entries), entry->address);
+  while (xe_code_entry_at_(at) != entry) at = &xe_code_entry_at_(at)->next;
+  /* Its own stays, for who is there. */
+  retro_atomic_store_release_ptr(at, xe_code_entry_at_(&entry->next));
   --entries->count;
 }
 
@@ -197,6 +227,7 @@ static INLINE void xe_code_entries_in(xe_code_entries *entries,
 }
 
 static INLINE void xe_code_entries_free(xe_code_entries *entries) {
+  xe_code_chains *chains = xe_code_entry_chains_(entries);
   uint32_t i;
   while (entries->blocks) {
     xe_code_entry_block *next = entries->blocks->next;
@@ -204,7 +235,11 @@ static INLINE void xe_code_entries_free(xe_code_entries *entries) {
     entries->blocks = next;
   }
   for (i = 0; i < XE_CODE_LEAVES; ++i) free(entries->leaves[i]);
-  free(entries->chains);
+  while (chains) {
+    xe_code_chains *older = chains->older;
+    free(chains);
+    chains = older;
+  }
   memset(entries, 0, sizeof(*entries));
 }
 

@@ -363,10 +363,10 @@ bool SharedMemory::RequestRange(uint32_t start, uint32_t length) {
   }
   // Whoever asks here may watch the range, for which it must become valid.
   xe_compared_pages_drop(&compared_pages_, page_first, page_last);
-  {
-    auto global_lock = global_critical_region_.Acquire();
-    if (!xe_upload_scan_collect(&upload_ranges_, system_page_flags_valid_,
-                                 page_first, page_last)) return false;
+  // What is written after this look at them is uploaded for the next request.
+  if (!xe_upload_scan_collect(&upload_ranges_, system_page_flags_valid_,
+                              page_first, page_last)) {
+    return false;
   }
   if (!upload_ranges_.count) {
     return true;
@@ -400,12 +400,9 @@ bool SharedMemory::RequestUnwatchedRange(uint32_t start, uint32_t length) {
                                     page_last)) {
     return true;
   }
-  {
-    auto global_lock = global_critical_region_.Acquire();
-    if (!xe_upload_scan_collect(&upload_ranges_, system_page_flags_valid_,
-                                page_first, page_last)) {
-      return false;
-    }
+  if (!xe_upload_scan_collect(&upload_ranges_, system_page_flags_valid_,
+                              page_first, page_last)) {
+    return false;
   }
   if (!upload_ranges_.count) {
     return true;

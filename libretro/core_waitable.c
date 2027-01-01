@@ -122,6 +122,10 @@ static INLINE int take(xe_waitable *w, uint64_t *after) {
   return 1;
 }
 
+int xe_waitable_ready(xe_waitable *w) {
+  return (load(w) & COUNT) != 0;
+}
+
 int xe_waitable_try(xe_waitable *w) {
   uint64_t after;
   return take(w, &after);

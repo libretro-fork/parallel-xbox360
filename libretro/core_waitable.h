@@ -43,7 +43,9 @@ void xe_waitable_reset(xe_waitable *w);
 /* Zero, with nothing changed, when it would be more than the most. */
 int xe_waitable_release(xe_waitable *w, uint32_t count, uint32_t *before);
 
-/* Nonzero when a wait would not have to: the wait is over then. */
+/* Nonzero when a wait would not have to, and nothing is changed. */
+int xe_waitable_ready(xe_waitable *w);
+/* The same, and the wait is over then. */
 int xe_waitable_try(xe_waitable *w);
 /* Waits as long as it takes when @timeout_ms is negative. If @alert is not
  * NULL and gets to be nonzero, a wait that is not over yet ends, and it is

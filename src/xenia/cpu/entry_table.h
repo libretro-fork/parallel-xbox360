@@ -36,17 +36,12 @@ class EntryTable {
   EntryTable();
   ~EntryTable();
 
+  // These two take the lock only for an address that is not found.
   Entry* Get(uint32_t address);
   // Without memory for it, kEntryFailed and a null entry.
   EntryStatus GetOrCreate(uint32_t address, Entry** out_entry);
-  // Publishes the result of compiling `entry` (obtained via GetOrCreate
-  // returning kEntryNew) under the same lock GetOrCreate's wait uses to
-  // read entry->status. Callers must go through these instead of writing
-  // entry->status/function/end_address directly -- unsynchronized writes here
-  // raced against the lock-protected reads in GetOrCreate's wait, so a
-  // waiting thread on a weak memory model (e.g. Apple Silicon) could observe
-  // kEntryReady before entry->function was actually visible, returning a
-  // stale/torn function pointer.
+  // The result of compiling `entry`, obtained via GetOrCreate returning
+  // kEntryNew. Its function is there for whoever sees the status.
   void MarkReady(Entry* entry, Function* function, uint32_t end_address);
   void MarkFailed(Entry* entry);
   void Delete(uint32_t address);

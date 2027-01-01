@@ -27,7 +27,7 @@ static uint32_t draw(uint32_t limit) {
 static void check_all(void) {
   uint32_t i, run = 0, free_pages = 0;
   for (i = 0; i < PAGES; ++i) {
-    uint64_t page = heap.pages[i];
+    uint64_t page = xe_page_at(&heap, i);
     CHECK(xe_page_state(page) == model[i].state);
     if (!model[i].state) {
       CHECK(!page);
@@ -123,13 +123,18 @@ static void step(void) {
     for (i = first; i <= last; ++i) model[i].state &= XE_PAGE_RESERVED;
     break;
   case 6: {
-    int one = 1;
-    for (i = first; i <= last; ++i)
+    int one = 1, same = 1;
+    for (i = first; i <= last; ++i) {
       if (!(model[i].state & 2) || model[i].base != model[first].base) one = 0;
+      if (model[i].current != protect) same = 0;
+    }
     CHECK(xe_page_heap_is_committed(&heap, first, last) == one);
+    CHECK(xe_page_heap_is_protected(&heap, first, last, protect) ==
+        (one && same));
     if (!one) break;
     xe_page_heap_protect(&heap, first, last, protect);
     for (i = first; i <= last; ++i) model[i].current = protect;
+    CHECK(xe_page_heap_is_protected(&heap, first, last, protect));
     break;
   }
   default: {

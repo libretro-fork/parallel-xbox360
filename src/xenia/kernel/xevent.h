@@ -72,8 +72,8 @@ class XEvent : public XObject {
   // which takes it too.
   xe::global_critical_region global_critical_region_;
   // Last signal_state this kernel wrote, so SyncFromGuest can tell a guest
-  // write from one of ours. Guarded by the region.
-  bool host_signaled_ = false;
+  // write from one of ours. Changed under the region.
+  retro_atomic_int_t host_signaled_{0};
   // Cooperative waiters in the order signals go to them. A WaitAll is not here:
   // it polls for all of its objects to be set at once.
   CooperativeWaiterFifo waiters_;

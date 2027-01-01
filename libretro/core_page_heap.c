@@ -6,7 +6,7 @@
 int xe_page_heap_init(xe_page_heap *heap, uint32_t page_count) {
   memset(heap, 0, sizeof(*heap));
   if (!page_count || page_count > XE_PAGE_MAX) return 0;
-  heap->pages = (uint64_t *)calloc(page_count, sizeof(*heap->pages));
+  heap->pages = (retro_atomic_64_t *)calloc(page_count, sizeof(*heap->pages));
   /* Every other page free is the most runs there can be. */
   heap->runs = (xe_page_free_run *)calloc(page_count / 2 + 1,
                                           sizeof(*heap->runs));
@@ -31,12 +31,12 @@ void xe_page_heap_rebuild(xe_page_heap *heap) {
   uint32_t page = 0, first;
   heap->run_count = heap->free_pages = 0;
   while (page < heap->page_count) {
-    if (xe_page_state(heap->pages[page])) {
+    if (xe_page_state(xe_page_at(heap, page))) {
       ++page;
       continue;
     }
     for (first = page; page < heap->page_count &&
-                       !xe_page_state(heap->pages[page]);)
+                       !xe_page_state(xe_page_at(heap, page));)
       ++page;
     heap->runs[heap->run_count].first = first;
     heap->runs[heap->run_count].count = page - first;
@@ -166,7 +166,7 @@ int xe_page_heap_can_place(const xe_page_heap *heap, uint32_t first,
   uint32_t i;
   if (*state != XE_PAGE_RESERVED && *state != XE_PAGE_COMMITTED) return 1;
   for (i = first; i < first + count; ++i) {
-    uint32_t now = xe_page_state(heap->pages[i]);
+    uint32_t now = xe_page_state(xe_page_at(heap, i));
     if (*state == XE_PAGE_RESERVED) {
       if (now) return 0;
     } else if (!(now & XE_PAGE_RESERVED)) {
@@ -183,27 +183,27 @@ void xe_page_heap_place(xe_page_heap *heap, uint32_t first, uint32_t count,
   uint64_t page = xe_page_make(first, count, protect, protect,
       state | XE_PAGE_RESERVED);
   if (state & XE_PAGE_RESERVED) {
-    for (i = first; i < first + count; ++i) heap->pages[i] = page;
+    for (i = first; i < first + count; ++i) xe_page_put(heap, i, page);
     take_pages(heap, first, first + count);
     return;
   }
   for (i = first; i < first + count; ++i) {
-    uint64_t now = heap->pages[i];
-    heap->pages[i] = xe_page_make(xe_page_base(now), xe_page_region(now),
-        protect, protect, state | XE_PAGE_RESERVED);
+    uint64_t now = xe_page_at(heap, i);
+    xe_page_put(heap, i, xe_page_make(xe_page_base(now), xe_page_region(now),
+        protect, protect, state | XE_PAGE_RESERVED));
   }
 }
 
 uint32_t xe_page_heap_release(xe_page_heap *heap, uint32_t first) {
   uint64_t page;
-  uint32_t count;
+  uint32_t count, i;
   if (first >= heap->page_count) return 0;
-  page = heap->pages[first];
+  page = xe_page_at(heap, first);
   count = xe_page_region(page);
   if (!xe_page_state(page) || xe_page_base(page) != first || !count ||
       count > heap->page_count - first)
     return 0;
-  memset(heap->pages + first, 0, count * sizeof(*heap->pages));
+  for (i = first; i < first + count; ++i) xe_page_put(heap, i, 0);
   give_pages(heap, first, first + count);
   return count;
 }
@@ -211,15 +211,28 @@ uint32_t xe_page_heap_release(xe_page_heap *heap, uint32_t first) {
 void xe_page_heap_decommit(xe_page_heap *heap, uint32_t first,
     uint32_t last) {
   for (; first <= last; ++first)
-    heap->pages[first] &= ~((uint64_t)XE_PAGE_COMMITTED << XE_PAGE_STATE_SHIFT);
+    xe_page_put(heap, first, xe_page_at(heap, first) &
+        ~((uint64_t)XE_PAGE_COMMITTED << XE_PAGE_STATE_SHIFT));
 }
 
 int xe_page_heap_is_committed(const xe_page_heap *heap, uint32_t first,
     uint32_t last) {
-  uint32_t base = xe_page_base(heap->pages[first]);
+  uint32_t base = xe_page_base(xe_page_at(heap, first));
   for (; first <= last; ++first) {
-    if (xe_page_base(heap->pages[first]) != base ||
-        !(xe_page_state(heap->pages[first]) & XE_PAGE_COMMITTED))
+    if (xe_page_base(xe_page_at(heap, first)) != base ||
+        !(xe_page_state(xe_page_at(heap, first)) & XE_PAGE_COMMITTED))
+      return 0;
+  }
+  return 1;
+}
+
+int xe_page_heap_is_protected(const xe_page_heap *heap, uint32_t first,
+    uint32_t last, uint32_t protect) {
+  const uint32_t base = xe_page_base(xe_page_at(heap, first));
+  for (; first <= last; ++first) {
+    const uint64_t page = xe_page_at(heap, first);
+    if (xe_page_base(page) != base || xe_page_protect(page) != (protect & 15) ||
+        !(xe_page_state(page) & XE_PAGE_COMMITTED))
       return 0;
   }
   return 1;
@@ -228,14 +241,14 @@ int xe_page_heap_is_committed(const xe_page_heap *heap, uint32_t first,
 void xe_page_heap_protect(xe_page_heap *heap, uint32_t first, uint32_t last,
     uint32_t protect) {
   for (; first <= last; ++first)
-    heap->pages[first] =
-        (heap->pages[first] & ~((uint64_t)15 << XE_PAGE_CURRENT_SHIFT)) |
-        (uint64_t)(protect & 15) << XE_PAGE_CURRENT_SHIFT;
+    xe_page_put(heap, first,
+        (xe_page_at(heap, first) & ~((uint64_t)15 << XE_PAGE_CURRENT_SHIFT)) |
+        (uint64_t)(protect & 15) << XE_PAGE_CURRENT_SHIFT);
 }
 
 uint32_t xe_page_heap_alike(const xe_page_heap *heap, uint32_t first,
     uint32_t limit) {
-  uint64_t page = heap->pages[first];
+  uint64_t page = xe_page_at(heap, first);
   uint32_t end = heap->page_count, i = first + 1;
   /* The protection a page was made with does not tell it apart. */
   uint64_t mask = (uint64_t)XE_PAGE_MAX | (uint64_t)15 << XE_PAGE_CURRENT_SHIFT |
@@ -252,7 +265,7 @@ uint32_t xe_page_heap_alike(const xe_page_heap *heap, uint32_t first,
   if (xe_page_base(page) + xe_page_region(page) < end)
     end = xe_page_base(page) + xe_page_region(page);
   while (i < end && i - first < limit &&
-         !((heap->pages[i] ^ page) & mask))
+         !((xe_page_at(heap, i) ^ page) & mask))
     ++i;
   return i - first;
 }
@@ -269,7 +282,7 @@ int xe_page_heap_least_access(const xe_page_heap *heap, uint32_t first,
     uint32_t last) {
   int readable = 1, writable = 1;
   for (; first <= last; ++first) {
-    uint32_t protect = xe_page_protect(heap->pages[first]);
+    uint32_t protect = xe_page_protect(xe_page_at(heap, first));
     if (!(protect & XE_PAGE_READ)) return XE_ACCESS_NONE;
     if (!(protect & (XE_PAGE_WRITE | XE_PAGE_WRITE_COMBINE))) writable = 0;
   }

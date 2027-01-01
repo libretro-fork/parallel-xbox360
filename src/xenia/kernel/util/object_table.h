@@ -57,8 +57,8 @@ class ObjectTable {
   // not use.
   X_STATUS RestoreHandle(X_HANDLE handle, XObject* object);
   template <typename T>
-  object_ref<T> LookupObject(X_HANDLE handle, bool already_locked = false) {
-    auto object = LookupObject(handle, already_locked);
+  object_ref<T> LookupObject(X_HANDLE handle) {
+    auto object = LookupObject(handle);
     if (object) {
       if (object->type() != T::kObjectType) {
         object->Release();
@@ -101,7 +101,8 @@ class ObjectTable {
   // The slot a handle names, in either table, or null for a handle
   // outside them.
   xe_handle_slot* LookupTableInLock(X_HANDLE handle);
-  XObject* LookupObject(X_HANDLE handle, bool already_locked);
+  // With a reference. Takes no lock.
+  XObject* LookupObject(X_HANDLE handle);
   void GetObjectsByType(XObject::Type type,
                         std::vector<object_ref<XObject>>* results);
 
@@ -123,8 +124,7 @@ class ObjectTable {
 
 // Generic lookup
 template <>
-object_ref<XObject> ObjectTable::LookupObject<XObject>(X_HANDLE handle,
-                                                       bool already_locked);
+object_ref<XObject> ObjectTable::LookupObject<XObject>(X_HANDLE handle);
 
 }  // namespace util
 }  // namespace kernel

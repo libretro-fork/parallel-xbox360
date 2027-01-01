@@ -41,7 +41,7 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
 "$out/node-pool"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
-  tools/tests/core_handle_table_test.c -o "$out/handle-table"
+  -DRETRO_ATOMIC_FORCE_GCC_NEW tools/tests/core_handle_table_test.c -o "$out/handle-table"
 "$out/handle-table"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
@@ -197,7 +197,7 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
 "$out/shader-flow"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
-  tools/tests/core_kernel_lists_test.c -o "$out/kernel-lists"
+  -DRETRO_ATOMIC_FORCE_GCC_NEW tools/tests/core_kernel_lists_test.c -o "$out/kernel-lists"
 "$out/kernel-lists"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \

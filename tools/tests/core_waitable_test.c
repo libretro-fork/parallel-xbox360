@@ -383,9 +383,28 @@ static void test_alert(void) {
   }
 }
 
+/* A look at one changes nothing. */
+static void test_ready(void) {
+  xe_waitable w;
+  int i;
+  for (i = 0; i < 2; ++i) {
+    xe_waitable_init_event(&w, i, 0);
+    CHECK(!xe_waitable_ready(&w));
+    xe_waitable_set(&w);
+    CHECK(xe_waitable_ready(&w) && xe_waitable_ready(&w));
+    CHECK(xe_waitable_try(&w));
+    CHECK(xe_waitable_ready(&w) == i);
+    xe_waitable_reset(&w);
+    CHECK(!xe_waitable_ready(&w));
+  }
+  xe_waitable_init_semaphore(&w, 1, 2);
+  CHECK(xe_waitable_ready(&w) && xe_waitable_try(&w));
+  CHECK(!xe_waitable_ready(&w) && !xe_waitable_try(&w));
+}
+
 int main(void) {
   xe_waitables_start();
-  xe_waitables_start();
+  test_ready();
   test_alone();
   test_turns(0);
   test_turns(1);

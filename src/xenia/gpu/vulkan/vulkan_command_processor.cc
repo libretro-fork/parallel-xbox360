@@ -4104,23 +4104,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       }
     }
 
-    if (vfetch_current_queued) {
-      // Pre-acquire the critical region so we're not repeatedly re-acquiring
-      // it in RequestRange - SharedMemory tracks dirty pages and only uploads
-      // what actually changed, making redundant calls cheap under a hoisted
-      // lock.
-      auto shared_memory_request_range_hoisted =
-          global_critical_region::Acquire();
-
-      for (uint32_t i = 0; i < vfetch_current_queued; ++i) {
-        if (!shared_memory_->RequestUnwatchedRange(vfetch_addresses[i] << 2,
-                                                   vfetch_sizes[i] << 2)) {
-          XELOGE(
-              "Failed to request vertex buffer at 0x{:08X} (size {}) in the "
-              "shared memory",
-              vfetch_addresses[i] << 2, vfetch_sizes[i] << 2);
-          return false;
-        }
+    for (uint32_t i = 0; i < vfetch_current_queued; ++i) {
+      if (!shared_memory_->RequestUnwatchedRange(vfetch_addresses[i] << 2,
+                                                 vfetch_sizes[i] << 2)) {
+        XELOGE(
+            "Failed to request vertex buffer at 0x{:08X} (size {}) in the "
+            "shared memory",
+            vfetch_addresses[i] << 2, vfetch_sizes[i] << 2);
+        return false;
       }
     }
   }

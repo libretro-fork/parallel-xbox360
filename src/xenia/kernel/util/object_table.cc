@@ -32,11 +32,12 @@ void ObjectTable::Reset() {
   // Release all objects, clearing their handles first so destructors
   // don't assert on a handle list that is not empty.
   for (xe_handle_table* table : {&table_, &host_table_}) {
-    for (uint32_t n = 0; n < table->capacity; n++) {
-      auto object = static_cast<XObject*>(table->slots[n].object);
+    for (uint32_t n = 0; n < xe_handle_table_capacity(table); n++) {
+      xe_handle_slot* const slot = xe_handle_table_slot(table, n);
+      auto object = static_cast<XObject*>(xe_handle_slot_object(slot));
       if (object) {
         object->handle_list()->count = 0;
-        table->slots[n].ref_count = 0;
+        slot->ref_count = 0;
         object->Release();
       }
     }
@@ -48,8 +49,8 @@ void ObjectTable::Reset() {
 
 object_ref<XObject> ObjectTable::LookupNative(uint32_t guest_ptr) {
   auto global_lock = global_critical_region_.Acquire();
-  auto object = object_ref<XObject>(LookupObject(
-      xe_native_objects_find(&native_objects_, guest_ptr), true));
+  auto object = object_ref<XObject>(
+      LookupObject(xe_native_objects_find(&native_objects_, guest_ptr)));
   // The handle may be another object's by now.
   if (object &&
       (!object->is_host_object() || object->guest_object() != guest_ptr)) {
@@ -90,8 +91,10 @@ X_STATUS ObjectTable::AddHandle(XObject* object, X_HANDLE* out_handle,
 
     // Stash.
     if (XSUCCEEDED(result)) {
+      // Retain so long as the object is in the table.
+      object->Retain();
+      xe_handle_table_slot(table, slot)->ref_count = 1;
       xe_handle_table_set(table, slot, object);
-      table->slots[slot].ref_count = 1;
       handle = slot << 2;
       if (!host_object) {
         if (object->type() != XObject::Type::Socket) {
@@ -101,9 +104,6 @@ X_STATUS ObjectTable::AddHandle(XObject* object, X_HANDLE* out_handle,
         handle += XObject::kHandleHostBase;
       }
       xe_handle_list_add(object->handle_list(), handle);
-
-      // Retain so long as the object is in the table.
-      object->Retain();
 
       XELOGD("Added handle:{:08X} for {}", handle, typeid(*object).name());
     }
@@ -122,7 +122,7 @@ X_STATUS ObjectTable::DuplicateHandle(X_HANDLE handle, X_HANDLE* out_handle) {
   X_STATUS result = X_STATUS_SUCCESS;
   handle = TranslateHandle(handle);
 
-  XObject* object = LookupObject(handle, false);
+  XObject* object = LookupObject(handle);
   if (object) {
     // The duplicate goes to the guest even when the object is a host one.
     result = AddHandle(object, out_handle, true);
@@ -181,11 +181,14 @@ X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
     return X_STATUS_INVALID_HANDLE;
   }
 
-  if (entry->object) {
-    auto object = static_cast<XObject*>(entry->object);
+  if (auto object = static_cast<XObject*>(xe_handle_slot_object(entry))) {
     const bool is_host_object = XObject::is_handle_host_object(handle);
-    xe_handle_table_set(is_host_object ? &host_table_ : &table_,
-                        GetHandleSlot(handle, is_host_object), nullptr);
+    // Threads that are looking it up right now get a reference each.
+    object->AddReferences(int(XE_HANDLE_LOOKUPS));
+    const int lookups =
+        xe_handle_table_take(is_host_object ? &host_table_ : &table_,
+                             GetHandleSlot(handle, is_host_object));
+    object->AddReferences(lookups - int(XE_HANDLE_LOOKUPS));
     assert_zero(entry->ref_count);
     entry->ref_count = 0;
 
@@ -222,37 +225,28 @@ xe_handle_slot* ObjectTable::LookupTableInLock(X_HANDLE handle) {
 
 // Generic lookup
 template <>
-object_ref<XObject> ObjectTable::LookupObject<XObject>(X_HANDLE handle,
-                                                       bool already_locked) {
-  auto object = ObjectTable::LookupObject(handle, already_locked);
-  auto result = object_ref<XObject>(reinterpret_cast<XObject*>(object));
-  return result;
+object_ref<XObject> ObjectTable::LookupObject<XObject>(X_HANDLE handle) {
+  return object_ref<XObject>(LookupObject(handle));
 }
 
-XObject* ObjectTable::LookupObject(X_HANDLE handle, bool already_locked) {
+XObject* ObjectTable::LookupObject(X_HANDLE handle) {
   handle = TranslateHandle(handle);
   if (!handle) {
     return nullptr;
   }
-
-  if (!already_locked) {
-    global_critical_region_.mutex().lock();
-  }
-
   const bool is_host_object = XObject::is_handle_host_object(handle);
-  auto object = static_cast<XObject*>(
-      xe_handle_table_object(is_host_object ? &host_table_ : &table_,
-                             GetHandleSlot(handle, is_host_object)));
-
-  // Retain the object pointer.
+  xe_handle_slot* const slot =
+      xe_handle_table_slot(is_host_object ? &host_table_ : &table_,
+                           GetHandleSlot(handle, is_host_object));
+  auto object =
+      slot ? static_cast<XObject*>(xe_handle_slot_borrow(slot)) : nullptr;
   if (object) {
     object->Retain();
+    if (!xe_handle_slot_return(slot, object)) {
+      // Its handle was closed meanwhile, with a reference for this lookup.
+      object->Release();
+    }
   }
-
-  if (!already_locked) {
-    global_critical_region_.mutex().unlock();
-  }
-
   return object;
 }
 
@@ -260,8 +254,8 @@ void ObjectTable::GetObjectsByType(XObject::Type type,
                                    std::vector<object_ref<XObject>>* results) {
   auto global_lock = global_critical_region_.Acquire();
   for (const xe_handle_table* table : {&host_table_, &table_}) {
-    for (uint32_t slot = 0; slot < table->capacity; ++slot) {
-      auto object = static_cast<XObject*>(table->slots[slot].object);
+    for (uint32_t slot = 0; slot < xe_handle_table_capacity(table); ++slot) {
+      auto object = static_cast<XObject*>(xe_handle_table_object(table, slot));
       if (object && object->type() == type) {
         object->Retain();
         results->push_back(object_ref<XObject>(object));
@@ -303,7 +297,7 @@ X_STATUS ObjectTable::GetObjectByName(const std::string_view name,
   *out_handle = handle;
 
   // We need to ref the handle. I think.
-  auto obj = LookupObject(handle, true);
+  auto obj = LookupObject(handle);
   if (obj) {
     obj->RetainHandle();
     obj->Release();
@@ -314,9 +308,10 @@ X_STATUS ObjectTable::GetObjectByName(const std::string_view name,
 
 bool ObjectTable::Save(ByteStream* stream) {
   for (const xe_handle_table* table : {&host_table_, &table_}) {
-    stream->Write<uint32_t>(table->capacity);
-    for (uint32_t i = 0; i < table->capacity; i++) {
-      stream->Write<int32_t>(table->slots[i].ref_count);
+    const uint32_t capacity = xe_handle_table_capacity(table);
+    stream->Write<uint32_t>(capacity);
+    for (uint32_t i = 0; i < capacity; i++) {
+      stream->Write<int32_t>(xe_handle_table_slot(table, i)->ref_count);
     }
   }
 
@@ -328,8 +323,8 @@ bool ObjectTable::VisitQuiescent(bool (*visit)(XObject*, void*),
   if (!visit) return false;
   for (unsigned host = 0; host < 2; ++host) {
     const xe_handle_table* table = host ? &host_table_ : &table_;
-    for (uint32_t slot = 0; slot < table->capacity; ++slot) {
-      auto object = static_cast<XObject*>(table->slots[slot].object);
+    for (uint32_t slot = 0; slot < xe_handle_table_capacity(table); ++slot) {
+      auto object = static_cast<XObject*>(xe_handle_table_object(table, slot));
       if (!object || !object->has_handle()) continue;
       const X_HANDLE base =
           host ? XObject::kHandleHostBase
@@ -353,7 +348,7 @@ bool ObjectTable::Restore(ByteStream* stream) {
       return false;
     }
     for (uint32_t i = 0; i < count; i++) {
-      table->slots[i].ref_count = stream->Read<int32_t>();
+      xe_handle_table_slot(table, i)->ref_count = stream->Read<int32_t>();
     }
   }
 

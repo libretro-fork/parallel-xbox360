@@ -55,7 +55,10 @@ static unsigned rng(unsigned n) {
   return (unsigned)((rng_state >> 8) & 0xFFFFFFul) % n;
 }
 
-static int thing;
+/* Something at an address that the table takes. */
+static unsigned char things[3 * XE_HANDLE_OBJECT_ALIGN];
+#define thing (things[XE_HANDLE_OBJECT_ALIGN - \
+    (uintptr_t)things % XE_HANDLE_OBJECT_ALIGN])
 
 static void run_against_model(int host) {
   struct model *m = &models[host];
@@ -79,9 +82,11 @@ static void run_against_model(int host) {
         ++failures;
         break;
       }
-      if (slot != expected || table.capacity != m->capacity) {
+      if (slot != expected ||
+          xe_handle_table_capacity(&table) != m->capacity) {
         printf("FAIL: %s step %lu: slot %u capacity %u, expected %u and %u\n",
-               host ? "host" : "guest", step, slot, table.capacity, expected,
+               host ? "host" : "guest", step, slot,
+               xe_handle_table_capacity(&table), expected,
                m->capacity);
         ++failures;
         break;
@@ -95,7 +100,8 @@ static void run_against_model(int host) {
       unsigned at = rng(live_count);
       unsigned slot = live[at];
       live[at] = live[--live_count];
-      CHECK(xe_handle_table_set(&table, slot, NULL));
+      CHECK(xe_handle_table_take(&table, slot) == 0);
+      CHECK(!xe_handle_table_object(&table, slot));
       m->used[slot] = 0;
     }
   }
@@ -103,16 +109,16 @@ static void run_against_model(int host) {
    * say. */
   if (host) CHECK(!xe_handle_table_object(&table, 0));
   used_bits = 0;
-  for (i = 0; i < table.capacity; ++i) {
+  for (i = 0; i < xe_handle_table_capacity(&table); ++i) {
     int bit = (table.used[i / 32] >> (i % 32)) & 1u;
-    CHECK(bit == (table.slots[i].object != NULL));
+    CHECK(bit == (xe_handle_table_object(&table, i) != NULL));
     CHECK(bit == m->used[i]);
     used_bits += (unsigned)bit;
   }
   CHECK(used_bits == live_count);
-  CHECK(table.capacity >= 8192);
+  CHECK(xe_handle_table_capacity(&table) >= 8192);
   xe_handle_table_free(&table);
-  CHECK(!table.slots && !table.used && !table.capacity && !table.mark);
+  CHECK(!xe_handle_table_slot(&table, 1) && !table.used && !table.mark);
   CHECK(table.keeps_zero_free == host);
 }
 
@@ -125,12 +131,12 @@ static void edges(void) {
   CHECK(!xe_handle_table_object(&table, 0));
   CHECK(!xe_handle_table_set(&table, 0, &thing));
   CHECK(xe_handle_table_find(&table, &slot) && slot == 0);
-  CHECK(table.capacity == XE_HANDLE_TABLE_FIRST_CAPACITY);
+  CHECK(xe_handle_table_capacity(&table) == XE_HANDLE_TABLE_FIRST_CAPACITY);
   /* The slot one past the end is not a slot. */
-  CHECK(xe_handle_table_slot(&table, table.capacity - 1));
-  CHECK(!xe_handle_table_slot(&table, table.capacity));
-  CHECK(!xe_handle_table_object(&table, table.capacity));
-  CHECK(!xe_handle_table_set(&table, table.capacity, &thing));
+  CHECK(xe_handle_table_slot(&table, XE_HANDLE_TABLE_FIRST_CAPACITY - 1));
+  CHECK(!xe_handle_table_slot(&table, XE_HANDLE_TABLE_FIRST_CAPACITY));
+  CHECK(!xe_handle_table_object(&table, XE_HANDLE_TABLE_FIRST_CAPACITY));
+  CHECK(!xe_handle_table_set(&table, XE_HANDLE_TABLE_FIRST_CAPACITY, &thing));
   CHECK(!xe_handle_table_slot(&table, 0xFFFFFFFFu));
   /* Found is not taken: the same slot until something is put in it. */
   CHECK(xe_handle_table_find(&table, &slot) && slot == 1);
@@ -138,19 +144,21 @@ static void edges(void) {
   /* Growing keeps what is there and zeroes the rest; a smaller size
    * changes nothing. */
   CHECK(xe_handle_table_set(&table, 5, &thing));
-  table.slots[5].ref_count = 3;
+  xe_handle_table_slot(&table, 5)->ref_count = 3;
   CHECK(xe_handle_table_grow(&table, 1000));
-  CHECK(table.capacity == 1000 && table.mark == 64);
+  CHECK(xe_handle_table_capacity(&table) == 1024 && table.mark == 64);
   CHECK(xe_handle_table_object(&table, 5) == &thing);
-  CHECK(table.slots[5].ref_count == 3);
-  for (i = 64; i < 1000; ++i) {
-    if (table.slots[i].object || table.slots[i].ref_count) break;
+  CHECK(xe_handle_table_slot(&table, 5)->ref_count == 3);
+  for (i = 64; i < 1024; ++i) {
+    if (xe_handle_table_object(&table, i) ||
+        xe_handle_table_slot(&table, i)->ref_count) break;
   }
-  CHECK(i == 1000);
-  CHECK(xe_handle_table_grow(&table, 10) && table.capacity == 1000);
+  CHECK(i == 1024);
+  CHECK(xe_handle_table_grow(&table, 10) &&
+      xe_handle_table_capacity(&table) == 1024);
   CHECK(xe_handle_table_find(&table, &slot) && slot == 64);
   /* With every slot from the mark up taken, the search comes around. */
-  for (i = 64; i < 1000; ++i) xe_handle_table_set(&table, i, &thing);
+  for (i = 64; i < 1024; ++i) xe_handle_table_set(&table, i, &thing);
   CHECK(xe_handle_table_find(&table, &slot) && slot == 0);
   xe_handle_table_free(&table);
 }
@@ -198,7 +206,7 @@ static void handle_list(void) {
  * counts and not past it, with the count left as it was. */
 static void retains(void) {
   xe_handle_slot slot;
-  slot.object = &slot;
+  retro_atomic_64_init(&slot.held, 0);
   slot.ref_count = 1;
   CHECK(xe_handle_slot_retain(&slot, 1) && slot.ref_count == 2);
   CHECK(xe_handle_slot_retain(&slot, 0) && slot.ref_count == 2);

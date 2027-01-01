@@ -241,6 +241,11 @@ news only when it changes.
 flag for each, and what of memory is in them, with pages of 4 and 16 KiB and
 a heap that starts within one.
 
+`core_table_lookup_test.c` (`run_table_lookup_tests`) has threads look up handles,
+functions and pages while another one changes those tables and has them grow. No
+object is freed while it is looked up, and a function that is ready is the one of
+its address.
+
 `core_access_turn_test.c` (`run_access_turn_tests`) covers `core_access_calls.h`
 and `core_xma_turn.h` under threads: nobody is called who has left, and no XMA
 context is decoded after the title took its kick back and waited.

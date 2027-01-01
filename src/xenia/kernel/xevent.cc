@@ -32,7 +32,7 @@ void XEvent::Initialize(bool manual_reset, bool initial_state) {
                             ? X_OBJECT_TYPES::EventNotificationObject
                             : X_OBJECT_TYPES::EventSynchronizationObject;
   kevent->header.signal_state = initial_state ? 1 : 0;
-  host_signaled_ = initial_state;
+  retro_atomic_store_release_int(&host_signaled_, initial_state);
 
   event_.Initialize(manual_reset, initial_state);
 }
@@ -52,7 +52,7 @@ void XEvent::InitializeNative(void* native_ptr,
   }
 
   bool initial_state = header->signal_state ? true : false;
-  host_signaled_ = initial_state;
+  retro_atomic_store_release_int(&host_signaled_, initial_state);
   event_.Initialize(manual_reset_, initial_state);
   SetNativePointer(memory()->HostToGuestVirtual(native_ptr), true);
 }
@@ -69,7 +69,7 @@ void XEvent::ReinitializeNative(X_DISPATCH_HEADER* header) {
   } else {
     event_.Reset();
   }
-  host_signaled_ = signaled;
+  retro_atomic_store_release_int(&host_signaled_, signaled);
   set_priority_increment(0);
   StashHandle(header, handle());
 }
@@ -84,7 +84,7 @@ int32_t XEvent::Set(uint32_t priority_increment, bool wait) {
     old_signal_state = kevent->header.signal_state;
     if (!SignalWaiters()) {
       kevent->header.signal_state = 1;
-      host_signaled_ = true;
+      retro_atomic_store_release_int(&host_signaled_, true);
       event_.Set();
     }
   }
@@ -108,7 +108,7 @@ int32_t XEvent::Pulse(uint32_t priority_increment, bool wait) {
     }
     // Pulse leaves the event reset after releasing waiters.
     kevent->header.signal_state = 0;
-    host_signaled_ = false;
+    retro_atomic_store_release_int(&host_signaled_, false);
   }
   WakeCooperativeWaiters();
   return old_signal_state;
@@ -120,7 +120,7 @@ int32_t XEvent::Reset() {
   auto* kevent = memory()->TranslateVirtual<X_KEVENT*>(guest_object());
   const int32_t old_signal_state = kevent->header.signal_state;
   kevent->header.signal_state = 0;
-  host_signaled_ = false;
+  retro_atomic_store_release_int(&host_signaled_, false);
   event_.Reset();
   return old_signal_state;
 }
@@ -131,7 +131,7 @@ void XEvent::WaitCallback() {
     auto global_lock = global_critical_region_.Acquire();
     memory()->TranslateVirtual<X_KEVENT*>(guest_object())->header.signal_state =
         0;
-    host_signaled_ = false;
+    retro_atomic_store_release_int(&host_signaled_, false);
   }
 }
 
@@ -139,15 +139,24 @@ void XEvent::SyncFromGuest() {
   if (!guest_object()) {
     return;
   }
-  bool guest_signaled = false;
+  // The same nearly always. It is not while the kernel changes both, which the
+  // look with the lock waits for.
+  bool guest_signaled =
+      memory()->TranslateVirtual<X_KEVENT*>(guest_object())->header.signal_state
+          ? true
+          : false;
+  if (guest_signaled == (retro_atomic_load_acquire_int(&host_signaled_) != 0)) {
+    return;
+  }
   {
     auto global_lock = global_critical_region_.Acquire();
     auto* kevent = memory()->TranslateVirtual<X_KEVENT*>(guest_object());
     guest_signaled = kevent->header.signal_state ? true : false;
-    if (guest_signaled == host_signaled_) {
+    if (guest_signaled ==
+        (retro_atomic_load_acquire_int(&host_signaled_) != 0)) {
       return;
     }
-    host_signaled_ = guest_signaled;
+    retro_atomic_store_release_int(&host_signaled_, guest_signaled);
     if (guest_signaled) {
       event_.Set();
     } else {

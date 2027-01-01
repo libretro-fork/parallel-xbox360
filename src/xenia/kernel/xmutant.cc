@@ -283,6 +283,12 @@ void XMutant::SyncFromGuest() {
   // Only the guest-says-free direction is actionable: an acquire has to name an
   // owner thread and a header write names none. A title reaches here by
   // re-initializing a KMUTANT in place.
+  if (!owning_thread_.load() ||
+      static_cast<int32_t>(memory()
+                               ->TranslateVirtual<X_KMUTANT*>(guest_object())
+                               ->header.signal_state) < 1) {
+    return;
+  }
   {
     auto global_lock = global_critical_region_.Acquire();
     XThread* owner = owning_thread_.load();

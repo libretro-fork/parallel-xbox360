@@ -29,7 +29,7 @@ bool XSemaphore::Initialize(int32_t initial_count, int32_t maximum_count) {
   // Don't touch header.wait_list: SetNativePointer stashes the handle there.
   ksem->header.type = X_OBJECT_TYPES::SemaphoreObject;
   ksem->header.signal_state = initial_count;
-  host_count_ = initial_count;
+  set_host_count(initial_count);
   ksem->limit = maximum_count;
 
   maximum_count_ = maximum_count;
@@ -40,8 +40,8 @@ bool XSemaphore::InitializeNative(void* native_ptr,
                                   const X_DISPATCH_HEADER* header) {
   auto semaphore = reinterpret_cast<X_KSEMAPHORE*>(native_ptr);
   maximum_count_ = semaphore->limit;
-  host_count_ = static_cast<int32_t>(semaphore->header.signal_state);
-  if (!semaphore_.Initialize(host_count_, int32_t(maximum_count_))) {
+  set_host_count(static_cast<int32_t>(semaphore->header.signal_state));
+  if (!semaphore_.Initialize(host_count(), int32_t(maximum_count_))) {
     return false;
   }
   SetNativePointer(memory()->HostToGuestVirtual(native_ptr), true);
@@ -56,10 +56,10 @@ bool XSemaphore::ReleaseSemaphore(int32_t release_count,
     auto global_lock = global_critical_region_.Acquire();
     success = semaphore_.Release(release_count, &previous_count);
     if (success) {
-      host_count_ += release_count;
+      set_host_count(host_count() + release_count);
       memory()
           ->TranslateVirtual<X_KSEMAPHORE*>(guest_object())
-          ->header.signal_state = host_count_;
+          ->header.signal_state = host_count();
     }
   }
   if (out_previous_count) {
@@ -83,14 +83,20 @@ bool XSemaphore::CooperativeMayAcquire(XThread* thread) {
 
 void XSemaphore::WaitCallback() {
   auto global_lock = global_critical_region_.Acquire();
-  host_count_ -= 1;
+  set_host_count(host_count() - 1);
   memory()
       ->TranslateVirtual<X_KSEMAPHORE*>(guest_object())
-      ->header.signal_state = host_count_;
+      ->header.signal_state = host_count();
 }
 
 void XSemaphore::SyncFromGuest() {
   if (!guest_object()) {
+    return;
+  }
+  // The same nearly always, see XEvent::SyncFromGuest.
+  if (static_cast<int32_t>(memory()
+                               ->TranslateVirtual<X_KSEMAPHORE*>(guest_object())
+                               ->header.signal_state) == host_count()) {
     return;
   }
   bool released = false;
@@ -100,30 +106,30 @@ void XSemaphore::SyncFromGuest() {
                              ->TranslateVirtual<X_KSEMAPHORE*>(guest_object())
                              ->header.signal_state;
     int32_t guest_count = static_cast<int32_t>(signal_state);
-    if (guest_count == host_count_) {
+    if (guest_count == host_count()) {
       return;
     }
     // The header only holds what this kernel last put there, so anything else
     // came from the guest, such as an in-place re-initialize.
-    if (guest_count > host_count_) {
-      int32_t delta = guest_count - host_count_;
+    if (guest_count > host_count()) {
+      int32_t delta = guest_count - host_count();
       if (!semaphore_.Release(delta, nullptr)) {
         return;  // over the limit, leave the host count alone
       }
-      host_count_ += delta;
+      set_host_count(host_count() + delta);
       released = true;
     } else {
       // Take back permits the guest dropped, never blocking for one a waiter
       // already claimed.
-      int32_t delta = host_count_ - guest_count;
+      int32_t delta = host_count() - guest_count;
       int32_t drained = 0;
       while (drained < delta && xe::threading::Wait(&semaphore_, false, 0) ==
                                     xe::threading::WaitResult::kSuccess) {
         ++drained;
       }
-      host_count_ -= drained;
+      set_host_count(host_count() - drained);
     }
-    signal_state = host_count_;
+    signal_state = host_count();
   }
   if (released) {
     WakeCooperativeWaiters();
@@ -172,7 +178,7 @@ object_ref<XSemaphore> XSemaphore::Restore(KernelState* kernel_state,
                                   int32_t(sem->maximum_count_))) {
     return nullptr;
   }
-  sem->host_count_ = static_cast<int32_t>(free_count);
+  sem->set_host_count(static_cast<int32_t>(free_count));
 
   return object_ref<XSemaphore>(sem);
 }

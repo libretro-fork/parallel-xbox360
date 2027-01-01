@@ -91,7 +91,7 @@ static INLINE void xe_upload_scan_emit(xe_upload_range *data,
   data[*count].first = start; data[*count].second = end - start;
   ++*count;
 }
-/* Caller holds the validity/watch critical region throughout collection.
+/* Each word is loaded once, so a run is of pages that were invalid then.
  * Write directly into the final owner span, leaving validity words unchanged.
  * Worst-case capacity is checked before any output store. No per-run bounds
  * branch or intermediate count publication is needed; validity stays unchanged. */
