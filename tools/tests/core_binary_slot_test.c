@@ -23,6 +23,43 @@ static void wait_start(void) {
    }
 }
 static void destroy(payload *p) { if(p) {free(p);retro_atomic_fetch_add_int(&released,1);} }
+static retro_eventcount_t settled;
+static retro_atomic_int_t builds,inside;
+/* Each needs it. One builds, and who gives up leaves it to the next. */
+static void claimer(void *opaque) {
+   unsigned id=*(const unsigned *)opaque;
+   wait_start();
+   while(xe_binary_slot_claim(&shared,&settled)) {
+      int build=retro_atomic_fetch_add_int(&builds,1);
+      CHECK(!retro_atomic_fetch_add_int(&inside,1));
+      CHECK(!xe_binary_slot_read(&shared).ready);
+      if(build>=(int)mode) {
+         payload *p=(payload *)malloc(sizeof(*p));CHECK(p);
+         p->tag=id;retro_atomic_fetch_add_int(&allocated,1);
+         CHECK(xe_binary_slot_publish(&shared,p));
+      }
+      retro_atomic_fetch_sub_int(&inside,1);
+      xe_binary_slot_settle(&shared,&settled);
+   }
+   CHECK(xe_binary_slot_read(&shared).binary);
+}
+static void claims(void) {
+   unsigned round,i,ids[8]={1,2,3,4,1,2,3,4};
+   sthread_t *threads[8];
+   CHECK(retro_eventcount_init(&gate) && retro_eventcount_init(&settled));
+   for(mode=0;mode<3;++mode)for(round=0;round<100;++round) {
+      xe_binary_slot_init(&shared);
+      retro_atomic_int_init(&arrived,0);retro_atomic_int_init(&go,0);
+      retro_atomic_int_init(&builds,0);retro_atomic_int_init(&inside,0);
+      for(i=0;i<8;++i){threads[i]=sthread_create(claimer,ids+i);CHECK(threads[i]);}
+      while(retro_atomic_load_acquire_int(&arrived)!=8) {}
+      retro_atomic_store_release_int(&go,1);retro_eventcount_notify(&gate);
+      for(i=0;i<8;++i)sthread_join(threads[i]);
+      CHECK(retro_atomic_load_acquire_int(&builds)==(int)mode+1);
+      destroy((payload *)xe_binary_slot_take(&shared));
+   }
+   retro_eventcount_free(&settled);retro_eventcount_free(&gate);
+}
 static void producer(void *opaque) {
    unsigned id=*(const unsigned *)opaque,i;
    payload *p=NULL;
@@ -202,6 +239,7 @@ int main(void) {
    CHECK(!xe_binary_slot_publish(&slot,&binary));
    CHECK(!xe_binary_slot_take(&slot) && !xe_binary_slot_read(&slot).ready);
    concurrency();
+   claims();
 #ifdef XE_BINARY_NATIVE
    native_owners();native_concurrency();
 #endif

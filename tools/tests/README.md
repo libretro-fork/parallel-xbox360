@@ -235,8 +235,15 @@ and `xe_utf8_next_line`.
 names by length and case, gamertags and patch file names.
 
 `core_input_slots_test.c` covers `core_input_slots.h`: a slot's connection is
-news only when it changes, and the dead zone over a quarter of the stick's
-range against the rule worked out in the test.
+news only when it changes.
+
+`core_page_watch_test.c` covers `core_page_watch.h`: watched pages against a
+flag for each, and what of memory is in them, with pages of 4 and 16 KiB and
+a heap that starts within one.
+
+`core_access_turn_test.c` (`run_access_turn_tests`) covers `core_access_calls.h`
+and `core_xma_turn.h` under threads: nobody is called who has left, and no XMA
+context is decoded after the title took its kick back and waited.
 
 `core_node_pool_test.c` covers `core_node_pool.h`: which sizes are kept, blocks
 handed back out last in first out within their class and never across
@@ -1539,7 +1546,8 @@ of relying on the existing writer as its oracle. It checks native borrowed
 metadata, allocation-free mapped raw reads, short-read VFS fallback, four
 concurrent raw/compressed readers, collision-heavy cache churn, invalid ranges/names/graphs, and private publication after failed
 reads/decodes/checksums. `XE_ZAR_TEST` enables storage queries only in test
-builds. Strict MSVC and MinGW C89, Android syntax, Linux ASan/UBSan and TSan
+builds. `run_zarchive_tests` runs it, also with two places in the cache and one
+decoder, so that threads have to wait for them. Strict MSVC and MinGW C89, Android syntax, Linux ASan/UBSan and TSan
 cover the reader. On this WSL host TSan needs per-process ASLR disabled with
 `setarch x86_64 -R`; this changes neither production flags nor system policy.
 The independent real-writer fixture still checks compatibility, long names,
@@ -2178,9 +2186,8 @@ suite defaults to ASan/UBSan and also supports TSan through `SANITIZER`.
 `run_binding_translate_tests.cmd` / `.sh` exercise 96 real VS/PS variants across
 eight producers against independent cold/preloaded reference translations,
 including two texture fetches. Those forms assign different SPIR-V IDs; each
-result must match one reference byte-for-byte and publish identical binding records. The
-native-emission mutex remains held until all SPIR-V work finishes, rejecting
-accidental coupling to that lock. The native-binding fixture also races four
+result must match one reference byte-for-byte and publish identical binding records.
+The native-binding fixture also races four
 publishers against four readers without an external lock, including maximum
 packed records, empty/sampler-only sets and mismatched republish rejection.
 

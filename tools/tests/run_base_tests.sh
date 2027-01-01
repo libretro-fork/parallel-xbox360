@@ -29,8 +29,12 @@ ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statemen
 "$out/name-rules"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
-  tools/tests/core_input_slots_test.c -lm -o "$out/input-slots"
+  -DRETRO_ATOMIC_FORCE_GCC_NEW tools/tests/core_input_slots_test.c -o "$out/input-slots"
 "$out/input-slots"
+${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+  -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
+  tools/tests/core_page_watch_test.c -o "$out/page-watch"
+"$out/page-watch"
 ${CC:-cc} -std=c89 -pedantic -Werror=pedantic -Werror=declaration-after-statement \
   -Wno-long-long -Wall -Wextra -Werror -O2 -g $san -I. -Ilibretro -Ithird_party/libretro-common/include \
   tools/tests/core_node_pool_test.c -o "$out/node-pool"

@@ -3,7 +3,7 @@
 
   <!-- Shims -->
   <Type Name="xe::apu::XmaContext">
-    <DisplayString>id={id_}, allocated={is_allocated_}, enabled={is_enabled_}</DisplayString>
+    <DisplayString>id={id_}, allocated={is_allocated_}, state={turn_.state}</DisplayString>
   </Type>
 
 </AutoVisualizer>

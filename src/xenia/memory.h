@@ -14,15 +14,16 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <shared_mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "xenia/base/host_path.h"
 #include "xenia/base/memory.h"
+#include "libretro/core_access_calls.h"
 #include "libretro/core_heap_state.h"
 #include "libretro/core_page_heap.h"
+#include "libretro/core_page_watch.h"
 #include "libretro/core_user_pages.h"
 #include "xenia/base/mutex.h"
 #include "xenia/cpu/mmio_handler.h"
@@ -453,17 +454,13 @@ class PhysicalHeap : public BaseHeap {
   uint32_t system_page_shift_;
   uint32_t padding1_;
 
-  struct SystemPageFlagsBlock {
-    // Whether writing to each page should result trigger invalidation
-    // callbacks.
-    uint64_t notify_on_invalidation = 0;
-    // Whether the first access of each page triggers read callbacks. These
-    // pages are protected no-access. The watch is one-shot, cleared on access.
-    uint64_t notify_on_read = 0;
-  };
-  // Protected by global_critical_region. Flags for each 64 system pages,
-  // interleaved as blocks, so bit scan can be used to quickly extract ranges.
-  std::vector<SystemPageFlagsBlock> system_page_flags_;
+  void ProtectSystemPages(uint32_t first, uint32_t last,
+                          xe::memory::PageAccess access);
+  xe_page_watch_heap watch_heap() const;
+  // Protected by global_critical_region. Pages watched for writes tell the
+  // invalidation callbacks, and those watched for reads, which are protected
+  // from any access, the read callbacks. Once each, until watched again.
+  std::vector<xe_page_watch> page_watches_;
 };
 
 // Models the entire guest memory system on the console.
@@ -622,8 +619,7 @@ class Memory {
   typedef std::pair<uint32_t, uint32_t> (*PhysicalMemoryInvalidationCallback)(
       void* context_ptr, uint32_t physical_address_start, uint32_t length,
       bool exact_range);
-  // Returns a handle for unregistering or for skipping one notification handler
-  // while triggering data providers.
+  // Returns a handle for unregistering, null without room for it.
   void* RegisterPhysicalMemoryInvalidationCallback(
       PhysicalMemoryInvalidationCallback callback, void* callback_context);
   // Unregisters a physical memory invalidation callback previously added with
@@ -975,13 +971,12 @@ class Memory {
 
   friend class PhysicalHeap;
   xe::global_critical_region global_critical_region_;
-  std::vector<std::pair<PhysicalMemoryInvalidationCallback, void*>*>
-      physical_memory_invalidation_callbacks_;
-  std::vector<std::pair<PhysicalMemoryReadCallback, void*>*>
-      physical_memory_read_callbacks_;
-  // Held shared across read callbacks called without the global lock, so
-  // unregistering waits for them to return.
-  std::shared_mutex physical_memory_read_callback_calls_mutex_;
+  void CallReadCallbacks(uint32_t physical_address, uint32_t length,
+                         PhysicalAccess access);
+  // Called with and without the global lock.
+  xe_access_calls physical_memory_invalidation_calls_ = {};
+  xe_access_calls physical_memory_read_calls_ = {};
+  bool access_calls_ready_ = false;
 };
 
 }  // namespace xe

@@ -19,10 +19,6 @@ extern "C" void* xe_binding_translate_new(const uint32_t* code,size_t count,unsi
   return fixture;
 }
 extern "C" void xe_binding_translate_free(void* owner) {delete static_cast<BindingTranslationFixture*>(owner);}
-extern "C" void xe_binding_translate_lock(void* owner,unsigned lock) {
-  auto& mutex=static_cast<BindingTranslationFixture*>(owner)->shader.native_emission_mutex();
-  if(lock)mutex.lock();else mutex.unlock();
-}
 extern "C" int xe_binding_translate_step(void* owner,unsigned index) {
   auto& fixture=*static_cast<BindingTranslationFixture*>(owner);
   SpirvShaderTranslator::Features features(false);features.spirv_version=spv::Spv_1_3;

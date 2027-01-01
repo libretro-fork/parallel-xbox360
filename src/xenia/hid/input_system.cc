@@ -74,21 +74,6 @@ void InputSystem::UpdateUsedSlot(InputDriver* driver, uint8_t slot,
     kernel::kernel_state()->BroadcastNotification(
         kXNotificationSystemInputDevicesChanged, 0);
   }
-
-  if (driver) {
-    X_INPUT_CAPABILITIES capabilities = {};
-    const X_RESULT result = driver->GetCapabilities(slot, 0, &capabilities);
-    if (result != X_STATUS_SUCCESS) {
-      return;
-    }
-
-    // Kept as the unsigned 16 bits they are.
-    uint16_t* travel = slots_.travel[slot];
-    travel[0] = uint16_t(int16_t(capabilities.gamepad.thumb_lx));
-    travel[1] = uint16_t(int16_t(capabilities.gamepad.thumb_ly));
-    travel[2] = uint16_t(int16_t(capabilities.gamepad.thumb_rx));
-    travel[3] = uint16_t(int16_t(capabilities.gamepad.thumb_ry));
-  }
 }
 
 X_RESULT InputSystem::GetCapabilities(uint32_t user_index, uint32_t flags,
@@ -121,7 +106,7 @@ X_RESULT InputSystem::GetState(uint32_t user_index, uint32_t flags,
       UpdateUsedSlot(driver, uint8_t(user_index), true);
       const X_INPUT_GAMEPAD& gamepad = out_state->gamepad;
       if (gamepad.buttons != 0) {
-        slots_.last_used = user_index;
+        xe_input_slots_use(&slots_, user_index);
       }
       return r;
     }
@@ -157,7 +142,7 @@ X_RESULT InputSystem::GetKeystroke(uint32_t user_index, uint32_t flags,
     }
     any_connected = true;
     if (r == X_ERROR_SUCCESS) {
-      slots_.last_used = user_index;
+      xe_input_slots_use(&slots_, user_index);
       // Drivers stamp their own slot. The title expects the user it asked for.
       out_keystroke->user_index = static_cast<uint8_t>(user_index);
     }
@@ -190,10 +175,6 @@ X_RESULT InputSystem::GetKeystroke(uint32_t user_index, uint32_t flags,
   }
 
   return any_connected ? X_ERROR_EMPTY : X_ERROR_DEVICE_NOT_CONNECTED;
-}
-
-std::unique_lock<xe_unlikely_mutex> InputSystem::lock() {
-  return std::unique_lock<xe_unlikely_mutex>{lock_};
 }
 
 }  // namespace hid

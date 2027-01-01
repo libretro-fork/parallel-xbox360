@@ -5,6 +5,11 @@
 #include <rthreads/rthreads.h>
 #include "core_zarchive.h"
 #define COMPRESSED_BLOCKS 8320U
+#ifdef XE_ZAR_TEST_PLACES
+#define PLACES XE_ZAR_TEST_PLACES
+#else
+#define PLACES 64U
+#endif
 static unsigned char image[160000], output[703];
 typedef char checksum_fixture_fits[(COMPRESSED_BLOCKS * 15 +
     ((COMPRESSED_BLOCKS + 15) / 16) * 40 + 11 + 64 + 144 <= sizeof(image)) ? 1 : -1];
@@ -21,6 +26,8 @@ static void concurrent_read(void *opaque) {
   reader_thread *state = (reader_thread *)opaque;
   unsigned rng = state->seed, i, j, block;
   unsigned char local[103], expected;
+  static unsigned char whole[4][65538];
+  unsigned char *all = whole[state->seed & 3];
   for (i = 0; i < 2000; ++i) {
     rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
     block = rng % state->blocks;
@@ -31,6 +38,11 @@ static void concurrent_read(void *opaque) {
       expected = state->compressed ? (unsigned char)(block * 37 + 5) : (unsigned char)((19 + j - 1) * 37);
       if (local[j] != expected) { state->failed = 1; return; }
     }
+    if (i % 16 || !state->compressed) continue;
+    block = (block + i) % state->blocks;
+    if (xe_zar_read(state->reader, 1, (uint64_t)block * 65536, 65538, all) !=
+        (block + 1 == state->blocks ? 65536U : 65538U) ||
+        all[0] != (unsigned char)(block * 37 + 5) || all[65535] != all[0]) { state->failed = 1; return; }
   }
 }
 static void put32(size_t offset, uint32_t value) {
@@ -118,6 +130,41 @@ static int check_read(xe_zar *r, uint64_t offset, size_t length, int compressed)
   }
   return 1;
 }
+/* What makes room for a block was read before all that stays: counted in blocks
+ * that were put in the cache, as that is its clock. Blocks that are read as a
+ * whole are not kept. */
+static int replacement_test(const char *path) {
+  static unsigned char whole[65536];
+  static unsigned read_at[90];
+  static unsigned char kept[90];
+  unsigned i, k, block, rng = 99, clock = 0, count = 0, gone;
+  xe_zar *r;
+  memset(kept, 0, sizeof(kept));
+  make_image(1); r = open_image(path);
+  if (!r) return 0;
+  for (i = 0; i < 5000; ++i) {
+    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+    block = rng % 90;
+    if (!check_read(r, (uint64_t)block * 65536 + 19, 37, 1)) return 0;
+    gone = 90;
+    for (k = 0; k < 90; ++k)
+      if (kept[k] && !xe_zar_test_cached(r, k)) {
+        if (gone != 90 || kept[block] || count != PLACES) return 0;
+        gone = k;
+      }
+    if (gone != 90) {
+      kept[gone] = 0; --count;
+      for (k = 0; k < 90; ++k) if (kept[k] && read_at[k] < read_at[gone]) return 0;
+    }
+    if (!kept[block]) { ++clock; ++count; kept[block] = 1; }
+    read_at[block] = clock;
+    if (!xe_zar_test_cached(r, block)) return 0;
+  }
+  if (count != PLACES || xe_zar_read(r, 1, (uint64_t)500 * 65536, 65536, whole) != 65536 ||
+      xe_zar_test_cached(r, 500) || whole[65535] != (unsigned char)(500 * 37 + 5)) return 0;
+  for (k = 0; k < 90; ++k) if (kept[k] && !xe_zar_test_cached(r, k)) return 0;
+  xe_zar_close(r); return 1;
+}
 static int valid_test(const char *path, int compressed) {
   xe_zar *r;
   xe_zar_entry entry;
@@ -145,7 +192,7 @@ static int valid_test(const char *path, int compressed) {
   if (!check_read(r, 65400, 700, compressed) || !check_read(r, 0, 700, compressed)) return 0;
   if (xe_zar_read(r, 1, 0, 1, NULL) || xe_zar_read(r, 1, 0, 0, NULL) ||
       xe_zar_read(r, 1, (uint64_t)-1, 700, output) || xe_zar_entry_get(r, 0, 2, &entry)) return 0;
-  if (xe_zar_test_cache_bytes(r) != ((compressed || metadata) ? 4U * 1024 * 1024 : 0)) return 0;
+  if (xe_zar_test_cache_bytes(r) != ((compressed || metadata) ? PLACES * 65536U : 0)) return 0;
   if (compressed) {
     /* Repeated colliding keys across every hash bucket, eviction and revisits. */
     for (i = 0; i < 4000; ++i) {
@@ -242,6 +289,7 @@ int main(int argc, char **argv) {
     if (!valid_test(path, 0)) return 2 + (int)mode;
     if (!valid_test(path, 1)) return 4 + (int)mode;
     if (!malformed_test(path)) return 6 + (int)mode;
+    if (!replacement_test(path)) return 8 + (int)mode;
   }
   remove(argv[1]);
   puts("PASS: independent raw/RLE format, borrowed storage, hash churn, graph/bounds rejection and failed-cache publication");

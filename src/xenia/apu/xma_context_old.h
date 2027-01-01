@@ -29,10 +29,7 @@ class XmaContextOld : public XmaContext {
   int Setup(uint32_t id, Memory* memory, uint32_t guest_ptr);
   bool Work();
 
-  void Enable();
   void Clear();
-  void Disable();
-  void Release();
 
  private:
   void SwapInputBuffer(XMA_CONTEXT_DATA* data);

@@ -42,6 +42,8 @@ class XmaDecoder {
 
   uint32_t AllocateContext();
   void ReleaseContext(uint32_t guest_ptr);
+  // As the lock register does, but without the wait for what is being decoded.
+  void DisableContext(uint32_t guest_ptr);
   bool BlockOnContext(uint32_t guest_ptr, bool poll);
 
   uint32_t ReadRegister(uint32_t addr);

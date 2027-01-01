@@ -2,13 +2,19 @@
 #include "core_file.h"
 #include <stdlib.h>
 #include <string.h>
-#include <rthreads/rthreads.h>
+#include <retro_atomic.h>
+#include <rthreads/retro_eventcount.h>
 #include <encodings/rzstd.h>
 
 #define BLOCK_SIZE 65536U
+#ifdef XE_ZAR_TEST_PLACES /* so few that threads have to wait for one */
+#define CACHE_COUNT XE_ZAR_TEST_PLACES
+#define WORKSPACES 1U
+#else
 #define CACHE_COUNT 64U
-#define HASH_COUNT 128U
-#define NO_SLOT CACHE_COUNT
+#define WORKSPACES 4U
+#endif
+#define HINTS 128U
 #if defined(_MSC_VER)
 #define ZAR_NOINLINE __declspec(noinline)
 #elif defined(__GNUC__)
@@ -21,22 +27,33 @@ typedef struct zar_section {
   const uint8_t *data;
   uint8_t *owned;
 } zar_section;
-typedef struct zar_cache {
-  uint64_t key;
-  const uint8_t *view;
-  unsigned prev, next;
-} zar_cache;
+/* What a thread decodes with. */
+typedef struct zar_workspace {
+  retro_atomic_int_t taken;
+  rzstd_decoder_t *decoder;
+  uint8_t *compressed;
+} zar_workspace;
+/* A place in the cache: whose block it has, + 1, above the lowest 16 bits, and
+ * how many read from it, with a bit for when someone waits for a place. Or that
+ * it is being filled, which is for one thread, that has it then. */
+#define FILLING 0x8000U
+#define WANTED 0x4000U
+#define READERS 0x3fffU
 struct xe_zar {
   xe_file *file;
-  slock_t *lock;
   zar_section sections[4];
   uint32_t nodes;
   uint64_t blocks;
   const uint8_t *mapping;
-  uint8_t *cache_data, *compressed;
-  rzstd_decoder_t *decoder;
-  zar_cache cache[CACHE_COUNT];
-  unsigned hash[HASH_COUNT], first, last;
+  retro_atomic_ptr_t cache_data;
+  retro_atomic_64_t states[CACHE_COUNT];
+  retro_atomic_int_t used[CACHE_COUNT]; /* when, by the clock */
+  retro_atomic_int_t clock;             /* of blocks that were put there */
+  retro_atomic_int_t hints[HINTS]; /* where a block was put last */
+  zar_workspace workspaces[WORKSPACES];
+  retro_atomic_int_t file_taken; /* one that is not mapped has a cursor */
+  retro_eventcount_t changed;    /* any of the above is free, or filled */
+  int ready;
 };
 static uint32_t be32(const uint8_t *p) {
   return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
@@ -209,14 +226,17 @@ xe_zar *xe_zar_open(const char *path) {
   for (i = 1; i < 4; ++i) if (!section_load(r, &r->sections[i])) goto fail;
   if (size <= (size_t)-1) r->mapping = xe_file_view(r->file, 0, (size_t)size);
   if (!tree_validate(r)) goto fail;
-  r->lock = slock_new();
-  if (!r->lock) goto fail;
-  r->first = 0; r->last = CACHE_COUNT - 1;
+  if (!retro_eventcount_init(&r->changed)) goto fail;
+  r->ready = 1;
+  retro_atomic_ptr_init(&r->cache_data, NULL);
+  retro_atomic_int_init(&r->clock, 0);
+  retro_atomic_int_init(&r->file_taken, 0);
   for (i = 0; i < CACHE_COUNT; ++i) {
-    r->cache[i].key = (uint64_t)-1;
-    r->cache[i].prev = i ? i - 1 : NO_SLOT;
-    r->cache[i].next = i + 1 < CACHE_COUNT ? i + 1 : NO_SLOT;
+    retro_atomic_64_init(&r->states[i], 0);
+    retro_atomic_int_init(&r->used[i], 0);
   }
+  for (i = 0; i < HINTS; ++i) retro_atomic_int_init(&r->hints[i], 0);
+  for (i = 0; i < WORKSPACES; ++i) retro_atomic_int_init(&r->workspaces[i].taken, 0);
   return r;
 fail:
   xe_zar_close(r);
@@ -225,9 +245,14 @@ fail:
 void xe_zar_close(xe_zar *r) {
   unsigned i;
   if (!r) return;
-  if (r->lock) slock_free(r->lock);
-  rzstd_decoder_free(r->decoder);
-  free(r->compressed); free(r->cache_data);
+  if (r->ready) {
+    free(retro_atomic_load_relaxed_ptr(&r->cache_data));
+    retro_eventcount_free(&r->changed);
+  }
+  for (i = 0; i < WORKSPACES; ++i) {
+    rzstd_decoder_free(r->workspaces[i].decoder);
+    free(r->workspaces[i].compressed);
+  }
   for (i = 1; i < 4; ++i) free(r->sections[i].owned);
   xe_file_close(r->file);
   free(r);
@@ -249,9 +274,6 @@ static int block_location(const xe_zar *r, uint64_t block, uint64_t *offset, siz
   if (relative > r->sections[0].size || prefix + *size > r->sections[0].size - relative) return 0;
   *offset = r->sections[0].offset + relative + prefix;
   return 1;
-}
-static unsigned hash_key(uint64_t key) {
-  return (unsigned)((key ^ (key >> 32)) * 2654435761U) & (HASH_COUNT - 1);
 }
 static ZAR_NOINLINE const uint8_t *raw_range(const xe_zar *r, uint64_t position, uint64_t count) {
   const uint8_t *record;
@@ -278,89 +300,168 @@ static ZAR_NOINLINE const uint8_t *raw_range(const xe_zar *r, uint64_t position,
    * No decoder, cursor, cache state or publication is touched by this path. */
   return r->mapping + (size_t)first;
 }
-static void hash_remove(xe_zar *r, uint64_t key) {
-  unsigned pos = hash_key(key), next, home, slot;
-  while (r->hash[pos] && r->cache[r->hash[pos] - 1].key != key) pos = (pos + 1) & (HASH_COUNT - 1);
-  if (!r->hash[pos]) return;
-  next = (pos + 1) & (HASH_COUNT - 1);
-  while ((slot = r->hash[next]) != 0) {
-    home = hash_key(r->cache[slot - 1].key);
-    if (((next - home) & (HASH_COUNT - 1)) >= ((next - pos) & (HASH_COUNT - 1))) {
-      r->hash[pos] = slot; pos = next;
-    }
-    next = (next + 1) & (HASH_COUNT - 1);
+/* Until @taken is the caller's. Each is taken for one block at most, and only
+ * by threads that need not wait for another then. */
+static void take(xe_zar *r, retro_atomic_int_t *taken) {
+  while (!retro_atomic_cas_int(taken, 0, 1)) {
+    const int key = retro_eventcount_prepare_wait(&r->changed);
+    if (retro_atomic_load_acquire_int(taken))
+      retro_eventcount_commit_wait(&r->changed, key);
+    else
+      retro_eventcount_cancel_wait(&r->changed);
   }
-  r->hash[pos] = 0;
 }
-static void cache_touch(xe_zar *r, unsigned slot) {
-  zar_cache *c = &r->cache[slot];
-  if (r->last == slot) return;
-  if (c->prev == NO_SLOT) r->first = c->next;
-  else r->cache[c->prev].next = c->next;
-  r->cache[c->next].prev = c->prev;
-  r->cache[r->last].next = slot;
-  c->prev = r->last; c->next = NO_SLOT; r->last = slot;
+static void give(xe_zar *r, retro_atomic_int_t *taken) {
+  retro_atomic_store_release_int(taken, 0);
+  retro_eventcount_notify(&r->changed);
 }
-static ZAR_NOINLINE const uint8_t *block_load(xe_zar *r, uint64_t block) {
-  unsigned pos, slot;
-  uint64_t offset;
-  size_t size, decoded;
-  const uint8_t *input, *result;
-  uint8_t *output;
-  int status;
-  if (!block_location(r, block, &offset, &size)) return NULL;
+static zar_workspace *workspace_take(xe_zar *r) {
+  unsigned i;
+  for (;;) {
+    int key;
+    for (i = 0; i < WORKSPACES; ++i)
+      if (retro_atomic_cas_int(&r->workspaces[i].taken, 0, 1)) return &r->workspaces[i];
+    key = retro_eventcount_prepare_wait(&r->changed);
+    for (i = 0; i < WORKSPACES; ++i)
+      if (!retro_atomic_load_acquire_int(&r->workspaces[i].taken)) break;
+    if (i == WORKSPACES) retro_eventcount_commit_wait(&r->changed, key);
+    else retro_eventcount_cancel_wait(&r->changed);
+  }
+}
+static int file_read(xe_zar *r, uint64_t offset, uint8_t *out, size_t size) {
+  int good;
+  take(r, &r->file_taken);
+  good = xe_file_read(r->file, offset, out, size);
+  give(r, &r->file_taken);
+  return good;
+}
+/* A whole block, to the cache or to where it is wanted. */
+static int block_decode(xe_zar *r, uint64_t offset, size_t size, uint8_t *output) {
+  zar_workspace *w;
+  const uint8_t *input;
+  size_t decoded = 0;
+  int good = 0;
+  if (size == BLOCK_SIZE) return file_read(r, offset, output, size);
+  w = workspace_take(r);
   input = xe_file_view(r->file, offset, size);
-  if (!(size == BLOCK_SIZE && input) && !r->cache_data) {
-    r->cache_data = (uint8_t *)malloc(CACHE_COUNT * BLOCK_SIZE);
-    if (!r->cache_data) return NULL;
+  if (!input) {
+    if (!w->compressed) w->compressed = (uint8_t *)malloc(BLOCK_SIZE);
+    if (w->compressed && file_read(r, offset, w->compressed, size)) input = w->compressed;
   }
-  slot = r->first;
-  if (r->cache[slot].key != (uint64_t)-1) hash_remove(r, r->cache[slot].key);
-  r->cache[slot].key = (uint64_t)-1;
-  r->cache[slot].view = NULL;
-  if (size == BLOCK_SIZE && input) {
-    /* The immutable file owner outlives all cached borrowed spans. */
-    r->cache[slot].view = input;
-    result = input;
-    goto publish;
-  }
-  output = r->cache_data + slot * BLOCK_SIZE;
-  if (size == BLOCK_SIZE) {
-    if (!xe_file_read(r->file, offset, output, size)) return NULL;
-  } else {
-    if (!input) {
-      if (!r->compressed) r->compressed = (uint8_t *)malloc(BLOCK_SIZE);
-      if (!r->compressed || !xe_file_read(r->file, offset, r->compressed, size)) return NULL;
-      input = r->compressed;
-    }
-    if (!r->decoder) r->decoder = rzstd_decoder_new();
-    if (!r->decoder) return NULL;
-    decoded = 0;
-    status = rzstd_decode_reuse(r->decoder, output, BLOCK_SIZE, input, size, &decoded);
-    if (status != RZSTD_PROCESS_END || decoded != BLOCK_SIZE) return NULL;
-  }
-  result = output;
-publish:
-  /* Only checksum-valid complete blocks become visible in the cache. */
-  r->cache[slot].key = block;
-  pos = hash_key(block);
-  while (r->hash[pos]) pos = (pos + 1) & (HASH_COUNT - 1);
-  r->hash[pos] = slot + 1;
-  cache_touch(r, slot);
-  return result;
+  if (input && !w->decoder) w->decoder = rzstd_decoder_new();
+  if (input && w->decoder)
+    good = rzstd_decode_reuse(w->decoder, output, BLOCK_SIZE, input, size,
+        &decoded) == RZSTD_PROCESS_END && decoded == BLOCK_SIZE;
+  give(r, &w->taken);
+  return good;
 }
-static const uint8_t *block_get(xe_zar *r, uint64_t block) {
-  unsigned pos, slot;
-  pos = hash_key(block);
-  while (r->hash[pos]) {
-    slot = r->hash[pos] - 1;
-    if (r->cache[slot].key == block) {
-      cache_touch(r, slot);
-      return r->cache[slot].view ? r->cache[slot].view : r->cache_data + slot * BLOCK_SIZE;
+static uint8_t *cache_data(xe_zar *r) {
+  uint8_t *data = (uint8_t *)retro_atomic_load_acquire_ptr(&r->cache_data);
+  if (data) return data;
+  data = (uint8_t *)malloc(CACHE_COUNT * BLOCK_SIZE);
+  if (!data || retro_atomic_cas_ptr(&r->cache_data, NULL, data)) return data;
+  free(data);
+  return (uint8_t *)retro_atomic_load_acquire_ptr(&r->cache_data);
+}
+/* Nonzero if the place has the block, and is held for reading then. Waits if
+ * another thread is filling it. */
+static int cache_hold(xe_zar *r, unsigned slot, uint64_t block) {
+  for (;;) {
+    const int64_t state = retro_atomic_load_acquire_64(&r->states[slot]);
+    if ((uint64_t)state >> 16 != block + 1) return 0;
+    if (state & FILLING) {
+      const int key = retro_eventcount_prepare_wait(&r->changed);
+      if (retro_atomic_load_acquire_64(&r->states[slot]) == state)
+        retro_eventcount_commit_wait(&r->changed, key);
+      else
+        retro_eventcount_cancel_wait(&r->changed);
+    } else if (retro_atomic_cas_64(&r->states[slot], state, state + 1)) {
+      const int now = retro_atomic_load_acquire_int(&r->clock);
+      if (retro_atomic_load_acquire_int(&r->used[slot]) != now)
+        retro_atomic_store_release_int(&r->used[slot], now);
+      return 1;
     }
-    pos = (pos + 1) & (HASH_COUNT - 1);
   }
-  return block_load(r, block);
+}
+/* The place that has it, held, or CACHE_COUNT without one. */
+static unsigned cache_find(xe_zar *r, uint64_t block) {
+  unsigned slot = (unsigned)retro_atomic_load_acquire_int(&r->hints[block % HINTS]);
+  if (cache_hold(r, slot, block)) return slot;
+  for (slot = 0; slot < CACHE_COUNT; ++slot)
+    if (cache_hold(r, slot, block)) break;
+  return slot;
+}
+static void cache_release(xe_zar *r, unsigned slot) {
+  const int64_t had = retro_atomic_fetch_sub_64(&r->states[slot], 1);
+  if (had & WANTED) retro_eventcount_notify(&r->changed);
+}
+/* The place that was not used for the longest, to be filled with the block. */
+static unsigned cache_claim(xe_zar *r, uint64_t block) {
+  const int64_t filling = (int64_t)((block + 1) << 16 | FILLING);
+  int waits = 0;
+  for (;;) {
+    int key = 0;
+    unsigned now, i, slot = CACHE_COUNT, age = 0;
+    int64_t state = 0;
+    if (waits) key = retro_eventcount_prepare_wait(&r->changed);
+    now = (unsigned)retro_atomic_load_acquire_int(&r->clock);
+    for (i = 0; i < CACHE_COUNT; ++i) {
+      int64_t has = retro_atomic_load_acquire_64(&r->states[i]);
+      unsigned since = now - (unsigned)retro_atomic_load_acquire_int(&r->used[i]);
+      /* Who reads there then says when he is through. */
+      while (waits && (has & READERS) && !(has & (WANTED | FILLING)) &&
+          !retro_atomic_cas_64(&r->states[i], has, has | WANTED))
+        has = retro_atomic_load_acquire_64(&r->states[i]);
+      if (has & (FILLING | READERS)) continue;
+      if (!has) since = 0x7fffffffU;
+      /* Used just now, after the clock was read. */
+      if (since > 0x7fffffffU) since = 0;
+      if (slot == CACHE_COUNT || since > age) { slot = i; state = has; age = since; }
+    }
+    if (slot == CACHE_COUNT) {
+      if (waits) retro_eventcount_commit_wait(&r->changed, key);
+      waits = 1;
+      continue;
+    }
+    if (waits) retro_eventcount_cancel_wait(&r->changed);
+    if (!retro_atomic_cas_64(&r->states[slot], state, filling)) continue;
+    retro_atomic_store_release_int(&r->used[slot], retro_atomic_fetch_add_int(&r->clock, 1) + 1);
+    retro_atomic_store_release_int(&r->hints[block % HINTS], (int)slot);
+    return slot;
+  }
+}
+/* @size bytes from @within the block. */
+static int block_copy(xe_zar *r, uint64_t block, size_t within, size_t size, uint8_t *out) {
+  const uint8_t *view;
+  uint8_t *data;
+  uint64_t offset;
+  size_t stored;
+  unsigned slot;
+  int good;
+  slot = cache_find(r, block);
+  if (slot != CACHE_COUNT) {
+    data = (uint8_t *)retro_atomic_load_acquire_ptr(&r->cache_data);
+    memcpy(out, data + slot * BLOCK_SIZE + within, size);
+    cache_release(r, slot);
+    return 1;
+  }
+  if (!block_location(r, block, &offset, &stored)) return 0;
+  if (stored == BLOCK_SIZE && (view = xe_file_view(r->file, offset, stored)) != NULL) {
+    memcpy(out, view + within, size);
+    return 1;
+  }
+  /* All of it goes where it is wanted, and is not likely to be again. */
+  if (size == BLOCK_SIZE) return block_decode(r, offset, stored, out);
+  data = cache_data(r);
+  if (!data) return 0;
+  slot = cache_claim(r, block);
+  data += slot * BLOCK_SIZE;
+  good = block_decode(r, offset, stored, data);
+  /* Only complete blocks, whose checksum is right, are seen in the cache. */
+  if (good) memcpy(out, data + within, size);
+  retro_atomic_store_release_64(&r->states[slot], good ? (int64_t)((block + 1) << 16) : 0);
+  retro_eventcount_notify(&r->changed);
+  return good;
 }
 const uint8_t *xe_zar_view(const xe_zar *r, uint32_t node,
     uint64_t offset, size_t length) {
@@ -396,23 +497,24 @@ uint64_t xe_zar_read(xe_zar *r, uint32_t node, uint64_t offset, uint64_t length,
       if (block) { memcpy(out, block, (size_t)count); return count; }
     }
   }
-  remaining = count;
-  slock_lock(r->lock);
-  while (remaining) {
+  for (remaining = count; remaining; remaining -= step) {
     within = (size_t)(position % BLOCK_SIZE);
     step = BLOCK_SIZE - within;
     if (step > remaining) step = (size_t)remaining;
-    block = block_get(r, position / BLOCK_SIZE);
-    if (!block) { slock_unlock(r->lock); return 0; }
-    memcpy(out, block + within, step);
-    out += step; position += step; remaining -= step;
+    if (!block_copy(r, position / BLOCK_SIZE, within, step, out)) return 0;
+    out += step; position += step;
   }
-  slock_unlock(r->lock);
   return count;
 }
 #ifdef XE_ZAR_TEST
 size_t xe_zar_test_cache_bytes(const xe_zar *r) {
-  return r->cache_data ? CACHE_COUNT * BLOCK_SIZE : 0;
+  return retro_atomic_load_acquire_ptr(&r->cache_data) ? CACHE_COUNT * BLOCK_SIZE : 0;
+}
+int xe_zar_test_cached(const xe_zar *r, uint64_t block) {
+  unsigned i;
+  for (i = 0; i < CACHE_COUNT; ++i)
+    if ((uint64_t)retro_atomic_load_acquire_64(&r->states[i]) >> 16 == block + 1) return 1;
+  return 0;
 }
 size_t xe_zar_test_metadata_bytes(const xe_zar *r) {
   size_t result = 0;

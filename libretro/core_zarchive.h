@@ -1,5 +1,6 @@
-/* Immutable ZArchive reader. Names borrow the reader's lifetime. Reads share
- * an rthreads-protected decoder/cache; quiesce all operations before close. */
+/* Immutable ZArchive reader. Names borrow the reader's lifetime. Any
+ * number of threads can read, each with a decoder of its own for as long as
+ * there are some; quiesce all operations before close. */
 #ifndef XE_CORE_ZARCHIVE_H
 #define XE_CORE_ZARCHIVE_H
 #include <stddef.h>
@@ -34,6 +35,7 @@ uint64_t xe_zar_read(xe_zar *reader, uint32_t node, uint64_t offset,
     uint64_t length, void *output);
 #ifdef XE_ZAR_TEST
 size_t xe_zar_test_cache_bytes(const xe_zar *reader);
+int xe_zar_test_cached(const xe_zar *reader, uint64_t block);
 size_t xe_zar_test_metadata_bytes(const xe_zar *reader);
 #endif
 #ifdef __cplusplus

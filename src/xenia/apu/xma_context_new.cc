@@ -136,12 +136,10 @@ void XmaContextNew::DiscardState(xe_xma_owner_stage* stage) {
 }
 
 bool XmaContextNew::Work() {
-  if (!is_enabled() || !is_allocated()) {
-    return false;
+  const Decoding decoding(this);
+  if (decoding.result <= 0) {
+    return decoding.result < 0;
   }
-
-  std::lock_guard<xe_mutex> lock(lock_);
-  set_is_enabled(false);
 
   auto context_ptr = memory()->TranslateVirtual(guest_ptr());
   XMA_CONTEXT_DATA data(context_ptr);
@@ -273,10 +271,8 @@ bool XmaContextNew::Work() {
   return true;
 }
 
-void XmaContextNew::Enable() { set_is_enabled(true); }
-
 void XmaContextNew::Clear() {
-  std::lock_guard<xe_mutex> lock(lock_);
+  const Clearing clearing(&turn_);
 
   auto context_ptr = memory()->TranslateVirtual(guest_ptr());
   XMA_CONTEXT_DATA data(context_ptr);
@@ -299,18 +295,6 @@ void XmaContextNew::ClearLocked(XMA_CONTEXT_DATA* data) {
   current_frame_total_subframes_ = 0;
   loop_frame_output_limit_ = 0;
   loop_start_skip_pending_ = false;
-}
-
-void XmaContextNew::Disable() { set_is_enabled(false); }
-
-void XmaContextNew::Release() {
-  // Lock it in case the decoder thread is working on it now.
-  std::lock_guard<xe_mutex> lock(lock_);
-  assert_true(is_allocated());
-
-  set_is_allocated(false);
-  auto context_ptr = memory()->TranslateVirtual(guest_ptr());
-  std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));  // Zero it.
 }
 
 int XmaContextNew::GetSampleRate(int id) {

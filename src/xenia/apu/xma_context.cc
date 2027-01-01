@@ -29,9 +29,22 @@
 namespace xe {
 namespace apu {
 
-XmaContext::XmaContext() = default;
+XmaContext::XmaContext() : turn_ready_(xe_xma_turn_init(&turn_) != 0) {}
 
-XmaContext::~XmaContext() { xe_xma_native_dispose(&native_); }
+XmaContext::~XmaContext() {
+  xe_xma_native_dispose(&native_);
+  if (turn_ready_) xe_xma_turn_free(&turn_);
+}
+
+void XmaContext::Release() {
+  // The decoder may be working on it now.
+  const Clearing clearing(&turn_);
+  assert_true(is_allocated());
+  Disable();
+  set_is_allocated(false);
+  std::memset(memory()->TranslateVirtual(guest_ptr()), 0,
+              sizeof(XMA_CONTEXT_DATA));
+}
 
 bool XmaContext::AllocateFramePacket() {
   if (xma_frame_) return true;

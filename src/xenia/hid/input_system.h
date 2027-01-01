@@ -47,14 +47,12 @@ class InputSystem {
                         X_INPUT_KEYSTROKE* out_keystroke);
 
   const std::bitset<XUserMaxUserCount> GetConnectedSlots() const {
-    return std::bitset<XUserMaxUserCount>(slots_.connected);
+    return std::bitset<XUserMaxUserCount>(xe_input_slots_connected(&slots_));
   }
 
-  uint32_t GetLastUsedSlot() const { return slots_.last_used; }
+  uint32_t GetLastUsedSlot() const { return xe_input_slots_last_used(&slots_); }
 
   Portal* GetPortal() { return portal_.get(); }
-
-  std::unique_lock<xe_unlikely_mutex> lock();
 
  private:
   void UpdateUsedSlot(InputDriver* driver, uint8_t slot, bool connected);
@@ -65,8 +63,6 @@ class InputSystem {
   // The driver behind each slot, null for none; it is asked by slot number.
   InputDriver* slot_drivers_[XUserMaxUserCount] = {};
   xe_input_slots slots_;
-
-  xe_unlikely_mutex lock_;
 };
 
 }  // namespace hid

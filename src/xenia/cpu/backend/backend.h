@@ -147,42 +147,38 @@ class Backend {
   MachineInfo machine_info_;
   CodeCache* code_cache_ = nullptr;
 };
-/*
- * a set of guest trampolines that all have shared ownership.
- */
-struct GuestTrampolineGroup
-    : public std::map<SimpleGuestTrampolineProc, uint32_t> {
-  Backend* const m_backend;
-  xe_mutex m_mutex;
-
-  uint32_t _NewTrampoline(SimpleGuestTrampolineProc proc, bool longterm) {
-    std::lock_guard<xe_mutex> lock(m_mutex);
-    auto iter = this->find(proc);
-    if (iter == this->end()) {
-      uint32_t new_entry = longterm
-                               ? m_backend->CreateLongTermGuestTrampoline(proc)
-                               : m_backend->CreateGuestTrampoline(proc);
-      this->emplace_hint(iter, proc, new_entry);
-      return new_entry;
-    }
-    return iter->second;
-  }
-
+// The trampolines of the kernel's own procedures, one for each. They are made
+// while the kernel starts, by the thread that starts it.
+class GuestTrampolineGroup {
  public:
-  GuestTrampolineGroup(Backend* backend) : m_backend(backend) {}
+  explicit GuestTrampolineGroup(Backend* backend) : backend_(backend) {}
   ~GuestTrampolineGroup() {
-    std::lock_guard<xe_mutex> lock(m_mutex);
-    for (auto&& entry : *this) {
-      m_backend->FreeGuestTrampoline(entry.second);
+    for (size_t i = 0; i < count_; ++i) {
+      backend_->FreeGuestTrampoline(entries_[i].address);
     }
   }
 
   uint32_t NewLongtermTrampoline(SimpleGuestTrampolineProc proc) {
-    return _NewTrampoline(proc, true);
+    for (size_t i = 0; i < count_; ++i) {
+      if (entries_[i].proc == proc) {
+        return entries_[i].address;
+      }
+    }
+    const uint32_t address = backend_->CreateLongTermGuestTrampoline(proc);
+    assert_true(count_ < xe::countof(entries_));
+    if (count_ < xe::countof(entries_)) {
+      entries_[count_++] = {proc, address};
+    }
+    return address;
   }
-  uint32_t NewTrampoline(SimpleGuestTrampolineProc proc) {
-    return _NewTrampoline(proc, false);
-  }
+
+ private:
+  Backend* const backend_;
+  size_t count_ = 0;
+  struct {
+    SimpleGuestTrampolineProc proc;
+    uint32_t address;
+  } entries_[32] = {};
 };
 
 uint64_t TrapDebugPrint(void* raw_context);

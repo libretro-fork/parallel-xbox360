@@ -322,31 +322,33 @@ class VulkanDevice {
   }
 
   struct Queue {
-    // Host access to queues must be externally synchronized in Vulkan.
-    std::recursive_mutex mutex;
+    // Host access to queues must be externally synchronized in Vulkan. Unused
+    // where the frontend has a lock for that.
+    std::mutex mutex;
     VkQueue queue = nullptr;
 
     explicit Queue(const VkQueue queue) : queue(queue) {}
 
 #ifdef XENIA_LIBRETRO
     // A queue the frontend submits to as well (the device has one queue for
-    // both): the frontend's own lock, taken around the outermost acquisition.
+    // both): the frontend's own lock. Set before anything is submitted.
     void (*external_lock)(void* user) = nullptr;
     void (*external_unlock)(void* user) = nullptr;
     void* external_lock_user = nullptr;
-    uint32_t acquisition_depth = 0;  // under mutex
 #endif
 
     class Acquisition {
      public:
       explicit Acquisition(Queue& queue)
-          : lock_(queue.mutex), queue_(queue.queue) {
+          : lock_(queue.mutex, std::defer_lock), queue_(queue.queue) {
 #ifdef XENIA_LIBRETRO
-        queue_object_ = &queue;
-        if (queue.external_lock && queue.acquisition_depth++ == 0) {
+        if (queue.external_lock) {
+          queue_object_ = &queue;
           queue.external_lock(queue.external_lock_user);
+          return;
         }
 #endif
+        lock_.lock();
       }
 #ifdef XENIA_LIBRETRO
       Acquisition(Acquisition&& other) noexcept
@@ -356,8 +358,7 @@ class VulkanDevice {
         other.queue_object_ = nullptr;
       }
       ~Acquisition() {
-        if (queue_object_ && queue_object_->external_lock &&
-            --queue_object_->acquisition_depth == 0) {
+        if (queue_object_) {
           queue_object_->external_unlock(queue_object_->external_lock_user);
         }
       }
@@ -366,7 +367,7 @@ class VulkanDevice {
       VkQueue queue() const { return queue_; }
 
      private:
-      std::unique_lock<std::recursive_mutex> lock_;
+      std::unique_lock<std::mutex> lock_;
       VkQueue queue_;
 #ifdef XENIA_LIBRETRO
       Queue* queue_object_ = nullptr;

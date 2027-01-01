@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Most of the locks that were left are gone.
+  - Callbacks for accesses to watched guest memory are called without one (`libretro/core_access_calls.h`). Each such fault took a lock that is shared by all. Which pages are watched is found 64 at a time (`core_page_watch.h`), and not page by page.
+  - XMA contexts (`core_xma_turn.h`): the decoder never waits for the title. A context that the title disabled could still be decoded once more after the title was told that it was not in use, into memory that might be something else by then. This cannot happen any more.
+  - `XMADisableContext` with a wait lets other threads of the title run meanwhile. It held up all that share the processor.
+  - On Direct3D 12 threads that compile pipelines wait for each other only where they need the same translation of a shader, and not for any of that shader.
+  - Two threads can ask for input at the same time. Of a controller that comes or goes one of them tells the title.
+  - Where the frontend has a lock for the Vulkan queue, the core has none of its own besides.
+- Reads from a `.zar` image by several threads are decompressed at the same time. They had to wait for each other for that. A whole block is decompressed to where it is wanted, without the cache between.
 - The GPU thread does not wait while the CPU reads back what the GPU wrote. A thread that read or wrote guest memory with the output of a resolve had a lock while it waited for the GPU to be through with it, and the GPU thread needs that lock for each resolve and each submission. There is none now (`libretro/core_resolve_provide.h`): a copy claims the pages that it writes (`core_page_claims.h`), and only who needs one of those waits for it.
   - Up to four of these copies go on at the same time, each with its own buffer. It was one.
   - Who looks up what a resolve left somewhere does so while the GPU thread adds to it. Nothing is allocated for the resolves whose output was read.

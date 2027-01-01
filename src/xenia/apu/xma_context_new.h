@@ -38,10 +38,7 @@ class XmaContextNew : public XmaContext {
   int Setup(uint32_t id, Memory* memory, uint32_t guest_ptr);
   bool Work();
 
-  void Enable();
   void Clear();
-  void Disable();
-  void Release();
 
   // Exclusive state owner only: pause worker AND synchronous guest callers.
   // Views borrow storage. Prepare has no live-owner mutation; stage is noncopyable

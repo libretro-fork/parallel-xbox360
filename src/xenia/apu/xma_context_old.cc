@@ -35,40 +35,20 @@ int XmaContextOld::Setup(uint32_t id, Memory* memory, uint32_t guest_ptr) {
 }
 
 bool XmaContextOld::Work() {
-  if (!is_enabled() || !is_allocated()) {
-    return false;
+  const Decoding decoding(this);
+  if (decoding.result <= 0) {
+    return decoding.result < 0;
   }
-  {
-    std::lock_guard<xe_mutex> lock(lock_);
-    set_is_enabled(false);
-
-    auto context_ptr = memory()->TranslateVirtual(guest_ptr());
-    XMA_CONTEXT_DATA data(context_ptr);
-    Decode(&data);
-    data.Store(context_ptr);
-    return true;
-  }
-}
-
-void XmaContextOld::Enable() {
-  std::lock_guard<xe_mutex> lock(lock_);
 
   auto context_ptr = memory()->TranslateVirtual(guest_ptr());
   XMA_CONTEXT_DATA data(context_ptr);
-
-  XELOGAPU("XmaContext: kicking context {} (buffer {} {}/{} bits)", id(),
-           data.current_buffer, data.input_buffer_read_offset,
-           (data.current_buffer == 0 ? data.input_buffer_0_packet_count
-                                     : data.input_buffer_1_packet_count) *
-               kBitsPerPacket);
-
+  Decode(&data);
   data.Store(context_ptr);
-
-  set_is_enabled(true);
+  return true;
 }
 
 void XmaContextOld::Clear() {
-  std::lock_guard<xe_mutex> lock(lock_);
+  const Clearing clearing(&turn_);
   XELOGAPU("XmaContext: reset context {}", id());
 
   auto context_ptr = memory()->TranslateVirtual(guest_ptr());
@@ -90,22 +70,6 @@ void XmaContextOld::Clear() {
   }
 
   data.Store(context_ptr);
-}
-
-void XmaContextOld::Disable() {
-  std::lock_guard<xe_mutex> lock(lock_);
-  XELOGAPU("XmaContext: disabling context {}", id());
-  set_is_enabled(false);
-}
-
-void XmaContextOld::Release() {
-  // Lock it in case the decoder thread is working on it now.
-  std::lock_guard<xe_mutex> lock(lock_);
-  assert_true(is_allocated());
-
-  set_is_allocated(false);
-  auto context_ptr = memory()->TranslateVirtual(guest_ptr());
-  std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));  // Zero it.
 }
 
 void XmaContextOld::SwapInputBuffer(XMA_CONTEXT_DATA* data) {

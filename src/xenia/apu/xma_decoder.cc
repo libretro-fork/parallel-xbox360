@@ -150,7 +150,9 @@ bool XmaDecoder::InitializeContexts(uint32_t mode) {
       default: contexts_[i] = new (std::nothrow) XmaContextNew(); break;
     }
     guest_ptr = context_data_first_ptr_ + i * sizeof(XMA_CONTEXT_DATA);
-    if (!contexts_[i] || contexts_[i]->Setup(i, memory(), guest_ptr)) return false;
+    if (!contexts_[i] || !contexts_[i]->is_ready() ||
+        contexts_[i]->Setup(i, memory(), guest_ptr))
+      return false;
   }
   register_file_[XmaRegister::NextContextIndex] = 1;
   context_bitmap_.Resize(kContextCount);
@@ -395,6 +397,16 @@ void XmaDecoder::ReleaseContext(uint32_t guest_ptr) {
   context_bitmap_.Release(context_id);
 }
 
+void XmaDecoder::DisableContext(uint32_t guest_ptr) {
+  const int context_id = GetContextId(guest_ptr);
+  if (context_id < 0 || !contexts_[context_id]) {
+    return;
+  }
+  register_file_[XmaRegister::Context0Lock + context_id / 32] =
+      uint32_t(1) << (context_id & 31);
+  contexts_[context_id]->Disable();
+}
+
 bool XmaDecoder::BlockOnContext(uint32_t guest_ptr, bool poll) {
   // No context, nothing in use to wait for.
   auto context_id = GetContextId(guest_ptr);
@@ -465,7 +477,10 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
       auto& context = *contexts_[context_id];
       context.Enable();
       if (!cvars::use_dedicated_xma_thread) {
-        context.Work();
+        // Another thread may be at it with an earlier kick.
+        do {
+          context.Block(false);
+        } while (context.Work() && context.is_enabled());
       }
       value &= value - 1;
     }

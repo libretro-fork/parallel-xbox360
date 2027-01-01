@@ -11,7 +11,6 @@
 #define XENIA_APU_XMA_CONTEXT_FAKE_H_
 
 #include <array>
-#include <mutex>
 
 #include "xenia/apu/xma_context.h"
 #include "xenia/base/bit_stream.h"
@@ -32,10 +31,7 @@ class XmaContextFake : public XmaContext {
   int Setup(uint32_t id, Memory* memory, uint32_t guest_ptr) override;
   bool Work() override;
 
-  void Enable() override;
   void Clear() override;
-  void Disable() override;
-  void Release() override;
 
  private:
   void ProcessPacket(XMA_CONTEXT_DATA* data);

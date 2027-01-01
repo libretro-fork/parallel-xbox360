@@ -27,9 +27,17 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\name-rules-check.exe
 if not "%errorlevel%"=="0" goto fail
-cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /DRETRO_ATOMIC_FORCE_MSVC /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_input_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_page_watch_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\page-watch-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\page-watch-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\input-slots-check.exe
+if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_page_watch_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\page-watch-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\page-watch-check.exe
 if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_node_pool_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\node-pool-check.exe
 if not "%errorlevel%"=="0" goto fail

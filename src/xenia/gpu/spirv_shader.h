@@ -11,7 +11,6 @@
 #define XENIA_GPU_SPIRV_SHADER_H_
 
 #include <retro_atomic.h>
-#include <mutex>
 #include <span>
 #include "libretro/core_binding_snapshot.h"
 
@@ -80,9 +79,6 @@ class SpirvShader : public Shader {
   bool bindings_ready() const {
     return xe_binding_snapshot_get(&bindings_) != nullptr;
   }
-  // Native emission still serializes duplicate binary generation separately;
-  // binding publication itself is lock-free and does not require this mutex.
-  std::mutex& native_emission_mutex() { return native_emission_mutex_; }
   bool PublishNativeBindings(const XeDxilTextureLayout& layout);
 
  protected:
@@ -91,7 +87,6 @@ class SpirvShader : public Shader {
  private:
   friend class SpirvShaderTranslator;
 
-  std::mutex native_emission_mutex_;
   retro_atomic_ptr_t bindings_{};
   static xe_binding_snapshot* AllocateBindings(size_t textures, size_t samplers);
 

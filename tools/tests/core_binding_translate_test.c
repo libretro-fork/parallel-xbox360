@@ -1,4 +1,4 @@
-/* Independent variants must translate without the native emission mutex. C89. */
+/* Variants of one shader are translated at once by several threads. C89. */
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -10,7 +10,6 @@
 #include "src/xenia/gpu/dxil/guest_texture_stage.h"
 void* xe_binding_translate_new(const uint32_t*,size_t,unsigned);
 void xe_binding_translate_free(void*);
-void xe_binding_translate_lock(void*,unsigned);
 int xe_binding_translate_step(void*,unsigned);
 int xe_binding_translate_late(const uint32_t*,size_t,unsigned,const XeDxilTextureLayout*);
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"binding translate line %u\n",(unsigned)__LINE__);exit(1);}}while(0)
@@ -32,14 +31,13 @@ static size_t texture_scenario(uint32_t code[51],unsigned pixel){unsigned i;
 int main(void){unsigned pixel,mode,i,cases=0;uint32_t code[51];size_t count;void* owner;sthread_t* threads[8];struct context work[8];XeDxilTextureLayout late;
  CHECK(retro_eventcount_init(&gate));
  for(pixel=0;pixel<2;++pixel)for(mode=0;mode<6;++mode){count=mode==5?texture_scenario(code,pixel):nested_scenario(code,pixel,mode);owner=xe_binding_translate_new(code,count,pixel);CHECK(owner);
- retro_atomic_store_release_int(&start,0);retro_atomic_store_release_int(&done,0);xe_binding_translate_lock(owner,1);
+ retro_atomic_store_release_int(&start,0);retro_atomic_store_release_int(&done,0);
  for(i=0;i<8;++i){work[i].owner=owner;work[i].index=i;work[i].result=0;threads[i]=sthread_create(worker,&work[i]);CHECK(threads[i]);}
  retro_atomic_store_release_int(&start,1);retro_eventcount_notify(&gate);wait_value(&done,8);
- xe_binding_translate_lock(owner,0);
  for(i=0;i<8;++i){sthread_join(threads[i]);if(work[i].result!=1)fprintf(stderr,"pixel %u mode %u variant %u result %d\n",pixel,mode,i,work[i].result);CHECK(work[i].result==1);++cases;}xe_binding_translate_free(owner);}
  for(pixel=0;pixel<2;++pixel){count=nested_scenario(code,pixel,0);memset(&late,0,sizeof(late));
  CHECK(xe_binding_translate_late(code,count,pixel,&late)==1);
  late.used_texture_mask=1;CHECK(xe_binding_translate_late(code,count,pixel,&late)==0);
  late.used_texture_mask=0;late.sampler_count=1;CHECK(xe_binding_translate_late(code,count,pixel,&late)==0);
  late.sampler_count=0;late.texture_count=1;CHECK(xe_binding_translate_late(code,count,pixel,&late)==0);}
- retro_eventcount_free(&gate);printf("PASS: %u real VS/PS variants translate under held native-emission mutex, exact cold/preloaded references, late-publisher mismatch rejection and joined destruction\n",cases);return 0;}
+ retro_eventcount_free(&gate);printf("PASS: %u real VS/PS variants translate at once, exact cold/preloaded references, late-publisher mismatch rejection and joined destruction\n",cases);return 0;}

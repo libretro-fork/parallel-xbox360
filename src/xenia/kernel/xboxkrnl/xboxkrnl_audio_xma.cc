@@ -382,16 +382,19 @@ DECLARE_XBOXKRNL_EXPORT2(XMAEnableContext, kAudio, kImplemented,
 
 dword_result_t XMADisableContext_entry(lpvoid_t context_ptr, dword_t wait) {
   X_HRESULT result = X_E_SUCCESS;
-  StoreXmaContextIndexedRegister(kernel_state(), 0x1A40, context_ptr);
   auto* decoder = kernel_state()->emulator()->audio_system()->xma_decoder();
   if (wait && XThread::GetCurrentFiberThread()) {
-    // Retry the non-blocking form, since taking the decoder lock would stall
-    // every guest thread sharing this dispatch thread.
+    // Not with the register, which waits here and with that stalls every guest
+    // thread sharing this dispatch thread.
+    decoder->DisableContext(context_ptr);
     while (!decoder->BlockOnContext(context_ptr, true)) {
       GuestScheduler::SpinYield(1);
     }
-  } else if (!decoder->BlockOnContext(context_ptr, !wait)) {
-    result = X_E_FALSE;
+  } else {
+    StoreXmaContextIndexedRegister(kernel_state(), 0x1A40, context_ptr);
+    if (!decoder->BlockOnContext(context_ptr, !wait)) {
+      result = X_E_FALSE;
+    }
   }
   return result;
 }

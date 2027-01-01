@@ -86,7 +86,6 @@ dword_result_t XamInputGetCapabilitiesEx_entry(
   }
 
   auto input_system = kernel_state()->emulator()->input_system();
-  auto lock = input_system->lock();
   return input_system->GetCapabilities(actual_user_index, actual_flags, caps);
 }
 DECLARE_XAM_EXPORT1(XamInputGetCapabilitiesEx, kInput, kSketchy);
@@ -132,14 +131,10 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
     actual_user_index = 0;
   }
 
-  X_RESULT result;
   auto input_system = kernel_state()->emulator()->input_system();
-  {
-    auto lock = input_system->lock();
-    result = input_system->GetState(
-        user_index, !flags ? X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD : flags,
-        input_state);
-  }
+  const X_RESULT result = input_system->GetState(
+      user_index, !flags ? X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD : flags,
+      input_state);
 
   if (input_state && result == X_ERROR_SUCCESS) {
     if (auto patch = kernel_state()->xmp_volume_patch()) {
@@ -164,7 +159,6 @@ dword_result_t XamInputSetState_entry(
   }
 
   auto input_system = kernel_state()->emulator()->input_system();
-  auto lock = input_system->lock();
   return input_system->SetState(user_index, vibration);
 }
 DECLARE_XAM_EXPORT1(XamInputSetState, kInput, kImplemented);
@@ -191,7 +185,6 @@ dword_result_t XamInputGetKeystrokeEx_entry(
 
   uint32_t user_index = *user_index_ptr;
   auto input_system = kernel_state()->emulator()->input_system();
-  auto lock = input_system->lock();
   if ((user_index & XUserIndexAny) == XUserIndexAny) {
     // Always pin user to 0.
     user_index = 0;

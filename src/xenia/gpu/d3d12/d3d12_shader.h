@@ -22,6 +22,8 @@ class D3D12Shader : public SpirvShader {
     bool PublishNativeBinary(XeDxilShaderBinary* binary) {
       return xe_binary_slot_publish(&native_, binary) != 0;
     }
+    xe_binary_slot* native_slot() { return &native_; }
+
    private:
     xe_binary_slot native_;
   };

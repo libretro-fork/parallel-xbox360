@@ -435,6 +435,9 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
 
   // Shared guest analysis settings and modification derivation; no IR conversion.
   GuestSpirvShaderCache guest_shader_cache_;
+  // For threads that need a translation another one builds.
+  retro_eventcount_t native_settled_ = {};
+  bool native_settled_ready_ = false;
   using OwnedNativeDxil = std::unique_ptr<XeDxilShaderBinary,
                                         void (*)(XeDxilShaderBinary*)>;
   // Successful binaries and completed failures are immutable until joined clear.

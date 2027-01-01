@@ -11,10 +11,10 @@
 #define XENIA_APU_XMA_CONTEXT_H_
 
 #include <retro_atomic.h>
-#include <mutex>
 #include "libretro/core_xma_packet.h"
 #include "libretro/core_xma_scan.h"
 #include "libretro/core_xma_native.h"
+#include "libretro/core_xma_turn.h"
 
 #include "xenia/memory.h"
 #include "xenia/xbox.h"
@@ -195,33 +195,36 @@ class XmaContext {
   };
   virtual bool Work() { return false; };
 
-  virtual void Enable() {};
-  virtual bool Block(bool poll) {
-    std::unique_lock<xe_mutex> lock(lock_, std::try_to_lock);
-    if (!lock.owns_lock()) {
-      if (poll) {
-        return false;
-      }
-      lock.lock();
+  void Enable() { xe_xma_turn_kick(&turn_); }
+  // What is being decoded goes on, which Block waits for.
+  void Disable() { xe_xma_turn_take_kick(&turn_); }
+  bool Block(bool poll) {
+    if (!poll) {
+      xe_xma_turn_wait(&turn_);
     }
-    return true;
+    return !xe_xma_turn_is(&turn_, XE_XMA_DECODES);
   }
   virtual void Clear() {};
-  virtual void Disable() {};
-  virtual void Release() {};
+  void Release();
 
   Memory* memory() const { return memory_; }
 
+  // It could get what it takes to wait for the decoder.
+  bool is_ready() const { return turn_ready_; }
   uint32_t id() { return id_; }
   uint32_t guest_ptr() { return guest_ptr_; }
   bool is_allocated() const { return retro_atomic_load_acquire_int(&is_allocated_); }
-  bool is_enabled() const { return retro_atomic_load_acquire_int(&is_enabled_); }
+  bool is_enabled() const { return xe_xma_turn_is(&turn_, XE_XMA_KICKED); }
 
   void set_is_allocated(bool is_allocated) {
     retro_atomic_store_release_int(&is_allocated_, is_allocated);
   }
   void set_is_enabled(bool is_enabled) {
-    retro_atomic_store_release_int(&is_enabled_, is_enabled);
+    if (is_enabled) {
+      Enable();
+    } else {
+      Disable();
+    }
   }
 
  protected:
@@ -241,9 +244,29 @@ class XmaContext {
 
   uint32_t id_ = 0;
   uint32_t guest_ptr_ = 0;
-  xe_mutex lock_;
+  // While the title clears the context or gives it back.
+  struct Clearing {
+    explicit Clearing(xe_xma_turn* turn) : turn(turn) {
+      xe_xma_turn_clear(turn);
+    }
+    ~Clearing() { xe_xma_turn_end(turn, XE_XMA_CLEARS); }
+    xe_xma_turn* const turn;
+  };
+  // While the decoder has it, if anything was kicked.
+  struct Decoding {
+    explicit Decoding(XmaContext* context) : turn(&context->turn_) {
+      result = context->is_allocated() ? xe_xma_turn_decode(turn) : 0;
+    }
+    ~Decoding() {
+      if (result > 0) xe_xma_turn_end(turn, XE_XMA_DECODES);
+    }
+    xe_xma_turn* const turn;
+    int result;
+  };
+
+  xe_xma_turn turn_;
+  bool turn_ready_;
   retro_atomic_int_t is_allocated_{0};
-  retro_atomic_int_t is_enabled_{0};
 
   xe_xma_native_owner native_ = {};
 };

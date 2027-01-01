@@ -134,6 +134,9 @@ Memory::Memory() {
       uint32_t(xe::memory::allocation_granularity());
   assert_zero(active_memory_);
   active_memory_ = this;
+  access_calls_ready_ =
+      xe_access_calls_init(&physical_memory_invalidation_calls_) &&
+      xe_access_calls_init(&physical_memory_read_calls_);
 }
 
 Memory::~Memory() {
@@ -143,10 +146,6 @@ Memory::~Memory() {
   // Uninstall the MMIO handler, as we won't be able to service more
   // requests.
   mmio_handler_.reset();
-
-  for (auto invalidation_callback : physical_memory_invalidation_callbacks_) {
-    delete invalidation_callback;
-  }
 
   // Unmap all views and close mapping.
   if (mapping_ != XE_HOST_SHARED_NONE) {
@@ -161,9 +160,17 @@ Memory::~Memory() {
 
   virtual_membase_ = nullptr;
   physical_membase_ = nullptr;
+
+  if (access_calls_ready_) {
+    xe_access_calls_free(&physical_memory_invalidation_calls_);
+    xe_access_calls_free(&physical_memory_read_calls_);
+  }
 }
 
 bool Memory::Initialize() {
+  if (!access_calls_ready_) {
+    return false;
+  }
   // Create main page file-backed mapping. This is all reserved but
   // uncommitted (so it shouldn't expand page file).
   // Entire 4gb space + 512mb physical, plus alignment slack for 4K offset
@@ -851,55 +858,34 @@ bool Memory::AccessViolationCallbackThunk(
   return reinterpret_cast<Memory*>(context)->AccessViolationCallback(
       std::move(global_lock_locked_once), host_address, is_write, fault);
 }
+
 void* Memory::RegisterPhysicalMemoryInvalidationCallback(
     PhysicalMemoryInvalidationCallback callback, void* callback_context) {
-  auto entry = new std::pair<PhysicalMemoryInvalidationCallback, void*>(
-      callback, callback_context);
-  auto lock = global_critical_region_.Acquire();
-  physical_memory_invalidation_callbacks_.push_back(entry);
-  return entry;
+  return xe_access_calls_add(&physical_memory_invalidation_calls_,
+                             reinterpret_cast<void (*)()>(callback),
+                             callback_context);
 }
 
 void Memory::UnregisterPhysicalMemoryInvalidationCallback(
     void* callback_handle) {
-  auto entry =
-      reinterpret_cast<std::pair<PhysicalMemoryInvalidationCallback, void*>*>(
-          callback_handle);
-  {
-    auto lock = global_critical_region_.Acquire();
-    auto it = std::ranges::find(physical_memory_invalidation_callbacks_, entry);
-    assert_true(it != physical_memory_invalidation_callbacks_.end());
-    if (it != physical_memory_invalidation_callbacks_.end()) {
-      physical_memory_invalidation_callbacks_.erase(it);
-    }
+  if (callback_handle) {
+    xe_access_calls_remove(&physical_memory_invalidation_calls_,
+                           static_cast<xe_access_call*>(callback_handle));
   }
-  delete entry;
 }
 
 void* Memory::RegisterPhysicalMemoryReadCallback(
     PhysicalMemoryReadCallback callback, void* callback_context) {
-  auto entry = new std::pair<PhysicalMemoryReadCallback, void*>(
-      callback, callback_context);
-  auto lock = global_critical_region_.Acquire();
-  physical_memory_read_callbacks_.push_back(entry);
-  return entry;
+  return xe_access_calls_add(&physical_memory_read_calls_,
+                             reinterpret_cast<void (*)()>(callback),
+                             callback_context);
 }
 
 void Memory::UnregisterPhysicalMemoryReadCallback(void* callback_handle) {
-  auto entry = reinterpret_cast<std::pair<PhysicalMemoryReadCallback, void*>*>(
-      callback_handle);
-  {
-    auto lock = global_critical_region_.Acquire();
-    auto it = std::find(physical_memory_read_callbacks_.begin(),
-                        physical_memory_read_callbacks_.end(), entry);
-    assert_true(it != physical_memory_read_callbacks_.end());
-    if (it != physical_memory_read_callbacks_.end()) {
-      physical_memory_read_callbacks_.erase(it);
-    }
+  if (callback_handle) {
+    xe_access_calls_remove(&physical_memory_read_calls_,
+                           static_cast<xe_access_call*>(callback_handle));
   }
-  std::unique_lock<std::shared_mutex> calls_lock(
-      physical_memory_read_callback_calls_mutex_);
-  delete entry;
 }
 
 void Memory::EnablePhysicalMemoryAccessCallbacks(
@@ -1434,10 +1420,14 @@ bool Memory::TriggerUserWriteWatch(uint32_t window_offset) {
     xe::memory::Protect(user_membase + size_t(piece) * kUserSmallPageSize,
                         kUserSmallPageSize, UserPieceAccess(piece));
   });
-  for (auto callback : physical_memory_invalidation_callbacks_) {
-    callback->first(callback->second, physical_page * kUserSmallPageSize,
-                    kUserSmallPageSize, true);
+  int live = xe_access_calls_borrow(&physical_memory_invalidation_calls_);
+  while (const xe_access_call* call = xe_access_calls_next(
+             &physical_memory_invalidation_calls_, &live)) {
+    reinterpret_cast<PhysicalMemoryInvalidationCallback>(call->callback)(
+        call->context, physical_page * kUserSmallPageSize, kUserSmallPageSize,
+        true);
   }
+  xe_access_calls_return(&physical_memory_invalidation_calls_);
   return true;
 }
 
@@ -2223,7 +2213,7 @@ bool PhysicalHeap::Initialize(Memory* memory, uint8_t* membase,
   system_page_count_ =
       (size_t(heap_size_) + host_address_offset + (system_page_size_ - 1)) /
       system_page_size_;
-  system_page_flags_.resize((system_page_count_ + 63) / 64);
+  page_watches_.resize((system_page_count_ + 63) / 64);
   return true;
 }
 
@@ -2484,7 +2474,6 @@ void PhysicalHeap::EnableAccessCallbacks(uint32_t physical_address,
 
   uint32_t system_page_first =
       (heap_relative_address + host_address_offset()) >> system_page_shift_;
-  swcache::PrefetchL1(&system_page_flags_[system_page_first >> 6]);
   uint32_t system_page_last =
       (heap_relative_address + length - 1 + host_address_offset()) >>
       system_page_shift_;
@@ -2516,129 +2505,84 @@ template <bool enable_invalidation_notifications, bool enable_data_providers>
 XE_NOINLINE void PhysicalHeap::EnableAccessCallbacksInner(
     const uint32_t system_page_first, const uint32_t system_page_last,
     xe::memory::PageAccess protect_access) XE_RESTRICT {
-  uint8_t* protect_base = membase_ + heap_base_;
-  uint32_t protect_system_page_first = UINT32_MAX;
-
-  SystemPageFlagsBlock* XE_RESTRICT sys_page_flags = system_page_flags_.data();
-
-  // chrispy: a lot of time is spent in this loop, and i think some of the work
-  // may be avoidable and repetitive profiling shows quite a bit of time spent
-  // in this loop, but very little spent actually calling Protect
-  uint32_t i = system_page_first;
-  for (; i <= system_page_last; ++i) {
-    {
-      // Pages still armed, as most are when a resolve or memexport range is
-      // re-armed every frame, need nothing, so skip a fully armed block.
-      uint32_t block_last = std::min(i | 63, system_page_last);
-      uint64_t block_mask = (~uint64_t(0) >> (63 - (block_last & 63))) &
-                            (~uint64_t(0) << (i & 63));
-      const SystemPageFlagsBlock& block = sys_page_flags[i >> 6];
-      uint64_t armed = ~uint64_t(0);
-      if constexpr (enable_invalidation_notifications) {
-        armed &= block.notify_on_invalidation;
-      }
-      if constexpr (enable_data_providers) {
-        armed &= block.notify_on_read;
-      }
-      if ((armed & block_mask) == block_mask) {
-        if (protect_system_page_first != UINT32_MAX) {
-          xe::memory::Protect(
-              protect_base + (protect_system_page_first << system_page_shift_),
-              (i - protect_system_page_first) << system_page_shift_,
-              protect_access);
-          protect_system_page_first = UINT32_MAX;
-        }
-        i = block_last;
-        continue;
-      }
+  constexpr int kinds =
+      (enable_invalidation_notifications ? XE_WATCH_WRITES : 0) |
+      (enable_data_providers ? XE_WATCH_READS : 0);
+  xe_page_watch* const watches = page_watches_.data();
+  uint32_t run_first = 0, run_count = 0;
+  auto protect_run = [&]() {
+    if (run_count) {
+      ProtectSystemPages(run_first, run_first + run_count - 1, protect_access);
+      run_count = 0;
     }
-    // Check if need to enable callbacks for the page and raise its protection.
-    //
-    // If enabling invalidation notifications:
-    // - Page writable and not watched for changes yet - protect and enable
-    //   invalidation notifications.
-    // - Page seen as writable by the guest, but only needs data providers -
-    //   just set the bits to enable invalidation notifications (already has
-    //   even stricter protection than needed).
-    // - Page not writable as requested by the game - don't do anything (need
-    //   real access violations here).
-    // If enabling data providers:
-    // - Page accessible (either read/write or read-only) and didn't need data
-    //   providers initially - protect and enable data providers.
-    // - Otherwise - do nothing.
-    //
-    // It's safe not to await data provider completion here before protecting as
-    // this never makes protection lighter, so it can't interfere with page
-    // faults that await data providers.
-    //
-    // Enabling data providers doesn't need to be deferred - providers will be
-    // polled for the last time without releasing the lock.
-    SystemPageFlagsBlock& page_flags_block = sys_page_flags[i >> 6];
-
-#if XE_ARCH_AMD64 == 1
-    // x86 modulus shift
-    uint64_t page_flags_bit = uint64_t(1) << i;
-#else
-    uint64_t page_flags_bit = uint64_t(1) << (i & 63);
-#endif
-
-    uint32_t guest_page_number = SystemPagenumToGuestPagenum(i);
-    if (guest_page_number >= table_.page_count) {
-      XELOGE(
-          "Access callback page OOB: system_page={} guest_page={} "
-          "offset=0x{:X}",
-          i, guest_page_number, host_address_offset());
-      assert_always();
+  };
+  // Pages that are still watched, as most are when a resolve or memexport range
+  // is watched again every frame, are passed over 64 at a time.
+  //
+  // For writes:
+  // - Page writable and not watched - protect it and watch it.
+  // - Page watched for reads already - only watch it, as its protection is
+  //   stricter than what writes need.
+  // - Page not writable as requested by the game - don't do anything, as real
+  //   access violations are needed there.
+  // For reads:
+  // - Page accessible (either read/write or read-only) and not watched for
+  //   them - protect and watch it.
+  //
+  // This never makes protection lighter, so it can't get in the way of faults
+  // that are being handled.
+  for (uint32_t i = xe_page_watch_next_without(watches, system_page_first,
+                                               system_page_last, kinds);
+       i != XE_WATCH_NO_PAGE; i = xe_page_watch_next_without(
+                                  watches, i + 1, system_page_last, kinds)) {
+    const xe::memory::PageAccess access = SystemPageGuestAccess(i);
+    if (access == xe::memory::PageAccess::kNoAccess) {
+      continue;
     }
-    xe::memory::PageAccess current_page_access = SystemPageGuestAccess(i);
-    bool protect_system_page = false;
-    // Don't do anything with inaccessible pages - don't protect, don't enable
-    // callbacks - because real access violations are needed there. And don't
-    // enable invalidation notifications for read-only pages for the same
-    // reason.
-    if (current_page_access != xe::memory::PageAccess::kNoAccess) {
-      if constexpr (enable_invalidation_notifications) {
-        if (current_page_access != xe::memory::PageAccess::kReadOnly &&
-            (page_flags_block.notify_on_invalidation & page_flags_bit) == 0) {
-          page_flags_block.notify_on_invalidation |= page_flags_bit;
-          // A read-watched page is already protected no-access, stricter than
-          // read-only, so don't loosen it here.
-          if ((page_flags_block.notify_on_read & page_flags_bit) == 0) {
-            protect_system_page = true;
-          }
-        }
-      }
-      if constexpr (enable_data_providers) {
-        // Read watches protect the page no-access, so an accessible page not
-        // yet read-watched needs protecting.
-        if ((page_flags_block.notify_on_read & page_flags_bit) == 0) {
-          protect_system_page = true;
-          page_flags_block.notify_on_read |= page_flags_bit;
-        }
-      }
+    const bool read_watched = xe_page_watch_has(watches, i, XE_WATCH_READS);
+    bool protect = enable_data_providers && !read_watched;
+    if (enable_invalidation_notifications &&
+        access != xe::memory::PageAccess::kReadOnly &&
+        !xe_page_watch_has(watches, i, XE_WATCH_WRITES)) {
+      xe_page_watch_set(watches, i, XE_WATCH_WRITES);
+      protect |= !read_watched;
     }
-    if (protect_system_page) {
-      if (protect_system_page_first == UINT32_MAX) {
-        protect_system_page_first = i;
-      }
-    } else {
-      if (protect_system_page_first != UINT32_MAX) {
-        xe::memory::Protect(
-            protect_base + (protect_system_page_first << system_page_shift_),
-            (i - protect_system_page_first) << system_page_shift_,
-            protect_access);
-        protect_system_page_first = UINT32_MAX;
-      }
+    if (enable_data_providers) {
+      xe_page_watch_set(watches, i, XE_WATCH_READS);
     }
+    if (!protect) {
+      continue;
+    }
+    if (!run_count || run_first + run_count != i) {
+      protect_run();
+      run_first = i;
+    }
+    ++run_count;
   }
+  protect_run();
+}
 
-  if (protect_system_page_first != UINT32_MAX) {
-    xe::memory::Protect(
-        protect_base + (protect_system_page_first << system_page_shift_),
-        (system_page_last + 1 - protect_system_page_first)
-            << system_page_shift_,
-        protect_access);
+void PhysicalHeap::ProtectSystemPages(uint32_t first, uint32_t last,
+                                      xe::memory::PageAccess access) {
+  xe::memory::Protect(
+      membase_ + heap_base_ + (size_t(first) << system_page_shift_),
+      size_t(last + 1 - first) << system_page_shift_, access);
+}
+
+xe_page_watch_heap PhysicalHeap::watch_heap() const {
+  return {system_page_shift_, host_address_offset(),
+          GetPhysicalAddress(heap_base_), heap_size_};
+}
+
+void Memory::CallReadCallbacks(uint32_t physical_address, uint32_t length,
+                               PhysicalAccess access) {
+  int live = xe_access_calls_borrow(&physical_memory_read_calls_);
+  while (const xe_access_call* call =
+             xe_access_calls_next(&physical_memory_read_calls_, &live)) {
+    reinterpret_cast<PhysicalMemoryReadCallback>(call->callback)(
+        call->context, physical_address, length, access);
   }
+  xe_access_calls_return(&physical_memory_read_calls_);
 }
 
 void PhysicalHeap::ProvideReadWatchedPage(
@@ -2648,42 +2592,17 @@ void PhysicalHeap::ProvideReadWatchedPage(
       virtual_address - heap_base_ >= heap_size_) {
     return;
   }
-  uint32_t heap_relative_address = virtual_address - heap_base_;
-  uint32_t system_page =
-      (heap_relative_address + host_address_offset()) >> system_page_shift_;
-  if (system_page >= system_page_count_ ||
-      !(system_page_flags_[system_page >> 6].notify_on_read &
-        (uint64_t(1) << (system_page & 63)))) {
+  const xe_page_watch_heap heap = watch_heap();
+  const uint32_t page =
+      xe_page_watch_pages(&heap, virtual_address - heap_base_, 1).first;
+  if (!xe_page_watch_has(page_watches_.data(), page, XE_WATCH_READS)) {
     return;
   }
-  std::shared_lock<std::shared_mutex> calls_lock(
-      memory_->physical_memory_read_callback_calls_mutex_);
-  // Copied, as the list may change once the lock is released.
-  std::pair<Memory::PhysicalMemoryReadCallback, void*> callbacks[4];
-  size_t callback_count = memory_->physical_memory_read_callbacks_.size();
-  if (!callback_count || callback_count > xe::countof(callbacks)) {
-    return;
-  }
-  for (size_t i = 0; i < callback_count; ++i) {
-    callbacks[i] = *memory_->physical_memory_read_callbacks_[i];
-  }
-  uint32_t physical_address_offset = GetPhysicalAddress(heap_base_);
-  uint32_t physical_address_start =
-      xe::sat_sub(system_page << system_page_shift_, host_address_offset()) +
-      physical_address_offset;
-  uint32_t physical_length = std::min(
-      xe::sat_sub((system_page << system_page_shift_) + system_page_size_,
-                  host_address_offset()) +
-          physical_address_offset - physical_address_start,
-      heap_size_ - (physical_address_start - physical_address_offset));
-  Memory::PhysicalAccess access =
-      is_write ? Memory::PhysicalAccess::kWrite : Memory::PhysicalAccess::kRead;
+  const xe_byte_range bytes = xe_page_watch_bytes(&heap, page, page);
   global_lock_locked_once.unlock();
-  for (size_t i = 0; i < callback_count; ++i) {
-    callbacks[i].first(callbacks[i].second, physical_address_start,
-                       physical_length, access);
-  }
-  calls_lock.unlock();
+  memory_->CallReadCallbacks(bytes.start, bytes.length,
+                             is_write ? Memory::PhysicalAccess::kWrite
+                                      : Memory::PhysicalAccess::kRead);
   global_lock_locked_once.lock();
 }
 
@@ -2724,7 +2643,7 @@ bool PhysicalHeap::TriggerCallbacks(
     length -= heap_base_ - virtual_address;
     virtual_address = heap_base_;
   }
-  uint32_t heap_relative_address = virtual_address - heap_base_;
+  const uint32_t heap_relative_address = virtual_address - heap_base_;
   if (heap_relative_address >= heap_size_) {
     return false;
   }
@@ -2733,112 +2652,50 @@ bool PhysicalHeap::TriggerCallbacks(
     return false;
   }
 
-  uint32_t system_page_first =
-      (heap_relative_address + host_address_offset()) >> system_page_shift_;
-  uint32_t system_page_last =
-      (heap_relative_address + length - 1 + host_address_offset()) >>
-      system_page_shift_;
-  system_page_last = std::min(system_page_last, system_page_count_ - 1);
-  assert_true(system_page_first <= system_page_last);
-  uint32_t block_index_first = system_page_first >> 6;
-  uint32_t block_index_last = system_page_last >> 6;
+  xe_page_watch* const watches = page_watches_.data();
+  const xe_page_watch_heap heap = watch_heap();
+  xe_page_range pages =
+      xe_page_watch_pages(&heap, heap_relative_address, length);
 
-  // Read watches: the first read of a no-access-armed page notifies the read
-  // callbacks, then the page is downgraded and unwatched so the access
-  // proceeds. A write to such a page is handled by the write path below, which
-  // also clears the read watch.
+  // Read watches: the first read of a page protected from any access notifies
+  // the read callbacks, then the page is unwatched and made readable so the
+  // access proceeds. A write to such a page is handled by the write path below,
+  // which also ends the read watch.
   if (!is_write) {
-    bool any_read_watched = false;
-    for (uint32_t i = block_index_first; i <= block_index_last; ++i) {
-      uint64_t block = system_page_flags_[i].notify_on_read;
-      if (i == block_index_first) {
-        block &= ~((uint64_t(1) << (system_page_first & 63)) - 1);
-      }
-      if (i == block_index_last && (system_page_last & 63) != 63) {
-        block &= (uint64_t(1) << ((system_page_last & 63) + 1)) - 1;
-      }
-      if (block) {
-        any_read_watched = true;
-        break;
-      }
-    }
-    if (!any_read_watched) {
+    uint32_t page =
+        xe_page_watch_next(watches, pages.first, pages.last, XE_WATCH_READS);
+    if (page == XE_WATCH_NO_PAGE) {
       // No read watch here. If the guest mapping is accessible this is a race
       // with another thread that cleared the watch, so retry. If it is
       // no-access it is a genuine access violation, so propagate. Checked via
       // the page table to stay signal safe.
-      return SystemPageGuestAccess(system_page_first) !=
+      return SystemPageGuestAccess(pages.first) !=
              xe::memory::PageAccess::kNoAccess;
     }
-    uint32_t physical_address_offset = GetPhysicalAddress(heap_base_);
-    uint32_t physical_address_start =
-        xe::sat_sub(system_page_first << system_page_shift_,
-                    host_address_offset()) +
-        physical_address_offset;
-    uint32_t physical_length = std::min(
-        xe::sat_sub(
-            (system_page_last << system_page_shift_) + system_page_size_,
-            host_address_offset()) +
-            physical_address_offset - physical_address_start,
-        heap_size_ - (physical_address_start - physical_address_offset));
-    for (auto read_callback : memory_->physical_memory_read_callbacks_) {
-      read_callback->first(read_callback->second, physical_address_start,
-                           physical_length, Memory::PhysicalAccess::kRead);
-    }
-    // Downgrade each read-watched page so the access proceeds. Keep it
-    // read-only if it also has a write watch, otherwise restore the guest
-    // protection. Then clear the read watch.
-    if (unprotect) {
-      uint8_t* protect_base = membase_ + heap_base_;
-      for (uint32_t i = system_page_first; i <= system_page_last; ++i) {
-        uint64_t bit = uint64_t(1) << (i & 63);
-        SystemPageFlagsBlock& flags = system_page_flags_[i >> 6];
-        if (!(flags.notify_on_read & bit)) {
-          continue;
-        }
-        xe::memory::PageAccess guest_access = SystemPageGuestAccess(i);
-        xe::memory::PageAccess target;
-        if (guest_access == xe::memory::PageAccess::kNoAccess) {
-          target = xe::memory::PageAccess::kNoAccess;
-        } else if (flags.notify_on_invalidation & bit) {
-          target = xe::memory::PageAccess::kReadOnly;
-        } else {
-          target = guest_access;
-        }
-        xe::memory::Protect(protect_base + (i << system_page_shift_),
-                            system_page_size_, target);
+    const xe_byte_range bytes =
+        xe_page_watch_bytes(&heap, pages.first, pages.last);
+    memory_->CallReadCallbacks(bytes.start, bytes.length,
+                               Memory::PhysicalAccess::kRead);
+    // Keep each page read-only if it is also watched for writes, otherwise
+    // restore the guest protection.
+    for (; unprotect && page != XE_WATCH_NO_PAGE;
+         page = xe_page_watch_next(watches, page + 1, pages.last,
+                                   XE_WATCH_READS)) {
+      xe::memory::PageAccess access = SystemPageGuestAccess(page);
+      if (access != xe::memory::PageAccess::kNoAccess &&
+          xe_page_watch_has(watches, page, XE_WATCH_WRITES)) {
+        access = xe::memory::PageAccess::kReadOnly;
       }
+      ProtectSystemPages(page, page, access);
     }
-    for (uint32_t i = block_index_first; i <= block_index_last; ++i) {
-      uint64_t mask = 0;
-      if (i == block_index_first) {
-        mask |= (uint64_t(1) << (system_page_first & 63)) - 1;
-      }
-      if (i == block_index_last && (system_page_last & 63) != 63) {
-        mask |= ~((uint64_t(1) << ((system_page_last & 63) + 1)) - 1);
-      }
-      system_page_flags_[i].notify_on_read &= mask;
-    }
+    xe_page_watch_clear(watches, pages.first, pages.last, XE_WATCH_READS);
     return true;
   }
 
   // Check if watching any page, whether need to call the callback at all.
-  bool any_watched = false;
-  for (uint32_t i = block_index_first; i <= block_index_last; ++i) {
-    uint64_t block = system_page_flags_[i].notify_on_invalidation |
-                     system_page_flags_[i].notify_on_read;
-    if (i == block_index_first) {
-      block &= ~((uint64_t(1) << (system_page_first & 63)) - 1);
-    }
-    if (i == block_index_last && (system_page_last & 63) != 63) {
-      block &= (uint64_t(1) << ((system_page_last & 63) + 1)) - 1;
-    }
-    if (block) {
-      any_watched = true;
-      break;
-    }
-  }
-  if (!any_watched && !invalidate_unwatched) {
+  if (!invalidate_unwatched &&
+      xe_page_watch_next(watches, pages.first, pages.last, XE_WATCH_BOTH) ==
+          XE_WATCH_NO_PAGE) {
     // No watches on this page — another thread already cleared them (race
     // condition between the fault firing and acquiring the lock). Return true
     // so the faulting instruction retries; the page is now unprotected and the
@@ -2847,7 +2704,7 @@ bool PhysicalHeap::TriggerCallbacks(
     // MMIOHandler::OnFault. If the guest doesn't permit the write
     // either, retrying it faults forever, so report it unhandled and let the
     // violation surface.
-    return SystemPageGuestAccess(system_page_first) ==
+    return SystemPageGuestAccess(pages.first) ==
            xe::memory::PageAccess::kReadWrite;
   }
 
@@ -2857,178 +2714,94 @@ bool PhysicalHeap::TriggerCallbacks(
     // pages.
     unwatch_exact_range = true;
   }
-  uint32_t physical_address_offset = GetPhysicalAddress(heap_base_);
-  uint32_t physical_address_start =
-      xe::sat_sub(system_page_first << system_page_shift_,
-                  host_address_offset()) +
-      physical_address_offset;
-  uint32_t physical_length = std::min(
-      xe::sat_sub((system_page_last << system_page_shift_) + system_page_size_,
-                  host_address_offset()) +
-          physical_address_offset - physical_address_start,
-      heap_size_ - (physical_address_start - physical_address_offset));
+  const xe_byte_range written =
+      xe_page_watch_bytes(&heap, pages.first, pages.last);
   uint32_t unwatch_first = 0;
   uint32_t unwatch_last = UINT32_MAX;
-  for (auto invalidation_callback :
-       memory_->physical_memory_invalidation_callbacks_) {
-    std::pair<uint32_t, uint32_t> callback_unwatch_range =
-        invalidation_callback->first(invalidation_callback->second,
-                                     physical_address_start, physical_length,
-                                     unwatch_exact_range);
-    if (!unwatch_exact_range) {
-      unwatch_first = std::max(unwatch_first, callback_unwatch_range.first);
-      unwatch_last = std::min(
-          unwatch_last,
-          xe::sat_add(
-              callback_unwatch_range.first,
-              std::max(callback_unwatch_range.second, uint32_t(1)) - 1));
-    }
+  int live =
+      xe_access_calls_borrow(&memory_->physical_memory_invalidation_calls_);
+  while (const xe_access_call* call = xe_access_calls_next(
+             &memory_->physical_memory_invalidation_calls_, &live)) {
+    const std::pair<uint32_t, uint32_t> range =
+        reinterpret_cast<Memory::PhysicalMemoryInvalidationCallback>(
+            call->callback)(call->context, written.start, written.length,
+                            unwatch_exact_range);
+    unwatch_first = std::max(unwatch_first, range.first);
+    unwatch_last = std::min(
+        unwatch_last,
+        xe::sat_add(range.first, std::max(range.second, uint32_t(1)) - 1));
   }
+  xe_access_calls_return(&memory_->physical_memory_invalidation_calls_);
   if (!unwatch_exact_range) {
-    // Always unwatch at least the requested pages.
-    unwatch_first = std::min(unwatch_first, physical_address_start);
-    unwatch_last =
-        std::max(unwatch_last, physical_address_start + physical_length - 1);
-    // Don't unprotect too much if not caring much about the region (limit to
-    // 4 MB - somewhat random, but max 1024 iterations of the page loop).
-    constexpr uint32_t kMaxUnwatchExcess = 4 * 1024 * 1024;
-    unwatch_first = std::max(unwatch_first,
-                             physical_address_start & ~(kMaxUnwatchExcess - 1));
-    unwatch_last =
-        std::min(unwatch_last, (physical_address_start + physical_length - 1) |
-                                   (kMaxUnwatchExcess - 1));
-    // Convert to heap-relative addresses.
-    unwatch_first = xe::sat_sub(unwatch_first, physical_address_offset);
-    unwatch_last = xe::sat_sub(unwatch_last, physical_address_offset);
-    // Clamp to the heap upper bound.
-    unwatch_first = std::min(unwatch_first, heap_size_ - 1);
-    unwatch_last = std::min(unwatch_last, heap_size_ - 1);
-    // Convert to system pages and update the range.
-    unwatch_first += host_address_offset();
-    unwatch_last += host_address_offset();
-    assert_true(unwatch_first <= unwatch_last);
-    system_page_first = unwatch_first >> system_page_shift_;
-    system_page_last = unwatch_last >> system_page_shift_;
-    block_index_first = system_page_first >> 6;
-    block_index_last = system_page_last >> 6;
+    pages = xe_page_watch_widen(&heap, written, unwatch_first, unwatch_last);
   }
 
   // The read watches this write drops, whose callbacks may have to finish
   // something that must land before the write does.
-  {
-    uint32_t dropped_first = UINT32_MAX, dropped_last = 0, dropped_count = 0;
-    for (uint32_t i = system_page_first; i <= system_page_last; ++i) {
-      if (system_page_flags_[i >> 6].notify_on_read &
-          (uint64_t(1) << (i & 63))) {
-        dropped_first = std::min(dropped_first, i);
-        dropped_last = i;
-        ++dropped_count;
-      }
+  const uint32_t dropped_first =
+      xe_page_watch_next(watches, pages.first, pages.last, XE_WATCH_READS);
+  if (dropped_first != XE_WATCH_NO_PAGE) {
+    const uint32_t dropped_last =
+        xe_page_watch_last(watches, dropped_first, pages.last, XE_WATCH_READS);
+    // A discard covers only the pages wholly inside the range named. Parts
+    // of pages outside it, and pages unwatched past it, keep their contents.
+    xe_page_range discarded = {XE_WATCH_NO_PAGE, 0};
+    if (contents_discarded) {
+      discarded = xe_page_watch_whole(&heap, heap_relative_address, length);
     }
-    if (dropped_count) {
-      // A discard covers only the pages wholly inside the range named. Parts
-      // of pages outside it, and pages unwatched past it, keep their contents.
-      uint32_t discard_first = UINT32_MAX, discard_last = 0;
-      if (contents_discarded) {
-        uint32_t host_first = heap_relative_address + host_address_offset();
-        uint64_t host_end = uint64_t(host_first) + length;
-        discard_first =
-            (host_first + system_page_size_ - 1) >> system_page_shift_;
-        if ((host_end >> system_page_shift_) > discard_first) {
-          discard_last = uint32_t(host_end >> system_page_shift_) - 1;
-        } else {
-          discard_first = UINT32_MAX;
-        }
+    auto notify = [&](uint32_t first, uint32_t last,
+                      Memory::PhysicalAccess access) {
+      const xe_byte_range bytes = xe_page_watch_bytes(&heap, first, last);
+      memory_->CallReadCallbacks(bytes.start, bytes.length, access);
+    };
+    if (discarded.first > discarded.last || discarded.last < dropped_first ||
+        discarded.first > dropped_last) {
+      notify(dropped_first, dropped_last, Memory::PhysicalAccess::kWrite);
+    } else {
+      if (discarded.first > dropped_first) {
+        notify(dropped_first, discarded.first - 1,
+               Memory::PhysicalAccess::kWrite);
       }
-      auto notify = [&](uint32_t page_first, uint32_t page_last,
-                        Memory::PhysicalAccess access) {
-        if (page_first > page_last) {
-          return;
-        }
-        uint32_t start = xe::sat_sub(page_first << system_page_shift_,
-                                     host_address_offset()) +
-                         physical_address_offset;
-        uint32_t end = xe::sat_sub((page_last + 1) << system_page_shift_,
-                                   host_address_offset()) +
-                       physical_address_offset;
-        for (auto read_callback : memory_->physical_memory_read_callbacks_) {
-          read_callback->first(read_callback->second, start, end - start,
-                               access);
-        }
-      };
-      if (discard_first > discard_last || discard_last < dropped_first ||
-          discard_first > dropped_last) {
-        notify(dropped_first, dropped_last, Memory::PhysicalAccess::kWrite);
-      } else {
-        if (discard_first > dropped_first) {
-          notify(dropped_first, discard_first - 1,
-                 Memory::PhysicalAccess::kWrite);
-        }
-        notify(std::max(dropped_first, discard_first),
-               std::min(dropped_last, discard_last),
-               Memory::PhysicalAccess::kDiscard);
-        if (discard_last < dropped_last) {
-          notify(discard_last + 1, dropped_last,
-                 Memory::PhysicalAccess::kWrite);
-        }
+      notify(std::max(dropped_first, discarded.first),
+             std::min(dropped_last, discarded.last),
+             Memory::PhysicalAccess::kDiscard);
+      if (discarded.last < dropped_last) {
+        notify(discarded.last + 1, dropped_last,
+               Memory::PhysicalAccess::kWrite);
       }
     }
   }
 
-  // Unprotect ranges that need unprotection.
+  // Let the guest write where it may, each run of pages with one call. Pages
+  // watched for reads are included, so that a write to one doesn't fault again.
   if (unprotect) {
-    uint8_t* protect_base = membase_ + heap_base_;
-    uint32_t unprotect_system_page_first = UINT32_MAX;
-    for (uint32_t i = system_page_first; i <= system_page_last; ++i) {
-      // Check if need to allow writing to this page. Read-watched pages are
-      // unprotected here too so a write to one doesn't re-fault.
-      bool unprotect_page =
-          ((system_page_flags_[i >> 6].notify_on_invalidation |
-            system_page_flags_[i >> 6].notify_on_read) &
-           (uint64_t(1) << (i & 63))) != 0;
-      if (unprotect_page) {
-        if (SystemPageGuestAccess(i) != xe::memory::PageAccess::kReadWrite) {
-          unprotect_page = false;
-        }
+    uint32_t run_first = 0, run_count = 0;
+    for (uint32_t page = xe_page_watch_next(watches, pages.first, pages.last,
+                                            XE_WATCH_BOTH);
+         page != XE_WATCH_NO_PAGE;
+         page =
+             xe_page_watch_next(watches, page + 1, pages.last, XE_WATCH_BOTH)) {
+      if (SystemPageGuestAccess(page) != xe::memory::PageAccess::kReadWrite) {
+        continue;
       }
-      if (unprotect_page) {
-        if (unprotect_system_page_first == UINT32_MAX) {
-          unprotect_system_page_first = i;
-        }
-      } else {
-        if (unprotect_system_page_first != UINT32_MAX) {
-          xe::memory::Protect(
-              protect_base +
-                  (unprotect_system_page_first << system_page_shift_),
-              (i - unprotect_system_page_first) << system_page_shift_,
-              xe::memory::PageAccess::kReadWrite);
-          unprotect_system_page_first = UINT32_MAX;
-        }
+      if (run_count && run_first + run_count != page) {
+        ProtectSystemPages(run_first, run_first + run_count - 1,
+                           xe::memory::PageAccess::kReadWrite);
+        run_count = 0;
       }
+      if (!run_count) {
+        run_first = page;
+      }
+      ++run_count;
     }
-    if (unprotect_system_page_first != UINT32_MAX) {
-      xe::memory::Protect(
-          protect_base + (unprotect_system_page_first << system_page_shift_),
-          (system_page_last + 1 - unprotect_system_page_first)
-              << system_page_shift_,
-          xe::memory::PageAccess::kReadWrite);
+    if (run_count) {
+      ProtectSystemPages(run_first, run_first + run_count - 1,
+                         xe::memory::PageAccess::kReadWrite);
     }
   }
 
-  // Mark pages as not write-watched. Unprotected pages are readable and
-  // writable now, so clear the read watch too.
-  for (uint32_t i = block_index_first; i <= block_index_last; ++i) {
-    uint64_t mask = 0;
-    if (i == block_index_first) {
-      mask |= (uint64_t(1) << (system_page_first & 63)) - 1;
-    }
-    if (i == block_index_last && (system_page_last & 63) != 63) {
-      mask |= ~((uint64_t(1) << ((system_page_last & 63) + 1)) - 1);
-    }
-    system_page_flags_[i].notify_on_invalidation &= mask;
-    system_page_flags_[i].notify_on_read &= mask;
-  }
-
+  // What was unprotected is readable and writable now.
+  xe_page_watch_clear(watches, pages.first, pages.last, XE_WATCH_BOTH);
   return true;
 }
 

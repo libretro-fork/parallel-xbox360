@@ -11,7 +11,6 @@
 #include "xenia/gpu/d3d12/pipeline_cache.h"
 
 #include <chrono>
-#include <mutex>
 #include "libretro/core_cache_file.h"
 #include <cmath>
 #include <cstring>
@@ -75,11 +74,17 @@ PipelineCache::PipelineCache(D3D12CommandProcessor& command_processor,
       register_file_(register_file),
       render_target_cache_(render_target_cache),
       zpd_hybrid_supported_(zpd_hybrid_supported),
-      guest_shader_cache_(*this, register_file, render_target_cache) {}
+      guest_shader_cache_(*this, register_file, render_target_cache) {
+  native_settled_ready_ = retro_eventcount_init(&native_settled_);
+}
 
-PipelineCache::~PipelineCache() { Shutdown(); }
+PipelineCache::~PipelineCache() {
+  Shutdown();
+  if (native_settled_ready_) retro_eventcount_free(&native_settled_);
+}
 
 bool PipelineCache::Initialize() {
+  if (!native_settled_ready_) return false;
   if (!retirement_pool_) retirement_pool_ = xe_pipeline_retire_new(16384);
   // Shared guest feature/modification settings; native stages read raw ucode.
   if (!guest_shader_cache_.Initialize()) {
@@ -557,6 +562,12 @@ bool PipelineCache::IsGuestVertexReady(const Shader::Translation& translation) {
       .native_snapshot().binary != nullptr;
 }
 namespace {
+// The thread that builds a translation, until it returns.
+struct NativeBuild {
+  xe_binary_slot* slot;
+  retro_eventcount_t* settled;
+  ~NativeBuild() { xe_binary_slot_settle(slot, settled); }
+};
 bool BuildNativeTextureLayout(const SpirvShader& shader, XeDxilTextureLayout& layout, unsigned pixel) {
   layout = {};
   if (shader.bindings_ready()) {
@@ -648,9 +659,11 @@ const XeDxilShaderBinary* PipelineCache::GetGuestNativeVertexDxil(
   if (cached.ready) return static_cast<const XeDxilShaderBinary*>(cached.binary);
   // Every translation is created by this cache's D3D12Shader owner.
   auto* binding_shader = static_cast<SpirvShader*>(&translation.shader());
-  std::unique_lock<std::mutex> native_emission_lock(binding_shader->native_emission_mutex());
-  cached = native.native_snapshot();
-  if (cached.ready) return static_cast<const XeDxilShaderBinary*>(cached.binary);
+  if (!xe_binary_slot_claim(native.native_slot(), &native_settled_)) {
+    return static_cast<const XeDxilShaderBinary*>(
+        native.native_snapshot().binary);
+  }
+  const NativeBuild build = {native.native_slot(), &native_settled_};
   XeDxilTextureLayout texture_layout = {};
   if (!BuildNativeTextureLayout(*binding_shader,texture_layout,0)) return nullptr;
   auto texture_options = NativeTextureOptions(texture_layout,0,render_target_cache_.draw_resolution_scale_x(),render_target_cache_.draw_resolution_scale_y());
@@ -705,9 +718,11 @@ const XeDxilShaderBinary* PipelineCache::GetGuestNativePixelDxil(
   static_assert(XE_DXIL_BLEND_INVERSE_SOURCE_COLOR == uint32_t(xenos::BlendFactor::kOneMinusSrcColor));
   // Every translation is created by this cache's D3D12Shader owner.
   auto* binding_shader = static_cast<SpirvShader*>(&translation.shader());
-  std::unique_lock<std::mutex> native_emission_lock(binding_shader->native_emission_mutex());
-  cached = native.native_snapshot();
-  if (cached.ready) return static_cast<const XeDxilShaderBinary*>(cached.binary);
+  if (!xe_binary_slot_claim(native.native_slot(), &native_settled_)) {
+    return static_cast<const XeDxilShaderBinary*>(
+        native.native_snapshot().binary);
+  }
+  const NativeBuild build = {native.native_slot(), &native_settled_};
   XeDxilTextureLayout texture_layout = {};
   if (!BuildNativeTextureLayout(*binding_shader,texture_layout,1)) return nullptr;
   auto texture_options = NativeTextureOptions(texture_layout,1,render_target_cache_.draw_resolution_scale_x(),render_target_cache_.draw_resolution_scale_y());
