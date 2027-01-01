@@ -17,21 +17,17 @@
 #include "libretro/core_submission_counter.h"
 #include "libretro/core_memexport.h"
 #include "libretro/core_memexport_staged.h"
-#include "libretro/core_resolve_readback.h"
-#include "libretro/core_resolve_owners.h"
+#include "libretro/core_resolve_provide.h"
 #include "libretro/core_resolve_recent.h"
-#include "libretro/core_resolve_rearm.h"
 #include "libretro/core_resolve_staged.h"
 #include "libretro/core_snapshot_pair.h"
 #include "libretro/core_descriptor_indices.h"
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -310,6 +306,7 @@ class D3D12CommandProcessor final : public CommandProcessor {
   bool IssueCopy_ReadbackResolvePath();
 
   // For command_processor_resolve_readwatch.inc.
+  using OwnProcessor = D3D12CommandProcessor;
   bool EndResolveSubmission() {
     return !submission_open_ || EndSubmission(false);
   }
@@ -319,8 +316,8 @@ class D3D12CommandProcessor final : public CommandProcessor {
   // Copies resolve output into guest RAM from a fault, on its own command list
   // and fence, as the faulting thread can't use the GPU thread's. With
   // zero-copy, only waits for the resolve to have written it.
-  bool FaultCopyResolveToGuestRam(
-      const xe_resolve_copy_plan& ranges);
+  bool FaultCopyResolveToGuestRam(const xe_resolve_copy_plan& ranges,
+                                  uint32_t slot);
   bool ResolveFaultCopyUsesStaging() const {
     return shared_memory_->GetHostBuffer() == nullptr;
   }
@@ -330,16 +327,8 @@ class D3D12CommandProcessor final : public CommandProcessor {
   }
   bool RecordStagedResolve(const xe_resolve_staged_copy& staged);
   const uint8_t* AwaitStagedResolve(const xe_resolve_staged_copy& staged);
-  bool EnsureResolveFaultReadback(uint32_t size);
-  void ReleaseResolveFaultReadback();
   // The last submission handed to the GPU, for other threads.
   xe_submission_counter resolve_submitted_through_{0};
-  Microsoft::WRL::ComPtr<ID3D12CommandAllocator>
-      resolve_fault_command_allocator_;
-  Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> resolve_fault_command_list_;
-  Microsoft::WRL::ComPtr<ID3D12Fence> resolve_fault_fence_;
-  uint64_t resolve_fault_fence_value_ = 0;
-
   // Staging storage for command_processor_readback_staging.inc, which owns the
   // pool itself. Used only without the guest RAM host buffer.
   struct ReadbackStagingBuffer {
@@ -349,10 +338,21 @@ class D3D12CommandProcessor final : public CommandProcessor {
   bool CreateReadbackStagingBuffer(ReadbackStagingBuffer& buffer,
                                    uint32_t size);
   void DestroyReadbackStagingBuffer(ReadbackStagingBuffer& buffer);
-  // Where a fault copy lands without the guest RAM host buffer. Idle between
-  // fault copies, each of which is awaited.
-  ReadbackStagingBuffer resolve_fault_readback_;
-  uint32_t resolve_fault_readback_size_ = 0;
+  // What a fault copies with: one for each of those at once.
+  struct ResolveFaultCopy {
+    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> command_allocator;
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> command_list;
+    Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+    uint64_t fence_value = 0;
+    // Where it lands without the guest RAM host buffer. Idle between copies,
+    // each of which is awaited.
+    ReadbackStagingBuffer readback;
+    uint32_t readback_size = 0;
+  };
+  ResolveFaultCopy resolve_fault_copies_[XE_CLAIM_SLOTS];
+  bool EnsureResolveFaultReadback(ResolveFaultCopy& copy, uint32_t size);
+  void ReleaseResolveFaultReadback(ResolveFaultCopy& copy);
+  void DestroyResolveFaultCopy(ResolveFaultCopy& copy);
   // Made at setup, for command_processor_resolve_readwatch.inc.
   ReadbackStagingBuffer staged_resolve_buffer_;
   void PrepareReadbackStagingEviction() {}

@@ -446,6 +446,13 @@ through the exports and as the XDK does it inline, and counts what the kernel ha
 400,000 random resolves, reads and steps of the GPU against a page by page record of
 which submission wrote what.
 
+`core_resolve_provide_test.c` (`run_resolve_provide_tests`) covers
+`core_resolve_provide.h` and `core_page_claims.h`. One thread resolves pages that
+overlap and submits, two read and two write them as after a fault and give pages
+away, with copies that fail and without. No read is older than what the GPU was
+through with, and no copy lands over what was written since. `SANITIZER=-fsanitize=thread`
+runs it with the thread sanitizer.
+
 `core_content_request_test.c` covers `core_content_request.h`: every way to ask for a
 save, with and without the save and its root, and the names a root can have.
 `run_guest_content_tests.sh` and `.cmd` make, open, empty, replace and delete saves

@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The GPU thread does not wait while the CPU reads back what the GPU wrote. A thread that read or wrote guest memory with the output of a resolve had a lock while it waited for the GPU to be through with it, and the GPU thread needs that lock for each resolve and each submission. There is none now (`libretro/core_resolve_provide.h`): a copy claims the pages that it writes (`core_page_claims.h`), and only who needs one of those waits for it.
+  - Up to four of these copies go on at the same time, each with its own buffer. It was one.
+  - Who looks up what a resolve left somewhere does so while the GPU thread adds to it. Nothing is allocated for the resolves whose output was read.
 - The guest's scheduler has no lock. Each processor's queues are its own dispatch thread's, and other threads leave word for it in a mailbox (`libretro/core_thread_mail.h`). It was one lock for all six processors, taken for every switch, wait and signal, by the title's threads, timers, I/O workers and the frontend.
   - A signal wakes the processors whose threads wait for that object, by what the object has of them (`core_wait_watch.h`). It went through every waiting thread of every processor for that before.
   - A procedure call for one thread wakes that thread's processor and not all of them.

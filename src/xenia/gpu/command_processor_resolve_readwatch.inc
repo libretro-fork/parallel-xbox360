@@ -20,13 +20,18 @@
 // memory_ (Memory*), texture_cache_, xenia/memory.h (VirtualHeap,
 // IsWritableProtect), xenia/base/assert.h, xenia/base/logging.h,
 // xenia/gpu/draw_util.h, xenia/gpu/registers.h, the C89
-// core_resolve_readback.h/core_resolve_owners.h/core_resolve_recent.h/
-// core_resolve_rearm.h/core_resolve_staged.h declarations,
-// and <algorithm>
-// <cstring> <memory> <mutex> <unordered_set>. No
-// include guard: injected into a class body.
+// core_resolve_recent.h/
+// core_resolve_provide.h/core_resolve_staged.h declarations,
+// and <algorithm> <cstring> <memory>. No include guard: injected into a class
+// body.
+//
+// The GPU thread says which resolve wrote what and never waits for a reader,
+// but for a draw that writes guest RAM itself. Any number of readers copy at
+// once, each the pages it has claimed, and wait for the GPU with nothing held
+// that another needs for other pages.
 //
 // It must also define, before including this:
+//   using OwnProcessor = <the class>
 //   bool EndResolveSubmission()
 //     Submits what has been recorded, without waiting for it.
 // And call OnResolveSubmissionEnded on the GPU thread whenever a submission is
@@ -34,22 +39,23 @@
 //   uint64_t GetResolveSubmittedThrough() const
 //     The last submission handed to the GPU, from any thread.
 //   bool FaultCopyResolveToGuestRam(
-//       const xe_resolve_copy_plan& ranges)
+//       const xe_resolve_copy_plan& ranges, uint32_t slot)
 //     Copies ranges of the shared memory buffer into guest RAM from the
 //     faulting thread and waits for it. Without the guest RAM host buffer the
 //     copy lands in a CPU-readable buffer, for CopyPackedRangesToGuestRam. With
 //     zero-copy the resolve wrote guest RAM itself, so it only waits. Called
-//     under resolve_read_mutex_, so it may neither take the global lock nor
-//     need the GPU thread.
+//     with the pages claimed, so it may neither take the global lock nor need
+//     the GPU thread. What it needs besides is there XE_CLAIM_SLOTS times, and
+//     |slot| is the caller's for as long.
 //   bool RecordStagedResolve(const xe_resolve_staged_copy& staged)
 //     On the GPU thread, records the copy of a resolve's output from the shared
 //     memory buffer into the staged buffer, or with zero-copy what makes its
 //     writes visible to the CPU, in the current submission. False when it has
 //     no staged buffer or cannot be waited for.
 //   const uint8_t* AwaitStagedResolve(const xe_resolve_staged_copy& staged)
-//     Under resolve_read_mutex_, from any thread: waits for the submission of
-//     the copy, and only for that. The mapped staged buffer, or null when it
-//     cannot be waited for. Any address will do with zero-copy.
+//     From any thread that has borrowed the copy: waits for its submission, and
+//     only for that. The mapped staged buffer, or null when it cannot be waited
+//     for. Any address will do with zero-copy.
 //   bool CanStageResolves() const
 //     Whether RecordStagedResolve can work at all. Not without the host buffer,
 //     as exports then write the shared memory buffer, over output they do not
@@ -59,6 +65,8 @@
 //   bool EnsureMemexportRangeInDeviceBuffer(uint32_t base, uint32_t size)
 //     Copies memexport output in the host buffer into the shared memory buffer.
 // And include command_processor_readback_staging.inc.
+
+using ResolveOwner = xe_resolve_owner_state;
 
 // How much of a guest range is committed and writable, so copying GPU output
 // back into it is safe. Writing past that corrupts memory the guest never
@@ -98,22 +106,8 @@ bool IsResolveDestinationResident(uint32_t address, uint32_t length) const {
 // lock: records which resolves' output the CPU read, for the next resolve of
 // the same destinations, and provides it.
 void MarkResolvePagesRead(uint32_t physical_address, uint32_t length) {
-  if (!resolve_pages_.owners || !length) {
-    return;
-  }
-  uint32_t first_page, last_page;
-  if (!xe_resolve_page_window(physical_address, length, &first_page, &last_page)) {
-    return;
-  }
-  uint64_t last_owner = 0;
-  for (uint32_t page = first_page; page <= last_page; ++page) {
-    uint64_t owner = xe_resolve_owner_load(&resolve_pages_, page);
-    if (owner && owner != last_owner) {
-      std::lock_guard<std::mutex> lock(resolve_read_mutex_);
-      resolve_read_keys_.insert(owner);
-      last_owner = owner;
-    }
-  }
+  const xe_resolve_provider provider = ResolveProvider();
+  xe_resolve_note_read(&provider, physical_address, length);
   ProvideResolveOutput(physical_address, length, false);
 }
 
@@ -147,7 +141,6 @@ bool HasUnsubmittedResolveOutput(uint32_t address, uint32_t length) {
     return false;
   }
   uint64_t submitted = GetResolveSubmittedThrough();
-  std::lock_guard<std::mutex> lock(resolve_read_mutex_);
   uint64_t last_owner_key = 0;
   for (uint32_t page = first_page; page <= last_page; ++page) {
     uint64_t owner_key =
@@ -157,8 +150,10 @@ bool HasUnsubmittedResolveOutput(uint32_t address, uint32_t length) {
     }
     last_owner_key = owner_key;
     const ResolveOwner* owner = xe_resolve_owners_find(&resolve_owners_, owner_key);
-    if (owner && owner->copyable && !owner->in_guest_ram &&
-        owner->submission > submitted) {
+    if (!owner) continue;
+    const uint64_t state = xe_resolve_state_load(owner);
+    if (xe_resolve_uncopied(state) &&
+        xe_resolve_state_submission(state) > submitted) {
       return true;
     }
   }
@@ -169,73 +164,55 @@ bool HasUnsubmittedResolveOutput(uint32_t address, uint32_t length) {
 // has: nothing a resolve wrote there needs copying, and later accesses are of
 // something else.
 void DiscardResolvePages(uint32_t address, uint32_t length) {
-  // Waits out a copy a fault is making without the global lock, which would
-  // otherwise land over what the pages hold next.
-  std::lock_guard<std::mutex> lock(resolve_read_mutex_);
-  SetResolvePageOwner(address, length, 0);
+  const xe_resolve_provider provider = ResolveProvider();
+  xe_resolve_discard(&provider, address, length);
 }
 
 // Copies into guest RAM the output of the resolves owning these pages that
 // nothing has copied yet, so the access sees what the GPU wrote. Only the pages
 // each resolve still owns, as the CPU may have written pages a later resolve
 // took over since. The resolve has to be submitted already, as a fault can't
-// make the GPU thread submit without deadlocking, holding the global lock or
-// resolve_read_mutex_, so a read racing its submission gets the previous
-// contents, as it would on the console, and the watch this access used up is
-// armed again once it is. A write the copy can't precede lands in guest RAM, so
+// make the GPU thread submit without deadlocking, as it may hold the global
+// lock, so a read racing its submission gets the previous contents, as it would
+// on the console, and the watch this access used up is armed again once it is.
+// A write the copy can't precede lands in guest RAM, so
 // the later copy of an edge page it hit takes only the resolve's own bytes.
 void ProvideResolveOutput(uint32_t address, uint32_t length, bool write) {
-  if (!resolve_pages_.owners || !length) {
-    return;
-  }
-  const uint32_t page_count = SharedMemory::kBufferSize >> 12;
-  uint32_t first_page, last_page;
-  if (!xe_resolve_page_window(address, length, &first_page, &last_page)) return;
-  std::lock_guard<std::mutex> lock(resolve_read_mutex_);
-  uint64_t submitted = GetResolveSubmittedThrough();
-  uint64_t last_owner_key = 0;
-  for (uint32_t page = first_page; page <= last_page; ++page) {
-    uint64_t owner_key =
-        xe_resolve_owner_load(&resolve_pages_, page);
-    if (!owner_key || owner_key == last_owner_key) {
-      continue;
-    }
-    last_owner_key = owner_key;
-    ResolveOwner* owner_ptr = xe_resolve_owners_find(&resolve_owners_, owner_key);
-    if (!owner_ptr) continue;
-    ResolveOwner& owner = *owner_ptr;
-    if (owner.in_guest_ram || !owner.copyable) {
-      continue;
-    }
-    uint32_t owner_end = owner.address + owner.length;
-    uint32_t owner_first_page = owner.address >> 12;
-    uint32_t owner_last_page = std::min((owner_end - 1) >> 12, page_count - 1);
-    if (owner.submission > submitted) {
-      if (write) {
-        ClipResolveEdgePagesWritten(owner, owner_first_page, owner_last_page,
-                                    first_page, last_page);
-      }
-      RearmResolveAfterSubmission(owner);
-      continue;
-    }
-    xe_resolve_copy_plan ranges;
-    xe_resolve_snapshot_make(&resolve_pages_, owner_key, owner.address,
-                             owner.length, owner.clip_first_page,
-                             owner.clip_last_page,
-                             ResolveFaultCopyUsesStaging(), &ranges);
-    const xe_resolve_staged_copy* staged = xe_resolve_staged_find(
-        &resolve_staged_, owner_key, owner.submission);
-    if ((staged && CopyStagedResolveToGuestRam(*staged, ranges)) ||
-        FaultCopyResolveToGuestRam(ranges)) {
-      owner.in_guest_ram = true;
-    } else {
-      if (write) {
-        ClipResolveEdgePagesWritten(owner, owner_first_page, owner_last_page,
-                                    first_page, last_page);
-      }
-      RearmResolveAfterSubmission(owner);
+  const xe_resolve_provider provider = ResolveProvider();
+  xe_resolve_provide(&provider, address, length, write);
+}
+
+xe_resolve_provider ResolveProvider() {
+  xe_resolve_provider provider;
+  provider.pages = &resolve_pages_;
+  provider.owners = &resolve_owners_;
+  provider.rearm = &resolve_rearm_;
+  provider.claims = &resolve_claims_;
+  provider.context = this;
+  provider.packed = ResolveFaultCopyUsesStaging();
+  provider.submitted = [](void* context) -> uint64_t {
+    return static_cast<OwnProcessor*>(context)->GetResolveSubmittedThrough();
+  };
+  provider.copy = [](void* context, uint64_t key, uint64_t submission,
+                     const xe_resolve_copy_plan* ranges, uint32_t slot) -> int {
+    return static_cast<OwnProcessor*>(context)->CopyResolveToGuestRam(
+        key, submission, *ranges, slot);
+  };
+  return provider;
+}
+
+// With the pages claimed, from where the output is there soonest.
+bool CopyResolveToGuestRam(uint64_t resolve_key, uint64_t submission,
+                           const xe_resolve_copy_plan& ranges, uint32_t slot) {
+  if (const xe_resolve_staged_copy* staged =
+          xe_resolve_staged_borrow(&resolve_staged_, resolve_key, submission)) {
+    const bool copied = CopyStagedResolveToGuestRam(*staged, ranges);
+    xe_resolve_staged_return(&resolve_staged_, staged);
+    if (copied) {
+      return true;
     }
   }
+  return FaultCopyResolveToGuestRam(ranges, slot);
 }
 
 // Copies ranges packed back to back in source into guest RAM, through the
@@ -252,7 +229,7 @@ void CopyPackedRangesToGuestRam(
   }
 }
 
-// Under resolve_read_mutex_, waits for the staged output only.
+// With the pages claimed, waits for the staged output only.
 bool CopyStagedResolveToGuestRam(const xe_resolve_staged_copy& staged,
                                  const xe_resolve_copy_plan& ranges) {
   xe_resolve_copy_cursor cursor = xe_resolve_cursor_make(&ranges);
@@ -283,19 +260,10 @@ void StageResolveOutput(uint64_t resolve_key, uint32_t address,
   if (!CanStageResolves()) {
     return;
   }
-  xe_resolve_staged_copy staged;
-  {
-    std::lock_guard<std::mutex> lock(resolve_read_mutex_);
-    const xe_resolve_staged_copy* place = xe_resolve_staged_place(
-        &resolve_staged_, resolve_key, GetCurrentSubmission(),
-        GetCompletedSubmission(), address, length, !zero_copy);
-    if (!place) {
-      return;
-    }
-    staged = *place;
-  }
-  if (!RecordStagedResolve(staged)) {
-    std::lock_guard<std::mutex> lock(resolve_read_mutex_);
+  const xe_resolve_staged_copy* place = xe_resolve_staged_place(
+      &resolve_staged_, resolve_key, GetCurrentSubmission(),
+      GetCompletedSubmission(), address, length, !zero_copy);
+  if (place && !RecordStagedResolve(*place)) {
     xe_resolve_staged_drop(&resolve_staged_, resolve_key);
   }
 }
@@ -323,29 +291,16 @@ void NoteResolveForReadback(uint32_t address, uint32_t length, bool is_scaled) {
     }
   }
   uint64_t resolve_key = MakeReadbackResolveKey(address, length);
-  bool read_before = TakeResolveRead(resolve_key);
-  // A later read is of this resolve's output, not what it replaces.
-  SetResolvePageOwner(address, length, resolve_key);
-  {
-    std::lock_guard<std::mutex> lock(resolve_read_mutex_);
-    if (resolve_owners_.count >= XE_RESOLVE_OWNER_CAPACITY) {
-      PruneResolveOwners();
-    }
-    ResolveOwner* owner_ptr = xe_resolve_owners_get(&resolve_owners_, resolve_key);
-    assert_not_null(owner_ptr);
-    if (!owner_ptr) return;
-    ResolveOwner& owner = *owner_ptr;
-    owner.address = address;
-    owner.length = length;
-    owner.submission = GetCurrentSubmission();
-    owner.frame = resolve_frame_index_;
-    owner.copyable = !is_scaled;
-    owner.in_guest_ram = false;
-    owner.rearm_pending = false;
-    owner.clip_first_page = false;
-    owner.clip_last_page = false;
-    xe_resolve_staged_drop(&resolve_staged_, resolve_key);
-  }
+  xe_resolve_staged_drop(&resolve_staged_, resolve_key);
+  const xe_resolve_provider provider = ResolveProvider();
+  const int recorded =
+      xe_resolve_record(&provider, address, length, GetCurrentSubmission(),
+                        resolve_frame_index_, !is_scaled);
+  assert_true(recorded >= 0);
+  if (recorded < 0) return;
+  // Only pages no later resolve has overwritten count, so a read of a smaller
+  // resolve landing inside it is not a read of it.
+  const bool read_before = recorded != 0;
   // The watch is one-shot, so it is re-armed on every resolve. Only once the
   // owner is published: a fault still on the previous arm would otherwise see
   // the previous output as copied and drop the watch.
@@ -379,22 +334,13 @@ bool PullMemexportEdgeBytes(uint32_t start, uint32_t end) {
     uint64_t owner_key =
         xe_resolve_owner_load(&resolve_pages_, start >> 12);
     if (owner_key) {
-      std::lock_guard<std::mutex> lock(resolve_read_mutex_);
       const ResolveOwner* owner = xe_resolve_owners_find(&resolve_owners_, owner_key);
-      if (owner && owner->copyable && !owner->in_guest_ram) {
+      if (owner && xe_resolve_uncopied(xe_resolve_state_load(owner))) {
         return false;
       }
     }
   }
   return EnsureMemexportRangeInDeviceBuffer(start, end - start);
-}
-
-// Under resolve_read_mutex_, with the table full. Output already copied, or
-// overwritten by later resolves at both ends, goes first. What is still full of
-// output nothing has copied loses its oldest quarter, whose later reads get
-// what guest RAM has.
-void PruneResolveOwners() {
-  xe_resolve_owners_prune(&resolve_owners_, &resolve_pages_, resolve_frame_index_);
 }
 
 // On the GPU thread, once IssueCopy is done.
@@ -411,15 +357,11 @@ void SubmitRequestedResolve() {
 // them used up are armed again.
 void OnResolveSubmissionEnded() {
   resolve_unsubmitted_owner_ = false;
+  retro_atomic_thread_fence_seq_cst();
   xe_memexport_cursor cursor;
-  {
-    std::lock_guard<std::mutex> lock(resolve_read_mutex_);
-    if (!xe_resolve_rearm_begin(&resolve_rearm_, &cursor)) {
-      return;
-    }
-    xe_resolve_owners_clear_rearm(&resolve_owners_);
+  if (!xe_resolve_rearm_begin(&resolve_rearm_, &cursor)) {
+    return;
   }
-  // Outside resolve_read_mutex_, as this takes the global lock.
   xe_memexport_run range;
   while (xe_memexport_next(&cursor, &range)) {
     memory_->EnablePhysicalMemoryAccessCallbacks(range.base, range.size,
@@ -436,26 +378,12 @@ void SubmitResolvesForGuestSync() override {
   }
 }
 
-// Whether the CPU has read the output of the last resolve of this destination,
-// consuming that. Only pages no later resolve has overwritten count, so a read
-// of a smaller resolve landing inside it is not a read of it.
-bool TakeResolveRead(uint64_t resolve_key) {
-  std::lock_guard<std::mutex> lock(resolve_read_mutex_);
-  return resolve_read_keys_.erase(resolve_key) != 0;
-}
-
 // Whether the CPU has read this destination's output within the last
 // XE_RESOLVE_RECENT_FRAMES. Not only since its last resolve: one resolved twice
 // between two reads would have its second output unread by then.
 bool ResolveReadRecently(uint64_t resolve_key, bool read_before) {
   return xe_resolve_recent_read(&resolve_read_frames_, resolve_key,
                                 resolve_frame_index_, read_before) != 0;
-}
-
-// Makes a resolve the owner of the pages it writes, so later reads of them are
-// attributed to it.
-void SetResolvePageOwner(uint32_t base, uint32_t length, uint64_t resolve_key) {
-  xe_resolve_owner_set(&resolve_pages_, base, length, resolve_key);
 }
 
 // Ends the resolve frame.
@@ -544,7 +472,11 @@ bool GetScaledResolveReadbackInfo(uint32_t address, uint32_t length,
 // then registers the per-backend read callback thunk.
 bool InitResolveReadWatch(size_t native_copy_stride = 0) {
   static_assert(SharedMemory::kBufferSize == XE_MEMEXPORT_BUFFER_SIZE);
-  return xe_resolve_readback_init(&resolve_pages_, native_copy_stride) != 0;
+  static_assert(XE_CLAIM_PAGES == XE_MEMEXPORT_PAGE_COUNT);
+  resolve_claims_ready_ = xe_page_claims_init(&resolve_claims_) != 0;
+  return resolve_claims_ready_ &&
+         xe_resolve_readback_init_slots(&resolve_pages_, native_copy_stride,
+                                        XE_CLAIM_SLOTS) != 0;
 }
 
 // Unregisters the read callback and drops all tracking. Called from each
@@ -555,11 +487,11 @@ void ResetResolveReadWatch() {
     resolve_read_callback_ = nullptr;
   }
   xe_resolve_readback_destroy(&resolve_pages_);
-  {
-    std::lock_guard<std::mutex> lock(resolve_read_mutex_);
-    resolve_read_keys_.clear();
-    xe_resolve_owners_reset(&resolve_owners_);
-    xe_resolve_staged_reset(&resolve_staged_);
+  xe_resolve_owners_reset(&resolve_owners_);
+  xe_resolve_staged_reset(&resolve_staged_);
+  if (resolve_claims_ready_) {
+    xe_page_claims_free(&resolve_claims_);
+    resolve_claims_ready_ = false;
   }
   resolve_unsubmitted_owner_ = false;
   resolve_submit_requested_ = false;
@@ -572,44 +504,19 @@ void ResetResolveReadWatch() {
 // Compact D3D12 or final native Vulkan records share a cold allocation with
 // page keys. Faults borrow these records through recording and CPU delivery.
 xe_resolve_readback_owner resolve_pages_;
-// Destinations whose last output the CPU has read, until resolved again. Taken
-// by the fault handler both with and without the global lock, and held across
-// FaultCopyResolveToGuestRam, so nothing may take the global lock while holding
-// it.
-std::mutex resolve_read_mutex_;
-std::unordered_set<uint64_t> resolve_read_keys_;
-// Resolve output by destination key, for ProvideResolveOutput. Under
-// resolve_read_mutex_.
-using ResolveOwner = xe_resolve_owner_state;
+// The pages that faults copy to. Held while they wait for the GPU, so nothing
+// may take the global lock while it has any.
+xe_page_claims resolve_claims_;
+bool resolve_claims_ready_ = false;
+// Resolve output by destination key, for ProvideResolveOutput. Rows are the GPU
+// thread's, and any thread changes their states.
 xe_resolve_owners_storage resolve_owners_;
-// Copies of output made with the resolve. Under resolve_read_mutex_, and changed
-// by the GPU thread only.
-xe_resolve_staged resolve_staged_ = {};
-// Under resolve_read_mutex_.
-void RearmResolveAfterSubmission(ResolveOwner& owner) {
-  if (!owner.rearm_pending) {
-    owner.rearm_pending = xe_resolve_rearm_mark(
-        &resolve_rearm_, owner.address, owner.length) != 0;
-  }
-}
-// Under resolve_read_mutex_, when a write to pages [first_page, last_page] goes
-// ahead of the copy of this resolve's output: an edge page it hits partly holds
-// what the CPU writes there, not only what the GPU wrote.
-void ClipResolveEdgePagesWritten(ResolveOwner& owner, uint32_t owner_first_page,
-                                 uint32_t owner_last_page, uint32_t first_page,
-                                 uint32_t last_page) {
-  if ((owner.address & 4095) && first_page <= owner_first_page &&
-      last_page >= owner_first_page) {
-    owner.clip_first_page = true;
-  }
-  if (((owner.address + owner.length) & 4095) &&
-      first_page <= owner_last_page && last_page >= owner_last_page) {
-    owner.clip_last_page = true;
-  }
-}
-// Pages whose watches an access consumed before copying could finish. The
-// fault lock protects pending marks and detachment. The GPU thread borrows
-// the detached bitmap until finish; later faults mark the other bitmap.
+// Copies of output made with the resolve. The GPU thread's, and borrowed by
+// readers.
+struct StagedResolves : xe_resolve_staged {
+  StagedResolves() { xe_resolve_staged_reset(this); }
+} resolve_staged_;
+// Pages whose watches an access consumed before copying could finish.
 xe_resolve_rearm_storage resolve_rearm_;
 // Frame the CPU last read each destination's output, by resolve key. GPU thread
 // only.

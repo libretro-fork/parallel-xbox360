@@ -1740,52 +1740,53 @@ void VulkanCommandProcessor::InvalidateReadbackStaging(
 }
 
 bool VulkanCommandProcessor::FaultCopyResolveToGuestRam(
-    const xe_resolve_copy_plan& ranges) {
+    const xe_resolve_copy_plan& ranges, uint32_t slot) {
   if (!ranges.count || device_lost_) {
     return false;
   }
   ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
-  if (resolve_fault_command_pool_ == VK_NULL_HANDLE) {
+  ResolveFaultCopy& copy = resolve_fault_copies_[slot];
+  if (copy.command_pool == VK_NULL_HANDLE) {
     VkCommandPoolCreateInfo command_pool_create_info = {
         VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     command_pool_create_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
     command_pool_create_info.queueFamilyIndex =
         vulkan_device->queue_family_graphics_compute();
     if (dfn.vkCreateCommandPool(device, &command_pool_create_info, nullptr,
-                                &resolve_fault_command_pool_) != VK_SUCCESS) {
+                                &copy.command_pool) != VK_SUCCESS) {
       XELOGE("VulkanCommandProcessor: Failed to create the fault copy pool");
-      resolve_fault_command_pool_ = VK_NULL_HANDLE;
+      copy.command_pool = VK_NULL_HANDLE;
       return false;
     }
     VkCommandBufferAllocateInfo command_buffer_allocate_info = {
         VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    command_buffer_allocate_info.commandPool = resolve_fault_command_pool_;
+    command_buffer_allocate_info.commandPool = copy.command_pool;
     command_buffer_allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     command_buffer_allocate_info.commandBufferCount = 1;
     const VkFenceCreateInfo fence_create_info = {
         VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info,
-                                     &resolve_fault_command_buffer_) !=
+                                     &copy.command_buffer) !=
             VK_SUCCESS ||
         dfn.vkCreateFence(device, &fence_create_info, nullptr,
-                          &resolve_fault_fence_) != VK_SUCCESS) {
+                          &copy.fence) != VK_SUCCESS) {
       XELOGE(
           "VulkanCommandProcessor: Failed to create the fault copy command "
           "buffer");
-      DestroyResolveFaultCopy();
+      DestroyResolveFaultCopy(copy);
       return false;
     }
   }
-  if (dfn.vkResetCommandPool(device, resolve_fault_command_pool_, 0) !=
+  if (dfn.vkResetCommandPool(device, copy.command_pool, 0) !=
       VK_SUCCESS) {
     return false;
   }
   VkCommandBufferBeginInfo begin_info = {
       VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  if (dfn.vkBeginCommandBuffer(resolve_fault_command_buffer_, &begin_info) !=
+  if (dfn.vkBeginCommandBuffer(copy.command_buffer, &begin_info) !=
       VK_SUCCESS) {
     return false;
   }
@@ -1796,7 +1797,7 @@ bool VulkanCommandProcessor::FaultCopyResolveToGuestRam(
     // to copy, only its writes to make visible to the host.
     memory_barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     memory_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    dfn.vkCmdPipelineBarrier(resolve_fault_command_buffer_,
+    dfn.vkCmdPipelineBarrier(copy.command_buffer,
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &memory_barrier,
                              0, nullptr, 0, nullptr);
@@ -1808,7 +1809,7 @@ bool VulkanCommandProcessor::FaultCopyResolveToGuestRam(
     memory_barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     memory_barrier.dstAccessMask =
         VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-    dfn.vkCmdPipelineBarrier(resolve_fault_command_buffer_,
+    dfn.vkCmdPipelineBarrier(copy.command_buffer,
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1,
                              &memory_barrier, 0, nullptr, 0, nullptr);
@@ -1820,86 +1821,93 @@ bool VulkanCommandProcessor::FaultCopyResolveToGuestRam(
     const VkBufferCopy* regions =
         static_cast<const VkBufferCopy*>(ranges.records);
     if (staging) {
-      if (!EnsureResolveFaultReadback(ranges.bytes)) {
-        dfn.vkEndCommandBuffer(resolve_fault_command_buffer_);
+      if (!EnsureResolveFaultReadback(copy, ranges.bytes)) {
+        dfn.vkEndCommandBuffer(copy.command_buffer);
         return false;
       }
-      dest = resolve_fault_readback_.buffer;
+      dest = copy.readback.buffer;
     }
-    dfn.vkCmdCopyBuffer(resolve_fault_command_buffer_, shared_memory_->buffer(),
+    dfn.vkCmdCopyBuffer(copy.command_buffer, shared_memory_->buffer(),
                         dest, ranges.count, regions);
     memory_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     memory_barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT |
                                    VK_ACCESS_MEMORY_WRITE_BIT |
                                    VK_ACCESS_HOST_READ_BIT;
     dfn.vkCmdPipelineBarrier(
-        resolve_fault_command_buffer_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        copy.command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
         &memory_barrier, 0, nullptr, 0, nullptr);
   }
-  if (dfn.vkEndCommandBuffer(resolve_fault_command_buffer_) != VK_SUCCESS) {
+  if (dfn.vkEndCommandBuffer(copy.command_buffer) != VK_SUCCESS) {
     return false;
   }
   VkSubmitInfo submit_info = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
   submit_info.commandBufferCount = 1;
-  submit_info.pCommandBuffers = &resolve_fault_command_buffer_;
+  submit_info.pCommandBuffers = &copy.command_buffer;
   VkResult submit_result;
   {
     ui::vulkan::VulkanDevice::Queue::Acquisition queue_acquisition =
         vulkan_device->AcquireQueue(
             vulkan_device->queue_family_graphics_compute(), 0);
     submit_result = dfn.vkQueueSubmit(queue_acquisition.queue(), 1,
-                                      &submit_info, resolve_fault_fence_);
+                                      &submit_info, copy.fence);
   }
   if (submit_result != VK_SUCCESS) {
     return false;
   }
-  VkResult wait_result = dfn.vkWaitForFences(device, 1, &resolve_fault_fence_,
+  VkResult wait_result = dfn.vkWaitForFences(device, 1, &copy.fence,
                                              VK_TRUE, UINT64_MAX);
-  dfn.vkResetFences(device, 1, &resolve_fault_fence_);
+  dfn.vkResetFences(device, 1, &copy.fence);
   if (wait_result != VK_SUCCESS) {
     return false;
   }
   if (staging) {
-    InvalidateReadbackStaging(resolve_fault_readback_);
-    CopyPackedRangesToGuestRam(resolve_fault_readback_.mapped, ranges);
+    InvalidateReadbackStaging(copy.readback);
+    CopyPackedRangesToGuestRam(copy.readback.mapped, ranges);
   }
   return true;
 }
 
-bool VulkanCommandProcessor::EnsureResolveFaultReadback(uint32_t size) {
-  if (resolve_fault_readback_.buffer != VK_NULL_HANDLE &&
-      resolve_fault_readback_size_ >= size) {
+bool VulkanCommandProcessor::EnsureResolveFaultReadback(ResolveFaultCopy& copy,
+                                                        uint32_t size) {
+  if (copy.readback.buffer != VK_NULL_HANDLE &&
+      copy.readback_size >= size) {
     return true;
   }
   // No copy into it is in flight, so it can go right away.
-  DestroyReadbackStagingBuffer(resolve_fault_readback_);
-  resolve_fault_readback_size_ = 0;
+  DestroyReadbackStagingBuffer(copy.readback);
+  copy.readback_size = 0;
   uint32_t buffer_size = AlignReadbackBufferSize(size);
-  if (!CreateReadbackStagingBuffer(resolve_fault_readback_, buffer_size)) {
+  if (!CreateReadbackStagingBuffer(copy.readback, buffer_size)) {
     return false;
   }
-  resolve_fault_readback_size_ = buffer_size;
+  copy.readback_size = buffer_size;
   return true;
 }
 
 void VulkanCommandProcessor::DestroyResolveFaultCopy() {
+  for (ResolveFaultCopy& copy : resolve_fault_copies_) {
+    DestroyResolveFaultCopy(copy);
+  }
+}
+
+void VulkanCommandProcessor::DestroyResolveFaultCopy(ResolveFaultCopy& copy) {
   // Every copy is awaited before returning, so nothing is in flight.
-  DestroyReadbackStagingBuffer(resolve_fault_readback_);
-  resolve_fault_readback_size_ = 0;
+  DestroyReadbackStagingBuffer(copy.readback);
+  copy.readback_size = 0;
   const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
-  if (resolve_fault_fence_ != VK_NULL_HANDLE) {
-    dfn.vkDestroyFence(device, resolve_fault_fence_, nullptr);
-    resolve_fault_fence_ = VK_NULL_HANDLE;
+  if (copy.fence != VK_NULL_HANDLE) {
+    dfn.vkDestroyFence(device, copy.fence, nullptr);
+    copy.fence = VK_NULL_HANDLE;
   }
   // Frees the command buffer with it.
-  if (resolve_fault_command_pool_ != VK_NULL_HANDLE) {
-    dfn.vkDestroyCommandPool(device, resolve_fault_command_pool_, nullptr);
-    resolve_fault_command_pool_ = VK_NULL_HANDLE;
+  if (copy.command_pool != VK_NULL_HANDLE) {
+    dfn.vkDestroyCommandPool(device, copy.command_pool, nullptr);
+    copy.command_pool = VK_NULL_HANDLE;
   }
-  resolve_fault_command_buffer_ = VK_NULL_HANDLE;
+  copy.command_buffer = VK_NULL_HANDLE;
 }
 
 void VulkanCommandProcessor::CreateStagedResolves() {
@@ -1930,7 +1938,9 @@ void VulkanCommandProcessor::DestroyStagedResolves() {
     ui::vulkan::util::DestroyAndNullHandle(
         vulkan_device->functions().vkDestroyFence, vulkan_device->device(),
         staged_fence.fence);
-    staged_fence = StagedResolveFence();
+    staged_fence.submission = 0;
+    staged_fence.submitted = false;
+    staged_fence.waitable_submission.store(0);
   }
   DestroyReadbackStagingBuffer(staged_resolve_buffer_);
 }
@@ -1942,7 +1952,6 @@ bool VulkanCommandProcessor::RecordStagedResolve(
   const VkDevice device = vulkan_device->device();
   {
     // One fence for all that is staged in a submission.
-    std::lock_guard<std::mutex> lock(resolve_read_mutex_);
     StagedResolveFence* usable = nullptr;
     for (StagedResolveFence& staged_fence : staged_resolve_fences_) {
       if (staged_fence.fence == VK_NULL_HANDLE) {
@@ -1952,11 +1961,21 @@ bool VulkanCommandProcessor::RecordStagedResolve(
         usable = &staged_fence;
         break;
       }
-      if ((!usable || staged_fence.submission < usable->submission) &&
-          (!staged_fence.submitted ||
-           dfn.vkGetFenceStatus(device, staged_fence.fence) == VK_SUCCESS)) {
-        usable = &staged_fence;
+      if (usable && staged_fence.submission >= usable->submission) {
+        continue;
       }
+      if (staged_fence.submitted) {
+        if (dfn.vkGetFenceStatus(device, staged_fence.fence) != VK_SUCCESS) {
+          continue;
+        }
+        // Nobody begins to wait for it from here on, and who still does is done
+        // in a moment: there are others.
+        staged_fence.waitable_submission.store(0);
+        if (staged_fence.waiting.load()) {
+          continue;
+        }
+      }
+      usable = &staged_fence;
     }
     if (!usable) {
       return false;
@@ -1999,7 +2018,6 @@ bool VulkanCommandProcessor::RecordStagedResolve(
 
 void VulkanCommandProcessor::SubmitStagedResolveFence(uint64_t submission) {
   ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
-  std::lock_guard<std::mutex> lock(resolve_read_mutex_);
   for (StagedResolveFence& staged_fence : staged_resolve_fences_) {
     if (staged_fence.submission != submission || staged_fence.submitted) {
       continue;
@@ -2011,6 +2029,7 @@ void VulkanCommandProcessor::SubmitStagedResolveFence(uint64_t submission) {
                                                  nullptr, staged_fence.fence) ==
         VK_SUCCESS) {
       staged_fence.submitted = true;
+      staged_fence.waitable_submission.store(submission);
     } else {
       // Readers make their own copy.
       staged_fence.submission = 0;
@@ -2025,14 +2044,18 @@ const uint8_t* VulkanCommandProcessor::AwaitStagedResolve(
   if (device_lost_) {
     return nullptr;
   }
-  for (const StagedResolveFence& staged_fence : staged_resolve_fences_) {
-    if (staged_fence.submission != staged.submission ||
-        !staged_fence.submitted) {
+  for (StagedResolveFence& staged_fence : staged_resolve_fences_) {
+    if (staged_fence.waitable_submission.load() != staged.submission) {
       continue;
     }
-    if (vulkan_device->functions().vkWaitForFences(
+    staged_fence.waiting.fetch_add(1);
+    const bool waited =
+        staged_fence.waitable_submission.load() == staged.submission &&
+        vulkan_device->functions().vkWaitForFences(
             vulkan_device->device(), 1, &staged_fence.fence, VK_TRUE,
-            UINT64_MAX) != VK_SUCCESS) {
+            UINT64_MAX) == VK_SUCCESS;
+    staged_fence.waiting.fetch_sub(1);
+    if (!waited) {
       return nullptr;
     }
     if (!staged.size) {

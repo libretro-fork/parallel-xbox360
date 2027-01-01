@@ -1907,30 +1907,31 @@ void D3D12CommandProcessor::DestroyReadbackStagingBuffer(
 }
 
 bool D3D12CommandProcessor::FaultCopyResolveToGuestRam(
-    const xe_resolve_copy_plan& ranges) {
+    const xe_resolve_copy_plan& ranges, uint32_t slot) {
   if (!ranges.count) {
     return false;
   }
   const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
   ID3D12Device* device = provider.GetDevice();
-  if (!resolve_fault_command_list_) {
+  ResolveFaultCopy& copy = resolve_fault_copies_[slot];
+  if (!copy.command_list) {
     if (FAILED(device->CreateCommandAllocator(
             D3D12_COMMAND_LIST_TYPE_DIRECT,
-            IID_PPV_ARGS(&resolve_fault_command_allocator_))) ||
+            IID_PPV_ARGS(&copy.command_allocator))) ||
         FAILED(device->CreateCommandList(
             0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-            resolve_fault_command_allocator_.Get(), nullptr,
-            IID_PPV_ARGS(&resolve_fault_command_list_))) ||
+            copy.command_allocator.Get(), nullptr,
+            IID_PPV_ARGS(&copy.command_list))) ||
         FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
-                                   IID_PPV_ARGS(&resolve_fault_fence_)))) {
+                                   IID_PPV_ARGS(&copy.fence)))) {
       XELOGE(
           "D3D12CommandProcessor: Failed to create the fault copy command "
           "list");
-      DestroyResolveFaultCopy();
+      DestroyResolveFaultCopy(copy);
       return false;
     }
     // Created open.
-    resolve_fault_command_list_->Close();
+    copy.command_list->Close();
   }
   // The queue is free-threaded, so this orders after whatever the GPU thread
   // has executed on it, including the resolve.
@@ -1939,9 +1940,9 @@ bool D3D12CommandProcessor::FaultCopyResolveToGuestRam(
   // copy, only the GPU to wait for.
   bool staging = false;
   if (!shared_memory_->is_zero_copy()) {
-    if (FAILED(resolve_fault_command_allocator_->Reset()) ||
-        FAILED(resolve_fault_command_list_->Reset(
-            resolve_fault_command_allocator_.Get(), nullptr))) {
+    if (FAILED(copy.command_allocator->Reset()) ||
+        FAILED(copy.command_list->Reset(
+            copy.command_allocator.Get(), nullptr))) {
       return false;
     }
     ID3D12Resource* source = shared_memory_->GetBuffer();
@@ -1950,10 +1951,10 @@ bool D3D12CommandProcessor::FaultCopyResolveToGuestRam(
     // copied out to guest RAM here once the GPU is done.
     staging = dest == nullptr;
     if (staging) {
-      if (!EnsureResolveFaultReadback(ranges.bytes)) {
+      if (!EnsureResolveFaultReadback(copy, ranges.bytes)) {
         return false;
       }
-      dest = resolve_fault_readback_.resource.Get();
+      dest = copy.readback.resource.Get();
     }
     // Buffers decay to COMMON when an ExecuteCommandLists completes, the GPU
     // thread's included, so that is their state here, whatever the GPU thread
@@ -1972,12 +1973,12 @@ bool D3D12CommandProcessor::FaultCopyResolveToGuestRam(
     barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
     barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
     UINT barrier_count = staging ? 1 : 2;
-    resolve_fault_command_list_->ResourceBarrier(barrier_count, barriers);
+    copy.command_list->ResourceBarrier(barrier_count, barriers);
     uint32_t staging_offset = 0;
     xe_resolve_copy_cursor cursor = xe_resolve_cursor_make(&ranges);
     xe_memexport_run range;
     while (xe_resolve_next(&cursor, &range)) {
-      resolve_fault_command_list_->CopyBufferRegion(
+      copy.command_list->CopyBufferRegion(
           dest, staging ? staging_offset : range.base, source, range.base,
           range.size);
       staging_offset += range.size;
@@ -1985,23 +1986,23 @@ bool D3D12CommandProcessor::FaultCopyResolveToGuestRam(
     for (D3D12_RESOURCE_BARRIER& barrier : barriers) {
       std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
     }
-    resolve_fault_command_list_->ResourceBarrier(barrier_count, barriers);
-    if (FAILED(resolve_fault_command_list_->Close())) {
+    copy.command_list->ResourceBarrier(barrier_count, barriers);
+    if (FAILED(copy.command_list->Close())) {
       return false;
     }
     ID3D12CommandList* execute_command_lists[] = {
-        resolve_fault_command_list_.Get()};
+        copy.command_list.Get()};
     direct_queue->ExecuteCommandLists(1, execute_command_lists);
   }
-  ++resolve_fault_fence_value_;
-  if (FAILED(direct_queue->Signal(resolve_fault_fence_.Get(),
-                                  resolve_fault_fence_value_)) ||
-      FAILED(resolve_fault_fence_->SetEventOnCompletion(
-          resolve_fault_fence_value_, nullptr))) {
+  ++copy.fence_value;
+  if (FAILED(direct_queue->Signal(copy.fence.Get(),
+                                  copy.fence_value)) ||
+      FAILED(copy.fence->SetEventOnCompletion(
+          copy.fence_value, nullptr))) {
     return false;
   }
   if (staging) {
-    CopyPackedRangesToGuestRam(resolve_fault_readback_.mapped, ranges);
+    CopyPackedRangesToGuestRam(copy.readback.mapped, ranges);
   }
   return true;
 }
@@ -2036,38 +2037,46 @@ const uint8_t* D3D12CommandProcessor::AwaitStagedResolve(
              : memory_->TranslatePhysical(0);
 }
 
-bool D3D12CommandProcessor::EnsureResolveFaultReadback(uint32_t size) {
-  if (resolve_fault_readback_.resource &&
-      resolve_fault_readback_size_ >= size) {
+bool D3D12CommandProcessor::EnsureResolveFaultReadback(ResolveFaultCopy& copy,
+                                                       uint32_t size) {
+  if (copy.readback.resource &&
+      copy.readback_size >= size) {
     return true;
   }
-  ReleaseResolveFaultReadback();
+  ReleaseResolveFaultReadback(copy);
   uint32_t buffer_size = AlignReadbackBufferSize(size);
-  if (!CreateReadbackStagingBuffer(resolve_fault_readback_, buffer_size)) {
+  if (!CreateReadbackStagingBuffer(copy.readback, buffer_size)) {
     return false;
   }
-  resolve_fault_readback_size_ = buffer_size;
+  copy.readback_size = buffer_size;
   return true;
 }
 
 // Directly rather than through ReleaseWhenCompleted, which is the GPU
 // thread's, as no copy into it is in flight.
-void D3D12CommandProcessor::ReleaseResolveFaultReadback() {
-  if (resolve_fault_readback_.resource && resolve_fault_readback_.mapped) {
-    resolve_fault_readback_.resource->Unmap(0, nullptr);
+void D3D12CommandProcessor::ReleaseResolveFaultReadback(
+    ResolveFaultCopy& copy) {
+  if (copy.readback.resource && copy.readback.mapped) {
+    copy.readback.resource->Unmap(0, nullptr);
   }
-  resolve_fault_readback_.mapped = nullptr;
-  resolve_fault_readback_.resource.Reset();
-  resolve_fault_readback_size_ = 0;
+  copy.readback.mapped = nullptr;
+  copy.readback.resource.Reset();
+  copy.readback_size = 0;
 }
 
 void D3D12CommandProcessor::DestroyResolveFaultCopy() {
+  for (ResolveFaultCopy& copy : resolve_fault_copies_) {
+    DestroyResolveFaultCopy(copy);
+  }
+}
+
+void D3D12CommandProcessor::DestroyResolveFaultCopy(ResolveFaultCopy& copy) {
   // Every copy is awaited before returning, so nothing is in flight.
-  ReleaseResolveFaultReadback();
-  resolve_fault_command_list_.Reset();
-  resolve_fault_command_allocator_.Reset();
-  resolve_fault_fence_.Reset();
-  resolve_fault_fence_value_ = 0;
+  ReleaseResolveFaultReadback(copy);
+  copy.command_list.Reset();
+  copy.command_allocator.Reset();
+  copy.fence.Reset();
+  copy.fence_value = 0;
 }
 
 bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,

@@ -14,14 +14,14 @@ static int validate(const xe_resolve_owners *s) {
   uint8_t seen[XE_RESOLVE_OWNER_CAPACITY];
   uint32_t i, live=0, free_count=0, indexed=0;
   uint16_t free_id=s->free_head;
+  const retro_atomic_int_t *buckets=s->buckets[retro_atomic_load_relaxed_int(&s->generation)&1];
   memset(seen,0,sizeof(seen));
   for(i=xe_resolve_owners_next(s,0);i<XE_RESOLVE_OWNER_CAPACITY;i=xe_resolve_owners_next(s,i+1)) {
     CHECK(!seen[i]);seen[i]=1;++live;
-    CHECK(xe_resolve_owners_find_id(s,s->keys[i])==i);
-    CHECK(s->location[i]<XE_RESOLVE_OWNER_BUCKETS && s->buckets[s->location[i]]==i);
+    CHECK(xe_resolve_owners_find_id(s,xe_resolve_owners_key(s,i))==i);
   }
   for(i=0;i<XE_RESOLVE_OWNER_BUCKETS;++i) {
-    uint16_t id=s->buckets[i];
+    uint16_t id=(uint16_t)retro_atomic_load_relaxed_int(&buckets[i]);
     if(id==XE_RESOLVE_OWNER_NONE)continue;
     CHECK(id<XE_RESOLVE_OWNER_CAPACITY && seen[id]==1);
     seen[id]=2;++indexed;
@@ -57,6 +57,17 @@ static int selection(void) {
   printf("Owner age selection: %lu exact unsigned ranks plus sorted/reverse/ties/high-bit/heapsort cases pass\n",(unsigned long)cases);
   return 0;
 }
+/* What is meant for an earlier use of a row does not get to a later one. */
+static int states(xe_resolve_owners *s) {
+  xe_resolve_owner_state *row=xe_resolve_owners_get(s,77);
+  uint64_t first=xe_resolve_state_make(5,XE_RESOLVE_COPYABLE),second=xe_resolve_state_make(6,XE_RESOLVE_COPYABLE);
+  CHECK(row);xe_resolve_state_replace(row,first);
+  CHECK(xe_resolve_state_add(row,first,XE_RESOLVE_READ) && xe_resolve_state_add(row,first,XE_RESOLVE_CLIP_LAST));
+  CHECK(xe_resolve_state_load(row)==(first|XE_RESOLVE_READ|XE_RESOLVE_CLIP_LAST));
+  CHECK(xe_resolve_state_replace(row,second)==(first|XE_RESOLVE_READ|XE_RESOLVE_CLIP_LAST));
+  CHECK(!xe_resolve_state_add(row,first,XE_RESOLVE_IN_RAM) && xe_resolve_state_load(row)==second);
+  return 0;
+}
 int main(void) {
   xe_resolve_owners *s=(xe_resolve_owners*)malloc(sizeof(*s));
   uint64_t keys[4096],candidate=0;
@@ -69,9 +80,9 @@ int main(void) {
     ++candidate;
   }
   for(i=0;i<4096;++i) {
-    xe_resolve_owner_state zero;
-    memset(&zero,0,sizeof(zero));borrow[i]=xe_resolve_owners_get(s,keys[i]);CHECK(borrow[i] && !memcmp(borrow[i],&zero,sizeof(zero)));
-    borrow[i]->address=i*4096;borrow[i]->length=4096;borrow[i]->submission=UINT64_C(0xfedcba9800000000)+i;
+    borrow[i]=xe_resolve_owners_get(s,keys[i]);
+    CHECK(borrow[i] && !borrow[i]->address && !borrow[i]->length && !borrow[i]->frame && !xe_resolve_state_load(borrow[i]));
+    borrow[i]->address=i*4096;borrow[i]->length=4096;CHECK(!xe_resolve_state_replace(borrow[i],xe_resolve_state_make(UINT64_C(0xdcba9800000000)+i,XE_RESOLVE_COPYABLE)));
   }
   CHECK(validate(s)==0 && s->count==4096);
   CHECK(!xe_resolve_owners_get(s,UINT64_MAX));
@@ -80,7 +91,7 @@ int main(void) {
   CHECK(validate(s)==0);
   for(i=1;i<4096;i+=2) {
     CHECK(xe_resolve_owners_find(s,keys[i])==borrow[i]);
-    CHECK(borrow[i]->address==i*4096 && borrow[i]->submission==UINT64_C(0xfedcba9800000000)+i);
+    CHECK(borrow[i]->address==i*4096 && xe_resolve_state_submission(xe_resolve_state_load(borrow[i]))==UINT64_C(0xdcba9800000000)+i);
   }
   for(i=0;i<4096;i+=2)CHECK(xe_resolve_owners_get(s,keys[i]));
   CHECK(validate(s)==0);
@@ -96,7 +107,7 @@ int main(void) {
   }
   CHECK(validate(s)==0);xe_resolve_owners_reset(s);CHECK(validate(s)==0);
   CHECK(xe_resolve_owners_get(s,0) && xe_resolve_owners_get(s,UINT64_MAX));
-  xe_resolve_owners_clear_rearm(s);CHECK(selection()==0);
-  printf("Resolve owner C89: wrapping 4096-key collision cluster, stable borrowed rows, bounded full insert, backshift/reuse/free-list checks pass; storage=%lu bytes\n",(unsigned long)sizeof(*s));
+  CHECK(states(s)==0);CHECK(selection()==0);
+  printf("Resolve owner C89: wrapping 4096-key collision cluster, stable borrowed rows, bounded full insert, reindex/reuse/free-list checks pass; storage=%lu bytes\n",(unsigned long)sizeof(*s));
   free(s);return 0;
 }

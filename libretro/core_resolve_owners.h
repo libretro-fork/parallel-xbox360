@@ -1,6 +1,8 @@
-/* Bounded resolve-owner registry. The caller serializes all access, and must
- * finish borrowed row use before erase/reset. Hash deletion moves index links,
- * never live rows. No heap allocation or callback is used here. */
+/* Bounded resolve-owner registry. One thread, the GPU's, adds rows, changes
+ * them and lets them go. Any other may look one up at the same time and change
+ * its state, which is one word with the submission it is of in it: what was
+ * meant for a row's earlier use fails. Rows do not move, and the index is made
+ * again beside the one in use. No heap allocation or callback is used here. */
 #ifndef XE_CORE_RESOLVE_OWNERS_H
 #define XE_CORE_RESOLVE_OWNERS_H
 #include <stdint.h>
@@ -10,25 +12,60 @@
 #define XE_RESOLVE_OWNER_CAPACITY 4096
 #define XE_RESOLVE_OWNER_BUCKETS 8192
 #define XE_RESOLVE_OWNER_NONE UINT16_MAX
+/* In the low bits of a state, below the submission. */
+enum {
+  XE_RESOLVE_COPYABLE = 1,
+  XE_RESOLVE_IN_RAM = 2,
+  XE_RESOLVE_CLIP_FIRST = 4, /* only its own bytes of the first page */
+  XE_RESOLVE_CLIP_LAST = 8,
+  XE_RESOLVE_READ = 16, /* the CPU looked at it */
+  XE_RESOLVE_STATE_BITS = 8
+};
 typedef struct xe_resolve_owner_state {
-  uint32_t address, length;
-  uint64_t submission;
+  uint32_t address, length; /* the GPU thread's, as is the frame */
   uint32_t frame;
-  uint8_t copyable, in_guest_ram, rearm_pending, clip_first_page, clip_last_page;
+  retro_atomic_64_t state;
 } xe_resolve_owner_state;
+static INLINE uint64_t xe_resolve_state_make(uint64_t submission, uint32_t flags) {
+  return submission << XE_RESOLVE_STATE_BITS | flags;
+}
+static INLINE uint64_t xe_resolve_state_submission(uint64_t state) {
+  return state >> XE_RESOLVE_STATE_BITS;
+}
+static INLINE uint64_t xe_resolve_state_load(const xe_resolve_owner_state *row) {
+  return (uint64_t)retro_atomic_load_acquire_64(&row->state);
+}
+/* The GPU thread's. Returns what was there. */
+static INLINE uint64_t xe_resolve_state_replace(xe_resolve_owner_state *row, uint64_t state) {
+  return (uint64_t)retro_atomic_exchange_64(&row->state, (int64_t)state);
+}
+/* Adds flags for as long as the row is of @state's submission. 0 if it is not. */
+static INLINE int xe_resolve_state_add(xe_resolve_owner_state *row, uint64_t state, uint32_t flags) {
+  for (;;) {
+    const uint64_t now = xe_resolve_state_load(row);
+    if (xe_resolve_state_submission(now) != xe_resolve_state_submission(state)) return 0;
+    if ((now & flags) == flags ||
+        retro_atomic_cas_64(&row->state, (int64_t)now, (int64_t)(now | flags))) return 1;
+  }
+}
 typedef struct xe_resolve_owners {
   xe_resolve_owner_state rows[XE_RESOLVE_OWNER_CAPACITY];
-  uint64_t keys[XE_RESOLVE_OWNER_CAPACITY];
+  retro_atomic_64_t keys[XE_RESOLVE_OWNER_CAPACITY];
   uint64_t occupied[XE_RESOLVE_OWNER_CAPACITY / 64];
-  uint16_t buckets[XE_RESOLVE_OWNER_BUCKETS];
-  uint16_t location[XE_RESOLVE_OWNER_CAPACITY], next_free[XE_RESOLVE_OWNER_CAPACITY];
+  retro_atomic_int_t buckets[2][XE_RESOLVE_OWNER_BUCKETS];
+  retro_atomic_int_t generation; /* which of the two, and how often it changed */
+  uint16_t next_free[XE_RESOLVE_OWNER_CAPACITY];
   uint32_t ages[XE_RESOLVE_OWNER_CAPACITY];
   uint32_t count;
   uint16_t free_head;
 } xe_resolve_owners;
 static INLINE void xe_resolve_owners_reset(xe_resolve_owners *s) {
   uint32_t i;
-  memset(s->buckets, 0xff, sizeof(s->buckets));
+  for (i = 0; i < XE_RESOLVE_OWNER_BUCKETS; ++i) {
+    retro_atomic_int_init(&s->buckets[0][i], XE_RESOLVE_OWNER_NONE);
+    retro_atomic_int_init(&s->buckets[1][i], XE_RESOLVE_OWNER_NONE);
+  }
+  retro_atomic_int_init(&s->generation, 0);
   memset(s->occupied, 0, sizeof(s->occupied));
   for (i = 0; i + 1 < XE_RESOLVE_OWNER_CAPACITY; ++i) s->next_free[i] = (uint16_t)(i + 1);
   s->next_free[XE_RESOLVE_OWNER_CAPACITY - 1] = XE_RESOLVE_OWNER_NONE;
@@ -38,14 +75,33 @@ static INLINE uint32_t xe_resolve_owner_bucket(uint64_t key) {
   key ^= key >> 32; key *= UINT64_C(0xd6e8feb86659fd93); key ^= key >> 32;
   return (uint32_t)key & (XE_RESOLVE_OWNER_BUCKETS - 1);
 }
-static INLINE uint16_t xe_resolve_owners_find_id(const xe_resolve_owners *s, uint64_t key) {
-  uint32_t bucket = xe_resolve_owner_bucket(key);
-  uint16_t id;
-  while ((id = s->buckets[bucket]) != XE_RESOLVE_OWNER_NONE) {
-    if (s->keys[id] == key) return id;
+static INLINE uint64_t xe_resolve_owners_key(const xe_resolve_owners *s, uint32_t id) {
+  return (uint64_t)retro_atomic_load_acquire_64(&s->keys[id]);
+}
+/* Where @key is or would go in an index, which is at most half full. One that
+ * is being made again under the reader can lack empty ones, hence the count. */
+static INLINE uint32_t xe_resolve_owners_bucket(const xe_resolve_owners *s,
+    const retro_atomic_int_t *buckets, uint64_t key, uint16_t *id) {
+  uint32_t bucket = xe_resolve_owner_bucket(key), tries = XE_RESOLVE_OWNER_BUCKETS;
+  do {
+    *id = (uint16_t)retro_atomic_load_acquire_int(&buckets[bucket]);
+    if (*id == XE_RESOLVE_OWNER_NONE || xe_resolve_owners_key(s, *id) == key) return bucket;
     bucket = (bucket + 1) & (XE_RESOLVE_OWNER_BUCKETS - 1);
+  } while (--tries);
+  *id = XE_RESOLVE_OWNER_NONE;
+  return bucket;
+}
+/* Any thread. */
+static INLINE uint16_t xe_resolve_owners_find_id(const xe_resolve_owners *s, uint64_t key) {
+  int generation = retro_atomic_load_acquire_int(&s->generation);
+  for (;;) {
+    uint16_t id;
+    int now;
+    xe_resolve_owners_bucket(s, s->buckets[generation & 1], key, &id);
+    now = retro_atomic_load_acquire_int(&s->generation);
+    if (id != XE_RESOLVE_OWNER_NONE || now == generation) return id;
+    generation = now;
   }
-  return XE_RESOLVE_OWNER_NONE;
 }
 static INLINE xe_resolve_owner_state *xe_resolve_owners_find(xe_resolve_owners *s, uint64_t key) {
   uint16_t id = xe_resolve_owners_find_id(s, key);
@@ -53,38 +109,45 @@ static INLINE xe_resolve_owner_state *xe_resolve_owners_find(xe_resolve_owners *
 }
 /* Existing rows retain their address and contents. New rows start zeroed. */
 static INLINE xe_resolve_owner_state *xe_resolve_owners_get(xe_resolve_owners *s, uint64_t key) {
-  uint32_t bucket = xe_resolve_owner_bucket(key);
+  retro_atomic_int_t *const buckets =
+      s->buckets[retro_atomic_load_relaxed_int(&s->generation) & 1];
   uint16_t id;
-  while ((id = s->buckets[bucket]) != XE_RESOLVE_OWNER_NONE) {
-    if (s->keys[id] == key) return s->rows + id;
-    bucket = (bucket + 1) & (XE_RESOLVE_OWNER_BUCKETS - 1);
-  }
+  const uint32_t bucket = xe_resolve_owners_bucket(s, buckets, key, &id);
+  if (id != XE_RESOLVE_OWNER_NONE) return s->rows + id;
   id = s->free_head;
   if (id == XE_RESOLVE_OWNER_NONE) return NULL;
   s->free_head = s->next_free[id];
-  s->buckets[bucket] = id; s->location[id] = (uint16_t)bucket; s->keys[id] = key;
   s->occupied[id >> 6] |= UINT64_C(1) << (id & 63); ++s->count;
-  memset(s->rows + id, 0, sizeof(s->rows[id]));
+  s->rows[id].address = s->rows[id].length = s->rows[id].frame = 0;
+  xe_resolve_state_replace(s->rows + id, 0);
+  retro_atomic_store_release_64(&s->keys[id], (int64_t)key);
+  retro_atomic_store_release_int(&buckets[bucket], id);
   return s->rows + id;
 }
-/* Backshift keeps searches bounded by an empty bucket without tombstones.
- * A half-full index always has empties, even with adversarial collisions. */
-static INLINE void xe_resolve_owners_erase(xe_resolve_owners *s, uint32_t id) {
-  uint32_t hole, scan;
-  const uint32_t mask = XE_RESOLVE_OWNER_BUCKETS - 1;
-  if (id >= XE_RESOLVE_OWNER_CAPACITY || !(s->occupied[id >> 6] & (UINT64_C(1) << (id & 63)))) return;
-  hole = s->location[id]; scan = (hole + 1) & mask;
-  while (s->buckets[scan] != XE_RESOLVE_OWNER_NONE) {
-    uint16_t moving = s->buckets[scan];
-    uint32_t home = xe_resolve_owner_bucket(s->keys[moving]);
-    if (((scan - home) & mask) >= ((scan - hole) & mask)) {
-      s->buckets[hole] = moving; s->location[moving] = (uint16_t)hole; hole = scan;
-    }
-    scan = (scan + 1) & mask;
-  }
-  s->buckets[hole] = XE_RESOLVE_OWNER_NONE;
+static INLINE uint32_t xe_resolve_owners_next(const xe_resolve_owners *s, uint32_t first);
+/* Takes rows out, which the index has until it is made again. */
+static INLINE void xe_resolve_owners_drop(xe_resolve_owners *s, uint32_t id) {
   s->occupied[id >> 6] &= ~(UINT64_C(1) << (id & 63));
   s->next_free[id] = s->free_head; s->free_head = (uint16_t)id; --s->count;
+}
+static INLINE void xe_resolve_owners_reindex(xe_resolve_owners *s) {
+  const int generation = retro_atomic_load_relaxed_int(&s->generation) + 1;
+  retro_atomic_int_t *const buckets = s->buckets[generation & 1];
+  uint32_t i;
+  for (i = 0; i < XE_RESOLVE_OWNER_BUCKETS; ++i)
+    retro_atomic_store_relaxed_int(&buckets[i], XE_RESOLVE_OWNER_NONE);
+  for (i = xe_resolve_owners_next(s, 0); i < XE_RESOLVE_OWNER_CAPACITY; i = xe_resolve_owners_next(s, i + 1)) {
+    uint32_t bucket = xe_resolve_owner_bucket(xe_resolve_owners_key(s, i));
+    while (retro_atomic_load_relaxed_int(&buckets[bucket]) != XE_RESOLVE_OWNER_NONE)
+      bucket = (bucket + 1) & (XE_RESOLVE_OWNER_BUCKETS - 1);
+    retro_atomic_store_release_int(&buckets[bucket], (int)i);
+  }
+  retro_atomic_exchange_int(&s->generation, generation);
+}
+static INLINE void xe_resolve_owners_erase(xe_resolve_owners *s, uint32_t id) {
+  if (id >= XE_RESOLVE_OWNER_CAPACITY || !(s->occupied[id >> 6] & (UINT64_C(1) << (id & 63)))) return;
+  xe_resolve_owners_drop(s, id);
+  xe_resolve_owners_reindex(s);
 }
 /* Borrow live row IDs in ascending storage order. Erase may change index links
  * but does not move any other row or disturb this iteration order. */
@@ -154,19 +217,17 @@ static INLINE void xe_resolve_owners_prune(xe_resolve_owners *s,
     const xe_resolve_owner_state *row = s->rows + id;
     uint32_t first, last;
     if (!xe_resolve_page_window(row->address, row->length, &first, &last) ||
-        row->in_guest_ram || (xe_resolve_owner_load(pages, first) != s->keys[id] &&
-                             xe_resolve_owner_load(pages, last) != s->keys[id])) xe_resolve_owners_erase(s, id);
+        (xe_resolve_state_load(row) & XE_RESOLVE_IN_RAM) ||
+        (xe_resolve_owner_load(pages, first) != xe_resolve_owners_key(s, id) &&
+         xe_resolve_owner_load(pages, last) != xe_resolve_owners_key(s, id))) xe_resolve_owners_drop(s, id);
   }
-  if (s->count < XE_RESOLVE_OWNER_CAPACITY) return;
+  if (s->count < XE_RESOLVE_OWNER_CAPACITY) { xe_resolve_owners_reindex(s); return; }
   for (id = xe_resolve_owners_next(s, 0); id < XE_RESOLVE_OWNER_CAPACITY; id = xe_resolve_owners_next(s, id + 1))
     s->ages[count++] = frame - s->rows[id].frame;
   min_age = xe_resolve_age_select(s->ages, count, count * 3 / 4);
   for (id = xe_resolve_owners_next(s, 0); id < XE_RESOLVE_OWNER_CAPACITY; id = xe_resolve_owners_next(s, id + 1))
-    if (frame - s->rows[id].frame >= min_age) xe_resolve_owners_erase(s, id);
-}
-static INLINE void xe_resolve_owners_clear_rearm(xe_resolve_owners *s) {
-  uint32_t id;
-  for (id = xe_resolve_owners_next(s, 0); id < XE_RESOLVE_OWNER_CAPACITY; id = xe_resolve_owners_next(s, id + 1)) s->rows[id].rearm_pending = 0;
+    if (frame - s->rows[id].frame >= min_age) xe_resolve_owners_drop(s, id);
+  xe_resolve_owners_reindex(s);
 }
 #ifdef __cplusplus
 struct xe_resolve_owners_storage : xe_resolve_owners {

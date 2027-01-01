@@ -26,7 +26,7 @@ static unsigned drain(int interleave) {
   for(i=0;i<XE_MEMEXPORT_PAGE_COUNT;++i) any|=expected[old][i];
   if(!any) { CHECK(!xe_resolve_rearm_begin(&state,&cursor)); return 0; }
   CHECK(xe_resolve_rearm_begin(&state,&cursor));pending^=1;
-  CHECK(cursor.words==state.borrowed->words);
+  CHECK(cursor.words==state.taken.words);
   memset(&rejected,0xa3,sizeof(rejected));
   CHECK(!xe_resolve_rearm_begin(&state,&rejected));
   while(xe_memexport_next(&cursor,&run)) {
@@ -39,7 +39,7 @@ static unsigned drain(int interleave) {
   }
   for(i=0;i<XE_MEMEXPORT_PAGE_COUNT;++i) CHECK(!expected[old][i]);
   xe_resolve_rearm_finish(&state); CHECK(!state.borrowed);
-  for(i=0;i<XE_MEMEXPORT_PAGE_COUNT/64;++i) CHECK(!state.maps[old].words[i]);
+  for(i=0;i<XE_MEMEXPORT_PAGE_COUNT/64;++i) CHECK(!state.taken.words[i]);
   xe_resolve_rearm_finish(&state); /* Idempotent when no batch is borrowed. */
   return count;
 }
@@ -77,8 +77,10 @@ static void aliases(void) {
     uint32_t host_offset=alias==2?4096:0;
     memset(host_old,0,sizeof(host_old));memset(host_new,0,sizeof(host_new));
     for(i=0;i<4096;++i)alias_mark(host_old,raw[i].base,raw[i].size,offsets[alias],sizes[alias],host_offset,shift);
-    CHECK(xe_memexport_window(state.pending,0,XE_MEMEXPORT_BUFFER_SIZE,&cursor));
+    CHECK(xe_resolve_rearm_begin(&state,&cursor));
     while(xe_memexport_next(&cursor,&run))alias_mark(host_new,run.base,run.size,offsets[alias],sizes[alias],host_offset,shift);
+    xe_resolve_rearm_finish(&state);
+    for(i=0;i<4096;++i)CHECK(xe_resolve_rearm_mark(&state,raw[i].base,raw[i].size));
     CHECK(!memcmp(host_old,host_new,sizeof(host_old)));
   }
   drain(0);
