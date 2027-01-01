@@ -986,7 +986,7 @@ int Emulator::OnFaultThunk(xe_host_fault* fault, void* data) {
     // dead entry gates every other cooperative waiter on that object.
     kernel::XObject::AbandonCooperativeWait(self);
     auto* scheduler = self->kernel_state()->guest_scheduler();
-    scheduler->ForgetThread(self);
+    scheduler->ForgetCurrentThread();
     while (true) {
       scheduler->YieldToScheduler();  // never returns
     }

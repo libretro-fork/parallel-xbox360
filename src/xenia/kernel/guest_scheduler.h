@@ -15,13 +15,15 @@
 #include "libretro/core_address_table.h"
 #include "libretro/core_call_lane.h"
 #include "libretro/core_call_ring.h"
+#include "libretro/core_lent_pointer.h"
 #include "libretro/core_ready_list.h"
+#include "libretro/core_thread_mail.h"
 #include "libretro/core_pointer_pool.h"
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <memory>
-#include <mutex>
+#include <mutex>  // call_once
 #include <new>
 #include <type_traits>
 #include <utility>
@@ -45,8 +47,12 @@ class XThread;
 // at yield points (waits, delays,
 // NtYieldExecution, exit) and at JIT safepoints, which test a per-context
 // preempt flag raised by the watchdog on slice expiry, by a priority
-// preemption or by a wake. A single lock guards every per-CPU queue and is
-// never held across a fiber switch.
+// preemption or by a wake.
+//
+// There is no lock. A CPU's queues, and the threads in them, are its dispatch
+// thread's alone, and everybody else leaves word in the CPU's mailbox
+// (libretro/core_thread_mail.h), which the dispatch thread looks into whenever
+// it picks a fiber.
 class GuestScheduler {
  public:
   explicit GuestScheduler(KernelState* kernel_state);
@@ -86,17 +92,15 @@ class GuestScheduler {
   // Off the fiber path it yields (or briefly sleeps) the host thread.
   static void SpinYield(uint32_t host_sleep_ms = 0);
 
-  // Pokes every dispatch thread with a blocked waiter so it re-polls now rather
-  // than waiting out the backoff, flagging its running fiber to yield at the
-  // next safepoint. Call after signaling a host primitive a cooperative wait
-  // polls. Coarse, it does not track which object was signaled, and the
-  // backoff remains a backstop so a missed wake only adds latency.
-  void WakeAll();
+  // Has the CPUs with a parked waiter of |object| re-poll now, flagging the
+  // running fiber to yield at the next safepoint if a waiter outranks it. Call
+  // after signaling a host primitive a cooperative wait polls. Untracked waits
+  // (9+ object sets) poll on the backoff cadence, which remains the backstop
+  // throughout.
+  void WakeForSignal(XObject* object);
 
-  // Targeted WakeAll: pokes only the CPUs hosting a blocked waiter of
-  // |object|. Untracked waits (9+ object sets) poll on the backoff cadence,
-  // which remains the backstop throughout.
-  void WakeForSignal(const XObject* object);
+  // Likewise for the CPU of |thread|, after an APC was queued to it.
+  void WakeForApc(XThread* thread);
 
   // Whether an offloaded call may overlap the others. Set from the device, see
   // vfs::Device::supports_concurrent_io.
@@ -217,11 +221,9 @@ class GuestScheduler {
   // final YieldToScheduler().
   void NotifyThreadExited(XThread* thread);
 
-  // Detaches |thread| from every ready, blocked and suspended queue, and drops
-  // any per-CPU pointer to it. Used by a crashed fiber detaching itself so a
-  // dispatcher can't reach it again. Returns true if the thread may then be
-  // freed, meaning nothing is standing on its fiber stack.
-  bool ForgetThread(XThread* thread);
+  // Detaches the calling fiber, which crashed, so that it is never dispatched
+  // again. It has to yield after this.
+  void ForgetCurrentThread();
 
   // Handles a fiber-backed thread terminated from another host thread. Returns
   // true if the caller may reclaim it now, nothing will ever stand on its
@@ -249,71 +251,97 @@ class GuestScheduler {
   // the preemption accuracy is worth on a mobile SoC.
   static constexpr uint64_t kMinWatchdogPeriodUs = 250;
 
+  // What a CPU is asked to do with a thread that it has, as bits.
+  enum Wanted : int {
+    kWantedArrived = 1,     // from another CPU, to be run on this one
+    kWantedReady = 2,       // run it, if nothing keeps it from that
+    kWantedResumed = 4,     // its suspend count is 0
+    kWantedPriority = 8,    // it has another
+    kWantedAffinity = 16,   // it has another CPU
+    kWantedTerminate = 32,  // run it for it to end
+  };
+
   // Per-CPU dispatch state, each driven by its own host thread. Ready and
   // blocked fibers are intrusive FIFOs linked through
-  // XThread::scheduler_links().link (a thread is in at most one list).
+  // XThread::scheduler_links().link (a thread is in at most one list). What is
+  // not atomic is that host thread's alone.
   struct Cpu {
-    // Ready fibers by priority level. The summary is also read without lock_.
+    Cpu() { xe_lent_pointer_init(&current_thread); }
+    // Ready fibers by priority level. Any thread may look at the summary.
     xe_ready_queue ready = {};
-    // The fiber currently running on this CPU, for the preemption check.
-    XThread* current_thread = nullptr;
-    // Set under lock_ by a voluntary yield, so the next DequeueReady prefers
-    // any other ready thread over the yielder, even a lower-priority one.
+    // The fiber running on this CPU, which others look at to have it yield.
+    xe_lent_pointer current_thread;
+    // Set by a voluntary yield, so the next DequeueReady prefers any other
+    // ready thread over the yielder, even a lower-priority one.
     XThread* yield_to_other = nullptr;
     xe_ready_list blocked = {};
     xe_ready_list suspended = {};
-    XThread* exited_thread = nullptr;
+    // Ended, and maybe still looked at by somebody who wanted them to yield.
+    xe_ready_list exited = {};
     std::unique_ptr<xe::threading::Thread> host_thread;
     std::unique_ptr<xe::threading::Fiber> idle_fiber;
     xe::threading::Event ready_event{false, false};
-    // Hint read lock-free by WakeAll so it only wakes CPUs with a parked
-    // waiter. A stale value costs a spurious wake or one backoff interval.
-    std::atomic<bool> has_blocked{false};
     // Raw-tick end of the running fiber's slice, stamped by SwitchTo and
-    // compared by the watchdog. Guarded by lock_.
-    uint64_t quantum_deadline_tick = 0;
+    // compared by the watchdog.
+    std::atomic<uint64_t> quantum_deadline_tick{0};
     // Makes RunLoop re-poll blocked waiters now instead of on the backoff
-    // timer. Set by WakeAll, consumed lock-free by RunLoop.
+    // timer. Set by wakers, consumed by RunLoop.
     std::atomic<bool> repoll_now{false};
     // True while RunLoop sleeps in a ready_event wait. Wakers skip the
-    // SetEvent syscall otherwise, a busy dispatch thread re-checks its queues
-    // anyway. RunLoop re-checks them after setting this, so a wake that only
-    // saw it false is never slept through.
+    // SetEvent syscall otherwise, a busy dispatch thread looks again anyway.
+    // RunLoop looks once more after setting this, so a wake that only saw it
+    // false is never slept through.
     std::atomic<bool> parked{false};
+    // Has RunLoop log what its fibers wait for.
+    std::atomic<bool> report_wanted{false};
     // Counts fiber dispatches on this CPU, so a yielder can tell whether
     // anything else ran before it resumed.
     std::atomic<uint64_t> switch_seq{0};
-    // Raw-tick end of an open background-scheduling window, 0 if none. While
-    // set, DequeueReady prefers the low priority band. Guarded by lock_.
-    uint64_t background_until_tick = 0;
+    // Raw-tick end of an open background-scheduling window. Until then
+    // DequeueReady prefers the low priority band.
+    std::atomic<uint64_t> background_until_tick{0};
     // Earliest raw tick a new window may open, so the duty cycle stays put
-    // however often the vblank hook fires. Guarded by lock_.
-    uint64_t background_next_tick = 0;
-    // Absolute host ms of the next forced full re-poll. Guarded by lock_.
+    // however often the vblank hook fires.
+    std::atomic<uint64_t> background_next_tick{0};
+    // Absolute host ms of the next forced full re-poll.
     uint64_t next_force_repoll_ms = 0;
     // Absolute host ms of the next timed re-poll: the earliest gated
     // deadline, the poll cadence while ungated or alertable waiters are
-    // parked, or the backstop. Written only by this CPU's dispatch thread,
-    // which also reads it to size the idle sleep. 0 = due now.
+    // parked, or the backstop. 0 = due now.
     uint64_t next_timed_repoll_ms = 0;
-    // Highest blocked-fiber priority, so WakeAll only preempts a runner a
-    // waiter could outrank. Raised on block, recomputed by RereadyBlocked.
-    // Guarded by lock_.
-    int max_blocked_prio = -1;
   };
 
   // The dispatch thread a thread is pinned to by its guest current_cpu.
   int CpuOf(XThread* thread) const;
 
-  // |yield_to_other| marks the thread as that CPU's yielder as it is linked.
-  void EnqueueReady(XThread* thread, int cpu_index,
-                    bool yield_to_other = false);
+  // Leaves word with the CPU that has |thread|, or does it here on that CPU.
+  void Ask(XThread* thread, int wanted);
+  // Gives |thread|, in no list, to another CPU, where it gets ready.
+  void MoveTo(XThread* thread, int cpu_index);
+  // Does what the calling dispatch thread's CPU was asked.
+  void OpenMail(int cpu_index);
+  void DoWanted(int cpu_index, XThread* thread, int wanted);
+  // Wakes a dispatch thread that sleeps. After what it is woken for.
+  void WakeCpu(int cpu_index);
+  // Calls |fn| with the thread whose fiber runs on a CPU, if there is one. It
+  // is not freed meanwhile.
+  template <typename Fn>
+  void WithCurrent(int cpu_index, Fn&& fn);
+  // Has that fiber yield at its next safepoint if this outranks it.
+  void PreemptForPriority(int cpu_index, int priority);
+
+  // All of these are for the CPU's own dispatch thread.
+  // Queues |thread|, in no list, on the CPU it is pinned to.
+  void MakeReady(int cpu_index, XThread* thread);
   XThread* DequeueReady(int cpu_index);
   void SwitchTo(XThread* next);
   void RereadyBlocked(int cpu_index);
+  void ReclaimExited(int cpu_index);
+  void LeaveBlocked(int cpu_index, XThread* thread);
   // Parks a thread whose suspend count is nonzero until Resume drops it.
   // Returns false if the count already reached zero, meaning run it instead.
   bool ParkSuspended(XThread* thread, int cpu_index);
+  void ReportCpu(int cpu_index);
   void RunLoop(int cpu_index);
   // Raises preempt_requested on any CPU whose running fiber outlived its
   // slice, since a dispatch thread cannot tick while it runs a fiber.
@@ -340,12 +368,9 @@ class GuestScheduler {
   static void DropLane(void* context);
   // Runs the next in it. False if that was the last.
   bool RunNextInLane(CallLane* lane);
-  // Takes |thread| out of the ready, blocked or suspended list it is in.
-  void UnlinkLocked(XThread* thread);
-  // Links a thread into a CPU's ready list at its priority level, sets the
-  // summary bit, and preempts the CPU's running fiber if outranked. Caller
-  // holds lock_ and has set links.queued and links.cpu.
-  void LinkReadyLocked(Cpu& cpu, XThread* thread, bool at_head);
+  // Links a thread into a CPU's ready list at its priority level, and flags the
+  // CPU's running fiber if outranked.
+  void LinkReady(Cpu& cpu, XThread* thread, bool at_head);
   // Out-of-line so the yield fast path stays a single relaxed bool load.
   void ReportGlobalLockHazard();
 
@@ -370,16 +395,14 @@ class GuestScheduler {
   bool no_progress_reported_ = false;
   void ReportNoProgress();
 
-  // Watchdog-only stall detection state, touched under lock_.
+  // Watchdog-only stall detection state.
   static constexpr uint32_t kStallReportTicks = 2000;  // ~2 s at a 1 ms period
   uint64_t stall_last_seq_[kMaxCpus] = {};
   uint32_t stall_ticks_[kMaxCpus] = {};
   bool stall_reported_[kMaxCpus] = {};
 
-  // Guards every CPU's ready and blocked lists. Never held across a fiber
-  // switch.
-  std::mutex lock_;
   Cpu cpus_[kMaxCpus];
+  xe_mailbox mailboxes_[kMaxCpus];
 
   // A fiber yielding while it holds the recursive global lock lets a
   // co-resident fiber re-enter it, silently breaking mutual exclusion. Each

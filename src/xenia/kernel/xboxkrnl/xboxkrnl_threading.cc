@@ -1503,7 +1503,7 @@ uint32_t xeInsertQueueApcAndWake(XThread* thread, XAPC* apc, uint32_t arg1,
   if (thread->thread()) {
     thread->thread()->InterruptAlertableWait();
   } else {
-    context->kernel_state->guest_scheduler()->WakeAll();
+    context->kernel_state->guest_scheduler()->WakeForApc(thread);
   }
   return 1;
 }

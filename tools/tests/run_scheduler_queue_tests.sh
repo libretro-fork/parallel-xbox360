@@ -25,7 +25,7 @@ for san in ${SANITIZER:--fsanitize=address,undefined -fsanitize=thread}; do
     objects="$objects $object"
   done
   for name in core_waitable core_host_thread core_dpc_queue core_timer_queue core_call_ring \
-      core_kernel_queues core_fiber_stack; do
+      core_kernel_queues core_thread_mail core_fiber_stack; do
     more=
     case $name in
       core_dpc_queue) more=libretro/$name.c ;;

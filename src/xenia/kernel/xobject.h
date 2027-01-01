@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "libretro/core_handle_table.h"
+#include "libretro/core_wait_watch.h"
 #include "libretro/core_waiter_queue.h"
 #include "xenia/base/threading.h"
 #include "xenia/kernel/kernel.h"
@@ -339,6 +340,8 @@ class XObject {
   uint32_t cooperative_signal_epoch() const {
     return static_cast<uint32_t>(retro_atomic_load_acquire_int(&cooperative_signal_epoch_));
   }
+  // Which CPUs have parked waiters of this. Written by GuestScheduler.
+  xe_wait_watch* wait_watch() { return &wait_watch_; }
   // Bumps the epoch, then wakes the dispatch threads. Call after the host
   // primitive is signaled, never before.
   void WakeCooperativeWaiters();
@@ -392,6 +395,7 @@ class XObject {
   retro_atomic_int_t priority_increment_{0};
 
   retro_atomic_int_t cooperative_signal_epoch_{0};
+  xe_wait_watch wait_watch_ = {};
 
   // Host objects are persisted through resets/etc.
   bool host_object_ = false;

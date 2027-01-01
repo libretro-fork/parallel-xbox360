@@ -12,10 +12,10 @@
 
 #include <atomic>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <vector>
 
+#include "libretro/core_thread_mail.h"
 #include "libretro/core_ready_list.h"
 #include "xenia/base/mutex.h"
 #if XE_PLATFORM_WIN32
@@ -703,22 +703,26 @@ class XThread : public XObject, public cpu::Thread {
   // touched under its lock. Embedding them here keeps the queue operations
   // allocation-free. A thread is in at most one of the ready or blocked lists.
   struct SchedulerLinks {
+    explicit SchedulerLinks(XThread* thread) {
+      link.item = thread;
+      xe_thread_mail_init(&mail, thread);
+    }
+    // What other threads ask of it, and the CPU that has it. Everything below
+    // that is not atomic is for that CPU's dispatch thread alone.
+    xe_thread_mail mail;
     xe_ready_link link = {};        // in the ready, blocked or suspended list
-    int cpu = -1;                   // CPU owning the list we are on
     int queued_prio = 0;     // priority level of the ready list we are on
     bool queued = false;     // in the ready list
     bool blocked = false;    // parked in the blocked (waiting) list
     bool suspended = false;  // parked with a nonzero suspend count
     bool running = false;    // executing on a dispatch thread
-    // Slice cut short by a ready higher-priority thread that took the CPU,
-    // matching X_KTHREAD::was_preempted. Not set speculatively - see
-    // repoll_preempt.
-    bool preempted = false;
-    // Bumped to a safepoint so its CPU can re-poll for a blocked waiter that
-    // outranks it. That waiter may not wake, so nothing has displaced this
-    // thread and no quantum is charged.
-    bool repoll_preempt = false;
-    bool has_run = false;  // diagnostic: dispatched at least once
+    bool gone = false;       // ended or crashed, and never to run again
+    bool has_run = false;    // diagnostic: dispatched at least once
+    // Set from any thread to bring it to a safepoint for a ready thread that
+    // outranks it, matching X_KTHREAD::was_preempted, or so that its CPU
+    // re-polls for a blocked one that does. That waiter may not wake, but no
+    // quantum is charged for either.
+    std::atomic<bool> bumped{false};
     // Consecutive involuntary preemptions with no wait or voluntary yield in
     // between. A spinning fiber has no other exit, so this separates one from
     // a thread that is merely running long.
@@ -734,9 +738,14 @@ class XThread : public XObject, public cpu::Thread {
     // headers behind it, out of the kernel headers.
     void* profiler_log = nullptr;
     // Re-poll gating, written by BlockCurrentThread, read by RereadyBlocked.
+    // The objects whose watches count this thread while it is parked, where the
+    // waiting frame keeps them alive.
+    XObject* watched[8] = {};
+    uint8_t watched_count = 0;
     bool wait_gated = false;        // skip re-polls until something below fires
     bool wait_alertable = false;    // also re-poll on a pending user APC
-    uint32_t wait_epoch = 0;        // object epoch sampled before the last poll
+    // Summed epoch of |watched|, sampled before the last poll.
+    uint32_t wait_epoch = 0;
     uint64_t wait_deadline_ms = 0;  // absolute host uptime, 0 = none
     // Also re-poll on a deliverable kernel APC.
     bool wait_interruptible = true;
@@ -746,10 +755,8 @@ class XThread : public XObject, public cpu::Thread {
     uint8_t wait_kind = 0;  // CooperativeWaitKind
     uint8_t wait_handle_count = 0;
     uint32_t wait_handles[8] = {};
-    // Objects of a multi-wait, for re-poll gating. Only read while the fiber is
-    // parked, where the waiting frame keeps them alive - the same lifetime the
-    // single-object cooperative_wait_object() already relies on. Zero when the
-    // set was too large to track, which just means no gating.
+    // Objects of a multi-wait, for re-poll gating. Zero when the set was too
+    // large to track, which just means no gating.
     XObject* wait_gate_objects[8] = {};
     uint8_t wait_gate_count = 0;
 
@@ -851,7 +858,7 @@ class XThread : public XObject, public cpu::Thread {
   std::unique_ptr<xe::threading::Fiber> fiber_;
   xe::threading::Fiber* active_fiber_ = nullptr;
   std::unique_ptr<UserMode> user_mode_;
-  SchedulerLinks scheduler_links_{{nullptr, nullptr, this}};
+  SchedulerLinks scheduler_links_{this};
   // Set by the first ReclaimExited so both terminal paths reclaim once.
   std::atomic<bool> self_reference_dropped_{false};
   // Owned by XObject::Enter/LeaveCooperativeWait.

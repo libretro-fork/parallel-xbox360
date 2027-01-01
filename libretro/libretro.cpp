@@ -30,7 +30,6 @@
 #include <rthreads/retro_eventcount.h>
 #include <condition_variable>
 #include <memory>
-#include <mutex>
 #include <thread>
 
 #include "libretro.h"
@@ -1898,12 +1897,10 @@ static int64_t steady_ms(void) {
     return (int64_t)xe_clock_ms();
 }
 
-static std::mutex s_pause_state_mutex;
+static retro_atomic_int_t s_pause_wanted;
+static retro_atomic_int_t s_pause_asked;
 
-static void guest_set_paused(bool paused) {
-    // One at a time: the watchdog pausing and retro_run resuming must not
-    // land in the scheduler in the opposite order
-    std::lock_guard<std::mutex> lock(s_pause_state_mutex);
+static void guest_apply_paused(bool paused) {
     if ((retro_atomic_exchange_int(&s_guest_paused, paused) != 0) == paused)
         return;
     // Restore guest time before waking dispatch workers. Freeze it only after
@@ -1914,6 +1911,19 @@ static void guest_set_paused(bool paused) {
         xenia_emulator->kernel_state()->guest_scheduler()->SetPaused(paused);
     if (paused) xe_guest_clock_pause(1);
     xenia_log(RETRO_LOG_INFO, "%s\n", paused ? "paused (no retro_run for 100 ms)" : "resumed");
+}
+
+static void guest_set_paused(bool paused) {
+    // One at a time: the watchdog pausing and retro_run resuming must not
+    // land in the scheduler in the opposite order. Who comes while the other is
+    // at it leaves it to him, and the last that was wanted is what it ends with
+    int asked = 1;
+    retro_atomic_store_release_int(&s_pause_wanted, paused);
+    if (retro_atomic_fetch_add_int(&s_pause_asked, 1) != 0) return;
+    do {
+        asked = retro_atomic_load_acquire_int(&s_pause_asked);
+        guest_apply_paused(retro_atomic_load_acquire_int(&s_pause_wanted) != 0);
+    } while (retro_atomic_fetch_sub_int(&s_pause_asked, asked) != asked);
 }
 
 enum { PAUSE_AFTER_MS = 100 };

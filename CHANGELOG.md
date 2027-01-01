@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The guest's scheduler has no lock. Each processor's queues are its own dispatch thread's, and other threads leave word for it in a mailbox (`libretro/core_thread_mail.h`). It was one lock for all six processors, taken for every switch, wait and signal, by the title's threads, timers, I/O workers and the frontend.
+  - A signal wakes the processors whose threads wait for that object, by what the object has of them (`core_wait_watch.h`). It went through every waiting thread of every processor for that before.
+  - A procedure call for one thread wakes that thread's processor and not all of them.
+  - A yield that was asked for just as a thread got to run is not lost until the watchdog looks, up to a millisecond later. That could be a pause, an end or a thread with a higher priority.
+  - The report on a title that makes no progress is written by each processor about its own threads.
+- `retro_run` does not wait for the thread that pauses the title.
 - The locks of the kernel's timers, completion ports, files, waiters, drives and segment arrays are gone, and those of the audio clients, the fibers' stacks, the translators and the timer queue. What is in place of them is in C89: `core_call_lane.h`, `core_waiter_queue.h`, `core_drive_time.h`, `core_fiber_stack.h`, `core_segment_pages.h` and `core_apu_clients.h`.
   - A title that set a timer with a DPC for one processor and closed or took back that timer as it came due could stop for good: who waited for the timer had the lock that the timer needed. It takes none now, and a finished file request wakes who waits for it without one as well.
   - A thread that waits for a timer, a file or a completion port is woken when there is something for it. Its processor looked every millisecond before. For a completion port all processors were woken for each entry, and a wait for one is now ended by a kernel APC and by a terminate like any other.

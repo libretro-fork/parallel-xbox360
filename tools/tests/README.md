@@ -482,6 +482,9 @@ thread of the system's that is in a delay and in a wait. Group 15 has a completi
 with several threads that put entries in it and take them, and a file whose requests
 have to be done in the order they were made. In group 16 a timer that queues a DPC is
 taken back as it comes due, by who has the kernel's lock, and by several threads at once.
+Group 17 has 18 threads on all processors signal each other while three of the host's
+stop them and give them other priorities and processors, and ends threads that wait, run,
+are stopped and were not started.
 
 `run_guest_music_tests.sh` and `.cmd` send the music player's messages as a title
 does, with silent songs and a sound device that takes blocks when it is let: lists,
@@ -1624,6 +1627,10 @@ It tests all lengths below 1024, unaligned input and additional lengths through
 Git into the test output directory and is absent from production. These are byte-compatibility
 checks, not gameplay or throughput measurements.
 
+
+`core_thread_mail_test.c`, run there too, has threads go from processor to processor
+while others ask things of them, a signal and a wait begin at the same time, and somebody
+look behind a pointer that is taken back.
 
 `core_kernel_queues_test.c` and `core_fiber_stack_test.c`, run there too, have calls in
 a lane, waiters and the drive's time, each from several threads at once, and stacks that

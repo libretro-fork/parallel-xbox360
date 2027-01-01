@@ -718,6 +718,94 @@ static void Expiring() {
   Finish(guest);
 }
 
+// Threads on all processors that signal each other, while the host's threads
+// stop them, let them go on, give them other priorities and other processors,
+// and end them. Nobody is forgotten, and no wait gets lost.
+static void Scheduled() {
+  auto* state = Guest::kernel_state();
+  constexpr uint32_t kThreads = 18, kTurns = 3000;
+  struct Ring {
+    object_ref<XHostThread> thread;
+    object_ref<XSemaphore> mine;
+  } ring[kThreads];
+  std::atomic<uint32_t> turns{0}, done{0};
+  std::atomic<bool> go_on{true};
+  for (auto& one : ring) {
+    one.mine = object_ref<XSemaphore>(new XSemaphore(state));
+    CHECK(one.mine->Initialize(0, 1000000));
+  }
+  // Three things go round: one for each group of six.
+  for (uint32_t i = 0; i < kThreads; ++i) {
+    ring[i].thread = object_ref<XHostThread>(new XHostThread(state, 64 * 1024, (1u << (i % 6)) << 24, [&, i]() {
+      for (uint32_t n = 0; n < kTurns; ++n) {
+        uint64_t long_time = uint64_t(Ms(60000));
+        CHECK(!ring[i].mine->Wait(3, 1, 0, &long_time));
+        ++turns;
+        CHECK(ring[(i + 3) % kThreads].mine->ReleaseSemaphore(1, nullptr));
+      }
+      ++done;
+      return 0;
+    }, state->GetSystemProcess(), true));
+    CHECK(!ring[i].thread->Create());
+  }
+  for (uint32_t i = 0; i < 3; ++i) CHECK(ring[i].mine->ReleaseSemaphore(1, nullptr));
+  std::vector<std::thread> hosts;
+  for (uint32_t h = 0; h < 3; ++h) {
+    hosts.emplace_back([&, h]() {
+      for (uint32_t n = h * 7919; go_on; n = n * 1103515245u + 12345u) {
+        XThread* const thread = ring[(n >> 16) % kThreads].thread.get();
+        switch ((n >> 24) % 4) {
+          case 0:
+            thread->Suspend();
+            if (n & 0x8000) std::this_thread::yield();
+            thread->Resume();
+            break;
+          case 1: thread->SetPriority((n >> 8) % 16); break;
+          case 2: thread->SetActiveCpu(uint8_t((n >> 8) % 6)); break;
+          default: std::this_thread::sleep_for(std::chrono::microseconds(50)); break;
+        }
+      }
+    });
+  }
+  const uint64_t start = xe_clock_ms();
+  while (done != kThreads) {
+    CHECK(xe_clock_ms() - start < 120000);
+    Sleep(scratch + 0x310, 5);
+  }
+  go_on = false;
+  for (auto& host : hosts) host.join();
+  CHECK(turns == kThreads * kTurns);
+  for (auto& one : ring) CHECK(!WaitHandle(one.thread->handle(), scratch + 0x310, 20000));
+
+  // Ended as they wait, as they run, as they are stopped and before they start.
+  for (uint32_t round = 0; round < 40; ++round) {
+    auto never = object_ref<XEvent>(new XEvent(state));
+    never->Initialize(true, false);
+    std::vector<object_ref<XHostThread>> threads;
+    for (uint32_t i = 0; i < 12; ++i) {
+      auto thread = object_ref<XHostThread>(new XHostThread(state, 64 * 1024,
+          (1u << (i % 6)) << 24 | (i % 4 == 3 ? 1 : 0), [&, i, never = never.get()]() {
+        while (i % 4 == 1) state->guest_scheduler()->YieldCurrentThread(true);
+        never->Wait(3, 1, 0, nullptr);
+        CHECK(false);
+        return 0;
+      }, state->GetSystemProcess(), true));
+      CHECK(!thread->Create());
+      if (i % 4 == 2) thread->Suspend();
+      threads.push_back(std::move(thread));
+    }
+    if (round & 1) Sleep(scratch + 0x310, 2);
+    std::thread other([&]() {
+      for (uint32_t i = 0; i < 12; i += 2) CHECK(!threads[i]->Terminate(i));
+    });
+    for (uint32_t i = 1; i < 12; i += 2) CHECK(!threads[i]->Terminate(i));
+    other.join();
+    for (auto& thread : threads) {
+      CHECK(!thread->Wait(3, 1, 0, nullptr));
+    }
+  }
+}
+
 static void Test(const fs::path&) {
   if (!group || group == 1) Signals();
   if (!group || group == 2) States();
@@ -735,6 +823,7 @@ static void Test(const fs::path&) {
   if (!group || group == 14) Alerted();
   if (!group || group == 15) Ports();
   if (!group || group == 16) Expiring();
+  if (!group || group == 17) Scheduled();
 }
 
 int main(int argc, char** argv) {
