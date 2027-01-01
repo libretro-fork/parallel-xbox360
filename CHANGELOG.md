@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The kernel's global lock is not held through what takes long. In Dead or Alive 4 every thread that needed it could stand still for up to half a second. The longest that it is held in a fight is about 10 ms now, and it is taken 3,000 times a second where it was 4,000 to 6,700.
+  - A title that says it is about to write where a resolve went (`PhysicalHeap::Protect`) waits for the GPU without the lock. It held it for 480 ms. So does one that allocates at an address.
+  - What goes with the last handle of an object goes after the lock was given back (`ObjectTable::ReleaseHandle`), and the host frees what a deleted file had without it. That was 120 ms for one of several hundred megabytes.
+  - To protect physical memory and to watch it takes the lock once, and not for each of the heaps that show it. `NtSignalAndWaitForSingleObjectEx` does not take it to look its objects up, and neither does a thread that lowers its IRQL with no DPC deferred.
+- A DLL of a title that loads another one from its entry point for threads no longer has the kernel go on in a list that has moved.
+- The dump of a crash in a title's code has the host's registers and the code around the instruction, for the title's registers in it can be old.
 - The kernel's global lock is taken far less often. In a fight of Dead or Alive 4 it was taken 10,700 times a second, more than half of them by draws, which also had it while they copied vertices to the GPU.
   - Draws do not take it (`SharedMemory::RequestRange`), on Vulkan and on Direct3D 12.
   - Objects are looked up by their handles without it (`libretro/core_handle_table.h`), and so are the kernel objects that a title has in memory of its own.

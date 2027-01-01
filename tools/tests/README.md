@@ -2021,7 +2021,8 @@ against a plain table, every page compared after each of 120,000 steps.
 `run_guest_heap_tests.sh` and `.cmd` link the built core and run
 `memory_state_test.cc` and `guest_heap_test.cc`, which asks the real heaps what a
 title can: freeing nothing, ranges past a heap's end, a region inside another and
-physical allocations aligned to more than their size.
+physical allocations aligned to more than their size. Another thread has to get
+the global lock while a range that the GPU still writes to is waited for.
 
 Vblank state-operation boundary
 -------------------------------

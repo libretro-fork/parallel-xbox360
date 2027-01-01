@@ -891,6 +891,8 @@ void Memory::UnregisterPhysicalMemoryReadCallback(void* callback_handle) {
 void Memory::EnablePhysicalMemoryAccessCallbacks(
     uint32_t physical_address, uint32_t length,
     bool enable_invalidation_notifications, bool enable_data_providers) {
+  // Once for all of them.
+  auto global_lock = global_critical_region_.Acquire();
   heaps_.vA0000000.EnableAccessCallbacks(physical_address, length,
                                          enable_invalidation_notifications,
                                          enable_data_providers);
@@ -2052,15 +2054,6 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
     return false;
   }
 
-  // Titles say that they are about to write, for each buffer they fill, where
-  // they could all along. There is nothing to change then.
-  if (xe_page_heap_is_protected(&table_, first, last, protect)) {
-    if (old_protect) {
-      *old_protect = protect & 15;
-    }
-    return true;
-  }
-
   auto global_lock = global_critical_region_.Acquire();
 
   if (!xe_page_heap_is_committed(&table_, first, last)) {
@@ -2069,7 +2062,8 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
         "uncommitted page");
     return false;
   }
-  // The same for the host may be another for the guest.
+  // Titles say that they are about to write, for each buffer they fill, where
+  // they could all along. The host has to change nothing then.
   if (!HasAccess(first, last, ToPageAccess(protect)) &&
       !ApplyHostProtect(first, last, protect)) {
     return false;
@@ -2286,6 +2280,8 @@ bool PhysicalHeap::AllocFixed(uint32_t base_address, uint32_t size,
   if (!RoundRequest(&size, &alignment)) return false;
 
   auto global_lock = global_critical_region_.Acquire();
+  // What is there stays.
+  ProvideReadWatchedRange(global_lock, base_address, size);
 
   // Allocate from parent heap (gets our physical address in 0-512mb).
   // NOTE: this can potentially overwrite heap contents if there are already
@@ -2428,6 +2424,10 @@ bool PhysicalHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
                            uint32_t* old_protect) {
   auto global_lock = global_critical_region_.Acquire();
 
+  if (IsWritableProtect(protect)) {
+    ProvideReadWatchedRange(global_lock, address, size);
+  }
+
   // Only invalidate if making writable again, for simplicity - not when simply
   // marking some range as immutable, for instance. The guest is announcing a
   // write rather than reacting to a fault, so invalidate even with no watch
@@ -2441,8 +2441,8 @@ bool PhysicalHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
     const bool is_writable =
         PageRange(address, size, &first, &last) &&
         HasAccess(first, last, xe::memory::PageAccess::kReadWrite);
-    TriggerCallbacks(std::move(global_lock), address, size, true, true,
-                     is_writable, true);
+    TriggerCallbacks(global_critical_region_.Acquire(), address, size, true,
+                     true, is_writable, true);
   }
 
   if (!parent_heap_->Protect(GetPhysicalAddress(address), size, protect)) {
@@ -2615,6 +2615,32 @@ void PhysicalHeap::ProvideReadWatchedPage(
   memory_->CallReadCallbacks(bytes.start, bytes.length,
                              is_write ? Memory::PhysicalAccess::kWrite
                                       : Memory::PhysicalAccess::kRead);
+  global_lock_locked_once.lock();
+}
+
+void PhysicalHeap::ProvideReadWatchedRange(
+    global_unique_lock_type& global_lock_locked_once, uint32_t virtual_address,
+    uint32_t length) {
+  if (!length || virtual_address < heap_base_ ||
+      virtual_address - heap_base_ >= heap_size_) {
+    return;
+  }
+  const uint32_t address = virtual_address - heap_base_;
+  const xe_page_watch_heap heap = watch_heap();
+  const xe_page_range pages = xe_page_watch_pages(
+      &heap, address, std::min(length, heap_size_ - address));
+  const uint32_t first = xe_page_watch_next(page_watches_.data(), pages.first,
+                                            pages.last, XE_WATCH_READS);
+  if (first == XE_WATCH_NO_PAGE) {
+    return;
+  }
+  const xe_byte_range bytes =
+      xe_page_watch_bytes(&heap, first,
+                          xe_page_watch_last(page_watches_.data(), first,
+                                             pages.last, XE_WATCH_READS));
+  global_lock_locked_once.unlock();
+  memory_->CallReadCallbacks(bytes.start, bytes.length,
+                             Memory::PhysicalAccess::kWrite);
   global_lock_locked_once.lock();
 }
 

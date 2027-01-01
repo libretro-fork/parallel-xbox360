@@ -2,13 +2,65 @@
  * guest code or frontend. */
 #include "xenia/memory.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/mutex.h"
 #include "xenia/base/profiling.h"
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %u: %s\n", unsigned(__LINE__), #x); std::abort(); } } while (0)
 
 static const uint32_t kBoth = xe::kMemoryAllocationReserve | xe::kMemoryAllocationCommit;
 static const uint32_t kReadWrite = xe::kMemoryProtectRead | xe::kMemoryProtectWrite;
+
+struct Provided {
+  xe::Memory::PhysicalAccess first;
+  uint32_t calls, start, length;
+  bool free;
+};
+
+// Whether another thread can take the global lock during the first call.
+static void OnAccess(void* context, uint32_t start, uint32_t length, xe::Memory::PhysicalAccess access) {
+  auto* provided = static_cast<Provided*>(context);
+  if (provided->calls++) return;
+  provided->first = access;
+  provided->start = start;
+  provided->length = length;
+  std::thread([provided] {
+    auto& mutex = xe::global_critical_region::mutex();
+    provided->free = mutex.try_lock();
+    if (provided->free) mutex.unlock();
+  }).join();
+}
+
+// What waits for the GPU there stalls only who asked, not every thread that
+// needs the lock.
+static void TestProvided(xe::Memory& memory) {
+  xe::BaseHeap* heap = memory.LookupHeapByType(true, 65536);
+  uint32_t address, physical;
+  CHECK(heap->Alloc(0x40000, 65536, kBoth, kReadWrite, false, &address));
+  physical = memory.GetPhysicalAddress(address);
+  Provided provided = {};
+  void* const callback = memory.RegisterPhysicalMemoryReadCallback(OnAccess, &provided);
+  memory.EnablePhysicalMemoryAccessCallbacks(physical + 0x10000, 0x10000, true, true);
+  CHECK(heap->Protect(address, 0x40000, kReadWrite));
+  CHECK(provided.calls && provided.free && provided.first == xe::Memory::PhysicalAccess::kWrite);
+  CHECK(provided.start <= physical + 0x10000 && provided.start + provided.length >= physical + 0x20000);
+  CHECK(provided.length < 0x40000);
+  // It can be written and is waited for no more.
+  *memory.TranslateVirtual<volatile uint32_t*>(address + 0x10000) = 1;
+  provided = {};
+  CHECK(heap->Protect(address, 0x40000, kReadWrite) && !provided.calls);
+  // To be read only, nothing has to be there.
+  memory.EnablePhysicalMemoryAccessCallbacks(physical, 0x10000, true, true);
+  CHECK(heap->Protect(address, 0x40000, xe::kMemoryProtectRead) && !provided.calls);
+  CHECK(heap->Protect(address, 0x40000, kReadWrite) && provided.free);
+  // Nor for a range that goes.
+  provided = {};
+  memory.EnablePhysicalMemoryAccessCallbacks(physical, 0x10000, true, true);
+  CHECK(heap->Release(address));
+  CHECK(provided.first == xe::Memory::PhysicalAccess::kDiscard);
+  memory.UnregisterPhysicalMemoryReadCallback(callback);
+}
 
 int main() {
   xe::InitializeLogging("guest_heap_test");
@@ -68,6 +120,8 @@ int main() {
   CHECK(physical->Release(a) && physical->Release(b) && physical->Release(c));
   CHECK(physical->unreserved_page_count() == physical_free);
 
-  std::puts("PASS: frees of nothing and of no page, ranges past a heap's end, regions within regions, physical sizes kept apart from alignments");
+  TestProvided(memory);
+
+  std::puts("PASS: frees of nothing and of no page, ranges past a heap's end, regions within regions, physical sizes kept apart from alignments, waits for the GPU without the lock");
   return 0;
 }

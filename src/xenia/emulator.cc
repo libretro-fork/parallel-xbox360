@@ -1141,6 +1141,35 @@ bool Emulator::OnFault(xe_host_fault* fault) {
   } else {
     XELOGE("Illegal Instruction");
   }
+  // Guest registers that the host has in its own are old in the context, so
+  // those are here too, with the code around the instruction.
+  XELOGE("Host PC: 0x{:016X}", pc);
+#if XE_ARCH_ARM64
+  constexpr unsigned kHostRegisters = 32;
+#else
+  constexpr unsigned kHostRegisters = 16;
+#endif
+  for (unsigned i = 0; i < kHostRegisters; i += 4) {
+    XELOGE(" h{:<2} = {:016X} {:016X} {:016X} {:016X}", i,
+           xe_fault_register(fault, i), xe_fault_register(fault, i + 1),
+           xe_fault_register(fault, i + 2), xe_fault_register(fault, i + 3));
+  }
+  if (guest_function) {
+    const auto* code = static_cast<const cpu::GuestFunction*>(guest_function);
+    const uint64_t start = uint64_t(uintptr_t(code->machine_code()));
+    const uint64_t end = start + code->machine_code_length();
+    for (uint64_t at = pc - std::min<uint64_t>(pc - start, 64);
+         at < std::min<uint64_t>(end, pc + 32);) {
+      char line[16 * 2 + 1];
+      const uint64_t from = at;
+      size_t length = 0;
+      for (; at < end && length < 32; ++at, length += 2) {
+        std::snprintf(line + length, 3, "%02X",
+                      *reinterpret_cast<const uint8_t*>(uintptr_t(at)));
+      }
+      XELOGE(" {:016X}: {}", from, static_cast<const char*>(line));
+    }
+  }
   for (int i = 0; i < 32; i += 4) {
     XELOGE(" r{:<2} = {:016X} {:016X} {:016X} {:016X}", i, context->r[i],
            context->r[i + 1], context->r[i + 2], context->r[i + 3]);

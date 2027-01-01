@@ -1221,14 +1221,10 @@ dword_result_t NtSignalAndWaitForSingleObjectEx_entry(dword_t signal_handle,
                                                       lpqword_t timeout_ptr) {
   xeProcessKernelApcs(nullptr);
   X_STATUS result = X_STATUS_SUCCESS;
-  // pre-lock for these two handle lookups
-  global_critical_region::mutex().lock();
-
   auto signal_object =
       kernel_state()->object_table()->LookupObject<XObject>(signal_handle);
   auto wait_object =
       kernel_state()->object_table()->LookupObject<XObject>(wait_handle);
-  global_critical_region::mutex().unlock();
   if (signal_object && wait_object) {
     signal_object->SyncFromGuest();
     wait_object->SyncFromGuest();
@@ -1825,6 +1821,14 @@ struct DeferredDpc {
   uint32_t thread_id;
 };
 static xe::Fifo<DeferredDpc> deferred_dpcs;
+// Their count, for a thread to see without the lock that it deferred none.
+static retro_atomic_int_t deferred_dpc_count;
+
+static void RemoveDeferredDpc(uint32_t index) {
+  deferred_dpcs.Remove(index);
+  retro_atomic_store_release_int(&deferred_dpc_count,
+                                 int(deferred_dpcs.count()));
+}
 
 static bool IsDeferredDpc(uint32_t dpc_ptr) {
   return deferred_dpcs.Find(dpc_ptr) != deferred_dpcs.count();
@@ -1851,12 +1855,12 @@ void xeRunDpc(PPCContext* ctx, uint32_t dpc_ptr, uint32_t arg1, uint32_t arg2) {
 void xeForgetDeferredDpcs() {
   auto global_lock = xe::global_critical_region::AcquireDirect();
   while (deferred_dpcs.count()) {
-    deferred_dpcs.Remove(0);
+    RemoveDeferredDpc(0);
   }
 }
 
 void xeRunDeferredDpcs(PPCContext* ctx) {
-  while (true) {
+  while (retro_atomic_load_acquire_int(&deferred_dpc_count)) {
     uint32_t dpc_ptr;
     {
       auto global_lock = xe::global_critical_region::AcquireDirect();
@@ -1869,7 +1873,7 @@ void xeRunDeferredDpcs(PPCContext* ctx) {
         return;
       }
       dpc_ptr = deferred_dpcs[index].dpc_ptr;
-      deferred_dpcs.Remove(index);
+      RemoveDeferredDpc(index);
     }
     auto dpc = kernel_memory()->TranslateVirtual<XDPC*>(dpc_ptr);
     xeRunDpc(ctx, dpc_ptr, dpc->arg1, dpc->arg2);
@@ -1930,9 +1934,13 @@ dword_result_t KeInsertQueueDpc_entry(pointer_t<XDPC> dpc, dword_t arg1,
       // for the running one to return. A routine that queues itself again
       // would otherwise recurse until the host stack overflows.
       if (kpcr->prcb_data.dpc_active) {
-        return deferred_dpcs.Push({dpc.guest_address(), ppc_context->thread_id})
-                   ? 1
-                   : 0;
+        if (!deferred_dpcs.Push(
+                {dpc.guest_address(), ppc_context->thread_id})) {
+          return 0;
+        }
+        retro_atomic_store_release_int(&deferred_dpc_count,
+                                       int(deferred_dpcs.count()));
+        return 1;
       }
 
       DPCImpersonationScope dpc_scope{};
@@ -1964,7 +1972,7 @@ dword_result_t KeRemoveQueueDpc_entry(pointer_t<XDPC> dpc) {
     result = true;
   }
   if (IsDeferredDpc(dpc.guest_address())) {
-    deferred_dpcs.Remove(deferred_dpcs.Find(dpc.guest_address()));
+    RemoveDeferredDpc(deferred_dpcs.Find(dpc.guest_address()));
     result = true;
   }
 

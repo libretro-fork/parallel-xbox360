@@ -943,7 +943,8 @@ void KernelState::UnloadUserModule(const object_ref<UserModule>& module,
                              return e->path() == module->path();
                            }) == user_modules_.end());
 
-  object_table()->ReleaseHandleInLock(module->handle());
+  global_lock.unlock();
+  object_table()->ReleaseHandle(module->handle());
 }
 
 void KernelState::InitXmpVolumePatch() {
@@ -999,7 +1000,9 @@ void KernelState::OnThreadExecute(XThread* thread) {
   // Call DllMain(DLL_THREAD_ATTACH) for each user module:
   // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682583%28v=vs.85%29.aspx
   auto thread_state = thread->thread_state();
-  for (auto user_module : user_modules_) {
+  // By their numbers, for an entry point can load another.
+  for (size_t i = 0; i < user_modules_.size(); ++i) {
+    const object_ref<UserModule> user_module = user_modules_[i];
     if (user_module->is_dll_module() && user_module->entry_point()) {
       uint64_t args[] = {
           user_module->handle(),
@@ -1028,7 +1031,9 @@ void KernelState::OnThreadExit(XThread* thread) {
   // Call DllMain(DLL_THREAD_DETACH) for each user module:
   // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682583%28v=vs.85%29.aspx
   auto thread_state = thread->thread_state();
-  for (auto user_module : user_modules_) {
+  // By their numbers, for an entry point can load another.
+  for (size_t i = 0; i < user_modules_.size(); ++i) {
+    const object_ref<UserModule> user_module = user_modules_[i];
     if (user_module->is_dll_module() && user_module->entry_point()) {
       uint64_t args[] = {
           user_module->handle(),
@@ -1039,7 +1044,6 @@ void KernelState::OnThreadExit(XThread* thread) {
                            xe::countof(args));
     }
   }
-
 }
 
 object_ref<XThread> KernelState::GetThreadByID(uint32_t thread_id) {

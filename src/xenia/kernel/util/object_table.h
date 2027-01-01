@@ -44,7 +44,6 @@ class ObjectTable {
   // handle counts.
   X_STATUS RetainHandle(X_HANDLE handle, uint32_t count = 1);
   X_STATUS ReleaseHandle(X_HANDLE handle);
-  X_STATUS ReleaseHandleInLock(X_HANDLE handle);
   X_STATUS RemoveHandle(X_HANDLE handle);
 
   bool Save(ByteStream* stream);
@@ -101,6 +100,9 @@ class ObjectTable {
   // The slot a handle names, in either table, or null for a handle
   // outside them.
   xe_handle_slot* LookupTableInLock(X_HANDLE handle);
+  // Out of the table, with the reference that the table had. To be released
+  // without the lock. Null if there is none.
+  XObject* TakeObjectInLock(X_HANDLE handle);
   // With a reference. Takes no lock.
   XObject* LookupObject(X_HANDLE handle);
   void GetObjectsByType(XObject::Type type,

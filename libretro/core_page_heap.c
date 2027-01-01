@@ -226,18 +226,6 @@ int xe_page_heap_is_committed(const xe_page_heap *heap, uint32_t first,
   return 1;
 }
 
-int xe_page_heap_is_protected(const xe_page_heap *heap, uint32_t first,
-    uint32_t last, uint32_t protect) {
-  const uint32_t base = xe_page_base(xe_page_at(heap, first));
-  for (; first <= last; ++first) {
-    const uint64_t page = xe_page_at(heap, first);
-    if (xe_page_base(page) != base || xe_page_protect(page) != (protect & 15) ||
-        !(xe_page_state(page) & XE_PAGE_COMMITTED))
-      return 0;
-  }
-  return 1;
-}
-
 void xe_page_heap_protect(xe_page_heap *heap, uint32_t first, uint32_t last,
     uint32_t protect) {
   for (; first <= last; ++first)

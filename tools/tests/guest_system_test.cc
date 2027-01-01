@@ -2,6 +2,7 @@
  * them, with what a title should not give them. No GPU, guest code or
  * frontend. */
 #include <fstream>
+#include <thread>
 #include <vector>
 
 #include "guest_export_harness.h"
@@ -10,6 +11,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/cpu/xex_module.h"
 #include "xenia/kernel/xconfig.h"
+#include "xenia/kernel/xevent.h"
 DECLARE_int32(console_type);
 DECLARE_uint32(audio_flag);
 DECLARE_bool(allow_nui_initialization);
@@ -40,6 +42,20 @@ static void TestLinks() {
   CHECK(files->ResolvePath("again:\\header.xex"));
 }
 
+// Whether another thread can take the global lock while the last handle of an
+// object is closed.
+static bool closed_free;
+struct Closed : xe::kernel::XEvent {
+  using XEvent::XEvent;
+  ~Closed() override {
+    std::thread([] {
+      auto& mutex = xe::global_critical_region::mutex();
+      closed_free = mutex.try_lock();
+      if (closed_free) mutex.unlock();
+    }).join();
+  }
+};
+
 static void TestObjects() {
   // Closing the source, with the same access asked for as well.
   CHECK(!Call("NtCreateEvent", {scratch + 0x40, 0, 0, 0}));
@@ -52,6 +68,18 @@ static void TestObjects() {
   CHECK(!Call("NtDuplicateObject", {0xFFFFFFFE, scratch + 0x44, 1}));
   CHECK(!Call("NtDuplicateObject", {0xFFFFFFFE, scratch + 0x48, 1}));
   CHECK(!Call("NtClose", {Get32(scratch + 0x44)}) && !Call("NtClose", {Get32(scratch + 0x48)}));
+  // What goes with an object can take long, which others do not wait for.
+  for (int way = 0; way < 2; ++way) {
+    auto* closed = new Closed(xe::kernel::KernelState::shared());
+    closed->Initialize(true, false);
+    const uint32_t handle = closed->handle();
+    closed_free = false;
+    closed->Release();
+    CHECK(!closed_free);
+    if (way) CHECK(!xe::kernel::KernelState::shared()->object_table()->RemoveHandle(handle));
+    else CHECK(!Call("NtClose", {handle}));
+    CHECK(closed_free && Call("NtSetEvent", {handle, 0}) == 0xC0000008);
+  }
   // An object whose size and header came to a few bytes.
   std::memset(At(scratch + 0x60), 0, 0x40);
   CHECK(Call("ObCreateObject", {scratch + 0x60, 0, 0xFFFFFFF8, scratch + 0x40}) == 0xC000009A);

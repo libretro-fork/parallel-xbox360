@@ -148,68 +148,77 @@ X_STATUS ObjectTable::RetainHandle(X_HANDLE handle, uint32_t count) {
 }
 
 X_STATUS ObjectTable::ReleaseHandle(X_HANDLE handle) {
-  auto global_lock = global_critical_region_.Acquire();
-
-  return ReleaseHandleInLock(handle);
-}
-X_STATUS ObjectTable::ReleaseHandleInLock(X_HANDLE handle) {
-  xe_handle_slot* entry = LookupTableInLock(handle);
-  if (!entry) {
-    return X_STATUS_INVALID_HANDLE;
+  XObject* removed = nullptr;
+  {
+    auto global_lock = global_critical_region_.Acquire();
+    xe_handle_slot* entry = LookupTableInLock(handle);
+    if (!entry) {
+      return X_STATUS_INVALID_HANDLE;
+    }
+    // FIXME: Return a status code telling the caller it wasn't released
+    // (but not a failure code)
+    if (--entry->ref_count == 0) {
+      // No more references. Remove it from the table.
+      removed = TakeObjectInLock(TranslateHandle(handle));
+    }
   }
-
-  if (--entry->ref_count == 0) {
-    // No more references. Remove it from the table.
-    return RemoveHandle(handle);
+  // What goes with the object can take long, as closing a file does.
+  if (removed) {
+    removed->Release();
   }
-
-  // FIXME: Return a status code telling the caller it wasn't released
-  // (but not a failure code)
   return X_STATUS_SUCCESS;
 }
-X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
-  X_STATUS result = X_STATUS_SUCCESS;
 
+X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
   handle = TranslateHandle(handle);
   if (!handle) {
     return X_STATUS_INVALID_HANDLE;
   }
-  auto global_lock = global_critical_region_.Acquire();
-
-  xe_handle_slot* entry = LookupTableInLock(handle);
-  if (!entry) {
-    return X_STATUS_INVALID_HANDLE;
-  }
-
-  if (auto object = static_cast<XObject*>(xe_handle_slot_object(entry))) {
-    const bool is_host_object = XObject::is_handle_host_object(handle);
-    // Threads that are looking it up right now get a reference each.
-    object->AddReferences(int(XE_HANDLE_LOOKUPS));
-    const int lookups =
-        xe_handle_table_take(is_host_object ? &host_table_ : &table_,
-                             GetHandleSlot(handle, is_host_object));
-    object->AddReferences(lookups - int(XE_HANDLE_LOOKUPS));
-    assert_zero(entry->ref_count);
-    entry->ref_count = 0;
-
-    // Take this handle off the object's list.
-    xe_handle_list_remove(object->handle_list(), handle);
-
-    XELOGD("Removed handle:{:08X} for {}", handle, typeid(*object).name());
-
-    // Its name is free again with the last handle that it was opened by.
-    if (!object->name().empty()) {
-      const xe_handle_list* left = object->handle_list();
-      xe_object_names_close(&names_, object->name().data(),
-                            object->name().size(), handle,
-                            left->count ? left->items[0] : 0);
+  XObject* removed;
+  {
+    auto global_lock = global_critical_region_.Acquire();
+    if (!LookupTableInLock(handle)) {
+      return X_STATUS_INVALID_HANDLE;
     }
-    // Release now that the object has been removed from the table.
-    object->Release();
+    removed = TakeObjectInLock(handle);
   }
-
+  if (removed) {
+    removed->Release();
+  }
   return X_STATUS_SUCCESS;
 }
+
+XObject* ObjectTable::TakeObjectInLock(X_HANDLE handle) {
+  xe_handle_slot* const entry = LookupTableInLock(handle);
+  auto object =
+      entry ? static_cast<XObject*>(xe_handle_slot_object(entry)) : nullptr;
+  if (!object) {
+    return nullptr;
+  }
+  const bool is_host_object = XObject::is_handle_host_object(handle);
+  // Threads that are looking it up right now get a reference each.
+  object->AddReferences(int(XE_HANDLE_LOOKUPS));
+  const int lookups =
+      xe_handle_table_take(is_host_object ? &host_table_ : &table_,
+                           GetHandleSlot(handle, is_host_object));
+  object->AddReferences(lookups - int(XE_HANDLE_LOOKUPS));
+  assert_zero(entry->ref_count);
+  entry->ref_count = 0;
+
+  // Take this handle off the object's list.
+  xe_handle_list_remove(object->handle_list(), handle);
+
+  XELOGD("Removed handle:{:08X} for {}", handle, typeid(*object).name());
+
+  // Its name is free again with the last handle that it was opened by.
+  if (!object->name().empty()) {
+    const xe_handle_list* left = object->handle_list();
+    xe_object_names_close(&names_, object->name().data(), object->name().size(),
+                          handle, left->count ? left->items[0] : 0);
+  }
+  return object;
+}
+
 xe_handle_slot* ObjectTable::LookupTableInLock(X_HANDLE handle) {
   handle = TranslateHandle(handle);
   if (!handle) {

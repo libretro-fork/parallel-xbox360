@@ -24,12 +24,23 @@ HostPathFile::~HostPathFile() = default;
 
 void HostPathFile::Destroy() {
   Entry* const entry = entry_;
+#if XE_PLATFORM_WIN32
   // The host's handle goes first: Windows keeps a deleted name until then,
   // and closing one can take a while.
   xe_host_file_close(&host_);
-  auto global_lock = xe::global_critical_region::AcquireDirect();
-  delete this;
-  entry->FilesClosed();
+#else
+  // And here last: the host frees what a deleted file had with its last
+  // handle, which takes long for a large one.
+  xe_host_file host = host_;
+#endif
+  {
+    auto global_lock = xe::global_critical_region::AcquireDirect();
+    delete this;
+    entry->FilesClosed();
+  }
+#if !XE_PLATFORM_WIN32
+  xe_host_file_close(&host);
+#endif
 }
 
 X_STATUS HostPathFile::ReadSync(std::span<uint8_t> buffer, size_t byte_offset,

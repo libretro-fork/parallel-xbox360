@@ -149,9 +149,6 @@ void xe_page_heap_decommit(xe_page_heap *heap, uint32_t first, uint32_t last);
 /* Whether the pages are all committed, and of one region. */
 int xe_page_heap_is_committed(const xe_page_heap *heap, uint32_t first,
     uint32_t last);
-/* The same, and the protection of each is @protect already. */
-int xe_page_heap_is_protected(const xe_page_heap *heap, uint32_t first,
-    uint32_t last, uint32_t protect);
 void xe_page_heap_protect(xe_page_heap *heap, uint32_t first, uint32_t last,
     uint32_t protect);
 
