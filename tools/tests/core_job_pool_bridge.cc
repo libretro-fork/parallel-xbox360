@@ -65,6 +65,75 @@ static void test_order() {
   CHECK(order.count == 6 + 4096 + 1 && !queue.IsBusy());
   queue.Shutdown();
 }
+/* Of what draws are left out for, what is missed the most for its cost is first,
+ * what is not missed any more is last, and equals are in the order they came. */
+static void test_demand() {
+  xe::gpu::PipelineCreationQueue<Input, size_t, unsigned> queue;
+  struct Order { size_t ids[8]; size_t count; } order = {};
+  retro_atomic_int_t demand[6];
+  for (auto& d : demand) retro_atomic_int_init(&d, 0);
+  queue.Initialize("Demand", &order,
+      [](void*, const Input& input, unsigned*) { return input.id; },
+      [](void* opaque, const Input& input, size_t) {
+        auto* order = static_cast<Order*>(opaque);
+        CHECK(order->count < 8);
+        order->ids[order->count++] = input.id;
+      }, nullptr);
+  const int cost[6] = {1000, 1000, 100, 1000, 1000, 1000};
+  for (size_t i = 0; i < 6; ++i)
+    CHECK(queue.TryPush(Input(i), XE_PIPELINE_DRAWN, &demand[i], cost[i]));
+  /* 3 by many draws, but long ago; 1 by more than 2, which is cheaper. */
+  for (int i = 0; i < 1000; ++i) queue.AddDemand(&demand[3], 0xfff0);
+  for (uint32_t frame = 0x10000; frame < 0x10040; ++frame) {
+    for (int i = 0; i < 5; ++i) queue.AddDemand(&demand[1], frame);
+    queue.AddDemand(&demand[2], frame);
+    queue.AddDemand(&demand[5], frame);
+  }
+  queue.DrainOnCallingThread(nullptr);
+  const size_t expected[] = {2, 1, 5, 0, 3, 4};
+  CHECK(order.count == 6);
+  for (size_t i = 0; i < 6; ++i) CHECK(order.ids[i] == expected[i]);
+  queue.Shutdown();
+}
+/* Each once, whatever the demand does meanwhile, and none that is discarded. */
+static void test_demand_threads() {
+  struct State {
+    retro_atomic_int_t seen[4096];
+    retro_atomic_int_t stored;
+  };
+  auto state = std::make_unique<State>();
+  auto demand = std::make_unique<retro_atomic_int_t[]>(64);
+  for (auto& s : state->seen) retro_atomic_int_init(&s, 0);
+  for (int i = 0; i < 64; ++i) retro_atomic_int_init(&demand[i], 0);
+  retro_atomic_int_init(&state->stored, 0);
+  for (int round = 0; round < 20; ++round) {
+    xe::gpu::PipelineCreationQueue<Input, size_t, unsigned> queue;
+    queue.Initialize("Demand", state.get(),
+        [](void*, const Input& input, unsigned*) { return *input.owned; },
+        [](void* opaque, const Input&, size_t id) {
+          auto* state = static_cast<State*>(opaque);
+          CHECK(!retro_atomic_fetch_add_int(&state->seen[id], 1));
+          retro_atomic_fetch_add_int(&state->stored, 1);
+        }, nullptr, nullptr, 64, 64);
+    queue.SetThreadCount(4);
+    for (size_t i = 0; i < 4096; ++i) {
+      size_t spins = 0;
+      Input input(i);
+      queue.AddDemand(&demand[(i * 7) & 63], uint32_t(i >> 3));
+      while (!queue.TryPush(std::move(input), XE_PIPELINE_DRAWN, &demand[i & 63],
+                            int(i % 5) * 100))
+        CHECK(++spins < 1000000000);
+    }
+    if (round & 1) queue.AwaitCompletion();
+    queue.Shutdown();
+    const int stored = retro_atomic_load_acquire_int(&state->stored);
+    CHECK((round & 1) ? stored == 4096 : stored <= 4096 && stored >= 4096 - 64);
+    int seen = 0;
+    for (auto& s : state->seen) { seen += retro_atomic_load_acquire_int(&s); retro_atomic_store_release_int(&s, 0); }
+    CHECK(seen == stored);
+    retro_atomic_store_release_int(&state->stored, 0);
+  }
+}
 /* A long job does not hold up one that is waited for, nor does the worker that
  * is there for those leave another undone. */
 static void test_reserved() {
@@ -230,6 +299,8 @@ int main() {
     for (size_t i = 0; i < 2000; ++i) CHECK(seen[i] == 1);
   }
   test_order();
+  test_demand();
+  test_demand_threads();
   test_reserved();
   CHECK(retro_atomic_load_acquire_int(&owned_created) ==
         retro_atomic_load_acquire_int(&owned_freed));

@@ -3303,6 +3303,7 @@ VulkanCommandProcessor::AcquireScratchGpuBuffer(
 void VulkanCommandProcessor::BindExternalGraphicsPipeline(
     VkPipeline pipeline, bool keep_dynamic_depth_bias,
     bool keep_dynamic_blend_constants, bool keep_dynamic_stencil_mask_ref) {
+  dynamic_raster_state_known_ = false;
   if (!keep_dynamic_depth_bias) {
     dynamic_depth_bias_update_needed_ = true;
   }
@@ -3697,12 +3698,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   // Get the pipeline (for this, need the render pass from the render target
   // cache).
   VulkanPipelineCache::Pipeline* pipeline;
+  xe_raster_state raster_state;
   if (!pipeline_cache_->ConfigurePipeline(
           vertex_shader_translation, pixel_shader_translation,
           primitive_processing_result, normalized_depth_control,
           normalized_color_mask,
           render_target_cache_->last_update_render_pass_key(), zpd_hybrid,
-          viz_survey, await_pipeline, &pipeline)) {
+          viz_survey, await_pipeline, &pipeline, &raster_state)) {
     XELOGE("IssueDraw: ConfigurePipeline failed for VS={:016X} PS={:016X}",
            vertex_shader->ucode_data_hash(),
            pixel_shader ? pixel_shader->ucode_data_hash() : 0);
@@ -3719,6 +3721,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     XELOGI("Draw skipped (pipeline not ready yet): VS {:016X}, PS {:016X}",
            vertex_shader->ucode_data_hash(),
            pixel_shader ? pixel_shader->ucode_data_hash() : 0);
+    pipeline_cache_->OnDrawLeftOut(pipeline, uint32_t(frame_current_));
     OnDrawLeftOut(viz_survey);
     return true;
   }
@@ -3858,6 +3861,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   UpdateDynamicState(viewport_info, primitive_polygonal,
                      normalized_depth_control, draw_resolution_scale_x,
                      draw_resolution_scale_y, apply_host_depth_polygon_offset);
+  if (GetVulkanDevice()->properties().extendedDynamicState) {
+    const uint32_t set = xe_raster_state_set(
+        &dynamic_raster_state_, dynamic_raster_state_known_, raster_state,
+        render_target_cache_->GetPath() ==
+            RenderTargetCache::Path::kHostRenderTargets);
+    dynamic_raster_state_known_ = true;
+    if (set) {
+      deferred_command_buffer_.CmdVkSetRasterState(raster_state, set);
+    }
+  }
 
   // The frontend's temporal upscaler: a scene draw lands a part of a pixel
   // aside this frame (in the copy of the viewport info only: the cached one
@@ -5161,6 +5174,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     // Reset cached state of the command buffer.
     dynamic_viewport_update_needed_ = true;
     dynamic_scissor_update_needed_ = true;
+    dynamic_raster_state_known_ = false;
     dynamic_depth_bias_update_needed_ = true;
     dynamic_blend_constants_update_needed_ = true;
     dynamic_stencil_compare_mask_front_update_needed_ = true;

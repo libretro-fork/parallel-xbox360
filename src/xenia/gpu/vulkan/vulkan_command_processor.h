@@ -897,6 +897,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
   bool dynamic_viewport_update_needed_;
   bool dynamic_scissor_update_needed_;
   bool dynamic_depth_bias_update_needed_;
+  // What the command buffer has, unless a pipeline with its own came since.
+  bool dynamic_raster_state_known_ = false;
+  xe_raster_state dynamic_raster_state_ = {};
   bool dynamic_blend_constants_update_needed_;
   bool dynamic_stencil_compare_mask_front_update_needed_;
   bool dynamic_stencil_compare_mask_back_update_needed_;

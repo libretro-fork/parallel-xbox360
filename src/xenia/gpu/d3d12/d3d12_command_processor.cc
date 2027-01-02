@@ -2355,6 +2355,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
         vertex_shader->ucode_data_hash(), vertex_shader_modification.value,
         pixel_shader ? pixel_shader->ucode_data_hash() : 0,
         pixel_shader_modification.value);
+    pipeline_cache_->OnDrawLeftOut(pipeline_handle, uint32_t(frame_current_));
     OnDrawLeftOut(viz_survey);
     return true;
   }

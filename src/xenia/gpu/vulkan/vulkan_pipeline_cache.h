@@ -10,6 +10,7 @@
 #ifndef XENIA_GPU_VULKAN_VULKAN_PIPELINE_STATE_CACHE_H_
 #define XENIA_GPU_VULKAN_VULKAN_PIPELINE_STATE_CACHE_H_
 
+#include "libretro/core_raster_state.h"
 #include "libretro/core_pipeline_publication.h"
 #include <cstddef>
 #include <cstdio>
@@ -81,6 +82,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
   void EndSubmission();
   void AwaitPipeline(const Pipeline* pipeline);
+  // For want of this pipeline. Those with the most of it are made first.
+  void OnDrawLeftOut(Pipeline* pipeline, uint32_t frame);
 
   VulkanShader* LoadShader(xenos::ShaderType shader_type,
                            const uint32_t* host_address, uint32_t dword_count);
@@ -106,7 +109,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
                                VulkanShader::VulkanTranslation* pixel_shader,
                                SpirvShaderTranslator& translator);
   // Finds the pipeline for the state, or asks the creators for it. Nothing is
-  // compiled here. |awaited| for one that the draw will wait for.
+  // compiled here. |awaited| for one that the draw will wait for. The raster
+  // state is for the command buffer if the device has extendedDynamicState.
   bool ConfigurePipeline(
       VulkanShader::VulkanTranslation* vertex_shader,
       VulkanShader::VulkanTranslation* pixel_shader,
@@ -114,7 +118,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
       reg::RB_DEPTHCONTROL normalized_depth_control,
       uint32_t normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, bool zpd_total,
-      bool viz_survey, bool awaited, Pipeline** pipeline_out);
+      bool viz_survey, bool awaited, Pipeline** pipeline_out,
+      xe_raster_state* raster_state_out);
 
  private:
   // PipelineGeometryShader and GeometryShaderKey come from
@@ -300,6 +305,10 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
       uint32_t normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, bool zpd_total,
       bool viz_survey, PipelineDescription& description_out) const;
+
+  // Out of the description, with what is the same for all in its place, what
+  // the device can set for each draw.
+  xe_raster_state TakeRasterState(PipelineDescription& description) const;
 
   // Whether the pipeline for the given description is supported by the device.
   bool ArePipelineRequirementsMet(const PipelineDescription& description) const;

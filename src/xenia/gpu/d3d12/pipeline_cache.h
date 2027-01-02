@@ -70,6 +70,8 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
 
   void EndSubmission();
   void AwaitPipeline(const void* handle);
+  // For want of this pipeline. Those with the most of it are made first.
+  void OnDrawLeftOut(void* handle, uint32_t frame);
 
   SpirvShader* LoadShader(xenos::ShaderType shader_type,
                           const uint32_t* host_address, uint32_t dword_count);
@@ -405,6 +407,7 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
     }
   };
 
+  static int CreationCost(const PipelineRuntimeDescription& description);
   // One that is still in line behind others that can wait longer is asked for
   // once more, ahead of them.
   void PromotePipeline(Pipeline* pipeline, int who);

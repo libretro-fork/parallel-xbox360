@@ -1109,3 +1109,19 @@ for the first time the software GPU itself stands still, and with it the title.
 That is not a wait in this core.
 
 Still open: a ready and accurate fallback for guest pipelines.
+
+Order of compilation and dynamic state (2027-01-02)
+
+A trace of each draw and each compile of Dead or Alive 4 (Vulkan on lavapipe, no
+cache) was replayed with other orders. Draws left out, one worker:
+
+  first come, first served                    79,256   with dynamic state 59,210
+  last come, first served                    122,852                     112,285
+  most draws left out lately                  47,012                      38,133
+  the same for the instructions to compile    46,358                      37,316
+  eight workers, 0.3 of the time               2,564 ->  2,106 with both
+
+Two runs of the result: 17,226 and 18,571, and 35 waits of 2.9 and 3.4 s in all.
+Runs differ in what is fought where, so only the replay compares like with like.
+With many workers what is left is the time that one pipeline takes. Blending is
+still part of pipelines: it would take 127 down to 94, but is not in Vulkan 1.3.

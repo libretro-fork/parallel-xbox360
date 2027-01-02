@@ -523,6 +523,74 @@ VulkanPipelineCache::GetGuestGraphicsPipelineLayout(
       texture_count(vertex_shader), sampler_count(vertex_shader), bindings);
 }
 
+xe_raster_state VulkanPipelineCache::TakeRasterState(
+    PipelineDescription& description) const {
+  xe_raster_state state = {};
+  if (!command_processor_.GetVulkanDevice()
+           ->properties()
+           .extendedDynamicState) {
+    return state;
+  }
+  // Lists have none.
+  const bool restart = description.primitive_restart &&
+                       (description.primitive_topology ==
+                            PipelinePrimitiveTopology::kLineStrip ||
+                        description.primitive_topology ==
+                            PipelinePrimitiveTopology::kTriangleStrip ||
+                        description.primitive_topology ==
+                            PipelinePrimitiveTopology::kTriangleFan);
+  state.mode =
+      uint32_t(description.primitive_topology) |
+      (restart ? XE_RASTER_RESTART : 0) |
+      (((description.cull_front ? uint32_t(VK_CULL_MODE_FRONT_BIT) : 0) |
+        (description.cull_back ? uint32_t(VK_CULL_MODE_BACK_BIT) : 0))
+       << XE_RASTER_CULL_SHIFT) |
+      (description.front_face_clockwise ? XE_RASTER_CLOCKWISE : 0) |
+      (description.depth_write_enable ? XE_RASTER_DEPTH_WRITE : 0) |
+      (uint32_t(description.depth_compare_op)
+       << XE_RASTER_DEPTH_COMPARE_SHIFT) |
+      (description.stencil_test_enable ? XE_RASTER_STENCIL_TEST : 0);
+  state.stencil = uint32_t(description.stencil_front_fail_op) |
+                  (uint32_t(description.stencil_front_pass_op) << 3) |
+                  (uint32_t(description.stencil_front_depth_fail_op) << 6) |
+                  (uint32_t(description.stencil_front_compare_op) << 9) |
+                  (uint32_t(description.stencil_back_fail_op) << 12) |
+                  (uint32_t(description.stencil_back_pass_op) << 15) |
+                  (uint32_t(description.stencil_back_depth_fail_op) << 18) |
+                  (uint32_t(description.stencil_back_compare_op) << 21);
+  // Only the kind of primitives is the pipeline's.
+  switch (description.primitive_topology) {
+    case PipelinePrimitiveTopology::kLineStrip:
+      description.primitive_topology = PipelinePrimitiveTopology::kLineList;
+      break;
+    case PipelinePrimitiveTopology::kTriangleStrip:
+    case PipelinePrimitiveTopology::kTriangleFan:
+      description.primitive_topology = PipelinePrimitiveTopology::kTriangleList;
+      break;
+    default:
+      break;
+  }
+  description.primitive_restart = 0;
+  description.cull_front = 0;
+  description.cull_back = 0;
+  description.front_face_clockwise = 0;
+  // Without a guest pixel shader, which one is used instead depends on these.
+  if (description.pixel_shader_hash) {
+    description.depth_write_enable = 0;
+    description.depth_compare_op = xenos::CompareFunction(0);
+  }
+  description.stencil_test_enable = 0;
+  description.stencil_front_fail_op = xenos::StencilOp(0);
+  description.stencil_front_pass_op = xenos::StencilOp(0);
+  description.stencil_front_depth_fail_op = xenos::StencilOp(0);
+  description.stencil_front_compare_op = xenos::CompareFunction(0);
+  description.stencil_back_fail_op = xenos::StencilOp(0);
+  description.stencil_back_pass_op = xenos::StencilOp(0);
+  description.stencil_back_depth_fail_op = xenos::StencilOp(0);
+  description.stencil_back_compare_op = xenos::CompareFunction(0);
+  return state;
+}
+
 bool VulkanPipelineCache::ConfigurePipeline(
     VulkanShader::VulkanTranslation* vertex_shader,
     VulkanShader::VulkanTranslation* pixel_shader,
@@ -530,8 +598,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
     reg::RB_DEPTHCONTROL normalized_depth_control,
     uint32_t normalized_color_mask,
     VulkanRenderTargetCache::RenderPassKey render_pass_key, bool zpd_total,
-    bool viz_survey, bool awaited,
-    VulkanPipelineCache::Pipeline** pipeline_out) {
+    bool viz_survey, bool awaited, VulkanPipelineCache::Pipeline** pipeline_out,
+    xe_raster_state* raster_state_out) {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
@@ -543,6 +611,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
           zpd_total, viz_survey, description)) {
     return false;
   }
+  // As it goes to the storage, where other devices can read it.
+  const PipelineDescription stored_description = description;
+  *raster_state_out = TakeRasterState(description);
   const int who = awaited ? XE_PIPELINE_AWAITED : XE_PIPELINE_DRAWN;
   Pipeline* pipeline =
       last_pipeline_ && pipelines_.KeyOf(last_pipeline_) == description
@@ -586,7 +657,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
         storage_writer_.QueueShaderWrite(&ps);
       }
     }
-    storage_writer_.QueuePipelineWrite(description.GetHash(), &description);
+    storage_writer_.QueuePipelineWrite(stored_description.GetHash(),
+                                       &stored_description);
   }
 
   // Get tessellation shaders if needed.
@@ -631,7 +703,11 @@ bool VulkanPipelineCache::ConfigurePipeline(
   if (!promote) {
     xe_pipeline_queue(&pipeline->publication, who);
   }
-  if (!creation_queue_.TryPush(creation_arguments, who)) {
+  if (!creation_queue_.TryPush(
+          creation_arguments, who, &pipeline->publication.demand,
+          Shader::GetCreationCost(
+              vertex_shader->shader(),
+              pixel_shader ? &pixel_shader->shader() : nullptr))) {
     // The next draw asks again.
     xe_pipeline_promote_failed(&pipeline->publication);
   }
@@ -644,6 +720,10 @@ bool VulkanPipelineCache::ConfigurePipeline(
 void VulkanPipelineCache::EndSubmission() {
   storage_writer_.RequestFlush();
 
+}
+
+void VulkanPipelineCache::OnDrawLeftOut(Pipeline* pipeline, uint32_t frame) {
+  creation_queue_.AddDemand(&pipeline->publication.demand, frame);
 }
 
 void VulkanPipelineCache::AwaitPipeline(const Pipeline* pipeline) {
@@ -1818,7 +1898,7 @@ VkPipeline VulkanPipelineCache::CreatePipeline(
     color_blend_state.pAttachments = color_blend_attachments;
   }
 
-  std::array<VkDynamicState, 7> dynamic_states;
+  std::array<VkDynamicState, 16> dynamic_states;
   VkPipelineDynamicStateCreateInfo dynamic_state;
   dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
   dynamic_state.pNext = nullptr;
@@ -1842,6 +1922,29 @@ VkPipeline VulkanPipelineCache::CreatePipeline(
         VK_DYNAMIC_STATE_STENCIL_WRITE_MASK;
     dynamic_states[dynamic_state.dynamicStateCount++] =
         VK_DYNAMIC_STATE_STENCIL_REFERENCE;
+  }
+  // See TakeRasterState.
+  if (vulkan_device->properties().extendedDynamicState) {
+    dynamic_states[dynamic_state.dynamicStateCount++] =
+        VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY;
+    dynamic_states[dynamic_state.dynamicStateCount++] =
+        VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE;
+    dynamic_states[dynamic_state.dynamicStateCount++] =
+        VK_DYNAMIC_STATE_CULL_MODE;
+    dynamic_states[dynamic_state.dynamicStateCount++] =
+        VK_DYNAMIC_STATE_FRONT_FACE;
+    if (!edram_fragment_shader_interlock) {
+      dynamic_states[dynamic_state.dynamicStateCount++] =
+          VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE;
+      dynamic_states[dynamic_state.dynamicStateCount++] =
+          VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE;
+      dynamic_states[dynamic_state.dynamicStateCount++] =
+          VK_DYNAMIC_STATE_DEPTH_COMPARE_OP;
+      dynamic_states[dynamic_state.dynamicStateCount++] =
+          VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE;
+      dynamic_states[dynamic_state.dynamicStateCount++] =
+          VK_DYNAMIC_STATE_STENCIL_OP;
+    }
   }
 
   // Tessellation state (only used when tessellation is active).
@@ -2095,7 +2198,7 @@ void VulkanPipelineCache::InitializeShaderStorage(
     for (record_index = 0; record_index < pipeline_record_count; ++record_index) {
       if (!xe_file_records_read(pipeline_stored_descriptions.get(), record_index,
                                &pipeline_stored_description, sizeof(pipeline_stored_description))) break;
-      const PipelineDescription& pipeline_description =
+      PipelineDescription& pipeline_description =
           pipeline_stored_description.description;
 
       // Skip pipelines not supported by this device.
@@ -2103,6 +2206,8 @@ void VulkanPipelineCache::InitializeShaderStorage(
         ++pipelines_requirements_not_met;
         continue;
       }
+
+      TakeRasterState(pipeline_description);
 
       // Skip already known pipelines.
       if (pipelines_.Find(pipeline_description)) {

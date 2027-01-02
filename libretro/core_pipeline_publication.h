@@ -21,10 +21,13 @@ enum {
 typedef struct xe_pipeline_publication {
   retro_atomic_64_t handle;
   retro_atomic_int_t flags;
+  /* Of draws that are left out without it, see core_job_choice.h. */
+  retro_atomic_int_t demand;
 } xe_pipeline_publication;
 static INLINE void xe_pipeline_publication_init(xe_pipeline_publication *p) {
   retro_atomic_64_init(&p->handle,0);
   retro_atomic_int_init(&p->flags,0);
+  retro_atomic_int_init(&p->demand,0);
 }
 static INLINE uint64_t xe_pipeline_handle_load(const xe_pipeline_publication *p) {
   return (uint64_t)retro_atomic_load_acquire_64(&p->handle);

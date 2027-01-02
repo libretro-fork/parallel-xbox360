@@ -391,9 +391,21 @@ void PipelineCache::EndSubmission() {
   storage_writer_.RequestFlush();
 }
 
+void PipelineCache::OnDrawLeftOut(void* handle, uint32_t frame) {
+  creation_queue_.AddDemand(&static_cast<Pipeline*>(handle)->publication.demand,
+                            frame);
+}
+
+int PipelineCache::CreationCost(const PipelineRuntimeDescription& description) {
+  return Shader::GetCreationCost(
+      description.vertex_shader->shader(),
+      description.pixel_shader ? &description.pixel_shader->shader() : nullptr);
+}
+
 void PipelineCache::PromotePipeline(Pipeline* pipeline, int who) {
   if (xe_pipeline_promote(&pipeline->publication, who) &&
-      !creation_queue_.TryPush(pipeline, who)) {
+      !creation_queue_.TryPush(pipeline, who, &pipeline->publication.demand,
+                               CreationCost(pipeline->description))) {
     // The next draw asks again.
     xe_pipeline_promote_failed(&pipeline->publication);
   }
@@ -936,7 +948,9 @@ bool PipelineCache::ConfigurePipeline(
   std::memcpy(&new_pipeline->description, &runtime_description,
               sizeof(runtime_description));
   xe_pipeline_queue(&new_pipeline->publication, who);
-  if (!creation_queue_.TryPush(new_pipeline, who)) {
+  if (!creation_queue_.TryPush(new_pipeline, who,
+                               &new_pipeline->publication.demand,
+                               CreationCost(new_pipeline->description))) {
     xe_pipeline_promote_failed(&new_pipeline->publication);
   }
 

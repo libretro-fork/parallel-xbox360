@@ -196,6 +196,12 @@ class VulkanDevice {
 
     bool dynamicRendering = false;
 
+    // VK_EXT_extended_dynamic_state (#268) and the part of
+    // VK_EXT_extended_dynamic_state2 (#378) that is not optional. Only as part
+    // of Vulkan 1.3, where they need no feature, and not with the drivers of
+    // Qualcomm and Arm, several of which do not get them right.
+    bool extendedDynamicState = false;
+
     // VK_EXT_non_seamless_cube_map (#423)
 
     bool nonSeamlessCubeMap = false;
@@ -297,6 +303,8 @@ class VulkanDevice {
 #include "xenia/ui/vulkan/functions/device_1_3_khr_maintenance4.inc"
     // VK_KHR_dynamic_rendering (#55, promoted to 1.3)
 #include "xenia/ui/vulkan/functions/device_1_3_khr_dynamic_rendering.inc"
+    // VK_EXT_extended_dynamic_state (#268, #378, promoted to 1.3)
+#include "xenia/ui/vulkan/functions/device_1_3_ext_extended_dynamic_state.inc"
     // VK_EXT_conditional_rendering (#82)
 #include "xenia/ui/vulkan/functions/device_ext_conditional_rendering.inc"
 #undef XE_UI_VULKAN_FUNCTION_PROMOTED

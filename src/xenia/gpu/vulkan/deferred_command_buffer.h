@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include "libretro/core_raster_state.h"
 #include "libretro/core_command_stream.h"
 
 #include "xenia/base/assert.h"
@@ -486,6 +487,14 @@ class DeferredCommandBuffer {
                 sizeof(VkRect2D) * scissor_count);
   }
 
+  // See libretro/core_raster_state.h for what is in which.
+  void CmdVkSetRasterState(const xe_raster_state& state, uint32_t set) {
+    auto& args = *reinterpret_cast<ArgsSetRasterState*>(
+        WriteCommand(Command::kVkSetRasterState, sizeof(ArgsSetRasterState)));
+    args.state = state;
+    args.set = set;
+  }
+
   void CmdVkSetStencilCompareMask(VkStencilFaceFlags face_mask,
                                   uint32_t compare_mask) {
     auto& args = *reinterpret_cast<ArgsSetStencilMaskReference*>(
@@ -584,6 +593,7 @@ class DeferredCommandBuffer {
     kVkSetBlendConstants,
     kVkSetDepthBias,
     kVkSetScissor,
+    kVkSetRasterState,
     kVkSetStencilCompareMask,
     kVkSetStencilReference,
     kVkSetStencilWriteMask,
@@ -813,6 +823,11 @@ class DeferredCommandBuffer {
     uint32_t scissor_count;
     // Followed by aligned VkRect2D[].
     static_assert(alignof(VkRect2D) <= alignof(uintmax_t));
+  };
+
+  struct ArgsSetRasterState {
+    xe_raster_state state;
+    uint32_t set;
   };
 
   struct ArgsSetStencilMaskReference {

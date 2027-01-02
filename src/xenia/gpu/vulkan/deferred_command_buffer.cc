@@ -87,6 +87,12 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer,
   }
 }
 
+// Of VulkanPipelineCache::PipelinePrimitiveTopology, as Vulkan but for patches.
+static VkPrimitiveTopology GetVulkanTopology(uint32_t topology) {
+  return topology == 7 ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST
+                       : VkPrimitiveTopology(topology);
+}
+
 void DeferredCommandBuffer::ExecutePage(VkCommandBuffer command_buffer,
     const xe_command_page* page,
     const ui::vulkan::VulkanDevice::Functions& dfn,
@@ -420,6 +426,56 @@ void DeferredCommandBuffer::ExecutePage(VkCommandBuffer command_buffer,
             reinterpret_cast<const VkRect2D*>(
                 reinterpret_cast<const uint8_t*>(stream) +
                 xe::align(sizeof(ArgsVkSetScissor), alignof(VkRect2D))));
+      } break;
+
+      case Command::kVkSetRasterState: {
+        auto& args = *reinterpret_cast<const ArgsSetRasterState*>(stream);
+        const uint32_t mode = args.state.mode;
+        if (args.set & XE_RASTER_SET_TOPOLOGY) {
+          dfn.vkCmdSetPrimitiveTopology(
+              command_buffer,
+              GetVulkanTopology(mode & XE_RASTER_TOPOLOGY_MASK));
+        }
+        if (args.set & XE_RASTER_SET_RESTART) {
+          dfn.vkCmdSetPrimitiveRestartEnable(
+              command_buffer, (mode & XE_RASTER_RESTART) ? VK_TRUE : VK_FALSE);
+        }
+        if (args.set & XE_RASTER_SET_CULL) {
+          dfn.vkCmdSetCullMode(command_buffer,
+                               VkCullModeFlags((mode & XE_RASTER_CULL_MASK) >>
+                                               XE_RASTER_CULL_SHIFT));
+        }
+        if (args.set & XE_RASTER_SET_FRONT_FACE) {
+          dfn.vkCmdSetFrontFace(command_buffer,
+                                (mode & XE_RASTER_CLOCKWISE)
+                                    ? VK_FRONT_FACE_CLOCKWISE
+                                    : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+        }
+        if (args.set & XE_RASTER_SET_DEPTH) {
+          // Xenos has the values of Vulkan for functions and operations.
+          const uint32_t compare = (mode & XE_RASTER_DEPTH_COMPARE_MASK) >>
+                                   XE_RASTER_DEPTH_COMPARE_SHIFT;
+          const bool write = (mode & XE_RASTER_DEPTH_WRITE) != 0;
+          dfn.vkCmdSetDepthTestEnable(
+              command_buffer,
+              write || compare != uint32_t(VK_COMPARE_OP_ALWAYS));
+          dfn.vkCmdSetDepthWriteEnable(command_buffer, write);
+          dfn.vkCmdSetDepthCompareOp(command_buffer, VkCompareOp(compare));
+        }
+        if (args.set & XE_RASTER_SET_STENCIL_TEST) {
+          dfn.vkCmdSetStencilTestEnable(
+              command_buffer,
+              (mode & XE_RASTER_STENCIL_TEST) ? VK_TRUE : VK_FALSE);
+        }
+        for (uint32_t back = 0; back < 2; ++back) {
+          if (!(args.set & (XE_RASTER_SET_STENCIL_FRONT << back))) continue;
+          const uint32_t ops = args.state.stencil >> (back * 12);
+          dfn.vkCmdSetStencilOp(
+              command_buffer,
+              back ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT,
+              VkStencilOp(ops & 7), VkStencilOp((ops >> 3) & 7),
+              VkStencilOp((ops >> 6) & 7), VkCompareOp((ops >> 9) & 7));
+        }
       } break;
 
       case Command::kVkSetStencilCompareMask: {

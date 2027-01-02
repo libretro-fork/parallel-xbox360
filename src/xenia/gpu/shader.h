@@ -855,6 +855,13 @@ class Shader {
   std::span<const uint32_t> ucode_data() const { return ucode_data_.view(); }
   uint64_t ucode_data_hash() const { return ucode_data_hash_; }
   const uint32_t* ucode_dwords() const { return ucode_data_.data(); }
+  // How long it takes to make a pipeline of these, compared to others. Most is
+  // for the instructions, and some for any.
+  static int GetCreationCost(const Shader& vertex_shader,
+                             const Shader* pixel_shader) {
+    return 150 + int(vertex_shader.ucode_dword_count()) +
+           (pixel_shader ? int(pixel_shader->ucode_dword_count()) : 0);
+  }
   size_t ucode_dword_count() const { return ucode_data_.size(); }
 
   bool is_ucode_analyzed() const { return is_ucode_analyzed_; }

@@ -821,6 +821,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
   }
 
+  device->properties_.extendedDynamicState =
+      with_gpu_emulation &&
+      properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0) &&
+      properties.vendorID != 0x5143 && properties.vendorID != 0x13B5;
   if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
     if (with_gpu_emulation) {
       XE_UI_VULKAN_FEATURE_2(features_1_3, shaderDemoteToHelperInvocation);
@@ -1048,6 +1052,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 #include "xenia/ui/vulkan/functions/device_1_2_ext_host_query_reset.inc"
   }
   if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
+#include "xenia/ui/vulkan/functions/device_1_3_ext_extended_dynamic_state.inc"
 #include "xenia/ui/vulkan/functions/device_1_3_khr_dynamic_rendering.inc"
 #include "xenia/ui/vulkan/functions/device_1_3_khr_maintenance4.inc"
   }

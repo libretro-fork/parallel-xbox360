@@ -1992,6 +1992,10 @@ C89. No graphics device or core gameplay is launched. See gpu_tasks_results.txt.
 
 Pipeline completion ownership
 -----------------------------
+`run_job_pool_tests.sh` / `.cmd` also take jobs by demand: what is missed the most
+for its cost first, each once with four workers while the demand changes, and none
+lost at the end. `run_base_tests` has the raster state that Vulkan draws set.
+
 `run_edram_pipelines_tests.sh` / `.cmd`: the pipelines of render target transfers
 and dumps are made on workers only, those for each pair of shapes that a title has
 without being used first. What Dead or Alive 4 uses is there. One that is waited
