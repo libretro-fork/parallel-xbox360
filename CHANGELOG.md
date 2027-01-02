@@ -4,6 +4,7 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vertex shaders are about a third smaller where the GPU cannot round toward zero by itself: on Direct3D 12 always, on Vulkan with drivers that lack it. Every sum and product of a title's vertex shader is rounded like that, and was worked out in integers. Now the GPU's own result is taken and put right where it was rounded the other way, with exactly the same bits. In Dead or Alive 4 the pipelines took 43 seconds to compile where they took 67 (software renderer).
 - The pipelines that move render targets to each other's in EDRAM and that copy them out are not made by the GPU thread any more, on Vulkan and on Direct3D 12. They were made at their first use. Worker threads have them ready when a title has render targets that can need them, and those that nearly every title needs from the start. In Dead or Alive 4 they are all there when they are used.
 - Draws do not compile pipelines any more, on Vulkan and on Direct3D 12. Worker threads make all of a title's.
   - The stand-ins that were drawn until a pipeline was ready are gone. The GPU thread made them itself: in Dead or Alive 4 without a shader cache it stood still for 24 seconds in all for them, up to 1.6 at a time. What used to be black or invisible until its pipeline was ready is left out until then, so more is missing the first time that a title is played.

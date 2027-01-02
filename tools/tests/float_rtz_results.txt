@@ -85,3 +85,27 @@ and may expose accuracy/performance differences needing game coverage. Pixel
 RTZ, complete savestates and the broader optimization goal remain unfinished.
 Test-only XE_DXIL_TEST_HARDWARE=1 chooses adapter0; normal runtime fixtures use
 WARP. No production GPU probing or diagnostic logging was added.
+
+Sums and products from the device's own result -- 2027-01-02
+-------------------------------------------------------------
+xe_rtz_emit_add_native and xe_rtz_emit_mul_native replace the integer recipes in
+the Vulkan software path and in native DXIL. Bit for bit the same as SSE with
+RTZ+FTZ/DAZ, over edges, all pairs of exponents, near cancellation, products near
+1 and near the smallest normal value, and random bits, with the device's part
+done in four modes: to nearest or toward zero, denormals flushed or kept.
+Not covered by design: a product too large for a float on a device that rounds
+toward zero but does not say so, one unit in the last place at 3.4e38.
+
+A sum of clean operands is 24 nodes with constants, a product 39.
+
+On lavapipe: 352 software cases of the Vulkan fixture, exact words (the other
+352 need hardware RTZ, and are skipped there now). The DXIL golden cases through
+vkd3d-proton on lavapipe: all exact for RTZ; one older case of max (-0 with 0)
+differs there and is not part of this.
+
+Dead or Alive 4, Vulkan on lavapipe, no cache, 73 pairs of shaders that both
+runs had: vertex SPIR-V 17.8 -> 11.5 MB, driver compile 27.2 -> 17.8 s. All
+pipelines: 67.2 -> 42.9 s. Frames after 110 s with a warm cache, in turn:
+1588, 1613, 1602, 1691 (old, new, old, new).
+
+No real Direct3D 12 or hardware Vulkan driver was available.

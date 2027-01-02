@@ -130,35 +130,54 @@ static xe_rtz_id rtz_emit(void *opaque,unsigned op,xe_rtz_id a,xe_rtz_id b,xe_rt
     if(function && args[0])value=checked(s,dxil_emit_call(s->module,function,args,2));
     value=choose(s,cmp(s,DXIL_ICMP_EQ,x,ic(s,0)),ic(s,32),value);
     break;
+  case XE_RTZ_FADD:
+    value = bits(s, bin(s, DXIL_BINOP_ADD, from_bits(s, x), from_bits(s, y)));
+    break;
+  case XE_RTZ_FSUB:
+    value = bits(s, bin(s, DXIL_BINOP_SUB, from_bits(s, x), from_bits(s, y)));
+    break;
+  case XE_RTZ_FLT:
+    value = cmp(s, DXIL_FCMP_OLT, from_bits(s, x), from_bits(s, y));
+    break;
   default:s->failed=1;break;
   }
   return (xe_rtz_id)value;
 }
-static XeDxilValue float_binary(XeDxilAlu *s,enum dxil_bin_opcode op,XeDxilValue a,XeDxilValue b) {
-  XeDxilValue native=bin(s,op,a,b);
+/* clean: 1 if a is no denormal for sure, 2 if b is not; what this returns under
+ * the vertex rule never is. A product leaves denormal operands to the caller.
+ */
+static XeDxilValue float_binary(XeDxilAlu *s, enum dxil_bin_opcode op,
+                                XeDxilValue a, XeDxilValue b, unsigned clean) {
   xe_rtz_emitter emitter;
   xe_rtz_id result;
-  if(!s->vertex_round_toward_zero || !native)return native;
+  if (!s->vertex_round_toward_zero) return bin(s, op, a, b);
   if(op==DXIL_BINOP_SUB)b=neg(s,b);
   emitter.context=s;emitter.emit=rtz_emit;emitter.failed=0;
-  result=op==DXIL_BINOP_MUL?
-    xe_rtz_emit_mul(&emitter,(xe_rtz_id)bits(s,a),(xe_rtz_id)bits(s,b),(xe_rtz_id)bits(s,native)):
-    xe_rtz_emit_add(&emitter,(xe_rtz_id)bits(s,a),(xe_rtz_id)bits(s,b),(xe_rtz_id)bits(s,native));
+  result = op == DXIL_BINOP_MUL
+               ? xe_rtz_emit_mul_native(&emitter, (xe_rtz_id)bits(s, a),
+                                        (xe_rtz_id)bits(s, b),
+                                        (xe_rtz_id)bits(s, bin(s, op, a, b)))
+               : xe_rtz_emit_add_native(&emitter, (xe_rtz_id)bits(s, a),
+                                        (xe_rtz_id)bits(s, b), clean);
   if(emitter.failed || !result){s->failed=1;return NULL;}
   return from_bits(s,(XeDxilValue)result);
 }
 
-/* Native frac may round a negative tiny input up to 1 even on RTZ hardware.
- * Flush before floor, then round the subtraction using the guest rule. */
-static XeDxilValue fraction(XeDxilAlu *s,XeDxilValue a) {
+static XeDxilValue flush(XeDxilAlu *s, XeDxilValue a) {
   xe_rtz_emitter emitter;
   xe_rtz_id clean;
-  if(!s->vertex_round_toward_zero)return unary(s,22,a);
   emitter.context=s;emitter.emit=rtz_emit;emitter.failed=0;
   clean=xe_rtz_emit_flush(&emitter,(xe_rtz_id)bits(s,a));
   if(!clean || emitter.failed){s->failed=1;return NULL;}
-  a=from_bits(s,(XeDxilValue)clean);
-  return float_binary(s,DXIL_BINOP_SUB,a,unary(s,27,a));
+  return from_bits(s, (XeDxilValue)clean);
+}
+
+/* Native frac may round a negative tiny input up to 1 even on RTZ hardware.
+ * Flush before floor, then round the subtraction using the guest rule. */
+static XeDxilValue fraction(XeDxilAlu *s, XeDxilValue a) {
+  if (!s->vertex_round_toward_zero) return unary(s, 22, a);
+  a = flush(s, a);
+  return float_binary(s, DXIL_BINOP_SUB, a, unary(s, 27, a), 3);
 }
 
 /* Shader Model 3 multiplication returns +0 if either distinct operand is
@@ -169,7 +188,7 @@ static XeDxilValue multiply(XeDxilAlu *s, XeDxilValue a, XeDxilValue b,
   XeDxilValue product;
   XeDxilValue za;
   XeDxilValue zb;
-  product = float_binary(s, DXIL_BINOP_MUL, a, b);
+  product = float_binary(s, DXIL_BINOP_MUL, a, b, 0);
   if (identical) return product;
   za = cmp(s, DXIL_ICMP_ULT,
     bin(s, DXIL_BINOP_AND, bits(s, a), ic(s, UINT32_C(0x7fffffff))),
@@ -182,7 +201,8 @@ static XeDxilValue multiply(XeDxilAlu *s, XeDxilValue a, XeDxilValue b,
 
 static XeDxilValue address_value(XeDxilAlu *s, XeDxilValue value,
                                   int round_nearest, float low) {
-  if (round_nearest) value = float_binary(s, DXIL_BINOP_ADD, value, fc(s, 0.5f));
+  if (round_nearest)
+    value = float_binary(s, DXIL_BINOP_ADD, value, fc(s, 0.5f), 2);
   value = unary(s, 27, value);
   value = numeric_minmax(s, 35, value, fc(s, low));
   value = numeric_minmax(s, 36, value, fc(s, 255.0f));
@@ -238,7 +258,8 @@ static int cube(XeDxilAlu *s, XeDxilValue a[4], XeDxilValue out[4]) {
     yz[i] = choose(s, major_y, y_values[i], x_values[i]);
     out[i] = choose(s, major_z, z_values[i], yz[i]);
   }
-  out[2] = float_binary(s, DXIL_BINOP_MUL, out[2], fc(s, 2.0f));
+  if (s->vertex_round_toward_zero) out[2] = flush(s, out[2]);
+  out[2] = float_binary(s, DXIL_BINOP_MUL, out[2], fc(s, 2.0f), 3);
   return !s->failed;
 }
 
@@ -262,9 +283,10 @@ int xe_dxil_alu_vector(XeDxilAlu *s, unsigned opcode,
     count = opcode == XE_DXIL_V_DP4 ? 4 : (opcode == XE_DXIL_V_DP3 ? 3 : 2);
     for (i = 0; i < count; ++i) {
       term = multiply(s, a[0][i], a[1][i], (identical & (1u << i)) != 0);
-      value = i ? float_binary(s, DXIL_BINOP_ADD, value, term) : term;
+      value = i ? float_binary(s, DXIL_BINOP_ADD, value, term, 3) : term;
     }
-    if (opcode == XE_DXIL_V_DP2ADD) value = float_binary(s, DXIL_BINOP_ADD, value, a[2][0]);
+    if (opcode == XE_DXIL_V_DP2ADD)
+      value = float_binary(s, DXIL_BINOP_ADD, value, a[2][0], 1);
   } else if (opcode == XE_DXIL_V_MAX4) {
     value = a[0][0];
     for (i = 1; i < 4; ++i) value = numeric_minmax(s, 35, value, a[0][i]);
@@ -276,7 +298,8 @@ int xe_dxil_alu_vector(XeDxilAlu *s, unsigned opcode,
       cmp(s, DXIL_FCMP_OEQ, a[0][0], fc(s, 0.0f)),
       cmp(s, push_comparisons[opcode - XE_DXIL_V_SETP_EQ_PUSH], a[1][0], fc(s, 0.0f)));
     value = float_binary(s, DXIL_BINOP_ADD,
-      choose(s, condition, fc(s, -1.0f), a[0][0]), fc(s, 1.0f));
+                         choose(s, condition, fc(s, -1.0f), a[0][0]),
+                         fc(s, 1.0f), 2);
   } else if (opcode >= XE_DXIL_V_KILL_EQ && opcode <= XE_DXIL_V_KILL_NE) {
     condition = checked(s, dxil_module_get_int1_const(s->module, 0));
     for (i = 0; i < 4; ++i) condition = bin(s, DXIL_BINOP_OR, condition,
@@ -292,11 +315,14 @@ int xe_dxil_alu_vector(XeDxilAlu *s, unsigned opcode,
   if (opcode == XE_DXIL_V_MAXA) s->address = address_value(s, a[0][3], 1, -256.0f);
   for (i = 0; i < 4; ++i) {
     switch (opcode) {
-      case XE_DXIL_V_ADD: out[i] = float_binary(s, DXIL_BINOP_ADD, a[0][i], a[1][i]); break;
+      case XE_DXIL_V_ADD:
+        out[i] = float_binary(s, DXIL_BINOP_ADD, a[0][i], a[1][i], 0);
+        break;
       case XE_DXIL_V_MUL:
       case XE_DXIL_V_MAD:
         out[i] = multiply(s, a[0][i], a[1][i], (identical & (1u << i)) != 0);
-        if (opcode == XE_DXIL_V_MAD) out[i] = float_binary(s, DXIL_BINOP_ADD, out[i], a[2][i]);
+        if (opcode == XE_DXIL_V_MAD)
+          out[i] = float_binary(s, DXIL_BINOP_ADD, out[i], a[2][i], 1);
         break;
       case XE_DXIL_V_MAX:
       case XE_DXIL_V_MIN:
@@ -376,11 +402,16 @@ XeDxilValue xe_dxil_alu_scalar(XeDxilAlu *s, unsigned opcode,
     case XE_DXIL_S_ADD: case XE_DXIL_S_SUB:
     case XE_DXIL_S_ADDSC0: case XE_DXIL_S_ADDSC1:
     case XE_DXIL_S_SUBSC0: case XE_DXIL_S_SUBSC1:
-      value = float_binary(s, opcode == XE_DXIL_S_SUB || opcode >= XE_DXIL_S_SUBSC0 ?
-        DXIL_BINOP_SUB : DXIL_BINOP_ADD, a, b);
+      value = float_binary(s,
+                           opcode == XE_DXIL_S_SUB || opcode >= XE_DXIL_S_SUBSC0
+                               ? DXIL_BINOP_SUB
+                               : DXIL_BINOP_ADD,
+                           a, b, 0);
       break;
     case XE_DXIL_S_ADD_PREV: case XE_DXIL_S_SUB_PREV:
-      value = float_binary(s, opcode == XE_DXIL_S_ADD_PREV ? DXIL_BINOP_ADD : DXIL_BINOP_SUB, a, prior);
+      value = float_binary(
+          s, opcode == XE_DXIL_S_ADD_PREV ? DXIL_BINOP_ADD : DXIL_BINOP_SUB, a,
+          prior, 0);
       break;
     case XE_DXIL_S_MUL: value = multiply(s, a, b, identical); break;
     case XE_DXIL_S_MUL_PREV: value = multiply(s, a, prior, 0); break;
@@ -446,7 +477,7 @@ XeDxilValue xe_dxil_alu_scalar(XeDxilAlu *s, unsigned opcode,
         choose(s, cmp(s, DXIL_FCMP_OEQ, a, fc(s, 0.0f)), fc(s, 1.0f), a));
       break;
     case XE_DXIL_S_SETP_POP:
-      value = float_binary(s, DXIL_BINOP_SUB, a, fc(s, 1.0f));
+      value = float_binary(s, DXIL_BINOP_SUB, a, fc(s, 1.0f), 2);
       s->predicate = cmp(s, DXIL_FCMP_OLE, value, fc(s, 0.0f));
       value = choose(s, s->predicate, fc(s, 0.0f), value);
       break;

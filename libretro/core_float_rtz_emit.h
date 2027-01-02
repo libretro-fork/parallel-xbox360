@@ -9,7 +9,10 @@ typedef uintptr_t xe_rtz_id;
 enum xe_rtz_opcode {
    XE_RTZ_CONST,XE_RTZ_ADD,XE_RTZ_SUB,XE_RTZ_MUL,XE_RTZ_AND,XE_RTZ_OR,XE_RTZ_XOR,
    XE_RTZ_SHL,XE_RTZ_SHR,XE_RTZ_EQ,XE_RTZ_ULT,XE_RTZ_ULE,XE_RTZ_UGE,
-   XE_RTZ_BOOL_AND,XE_RTZ_SELECT,XE_RTZ_CLZ,XE_RTZ_MUL_TRUNC16
+   XE_RTZ_BOOL_AND,XE_RTZ_SELECT,XE_RTZ_CLZ,XE_RTZ_MUL_TRUNC16,
+   /* Of the floats that the bits are: no contraction, no reassociation, either
+    * neighbor of the exact result, denormals as the device likes. */
+   XE_RTZ_FADD,XE_RTZ_FSUB,XE_RTZ_FLT
 };
 typedef struct xe_rtz_emitter {
    void *context;
@@ -89,6 +92,56 @@ static INLINE xe_rtz_id xe_rtz_emit_mul(xe_rtz_emitter *e,xe_rtz_id a,xe_rtz_id 
    result=RS(RB(ULE,exponent,RC(127)),sign,result);
    result=RS(RB(EQ,ea,z),sign,RS(RB(EQ,eb,z),sign,result));
    result=RS(finite,result,native_result);
+   return e && !e->failed?result:0;
+}
+/* The two below give the same bits as the two above, for less than half of the
+ * work in a sum. They have the device add or multiply: that is one of the two
+ * floats next to the exact result, and one step back toward zero if it is the
+ * farther one. */
+
+/* @clean: 1 if a is no denormal for sure, 2 if b is not. */
+static INLINE xe_rtz_id xe_rtz_emit_add_native(xe_rtz_emitter *e,xe_rtz_id a,xe_rtz_id b,unsigned clean) {
+   xe_rtz_id z=RC(0),magnitude=RC(UINT32_C(0x7fffffff)),signmask=RC(UINT32_C(0x80000000));
+   xe_rtz_id aa=RB(AND,a,magnitude),bb=RB(AND,b,magnitude);
+   xe_rtz_id swap,large,small,sign,sum,rest,away,result,empty;
+   if(!(clean&1))a=RS(RB(ULT,aa,RC(UINT32_C(0x800000))),RB(AND,a,signmask),a);
+   if(!(clean&2))b=RS(RB(ULT,bb,RC(UINT32_C(0x800000))),RB(AND,b,signmask),b);
+   swap=RB(ULT,aa,bb);
+   large=RS(swap,b,a);small=RS(swap,a,b);sign=RB(AND,large,signmask);
+   sum=RB(FADD,a,b);
+   /* Exact, as the sum is rounded at most once: what of the small one went in.
+    * More than there was, seen along the sign of the sum, and it was rounded
+    * away from zero. If this is flushed the small one is still larger than it.
+    * Infinities from finite ones come out as the largest finite value, and a
+    * NaN or an infinity that was there before is not less than anything. */
+   rest=RB(FSUB,sum,large);
+   away=RB(FLT,RB(XOR,small,sign),RB(XOR,rest,sign));
+   result=RB(SUB,sum,RS(away,RC(1),z));
+   empty=RB(EQ,RB(AND,result,RC(UINT32_C(0x7f800000))),z);
+   /* -0 of two that cancel would be that of the larger one. */
+   sign=RS(RB(EQ,RB(XOR,a,b),signmask),z,sign);
+   result=RS(empty,sign,result);
+   return e && !e->failed?result:0;
+}
+/* @product is the device's. A denormal operand is for the caller to take care
+ * of, unless the two are the same: a shader model 3 product is 0 then. The
+ * device rounds to nearest if the product is too large for a float. */
+static INLINE xe_rtz_id xe_rtz_emit_mul_native(xe_rtz_emitter *e,xe_rtz_id a,xe_rtz_id b,xe_rtz_id product) {
+   xe_rtz_id z=RC(0),one=RC(1),c23=RC(23),frac=RC(UINT32_C(0x7fffff)),hidden=RC(UINT32_C(0x800000));
+   xe_rtz_id magnitude=RC(UINT32_C(0x7fffffff)),infinity=RC(UINT32_C(0x7f800000));
+   xe_rtz_id low,shift,away,finite,size,result;
+   /* Floats next to each other differ in the last bit. That of the one toward
+    * zero is in the low half of the product of the significands, at 23 or 24:
+    * 150 + the exponent of the product - those of the two. */
+   low=RB(MUL,RB(OR,RB(AND,a,frac),hidden),RB(OR,RB(AND,b,frac),hidden));
+   shift=RB(SUB,RB(SUB,RB(SHR,product,c23),RB(SHR,a,c23)),RB(SHR,b,c23));
+   shift=RB(AND,RB(ADD,shift,RC(150)),RC(31));
+   away=RB(AND,RB(XOR,RB(SHR,low,shift),product),one);
+   finite=RB(BOOL_AND,RB(ULT,RB(AND,a,magnitude),infinity),RB(ULT,RB(AND,b,magnitude),infinity));
+   size=RB(AND,product,magnitude);
+   away=RS(RB(UGE,size,infinity),RS(finite,one,z),away);
+   /* Below the smallest normal value with the step, or without. */
+   result=RS(RB(ULT,size,RB(ADD,away,hidden)),RB(AND,product,RC(UINT32_C(0x80000000))),RB(SUB,product,away));
    return e && !e->failed?result:0;
 }
 #undef RC

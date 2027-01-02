@@ -62,7 +62,8 @@ static void product_shape(size_t size,unsigned expected,unsigned mixed) {
    unsigned n,count=0,first=0,second=0,type;
    for(at=5;at<size;at+=n) {
       n=binary[at]>>16;CHECK(n && n<=size-at);
-      if((binary[at]&65535)==151) {
+      CHECK((binary[at]&65535)!=151); /* No wide product. */
+      if((binary[at]&65535)==132) {
          CHECK(n==5);type=binary[at+1];
          if(!count)first=type;
          else if(mixed && count==1){second=type;CHECK(second!=first);}
@@ -209,7 +210,7 @@ int main(int argc,char** argv) {
       sprintf(path,"%s/software-mixed-product-types.spv",argv[1]);file=fopen(path,"wb");
       CHECK(file && fwrite(binary,4,size,file)==size && !fclose(file));
    }
-   puts("PASS: integer product result types are shared by exact member types");
+   puts("PASS: one 32-bit integer product for each of the vectors and lanes, none of 64 bits");
    packed(code,0,1);
    size=xe_rtz_native_spirv(code,6,0,4,0,binary,65536);CHECK(size);
    scan(size,&rtz,&rte,2);CHECK(binary[1]==0x10000);

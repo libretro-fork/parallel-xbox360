@@ -44,6 +44,15 @@ static int ReadAluStorageKey(const void* opaque, unsigned index,
   return 1;
 }
 
+// The same bits as another type, or what they were before if that is its type.
+static spv::Id Bits(SpirvBuilder& builder, spv::Id type, spv::Id value) {
+  if (builder.getOpCode(value) == spv::OpBitcast) {
+    const spv::Id source = builder.getIdOperand(value, 0);
+    if (builder.getTypeId(source) == type) return source;
+  }
+  return builder.createUnaryOp(spv::OpBitcast, type, value);
+}
+
 /* Typed vector adapter; the lane-independent arithmetic recipe is C89. */
 SpirvShaderTranslator::RtzEmitContext SpirvShaderTranslator::RtzContext(unsigned count) {
   RtzEmitContext context;
@@ -101,6 +110,23 @@ xe_rtz_id SpirvShaderTranslator::EmitRtzNode(void* opaque, unsigned op,
     case XE_RTZ_ULE: code=spv::OpULessThanEqual;type=context->bool_type;break;
     case XE_RTZ_UGE: code=spv::OpUGreaterThanEqual;type=context->bool_type;break;
     case XE_RTZ_BOOL_AND: code=spv::OpLogicalAnd;type=context->bool_type;break;
+    case XE_RTZ_FADD:
+    case XE_RTZ_FSUB:
+    case XE_RTZ_FLT: {
+      const spv::Id float_type =
+          context->components == 1
+              ? s->type_float_
+              : builder->makeVectorType(s->type_float_, context->components);
+      x = Bits(*builder, float_type, x);
+      y = Bits(*builder, float_type, y);
+      if (op == XE_RTZ_FLT)
+        return builder->createBinOp(spv::OpFOrdLessThan, context->bool_type, x,
+                                    y);
+      return Bits(
+          *builder, type,
+          builder->createNoContractionBinOp(
+              op == XE_RTZ_FADD ? spv::OpFAdd : spv::OpFSub, float_type, x, y));
+    }
     default: return 0;
   }
   return builder->createBinOp(code,type,x,y);
@@ -110,10 +136,10 @@ spv::Id SpirvShaderTranslator::FlushAluDenormals(spv::Id type, spv::Id value) {
   if (!count || count > 4) throw std::bad_alloc();
   RtzEmitContext context = RtzContext(count);
   xe_rtz_emitter emitter = {&context, &EmitRtzNode, 0};
-  xe_rtz_id clean = xe_rtz_emit_flush(&emitter,
-      builder_->createUnaryOp(spv::OpBitcast, context.uint_type, value));
+  xe_rtz_id clean =
+      xe_rtz_emit_flush(&emitter, Bits(*builder_, context.uint_type, value));
   if (!clean || emitter.failed) throw std::bad_alloc();
-  return builder_->createUnaryOp(spv::OpBitcast, type, spv::Id(clean));
+  return Bits(*builder_, type, spv::Id(clean));
 }
 spv::Id SpirvShaderTranslator::Sm3Products(spv::Id type, spv::Id a,
                                             spv::Id b, uint32_t different) {
@@ -123,13 +149,13 @@ spv::Id SpirvShaderTranslator::Sm3Products(spv::Id type, spv::Id a,
   xe_rtz_emitter emitter = {&context, &EmitRtzNode, 0};
   unsigned i;
   xe_rtz_id zero_a, zero_b;
-  xe_rtz_id clean_a = xe_rtz_emit_flush_classified(&emitter,
-      builder_->createUnaryOp(spv::OpBitcast, context.uint_type, a), &zero_a);
-  xe_rtz_id clean_b = xe_rtz_emit_flush_classified(&emitter,
-      builder_->createUnaryOp(spv::OpBitcast, context.uint_type, b), &zero_b);
+  xe_rtz_id clean_a = xe_rtz_emit_flush_classified(
+      &emitter, Bits(*builder_, context.uint_type, a), &zero_a);
+  xe_rtz_id clean_b = xe_rtz_emit_flush_classified(
+      &emitter, Bits(*builder_, context.uint_type, b), &zero_b);
   if (!clean_a || !clean_b || emitter.failed) throw std::bad_alloc();
-  a = builder_->createUnaryOp(spv::OpBitcast, type, spv::Id(clean_a));
-  b = builder_->createUnaryOp(spv::OpBitcast, type, spv::Id(clean_b));
+  a = Bits(*builder_, type, spv::Id(clean_a));
+  b = Bits(*builder_, type, spv::Id(clean_b));
   spv::Id product = FlushAluDenormals(type,
       builder_->createNoContractionBinOp(spv::OpFMul, type, a, b));
   spv::Id zero = builder_->createBinOp(spv::OpLogicalOr, context.bool_type,
@@ -154,26 +180,32 @@ spv::Id SpirvShaderTranslator::AluBinaryOperation(spv::Op opcode,
     if (!(flushed_operands & 2)) b = FlushAluDenormals(type, b);
     return FlushAluDenormals(type, builder_->createNoContractionBinOp(opcode, type, a, b));
   }
-  spv::Id native = builder_->createNoContractionBinOp(opcode,type,a,b);
-  if (!is_vertex_shader() || (features_.rounding_mode_rtz_float32 && features_.denorm_flush_to_zero_float32) ||
-      (opcode!=spv::OpFAdd && opcode!=spv::OpFSub && opcode!=spv::OpFMul)) return native;
-  const unsigned count=builder_->getNumComponents(native);
+  if (!is_vertex_shader() ||
+      (features_.rounding_mode_rtz_float32 &&
+       features_.denorm_flush_to_zero_float32) ||
+      (opcode != spv::OpFAdd && opcode != spv::OpFSub && opcode != spv::OpFMul))
+    return builder_->createNoContractionBinOp(opcode, type, a, b);
+  const unsigned count = builder_->getNumComponents(a);
   if (!count || count>4) throw std::bad_alloc();
   // Every integer recipe operation is lane-wise. Lend the whole vector to
   // the existing C89 emitter instead of rebuilding the recipe for each lane.
   RtzEmitContext context = RtzContext(count);
   xe_rtz_emitter emitter = {&context, &EmitRtzNode, 0};
-  xe_rtz_id xb, yb, nb, result;
+  xe_rtz_id xb, yb, result;
   if (opcode == spv::OpFSub)
     b = builder_->createUnaryOp(spv::OpFNegate, type, b);
-  xb = builder_->createUnaryOp(spv::OpBitcast, context.uint_type, a);
-  yb = builder_->createUnaryOp(spv::OpBitcast, context.uint_type, b);
-  nb = builder_->createUnaryOp(spv::OpBitcast, context.uint_type, native);
-  result = opcode == spv::OpFMul
-      ? xe_rtz_emit_mul(&emitter, xb, yb, nb)
-      : xe_rtz_emit_add(&emitter, xb, yb, nb);
+  xb = Bits(*builder_, context.uint_type, a);
+  yb = Bits(*builder_, context.uint_type, b);
+  // Products of different operands are 0 for the caller if one is a denormal.
+  result =
+      opcode == spv::OpFMul
+          ? xe_rtz_emit_mul_native(
+                &emitter, xb, yb,
+                Bits(*builder_, context.uint_type,
+                     builder_->createNoContractionBinOp(opcode, type, a, b)))
+          : xe_rtz_emit_add_native(&emitter, xb, yb, flushed_operands);
   if (!result || emitter.failed) throw std::bad_alloc();
-  return builder_->createUnaryOp(spv::OpBitcast, type, spv::Id(result));
+  return Bits(*builder_, type, spv::Id(result));
 }
 
 spv::Id SpirvShaderTranslator::AluFract(spv::Id type, spv::Id operand) {
@@ -504,12 +536,23 @@ spv::Id SpirvShaderTranslator::ProcessVectorAluOperation(
           different_operands[i] = GetAbsoluteOperand(different_operands[i],
                                                      instr.vector_operands[i]);
         }
+        spv::Id smallest = const_float_vectors_0_[different_count - 1];
+        if (is_vertex_shader()) {
+          // Or less than the smallest normal value.
+          const spv::Id lane = builder_->makeFloatConstant(FLT_MIN);
+          const spv::Id lanes[4] = {lane, lane, lane, lane};
+          const xe_spv_word_view view = {lanes, different_count};
+          smallest = different_count == 1 ? lane
+                                          : builder_->makeCompositeConstantView(
+                                                different_type, view);
+        }
         spv::Id different_zero = builder_->createBinOp(
-            spv::OpFOrdEqual, type_bool_vectors_[different_count - 1],
+            is_vertex_shader() ? spv::OpFOrdLessThan : spv::OpFOrdEqual,
+            type_bool_vectors_[different_count - 1],
             builder_->createBinBuiltinCall(
                 different_type, ext_inst_glsl_std_450_, GLSLstd450NMin,
                 different_operands[0], different_operands[1]),
-            const_float_vectors_0_[different_count - 1]);
+            smallest);
         // Replace with +0.
         different_result = builder_->createTriOp(
             spv::OpSelect, different_type, different_zero,
@@ -585,7 +628,7 @@ spv::Id SpirvShaderTranslator::ProcessVectorAluOperation(
                         type_float_, ext_inst_glsl_std_450_, GLSLstd450Floor,
                         AluBinaryOperation(
                             spv::OpFAdd, type_float_, maxa_operand_0_w,
-                            builder_->makeFloatConstant(0.5f))),
+                            builder_->makeFloatConstant(0.5f), 2)),
                     builder_->makeFloatConstant(-256.0f),
                     builder_->makeFloatConstant(255.0f))),
             var_main_address_register_);
@@ -946,8 +989,9 @@ spv::Id SpirvShaderTranslator::ProcessVectorAluOperation(
         // Multiply the major axis by 2.
         spv::Id& ma2 = xe_spv_scratch_data(&id_scratch_)[xe::bit_count(used_result_components &
                                                      ((1 << 2) - 1))];
-        ma2 = AluBinaryOperation(
-            spv::OpFMul, type_float_, builder_->makeFloatConstant(2.0f), ma2);
+        if (is_vertex_shader()) ma2 = FlushAluDenormals(type_float_, ma2);
+        ma2 = AluBinaryOperation(spv::OpFMul, type_float_,
+                                 builder_->makeFloatConstant(2.0f), ma2, 3);
       }
       if (used_result_component_count == 1) {
         // Only one component - not composite.
@@ -1040,7 +1084,7 @@ spv::Id SpirvShaderTranslator::ProcessVectorAluOperation(
           builder_->createTriOp(spv::OpSelect, type_float_, condition,
                                 builder_->makeFloatConstant(-1.0f),
                                 operands_x[0]),
-          const_float_1_);
+          const_float_1_, 2);
     }
 
     case ucode::AluVectorOpcode::kKillEq:
@@ -1335,8 +1379,9 @@ spv::Id SpirvShaderTranslator::ProcessScalarAluOperation(
         // maxasf: a0 = (int)clamp(floor(src0.a), 0.0, 255.0)
         spv::Id maxa_address;
         if (instr.scalar_opcode == ucode::AluScalarOpcode::kMaxAs) {
-          maxa_address = AluBinaryOperation(
-              spv::OpFAdd, type_float_, a, builder_->makeFloatConstant(0.5f));
+          maxa_address =
+              AluBinaryOperation(spv::OpFAdd, type_float_, a,
+                                 builder_->makeFloatConstant(0.5f), 2);
         } else {
           maxa_address = a;
         }
@@ -1548,7 +1593,7 @@ spv::Id SpirvShaderTranslator::ProcessScalarAluOperation(
           spv::OpFSub, type_float_,
           GetOperandComponents(operand_storage[0], instr.scalar_operands[0],
                                0b0001),
-          const_float_1_);
+          const_float_1_, 2);
       spv::Id predicate = builder_->createBinOp(
           spv::OpFOrdLessThanEqual, type_bool_, a_minus_1, const_float_0_);
       builder_->createStore(predicate, var_main_predicate_);
