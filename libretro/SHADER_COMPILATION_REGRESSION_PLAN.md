@@ -1071,3 +1071,23 @@ This is supplementary to the 768-metric gate, which did not catch the rejected
 fully dynamic transfer GPU regression. It is not complete cold-play or guest
 fallback acceptance. No release logging, clock, readback or cache-default change
 is introduced by these test files.
+
+Guest pipelines on workers only (2027-01-02)
+
+Neither backend translates a guest shader or creates a guest pipeline on the GPU
+thread. The placeholder pixel shader and the interpreter vertex shader are gone:
+each needed a pipeline per render state, which the GPU thread created. Requests
+have three queues, for what a draw waits for, what was drawn and what the cache
+lists. One more worker takes only the first, so that a long compile cannot hold
+up a wait.
+
+Dead or Alive 4, Vulkan on lavapipe, without any cache, GPU thread:
+
+  placeholder pipelines   84 in 24.1 s, longest 1.58 s  ->  none
+  guest pipelines          2 in  0.1 s                  ->  none
+  waits for a worker      37 in 15.3 s, longest 3.86 s  ->  39 in 8.8 s, longest 0.85 s
+  draws left out          24,590 (1,056 had a stand-in) ->  76,845
+
+With a warm cache nothing differs. Still open: a ready and accurate fallback,
+without which draws are left out and some are waited for, and the pipelines that
+copy to and from EDRAM, which are created at their first use (12 in 0.2 s).

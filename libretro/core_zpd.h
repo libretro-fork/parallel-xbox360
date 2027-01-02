@@ -211,6 +211,12 @@ static INLINE void xe_zpd_give_up(xe_zpd *zpd) {
   front->segments = 0;
 }
 
+/* A draw was left out of what is measured now: as if a sample of it passed,
+ * for the same reason. */
+static INLINE void xe_zpd_missed(xe_zpd *zpd) {
+  if (!zpd->current.delta.z_pass) zpd->current.delta.z_pass = 1;
+}
+
 /* Writes the front report for good. True if the title had a wrong guess. */
 static INLINE bool xe_zpd_retire_front(xe_zpd *zpd) {
   xe_zpd_report *front = xe_zpd_at(zpd, 0);

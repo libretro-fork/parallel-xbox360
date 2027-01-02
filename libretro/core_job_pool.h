@@ -18,11 +18,15 @@ xe_job_pool *xe_job_pool_new(size_t capacity, size_t payload_size,
       const char *name, xe_job_run run, xe_job_discard discard,
       xe_job_context_new context_new, xe_job_context_free context_free,
       xe_job_idle idle, void *opaque);
-/* Another pool of the same kind without threads, for work nobody waits for:
- * @pool's workers take from it when they find nothing in @pool. Before either
- * has threads or jobs. Busy, await, idle and clear of @pool are then of both.
- * Free @pool first. */
+/* Another pool of the same kind without threads, for work that can wait:
+ * @pool's workers take from it when they find nothing in @pool. It may have a
+ * lower one of its own. Before any has threads or jobs. Busy, await, idle and
+ * clear of @pool are then of all. Free @pool first. */
 void xe_job_pool_set_lower(xe_job_pool *pool, xe_job_pool *lower);
+/* The first worker then takes none of the lower pools' jobs, so that one of
+ * @pool never waits for a long one of theirs to end. Those need a second
+ * worker. Before there are threads. */
+void xe_job_pool_reserve(xe_job_pool *pool);
 int xe_job_pool_set_threads(xe_job_pool *pool, size_t count);
 size_t xe_job_pool_threads(const xe_job_pool *pool);
 /* One begin/commit at a time. Full rings wait for a worker to release a slot.
@@ -33,7 +37,7 @@ void *xe_job_pool_try_begin(xe_job_pool *pool);
 void *xe_job_pool_begin(xe_job_pool *pool);
 void xe_job_pool_commit(xe_job_pool *pool);
 int xe_job_pool_run_one(xe_job_pool *pool, void *context);
-/* What a worker does: one of the pool's, or else one of the lower pool's. */
+/* What a worker does: one of the pool's, or else one of the next lower. */
 int xe_job_pool_run_next(xe_job_pool *pool, void *context);
 /* A claimed payload remains owned until finish, which may run on another
  * worker after deferred processing. Destroy the payload before this call and

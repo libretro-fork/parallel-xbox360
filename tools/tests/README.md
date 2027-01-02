@@ -1994,7 +1994,9 @@ Pipeline completion ownership
 -----------------------------
 `run_job_pool_tests.sh` now includes the C89 generation-latch fixture and the
 production native queue adapter. `run_job_pool_tests.cmd` runs the same three
-fixtures with MSVC; JOB_POOL_TEST_FLAGS=/fsanitize=address /Zi and a separate
+fixtures with MSVC. They also check the order that requests are taken in by who
+they are for, and that a long job does not hold up one that is waited for.
+JOB_POOL_TEST_FLAGS=/fsanitize=address /Zi and a separate
 JOB_POOL_TEST_OUT enable native ASan. Four workers attempt 200,000 stale
 completions; the actual adapter exercises 20,000 rearm cycles as well as its
 existing lease, ordering, copy-budget, cancellation and teardown checks.

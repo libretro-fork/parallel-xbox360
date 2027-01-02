@@ -41,7 +41,8 @@ extern "C" void xe_ready_free(void* value) {
   delete static_cast<ReadyFixture*>(value);
 }
 extern "C" void xe_ready_push(void* value, size_t id) {
-  static_cast<ReadyFixture*>(value)->queue.Push(id);
+  while (!static_cast<ReadyFixture*>(value)->queue.TryPush(
+      id, XE_PIPELINE_DRAWN)) {}
 }
 extern "C" void xe_ready_threads(void* value, size_t count) {
   static_cast<ReadyFixture*>(value)->queue.SetThreadCount(count);

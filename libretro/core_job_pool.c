@@ -34,6 +34,7 @@ struct xe_job_pool {
    xe_job_idle idle;
    void *opaque;
    xe_job_pool *lower, *upper;
+   int reserved;
    xe_job_worker **workers;
    size_t count, worker_capacity;
    char name[64];
@@ -54,10 +55,11 @@ struct xe_job_pool {
    unsigned char notification_pad[128];
    retro_eventcount_t space, idle_event, startup;
 };
-/* The one with the workers, whose count of jobs is that of both. */
+/* The one with the workers, whose count of jobs is that of all. */
 static xe_job_pool *xe_job_owner(xe_job_pool *pool)
 {
-   return pool->upper ? pool->upper : pool;
+   while (pool->upper) pool = pool->upper;
+   return pool;
 }
 static int xe_job_ready_in(xe_job_pool *pool)
 {
@@ -73,9 +75,12 @@ static int xe_job_ready_in(xe_job_pool *pool)
    }
 }
 
-static int xe_job_ready(xe_job_pool *pool)
+static int xe_job_ready(xe_job_pool *pool, int top_only)
 {
-   return xe_job_ready_in(pool) || (pool->lower && xe_job_ready_in(pool->lower));
+   if (top_only) return xe_job_ready_in(pool);
+   for (; pool; pool = pool->lower)
+      if (xe_job_ready_in(pool)) return 1;
+   return 0;
 }
 
 /* Keep the busy-pool submit path as small as the former conditional signal. */
@@ -85,14 +90,17 @@ __declspec(noinline)
 #elif defined(__GNUC__)
 __attribute__((noinline))
 #endif
-void xe_job_wake_one(xe_job_pool *pool)
+void xe_job_wake_one(xe_job_pool *pool, int top)
 {
    size_t scanned, index;
    xe_job_worker *worker;
    index = pool->wake_cursor < pool->count ? pool->wake_cursor : 0;
+   /* The reserved one is the first for its jobs, and has no others. */
+   if (pool->reserved && top) index = 0;
    for (scanned = 0; scanned < pool->count; ++scanned) {
       worker = pool->workers[index];
       index = index + 1 == pool->count ? 0 : index + 1;
+      if (pool->reserved && !top && !worker->index) continue;
       if (!retro_atomic_load_acquire_int(&worker->parked) ||
             !retro_atomic_cas_int(&worker->parked, 1, 0)) continue;
       retro_atomic_fetch_add_int(&pool->parked_count, -1);
@@ -105,12 +113,14 @@ void xe_job_wake_one(xe_job_pool *pool)
 }
 void xe_job_pool_notify(xe_job_pool *pool)
 {
+   int top;
    if (!pool) return;
+   top = !pool->upper;
    pool = xe_job_owner(pool);
    /* Pair publication with the registered-waiter recheck. Configuration and
     * notify share the existing sole producer/control owner of the array. */
    retro_atomic_thread_fence_seq_cst();
-   if (retro_atomic_load_acquire_int(&pool->parked_count)) xe_job_wake_one(pool);
+   if (retro_atomic_load_acquire_int(&pool->parked_count)) xe_job_wake_one(pool, top);
 }
 
 int xe_job_pool_run_one(xe_job_pool *pool, void *context)
@@ -139,8 +149,9 @@ int xe_job_pool_run_one(xe_job_pool *pool, void *context)
 }
 int xe_job_pool_run_next(xe_job_pool *pool, void *context)
 {
-   return xe_job_pool_run_one(pool, context) ||
-         (pool && pool->lower && xe_job_pool_run_one(pool->lower, context));
+   for (; pool; pool = pool->lower)
+      if (xe_job_pool_run_one(pool, context)) return 1;
+   return 0;
 }
 int xe_job_pool_finish(xe_job_pool *pool, uint64_t position)
 {
@@ -156,7 +167,7 @@ int xe_job_pool_finish(xe_job_pool *pool, uint64_t position)
    retro_eventcount_notify(&pool->space);
    if (pool->upper) {
       /* Who waits for one job waits there, whichever pool it is in. */
-      pool = pool->upper;
+      pool = xe_job_owner(pool);
       retro_eventcount_notify(&pool->space);
    }
    before = retro_atomic_fetch_add_int(&pool->outstanding, -1);
@@ -173,6 +184,7 @@ static void xe_job_worker_run(void *opaque)
    xe_job_pool *pool = worker->pool;
    void *context;
    int key;
+   const int top_only = pool->reserved && !worker->index;
 #if XE_GPU_DRAW_STATS
    unsigned previous_role=xe_draw_stats_enter(XE_DRAW_COMPILER);
 #endif
@@ -182,7 +194,8 @@ static void xe_job_worker_run(void *opaque)
    retro_eventcount_notify(&pool->startup);
    for (;;) {
       if (worker->index >= (size_t)retro_atomic_load_acquire_int(&pool->stop_from)) break;
-      if (xe_job_pool_run_next(pool, context)) continue;
+      if (top_only ? xe_job_pool_run_one(pool, context) :
+            xe_job_pool_run_next(pool, context)) continue;
       /* Account before exposing the registration: a notifier may claim the
        * flag immediately. Its decrement must never precede this increment. */
       retro_atomic_fetch_add_int(&pool->parked_count, 1);
@@ -191,13 +204,13 @@ static void xe_job_worker_run(void *opaque)
       retro_atomic_thread_fence_seq_cst();
       XE_JOB_PARK_HOOK(worker->index, 1);
       if (worker->index < (size_t)retro_atomic_load_acquire_int(&pool->stop_from) &&
-            !xe_job_ready(pool)) {
+            !xe_job_ready(pool, top_only)) {
          /* Avoid preparing/cancelling an event when a job is already visible.
           * A notifier may consume our registration before prepare; recheck
           * parked too, so a stolen job cannot leave an unregistered sleeper. */
          key = retro_eventcount_prepare_wait(&worker->work);
          if (worker->index < (size_t)retro_atomic_load_acquire_int(&pool->stop_from) &&
-               retro_atomic_load_acquire_int(&worker->parked) && !xe_job_ready(pool)) {
+               retro_atomic_load_acquire_int(&worker->parked) && !xe_job_ready(pool, top_only)) {
             XE_JOB_PARK_HOOK(worker->index, 2);
             retro_eventcount_commit_wait(&worker->work, key);
          } else {
@@ -263,6 +276,10 @@ void xe_job_pool_set_lower(xe_job_pool *pool, xe_job_pool *lower)
    if (!pool || !lower || pool == lower) return;
    pool->lower = lower;
    lower->upper = pool;
+}
+void xe_job_pool_reserve(xe_job_pool *pool)
+{
+   if (pool && !pool->count) pool->reserved = 1;
 }
 int xe_job_pool_set_threads(xe_job_pool *pool, size_t count)
 {

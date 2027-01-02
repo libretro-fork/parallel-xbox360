@@ -21,7 +21,7 @@ extern "C" void* draw_queue_new(const draw_callbacks* callbacks){
 }
 extern "C" void draw_queue_threads(void* value,size_t count){static_cast<DrawQueue*>(value)->queue.SetThreadCount(count);}
 extern "C" int draw_queue_try(void* value,size_t* id,unsigned* moves){
- DrawRequest request(*id,moves);bool accepted=static_cast<DrawQueue*>(value)->queue.TryPush(std::move(request));*id=request.id;return accepted;
+ DrawRequest request(*id,moves);bool accepted=static_cast<DrawQueue*>(value)->queue.TryPush(std::move(request),XE_PIPELINE_DRAWN);*id=request.id;return accepted;
 }
 extern "C" void draw_queue_free(void* value){delete static_cast<DrawQueue*>(value);}
 

@@ -426,14 +426,7 @@ class SpirvShaderTranslator : public ShaderTranslator {
     uint32_t tessellation_vertex_index_offset;
     uint32_t tessellation_vertex_index_min_max[2];
 
-    // Ucode interpreter VS placeholder. Guest VS ucode location in shared
-    // memory as a dword address, and its control-flow instruction count. Zero
-    // unless the interpreter is bound for this draw. Appended after the
-    // tessellation tail so the static_assert offsets above are unaffected.
-    // Read as std140 uint4 [34].xy by ucode_interpreter.vs.slang.
-    uint32_t interpreter_ucode_base_dwords;
-    uint32_t interpreter_cf_instr_count;
-    uint32_t texture_integer_scale_pad[2];
+    uint32_t texture_integer_scale_pad[4];
 
     // Packed fixed texture conversion (see GetIntegerScaleBits).
     // Every component occupies 6 bits in bits 0:23
@@ -442,8 +435,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
     // bit 24 = normalized num_format
     // bit 26 = point sampled fetch constant
     // Zero means no conversion.
-    // Appended at the very tail (std140 uint4 [35]) so it disturbs neither the
-    // xenos_draw.glsli tessellation offsets nor the interpreter [34] slot.
+    // At the very tail (std140 uint4 [35]), not to disturb the
+    // xenos_draw.glsli tessellation offsets.
     uint32_t texture_integer_scale_bits[32];
   };
 
@@ -1261,8 +1254,6 @@ class SpirvShaderTranslator : public ShaderTranslator {
     kSystemConstantTessellationVertexIndexEndian,
     kSystemConstantTessellationVertexIndexOffset,
     kSystemConstantTessellationVertexIndexMinMax,
-    kSystemConstantInterpreterUcodeBaseDwords,
-    kSystemConstantInterpreterCfInstrCount,
     kSystemConstantTextureIntegerScaleBits,
   };
   spv::Id uniform_system_constants_;

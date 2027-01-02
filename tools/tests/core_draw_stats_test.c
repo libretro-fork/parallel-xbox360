@@ -52,14 +52,13 @@ static void check_queue(void){
  struct fixture f;struct draw_callbacks callbacks;void* queue;size_t id;unsigned i,moves=0,previous;
  memset(&f,0,sizeof(f));CHECK(retro_eventcount_init(&f.changed));callbacks.owner=&f;callbacks.create=create;callbacks.store=store;
  queue=draw_queue_new(&callbacks);CHECK(queue);previous=xe_draw_stats_enter(XE_DRAW_GPU);CHECK(draw_scope_unwind());xe_draw_stats_reset();
- id=123;CHECK(!draw_queue_try(queue,&id,&moves) && id==123 && !moves);
  draw_queue_threads(queue,1);id=0;CHECK(draw_queue_try(queue,&id,&moves));wait_count(&f,&f.entered,1);
  for(i=1;i<4096;++i){id=i;CHECK(draw_queue_try(queue,&id,&moves) && !id);}
  CHECK(moves==4096);id=4096;CHECK(!draw_queue_try(queue,&id,&moves) && id==4096 && moves==4096);
  capture();CHECK(xe_draw_stats_violations(&snapshot)==0); /* no wait or inline work on full */
  retro_atomic_store_release_int(&f.release,1);retro_eventcount_notify(&f.changed);wait_count(&f,&f.stores,4096);
  CHECK(draw_queue_try(queue,&id,&moves) && !id && moves==4097);wait_count(&f,&f.stores,4097);
- draw_queue_threads(queue,0);id=77;CHECK(!draw_queue_try(queue,&id,&moves) && id==77 && moves==4097);
+ draw_queue_threads(queue,0);
  draw_queue_free(queue);capture();CHECK(!xe_draw_stats_violations(&snapshot));xe_draw_stats_leave(previous);retro_eventcount_free(&f.changed);
 }
 static void check_blocking_oracle(void){

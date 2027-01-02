@@ -58,10 +58,6 @@ namespace shaders {
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/discrete_triangle_3cp_hs.h"
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/tessellation_adaptive_vs.h"
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/tessellation_indexed_vs.h"
-// Placeholder pixel shader for pipeline hot-swap.
-#include "xenia/gpu/shaders/bytecode/vulkan_spirv/placeholder_ps.h"
-// Ucode interpreter VS placeholder + its debug color pixel shader.
-#include "xenia/gpu/shaders/bytecode/vulkan_spirv/ucode_interpreter_vs.h"
 }  // namespace shaders
 
 namespace xe {
@@ -104,21 +100,9 @@ bool VulkanPipelineCache::precise_interpolation_supported() const {
 }
 
 bool VulkanPipelineCache::Initialize() {
-  // Cold reservation storage. If unavailable/full, the early async predicate
-  // selects the existing synchronous path before shader/layout preparation.
-  if (!retirement_pool_) retirement_pool_ = xe_pipeline_retire_new(16384);
   const ui::vulkan::VulkanDevice* const vulkan_device =
       command_processor_.GetVulkanDevice();
 
-  if (!xe_spv_binary_reserve(&geometry_shader_code_, 4096) ||
-      !xe_spv_arena_reserve(&geometry_instruction_arena_, 1024) ||
-      !xe_spv_arena_reserve_payloads(&geometry_instruction_arena_, 16384) ||
-      !xe_spv_arena_reserve_objects(&geometry_instruction_arena_,
-          sizeof(spv::Block), 64, sizeof(spv::Function), 32)) {
-    xe_spv_binary_close(&geometry_shader_code_);
-    xe_spv_arena_close(&geometry_instruction_arena_);
-    return false;
-  }
   // Cache device features for geometry shader creation.
   const SpirvShaderTranslator::Features features(vulkan_device);
   spirv_version_ = features.spirv_version;
@@ -311,27 +295,6 @@ bool VulkanPipelineCache::Initialize() {
         "to the host planes");
   }
 
-  // Create placeholder pixel shader for pipeline hot-swap (stutter reduction).
-  placeholder_pixel_shader_ = ui::vulkan::util::CreateShaderModule(
-      vulkan_device, shaders::placeholder_ps, sizeof(shaders::placeholder_ps));
-  if (placeholder_pixel_shader_ == VK_NULL_HANDLE) {
-    XELOGW(
-        "VulkanPipelineCache: Failed to create placeholder pixel shader - "
-        "pipeline hot-swap will not be available");
-  }
-
-  // Create the ucode interpreter VS placeholder (and its debug color PS). If it
-  // fails, the interpreter is simply not used - the normal placeholder path
-  // still applies.
-  ucode_interpreter_vs_ = ui::vulkan::util::CreateShaderModule(
-      vulkan_device, shaders::ucode_interpreter_vs,
-      sizeof(shaders::ucode_interpreter_vs));
-  if (ucode_interpreter_vs_ == VK_NULL_HANDLE) {
-    XELOGW(
-        "VulkanPipelineCache: Failed to create the ucode interpreter vertex "
-        "shader - the VS interpreter placeholder will not be available");
-  }
-
   // Create Vulkan pipeline cache for faster pipeline creation.
   VkPipelineCacheCreateInfo pipeline_cache_create_info = {};
   pipeline_cache_create_info.sType =
@@ -353,17 +316,14 @@ bool VulkanPipelineCache::Initialize() {
       [](void* opaque, const PipelineCreationArguments& creation_arguments,
          CreationContext* context) {
         return static_cast<VulkanPipelineCache*>(opaque)->CreateQueuedPipeline(
-            creation_arguments, context);
+            creation_arguments, *context);
       },
       [](void* opaque, const PipelineCreationArguments& creation_arguments,
          VkPipeline pipeline) {
         static_cast<VulkanPipelineCache*>(opaque)->StoreCreatedPipeline(
-            creation_arguments, pipeline, false);
+            creation_arguments, pipeline);
       },
-      [](void* opaque) {
-        return new CreationContext{static_cast<VulkanPipelineCache*>(opaque)->guest_shader_cache_
-            .CreateWorkerTranslator()};
-      },
+      &NewCreationContext,
       [](void*, const PipelineCreationArguments& creation_arguments) -> bool {
         return xe_pipeline_claim(&creation_arguments.pipeline->publication);
       });
@@ -388,10 +348,6 @@ void VulkanPipelineCache::Shutdown() {
   const VkDevice device = vulkan_device->device();
 
   creation_queue_.Shutdown();
-
-  // Creators are joined and the GPU is idle in the upstream shutdown order.
-  xe_pipeline_retire_free(retirement_pool_, &DestroyRetiredPipeline, this);
-  retirement_pool_ = nullptr;
 
   // Destroy all pipelines.
   last_pipeline_ = nullptr;
@@ -434,10 +390,6 @@ void VulkanPipelineCache::Shutdown() {
                                          float24_truncate_fragment_shader_);
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
                                          float24_round_fragment_shader_);
-  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
-                                         placeholder_pixel_shader_);
-  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
-                                         ucode_interpreter_vs_);
   // Destroy tessellation shaders.
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
                                          tessellation_indexed_vs_);
@@ -463,15 +415,6 @@ void VulkanPipelineCache::Shutdown() {
                                          adaptive_triangle_hs_);
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
                                          adaptive_quad_hs_);
-  cursor = 0;
-  while (const VkShaderModule* const geometry_shader =
-             geometry_shaders_.Next(cursor)) {
-    if (*geometry_shader != VK_NULL_HANDLE) {
-      dfn.vkDestroyShaderModule(device, *geometry_shader, nullptr);
-    }
-  }
-  geometry_shaders_.Clear();
-
   // Destroy all translated shaders.
   cursor = 0;
   while (VulkanShader* const* const shader = shaders_.Next(cursor)) {
@@ -481,8 +424,6 @@ void VulkanPipelineCache::Shutdown() {
 
   // Shut down shader translation.
   guest_shader_cache_.Shutdown();
-  xe_spv_binary_close(&geometry_shader_code_);
-  xe_spv_arena_close(&geometry_instruction_arena_);
 }
 
 VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
@@ -532,24 +473,10 @@ VulkanPipelineCache::GetCurrentPixelShaderModification(
 bool VulkanPipelineCache::EnsureShadersTranslated(
     VulkanShader::VulkanTranslation* vertex_shader,
     VulkanShader::VulkanTranslation* pixel_shader,
-    SpirvShaderTranslator* translator) {
-  // Edge flags are not supported yet (because polygon primitives are not).
-  assert_true(register_file_.Get<reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
-                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
-              register_file_.Get<reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
-                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
-  assert_false(register_file_.Get<reg::SQ_PROGRAM_CNTL>().gen_index_vtx);
-  // The shared translator is single-threaded, so background (creation-thread)
-  // callers pass their own worker translator. Runtime translation always claims
-  // the translation so it happens once even if draw and creation threads race
-  // the same modification. The ucode interpreter defers translation entirely by
-  // not calling this on the draw thread - the creation thread does it here.
-  SpirvShaderTranslator& used_translator =
-      translator ? *translator : guest_shader_cache_.translator();
+    SpirvShaderTranslator& translator) {
+  // Draws have analyzed them.
   if (!vertex_shader->is_translated()) {
-    vertex_shader->shader().AnalyzeUcode(ucode_disasm_buffer_);
-    if (!TranslateAnalyzedShader(used_translator, *vertex_shader,
-                                 /*use_try_claim=*/true)) {
+    if (!TranslateAnalyzedShader(translator, *vertex_shader, true)) {
       XELOGE("Failed to translate the vertex shader!");
       return false;
     }
@@ -560,9 +487,7 @@ bool VulkanPipelineCache::EnsureShadersTranslated(
   }
   if (pixel_shader != nullptr) {
     if (!pixel_shader->is_translated()) {
-      pixel_shader->shader().AnalyzeUcode(ucode_disasm_buffer_);
-      if (!TranslateAnalyzedShader(used_translator, *pixel_shader,
-                                   /*use_try_claim=*/true)) {
+      if (!TranslateAnalyzedShader(translator, *pixel_shader, true)) {
         XELOGE("Failed to translate the pixel shader!");
         return false;
       }
@@ -575,36 +500,22 @@ bool VulkanPipelineCache::EnsureShadersTranslated(
   return true;
 }
 
-bool VulkanPipelineCache::CanCreatePipelineAsync(bool has_pixel_shader) const {
-  return cvars::async_shader_compilation && creation_queue_.has_threads() &&
-         has_pixel_shader && placeholder_pixel_shader_ != VK_NULL_HANDLE &&
-         xe_pipeline_retire_available(retirement_pool_) != 0;
-}
-
 const VulkanPipelineCache::PipelineLayoutProvider*
 VulkanPipelineCache::GetGuestGraphicsPipelineLayout(
     const VulkanShader::VulkanTranslation* vertex_shader,
     const VulkanShader::VulkanTranslation* pixel_shader,
     xe_descriptor_scratch* bindings) {
-  // Binding counts come from translation. A shader whose bindings aren't ready
-  // yet (being translated on a creation thread) reports 0 - reading its binding
-  // vectors here would race the creation thread populating them. That yields
-  // the minimal layout; the creation thread recomputes the real one once ready.
   auto texture_count =
       [](const VulkanShader::VulkanTranslation* translation) -> size_t {
-    const VulkanShader& shader =
-        static_cast<const VulkanShader&>(translation->shader());
-    return shader.bindings_ready()
-               ? shader.GetTextureBindingsAfterTranslation().size()
-               : 0;
+    return static_cast<const VulkanShader&>(translation->shader())
+        .GetTextureBindingsAfterTranslation()
+        .size();
   };
   auto sampler_count =
       [](const VulkanShader::VulkanTranslation* translation) -> size_t {
-    const VulkanShader& shader =
-        static_cast<const VulkanShader&>(translation->shader());
-    return shader.bindings_ready()
-               ? shader.GetSamplerBindingsAfterTranslation().size()
-               : 0;
+    return static_cast<const VulkanShader&>(translation->shader())
+        .GetSamplerBindingsAfterTranslation()
+        .size();
   };
   return command_processor_.GetPipelineLayout(
       pixel_shader ? texture_count(pixel_shader) : 0,
@@ -618,8 +529,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     reg::RB_DEPTHCONTROL normalized_depth_control,
     uint32_t normalized_color_mask,
-    VulkanRenderTargetCache::RenderPassKey render_pass_key,
-    bool use_interpreter, bool zpd_total, bool viz_survey,
+    VulkanRenderTargetCache::RenderPassKey render_pass_key, bool zpd_total,
+    bool viz_survey, bool awaited,
     VulkanPipelineCache::Pipeline** pipeline_out) {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
@@ -632,46 +543,19 @@ bool VulkanPipelineCache::ConfigurePipeline(
           zpd_total, viz_survey, description)) {
     return false;
   }
-  // One from the storage that is still in line behind all the others there is
-  // asked for once more, ahead of them.
-  bool promote = false;
-  if (last_pipeline_ && pipelines_.KeyOf(last_pipeline_) == description) {
-    promote = xe_pipeline_promote(&last_pipeline_->publication);
-    if (!promote) {
-      *pipeline_out = last_pipeline_;
-      return true;
-    }
-  }
-  Pipeline* pipeline = pipelines_.Find(description);
-  if (pipeline) {
+  const int who = awaited ? XE_PIPELINE_AWAITED : XE_PIPELINE_DRAWN;
+  Pipeline* pipeline =
+      last_pipeline_ && pipelines_.KeyOf(last_pipeline_) == description
+          ? last_pipeline_
+          : pipelines_.Find(description);
+  // One that is still in line behind others that can wait longer is asked for
+  // once more, ahead of them.
+  const bool promote =
+      pipeline && xe_pipeline_promote(&pipeline->publication, who);
+  if (pipeline && !promote) {
     last_pipeline_ = pipeline;
-    promote = promote || xe_pipeline_promote(&pipeline->publication);
-    if (!promote) {
-      *pipeline_out = pipeline;
-      return true;
-    }
-  }
-
-  // Create the pipeline if not the latest and not already existing. For an
-  // interpreter placeholder the shaders aren't translated yet, so their binding
-  // counts read as 0 and this yields the minimal (no-texture) layout - the
-  // creation thread upgrades it to the real layout after translation.
-  const PipelineLayoutProvider* pipeline_layout =
-      GetGuestGraphicsPipelineLayout(vertex_shader, pixel_shader);
-  if (!pipeline_layout) {
-    return false;
-  }
-
-  VkShaderModule geometry_shader = VK_NULL_HANDLE;
-  if (description.geometry_shader != PipelineGeometryShader::kNone) {
-    GeometryShaderKey geometry_shader_key;
-    GuestSpirvShaderCache::GetGeometryShaderKey(
-        description.geometry_shader, vertex_shader->modification(),
-        pixel_shader ? pixel_shader->modification() : 0, geometry_shader_key);
-    geometry_shader = GetGeometryShader(geometry_shader_key);
-    if (geometry_shader == VK_NULL_HANDLE) {
-      return false;
-    }
+    *pipeline_out = pipeline;
+    return true;
   }
 
   VkRenderPass render_pass =
@@ -685,7 +569,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
   }
 
   if (!promote) {
-    pipeline = pipelines_.Emplace(description, pipeline_layout);
+    pipeline = pipelines_.Emplace(description);
     if (!pipeline) {
       return false;
     }
@@ -737,106 +621,19 @@ bool VulkanPipelineCache::ConfigurePipeline(
   creation_arguments.pipeline = pipeline;
   creation_arguments.vertex_shader = vertex_shader;
   creation_arguments.pixel_shader = pixel_shader;
-  creation_arguments.geometry_shader = geometry_shader;
   creation_arguments.tessellation_vertex_shader = tessellation_vertex_shader;
   creation_arguments.tessellation_control_shader = tessellation_control_shader;
   creation_arguments.render_pass = render_pass;
   creation_arguments.render_pass_key = render_pass_key;
 
-  if (promote) {
-    if (!creation_queue_.TryPush(creation_arguments)) {
-      xe_pipeline_promote_failed(&pipeline->publication);
-    }
-    *pipeline_out = pipeline;
-    return true;
+  // The creators translate the shaders and make the pipeline. Until it is there
+  // the draws that can do without are left out.
+  if (!promote) {
+    xe_pipeline_queue(&pipeline->publication, who);
   }
-
-  // Pipeline hot-swap: When async mode is enabled, we have creation threads and
-  // a pixel shader, create a placeholder pipeline immediately (fast compile)
-  // and queue the real pipeline creation in the background. This reduces
-  // stutter from pipeline compilation.
-  bool use_async = CanCreatePipelineAsync(pixel_shader || viz_survey);
-
-  // The interpreter can only stand in via the async placeholder path.
-  use_interpreter =
-      use_interpreter && use_async && ucode_interpreter_vs_ != VK_NULL_HANDLE;
-
-  if (use_async) {
-    // The draw thread never translates for async pipelines (so it never stalls
-    // on background translation). Create an immediate placeholder when we can -
-    // the interpreter VS, or the real VS if it's already translated - and queue
-    // the real pipeline (translate + create) on a background thread. A
-    // non-interpretable draw whose shaders aren't translated yet gets NO
-    // placeholder; the caller skips it until the real pipeline is ready. The
-    // pipeline layout starts minimal (0 texture counts from untranslated
-    // shaders) and is upgraded to the real one on the creation thread. A VIZ
-    // survey never gets a placeholder, it is not needed for anything seen.
-    xe_pipeline_flag_store(&pipeline->publication, XE_PIPELINE_INTERPRETER,
-                           use_interpreter);
-    bool make_placeholder =
-        !viz_survey && (use_interpreter || vertex_shader->is_translated());
-    if (make_placeholder) {
-      pipeline->retirement = xe_pipeline_retire_reserve(retirement_pool_);
-      assert_not_null(pipeline->retirement);
-      // Set is_placeholder BEFORE creating the pipeline to avoid a race with
-      // the creation thread checking this flag.
-      xe_pipeline_flag_store(&pipeline->publication, XE_PIPELINE_PLACEHOLDER,
-                             true);
-      PipelineCreationArguments placeholder_args = creation_arguments;
-      placeholder_args.pixel_shader = nullptr;  // Will use placeholder PS
-      bool placeholder_created =
-          use_interpreter
-              ? EnsurePipelineCreatedWithInterpreterPlaceholder(
-                    placeholder_args)
-              : EnsurePipelineCreatedWithPlaceholder(placeholder_args);
-      if (placeholder_created) {
-        if (use_interpreter) {
-          XELOGI(
-              "VS interpreter placeholder created (interpreter VS + no-op PS): "
-              "VS {:016X}, PS {:016X}",
-              vertex_shader->shader().ucode_data_hash(),
-              pixel_shader ? pixel_shader->shader().ucode_data_hash() : 0);
-        }
-      } else {
-        XELOGW(
-            "VS {} placeholder FAILED to create - dropping draws until the "
-            "real "
-            "pipeline is ready: VS {:016X}, PS {:016X}",
-            use_interpreter ? "interpreter" : "real-VS",
-            vertex_shader->shader().ucode_data_hash(),
-            pixel_shader ? pixel_shader->shader().ucode_data_hash() : 0);
-        xe_pipeline_retire_cancel(pipeline->retirement);
-        pipeline->retirement = nullptr;
-        // No placeholder - fall through to queue-only (drop until ready).
-        xe_pipeline_flag_store(&pipeline->publication, XE_PIPELINE_PLACEHOLDER,
-                               false);
-        xe_pipeline_flag_store(&pipeline->publication, XE_PIPELINE_INTERPRETER,
-                               false);
-      }
-    }
-
-    // Queue the real pipeline creation in the background.
-    xe_pipeline_queue(&pipeline->publication, false);
-    creation_queue_.Push(creation_arguments);
-  } else {
-    // Sync mode (no creation threads / async off / no pixel shader): translate
-    // on this thread and create the pipeline immediately.
-    if (!vertex_shader->is_translated()) {
-      if (!EnsureShadersTranslated(vertex_shader, pixel_shader)) {
-        return false;
-      }
-      const PipelineLayoutProvider* real_layout =
-          GetGuestGraphicsPipelineLayout(vertex_shader, pixel_shader);
-      if (!real_layout) {
-        return false;
-      }
-      retro_atomic_store_release_ptr(
-          &pipeline->pipeline_layout,
-          const_cast<PipelineLayoutProvider*>(real_layout));
-    }
-    if (!EnsurePipelineCreated(creation_arguments)) {
-      return false;
-    }
+  if (!creation_queue_.TryPush(creation_arguments, who)) {
+    // The next draw asks again.
+    xe_pipeline_promote_failed(&pipeline->publication);
   }
 
   last_pipeline_ = pipeline;
@@ -847,50 +644,71 @@ bool VulkanPipelineCache::ConfigurePipeline(
 void VulkanPipelineCache::EndSubmission() {
   storage_writer_.RequestFlush();
 
-  // Requests wake compilation workers when published. Maintenance must neither
-  // drain unrelated compilation nor wake idle workers on every submission.
-  // Retire only handles whose recorded submission has completed.
-  ProcessDeferredDestructions();
 }
 
-bool VulkanPipelineCache::IsCreatingPipelines() {
-  return creation_queue_.IsBusy();
+void VulkanPipelineCache::AwaitPipeline(const Pipeline* pipeline) {
+  creation_queue_.AwaitPending(&xe_pipeline_is_pending, &pipeline->publication);
 }
 
-void VulkanPipelineCache::AwaitPipelineCompletion(Pipeline* pipeline) {
-  if (pipeline) creation_queue_.AwaitPending(&xe_pipeline_is_pending, &pipeline->publication);
-  else creation_queue_.AwaitCompletion();
+VulkanPipelineCache::CreationContext* VulkanPipelineCache::NewCreationContext(
+    void* opaque) {
+  auto* const self = static_cast<VulkanPipelineCache*>(opaque);
+  auto* const context = new CreationContext();
+  context->translator = self->guest_shader_cache_.CreateWorkerTranslator();
+  // Only to have them from the start: both grow when they have to.
+  xe_spv_binary_reserve(&context->geometry_code, 4096);
+  xe_spv_arena_reserve(&context->geometry_arena, 1024);
+  xe_spv_arena_reserve_payloads(&context->geometry_arena, 16384);
+  xe_spv_arena_reserve_objects(&context->geometry_arena, sizeof(spv::Block), 64,
+                               sizeof(spv::Function), 32);
+  return context;
 }
 
 VkPipeline VulkanPipelineCache::CreateQueuedPipeline(
     const PipelineCreationArguments& creation_arguments,
-    CreationContext* context) {
-  VkPipeline created_pipeline = VK_NULL_HANDLE;
+    CreationContext& context) {
+  const PipelineDescription& description =
+      pipelines_.KeyOf(creation_arguments.pipeline);
+  VkPipeline pipeline = VK_NULL_HANDLE;
+  VkShaderModule geometry_shader = VK_NULL_HANDLE;
+  const PipelineLayoutProvider* layout = nullptr;
   const char* failed_stage = nullptr;
   if (!EnsureShadersTranslated(creation_arguments.vertex_shader,
                                creation_arguments.pixel_shader,
-                               context ? context->translator.get() : nullptr)) {
+                               *context.translator)) {
     failed_stage = "shader translation";
-  } else {
-    // Async pipelines are created with a minimal (no-texture) layout on the
-    // draw thread since their shaders weren't translated there (interpreter
-    // placeholder, or drop-until-ready with no placeholder). Now that they're
-    // translated, compute the real layout before creating the real pipeline.
-    // Idempotent when the layout was already real (real-VS placeholder path).
-    const PipelineLayoutProvider* real_layout = GetGuestGraphicsPipelineLayout(
-        creation_arguments.vertex_shader, creation_arguments.pixel_shader,
-        context ? &context->bindings : nullptr);
-    if (!real_layout) {
-      failed_stage = "pipeline layout";
-    } else {
-      retro_atomic_store_release_ptr(
-          &creation_arguments.pipeline->pipeline_layout,
-          const_cast<PipelineLayoutProvider*>(real_layout));
-      if (!EnsurePipelineCreated(creation_arguments, VK_NULL_HANDLE,
-                                 VK_NULL_HANDLE, &created_pipeline)) {
-        failed_stage = "pipeline creation";
-      }
+  } else if (!(layout = GetGuestGraphicsPipelineLayout(
+                   creation_arguments.vertex_shader,
+                   creation_arguments.pixel_shader, &context.bindings))) {
+    failed_stage = "pipeline layout";
+  } else if (description.geometry_shader != PipelineGeometryShader::kNone) {
+    GeometryShaderKey key;
+    GuestSpirvShaderCache::GetGeometryShaderKey(
+        description.geometry_shader,
+        creation_arguments.vertex_shader->modification(),
+        creation_arguments.pixel_shader
+            ? creation_arguments.pixel_shader->modification()
+            : 0,
+        key);
+    geometry_shader = CreateGeometryShader(key, context);
+    if (geometry_shader == VK_NULL_HANDLE) {
+      failed_stage = "geometry shader";
     }
+  }
+  if (!failed_stage) {
+    retro_atomic_store_release_ptr(
+        &creation_arguments.pipeline->pipeline_layout,
+        const_cast<PipelineLayoutProvider*>(layout));
+    pipeline = CreatePipeline(creation_arguments, geometry_shader);
+    if (pipeline == VK_NULL_HANDLE) {
+      failed_stage = "pipeline creation";
+    }
+  }
+  if (geometry_shader != VK_NULL_HANDLE) {
+    const ui::vulkan::VulkanDevice* const vulkan_device =
+        command_processor_.GetVulkanDevice();
+    vulkan_device->functions().vkDestroyShaderModule(vulkan_device->device(),
+                                                     geometry_shader, nullptr);
   }
   if (failed_stage) {
     // Many of EnsurePipelineCreated's failure paths log nothing, so this is
@@ -901,7 +719,7 @@ VkPipeline VulkanPipelineCache::CreateQueuedPipeline(
                ? creation_arguments.pixel_shader->shader().ucode_data_hash()
                : 0);
   }
-  return created_pipeline;
+  return pipeline;
 }
 
 bool VulkanPipelineCache::TranslateAnalyzedShader(
@@ -1453,45 +1271,39 @@ bool VulkanPipelineCache::ArePipelineRequirementsMet(
   return true;
 }
 
-VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
-  if (const VkShaderModule* const existing = geometry_shaders_.Find(key)) {
-    return *existing;
-  }
-  if (!geometry_shaders_.Reserve()) {
-    return VK_NULL_HANDLE;
-  }
-
+VkShaderModule VulkanPipelineCache::CreateGeometryShader(
+    GeometryShaderKey key, CreationContext& context) const {
   // When user clip planes are present, the max count is used to reduce
   // variants.
   const bool generated = BuildGuestPrimitiveGeometryShaderSpirv(
       BuiltinGeometryShaderType(uint32_t(key.type)), key.interpolator_count,
-      key.user_clip_plane_count > 0 ? 6u : 0u,
-      bool(key.user_clip_plane_cull), bool(key.has_vertex_kill_and),
-      bool(key.has_point_size), bool(key.has_point_coordinates),
-      spirv_version_, denorm_flush_to_zero_float32_,
-      signed_zero_inf_nan_preserve_float32_, rounding_mode_rte_float32_,
-      geometry_shader_code_, &geometry_instruction_arena_);
+      key.user_clip_plane_count > 0 ? 6u : 0u, bool(key.user_clip_plane_cull),
+      bool(key.has_vertex_kill_and), bool(key.has_point_size),
+      bool(key.has_point_coordinates), spirv_version_,
+      denorm_flush_to_zero_float32_, signed_zero_inf_nan_preserve_float32_,
+      rounding_mode_rte_float32_, context.geometry_code,
+      &context.geometry_arena);
 
   // Diagnostics borrow the same words; optional writes do not affect rendering.
   if (generated && !cvars::dump_shaders.empty()) {
     xe_cache_file_dump_keyed_words(
         cvars::dump_shaders.c_str(), "shader_geometry_", key.key,
-        ".spirv.bin.geom", geometry_shader_code_.words,
-        geometry_shader_code_.count);
+        ".spirv.bin.geom", context.geometry_code.words,
+        context.geometry_code.count);
   }
 
-  VkShaderModule shader_module = generated
-      ? ui::vulkan::util::CreateShaderModule(
-            command_processor_.GetVulkanDevice(), geometry_shader_code_.words,
-            sizeof(uint32_t) * geometry_shader_code_.count)
-      : VK_NULL_HANDLE;
+  VkShaderModule shader_module =
+      generated ? ui::vulkan::util::CreateShaderModule(
+                      command_processor_.GetVulkanDevice(),
+                      context.geometry_code.words,
+                      sizeof(uint32_t) * context.geometry_code.count)
+                : VK_NULL_HANDLE;
   if (shader_module == VK_NULL_HANDLE) {
     XELOGE(
         "VulkanPipelineCache: Failed to create the primitive type geometry "
         "shader 0x{:08X}",
         key.key);
   }
-  geometry_shaders_.Add(key, shader_module);
   return shader_module;
 }
 
@@ -1544,57 +1356,9 @@ VkShaderModule VulkanPipelineCache::GetTessellationVertexShader(
              : tessellation_indexed_vs_;
 }
 
-VkShaderModule VulkanPipelineCache::GetPlaceholderFragmentShader(
-    const PipelineCreationArguments& creation_arguments) const {
-  if (render_target_cache_.GetPath() ==
-      RenderTargetCache::Path::kPixelShaderInterlock) {
-    // Depth goes through the pixel shader here, so write it like a depth-only
-    // draw rather than drawing nothing.
-    VkShaderModule depth_only_fragment_shader =
-        depth_only_fragment_shaders_[size_t(
-            pipelines_.KeyOf(creation_arguments.pipeline)
-                .render_pass_key.msaa_samples)];
-    if (depth_only_fragment_shader != VK_NULL_HANDLE) {
-      return depth_only_fragment_shader;
-    }
-  }
-  // Not null - creating_placeholder is derived from this being non-null.
-  return placeholder_pixel_shader_;
-}
-
-bool VulkanPipelineCache::EnsurePipelineCreatedWithInterpreterPlaceholder(
-    const PipelineCreationArguments& creation_arguments) {
-  return EnsurePipelineCreated(creation_arguments,
-                               GetPlaceholderFragmentShader(creation_arguments),
-                               ucode_interpreter_vs_);
-}
-
-bool VulkanPipelineCache::EnsurePipelineCreated(
+VkPipeline VulkanPipelineCache::CreatePipeline(
     const PipelineCreationArguments& creation_arguments,
-    VkShaderModule fragment_shader_override,
-    VkShaderModule vertex_shader_override,
-    VkPipeline* out_unpublished_pipeline) {
-  if (out_unpublished_pipeline) {
-    // Defined on every path below, including the early returns.
-    *out_unpublished_pipeline = VK_NULL_HANDLE;
-  }
-  // Check if we already have a pipeline.
-  // If it's a placeholder and we're not creating another placeholder,
-  // we need to replace it with the real pipeline.
-  VkPipeline existing_pipeline = (VkPipeline)xe_pipeline_handle_load(
-      &creation_arguments.pipeline->publication);
-  bool is_placeholder = xe_pipeline_flag_load(
-      &creation_arguments.pipeline->publication, XE_PIPELINE_PLACEHOLDER);
-  bool creating_placeholder = fragment_shader_override != VK_NULL_HANDLE;
-
-  if (existing_pipeline != VK_NULL_HANDLE) {
-    if (!is_placeholder || creating_placeholder) {
-      // Already have a real pipeline, or trying to create another placeholder.
-      return true;
-    }
-    // Have a placeholder, and we're creating the real pipeline to replace it.
-  }
-
+    VkShaderModule geometry_shader) {
   // This function preferably should validate the description to prevent
   // unsupported behavior that may be dangerous/crashing because pipelines can
   // be created from the disk storage.
@@ -1615,7 +1379,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
         "When creating a new pipeline, the description must not require "
         "unsupported features, and when loading the pipeline storage, "
         "pipelines with unsupported features must be filtered out");
-    return false;
+    return VK_NULL_HANDLE;
   }
 
   const ui::vulkan::VulkanDevice* const vulkan_device =
@@ -1632,14 +1396,10 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
   std::array<VkPipelineShaderStageCreateInfo, 5> shader_stages;
   uint32_t shader_stage_count = 0;
 
-  // Vertex shader or tessellation evaluation shader. The interpreter
-  // placeholder substitutes its own fixed VS module, so the guest VS is
-  // intentionally not translated yet in that case.
-  if (vertex_shader_override == VK_NULL_HANDLE) {
-    assert_true(creation_arguments.vertex_shader->is_translated());
-    if (!creation_arguments.vertex_shader->is_valid()) {
-      return false;
-    }
+  // Vertex shader or tessellation evaluation shader.
+  assert_true(creation_arguments.vertex_shader->is_translated());
+  if (!creation_arguments.vertex_shader->is_valid()) {
+    return VK_NULL_HANDLE;
   }
 
   if (is_tessellated) {
@@ -1684,7 +1444,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
     shader_stage_tes.module =
         creation_arguments.vertex_shader->shader_module();
     if (shader_stage_tes.module == VK_NULL_HANDLE) {
-      return false;
+      return VK_NULL_HANDLE;
     }
     shader_stage_tes.pName = "main";
     shader_stage_tes.pSpecializationInfo = nullptr;
@@ -1699,18 +1459,16 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
     shader_stage_vertex.stage = VK_SHADER_STAGE_VERTEX_BIT;
     // The translation publication includes its immutable module.
     shader_stage_vertex.module =
-        vertex_shader_override != VK_NULL_HANDLE
-            ? vertex_shader_override
-            : creation_arguments.vertex_shader->shader_module();
+        creation_arguments.vertex_shader->shader_module();
     if (shader_stage_vertex.module == VK_NULL_HANDLE) {
-      return false;
+      return VK_NULL_HANDLE;
     }
     shader_stage_vertex.pName = "main";
     shader_stage_vertex.pSpecializationInfo = nullptr;
   }
 
   // Geometry shader.
-  if (creation_arguments.geometry_shader != VK_NULL_HANDLE) {
+  if (geometry_shader != VK_NULL_HANDLE) {
     VkPipelineShaderStageCreateInfo& shader_stage_geometry =
         shader_stages[shader_stage_count++];
     shader_stage_geometry.sType =
@@ -1718,7 +1476,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
     shader_stage_geometry.pNext = nullptr;
     shader_stage_geometry.flags = 0;
     shader_stage_geometry.stage = VK_SHADER_STAGE_GEOMETRY_BIT;
-    shader_stage_geometry.module = creation_arguments.geometry_shader;
+    shader_stage_geometry.module = geometry_shader;
     shader_stage_geometry.pName = "main";
     shader_stage_geometry.pSpecializationInfo = nullptr;
   }
@@ -1733,18 +1491,15 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
   shader_stage_fragment.module = VK_NULL_HANDLE;
   shader_stage_fragment.pName = "main";
   shader_stage_fragment.pSpecializationInfo = nullptr;
-  if (fragment_shader_override != VK_NULL_HANDLE) {
-    // Use the override shader (for placeholder pipelines).
-    shader_stage_fragment.module = fragment_shader_override;
-  } else if (creation_arguments.pixel_shader) {
+  if (creation_arguments.pixel_shader) {
     assert_true(creation_arguments.pixel_shader->is_translated());
     if (!creation_arguments.pixel_shader->is_valid()) {
-      return false;
+      return VK_NULL_HANDLE;
     }
     shader_stage_fragment.module =
         creation_arguments.pixel_shader->shader_module();
     if (shader_stage_fragment.module == VK_NULL_HANDLE) {
-      return false;
+      return VK_NULL_HANDLE;
     }
   } else {
     if (description.zpd_total) {
@@ -1807,14 +1562,14 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
       input_assembly_state.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
       assert_false(description.primitive_restart);
       if (description.primitive_restart) {
-        return false;
+        return VK_NULL_HANDLE;
       }
       break;
     case PipelinePrimitiveTopology::kLineList:
       input_assembly_state.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
       assert_false(description.primitive_restart);
       if (description.primitive_restart) {
-        return false;
+        return VK_NULL_HANDLE;
       }
       break;
     case PipelinePrimitiveTopology::kLineStrip:
@@ -1824,7 +1579,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
       input_assembly_state.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
       assert_false(description.primitive_restart);
       if (description.primitive_restart) {
-        return false;
+        return VK_NULL_HANDLE;
       }
       break;
     case PipelinePrimitiveTopology::kTriangleStrip:
@@ -1838,19 +1593,19 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
           VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY;
       assert_false(description.primitive_restart);
       if (description.primitive_restart) {
-        return false;
+        return VK_NULL_HANDLE;
       }
       break;
     case PipelinePrimitiveTopology::kPatchList:
       input_assembly_state.topology = VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
       assert_false(description.primitive_restart);
       if (description.primitive_restart) {
-        return false;
+        return VK_NULL_HANDLE;
       }
       break;
     default:
       assert_unhandled_case(description.primitive_topology);
-      return false;
+      return VK_NULL_HANDLE;
   }
   input_assembly_state.primitiveRestartEnable =
       description.primitive_restart ? VK_TRUE : VK_FALSE;
@@ -1881,7 +1636,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
       break;
     default:
       assert_unhandled_case(description.polygon_mode);
-      return false;
+      return VK_NULL_HANDLE;
   }
   rasterization_state.cullMode = VK_CULL_MODE_NONE;
   if (description.cull_front) {
@@ -2055,12 +1810,8 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
             }
           }
         }
-        // Not writing an output leaves the target undefined, not unchanged.
         color_blend_attachment.colorWriteMask =
-            fragment_shader_override != VK_NULL_HANDLE &&
-                    fragment_shader_override == placeholder_pixel_shader_
-                ? 0
-                : VkColorComponentFlags(color_rt.color_write_mask);
+            VkColorComponentFlags(color_rt.color_write_mask);
       }
     }
     color_blend_state.attachmentCount = 32 - xe::lzcnt(color_rts_used);
@@ -2182,8 +1933,10 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
   VkPipeline pipeline;
-  VkResult result = XE_DRAW_CALL((fragment_shader_override != VK_NULL_HANDLE || vertex_shader_override != VK_NULL_HANDLE ? XE_DRAW_PLACEHOLDER : XE_DRAW_GUEST_PIPELINE), XE_DRAW_GRAPHICS_PSO, dfn.vkCreateGraphicsPipelines(
-      device, vk_pipeline_cache_, 1, &pipeline_create_info, nullptr, &pipeline));
+  VkResult result = XE_DRAW_CALL(
+      XE_DRAW_GUEST_PIPELINE, XE_DRAW_GRAPHICS_PSO,
+      dfn.vkCreateGraphicsPipelines(device, vk_pipeline_cache_, 1,
+                                    &pipeline_create_info, nullptr, &pipeline));
   if (result != VK_SUCCESS) {
     if (creation_arguments.pixel_shader) {
       XELOGE(
@@ -2199,89 +1952,33 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
           creation_arguments.vertex_shader->shader().ucode_data_hash(),
           is_tessellated, static_cast<int>(result));
     }
-    return false;
+    return VK_NULL_HANDLE;
   }
 
-  if (out_unpublished_pipeline) {
-    // The caller publishes it, in its turn.
-    *out_unpublished_pipeline = pipeline;
-    return true;
-  }
-  StoreCreatedPipeline(creation_arguments, pipeline, creating_placeholder);
-  return true;
+  return pipeline;
 }
 
 void VulkanPipelineCache::StoreCreatedPipeline(
-    const PipelineCreationArguments& creation_arguments, VkPipeline pipeline,
-    bool creating_placeholder) {
+    const PipelineCreationArguments& creation_arguments, VkPipeline pipeline) {
+  const uint64_t vertex_hash =
+      creation_arguments.vertex_shader->shader().ucode_data_hash();
+  const uint64_t pixel_hash =
+      creation_arguments.pixel_shader
+          ? creation_arguments.pixel_shader->shader().ucode_data_hash()
+          : 0;
   if (pipeline == VK_NULL_HANDLE) {
-    // Nothing else will be created for this entry, so say what it is left as.
-    // Clearing the flag also stops it reporting as "waiting for real" forever,
-    // which would hang an occlusion-query await.
-    const bool had_placeholder = xe_pipeline_flag_load(
-        &creation_arguments.pipeline->publication, XE_PIPELINE_PLACEHOLDER);
+    // Nothing else will be created for this entry.
     XELOGE(
-        "Pipeline stuck for the rest of the run, {} (VS {:016X}, PS {:016X})",
-        had_placeholder ? "drawing through its placeholder"
-                        : "its draws skipped",
-        creation_arguments.vertex_shader->shader().ucode_data_hash(),
-        creation_arguments.pixel_shader
-            ? creation_arguments.pixel_shader->shader().ucode_data_hash()
-            : 0);
-    if (had_placeholder) {
-      xe_pipeline_flag_store(&creation_arguments.pipeline->publication,
-                             XE_PIPELINE_PLACEHOLDER, false);
-    }
-    xe_pipeline_flag_store(&creation_arguments.pipeline->publication,
-                           XE_PIPELINE_PENDING, false);
+        "No pipeline for the rest of the run, its draws are left out (VS "
+        "{:016X}, PS {:016X})",
+        vertex_hash, pixel_hash);
+    xe_pipeline_publish_failure(&creation_arguments.pipeline->publication);
     return;
   }
-  // Record the placeholder handle before publishing it, so a draw that observes
-  // this pipeline handle also observes it as the placeholder (see Pipeline::
-  // placeholder_pipeline). Stored before the exchange so the release on the
-  // exchange carries it.
-  if (creating_placeholder) {
-    xe_pipeline_placeholder_store(&creation_arguments.pipeline->publication,
-                                  (uint64_t)(pipeline));
-  }
-
-  // Store the new pipeline, handling placeholder hot-swap.
-  VkPipeline old_pipeline = (VkPipeline)xe_pipeline_handle_exchange(
-      &creation_arguments.pipeline->publication, (uint64_t)(pipeline));
-
-  if (old_pipeline != VK_NULL_HANDLE) {
-    // A placeholder reserves metadata before creation. The successful creator
-    // transfers it exactly once, after its final entry access to the slot.
-    const int transferred = xe_pipeline_retire_transfer(
-        &creation_arguments.pipeline->retirement, (uint64_t)old_pipeline,
-        command_processor_.GetCurrentSubmission());
-    assert_true(transferred);
-  }
-
-  // Mark as no longer a placeholder (for the case where we just created real).
-  if (!creating_placeholder) {
-    xe_pipeline_flag_store(&creation_arguments.pipeline->publication,
-                           XE_PIPELINE_PLACEHOLDER, false);
-    XELOGI("Pipeline created for VS {:016X}, PS {:016X}",
-           creation_arguments.vertex_shader->shader().ucode_data_hash(),
-           creation_arguments.pixel_shader
-               ? creation_arguments.pixel_shader->shader().ucode_data_hash()
-               : 0);
-    xe_pipeline_flag_store(&creation_arguments.pipeline->publication,
-                           XE_PIPELINE_PENDING, false);
-  }
-}
-
-void VulkanPipelineCache::DestroyRetiredPipeline(void* opaque, uint64_t handle) {
-  auto* self = static_cast<VulkanPipelineCache*>(opaque);
-  const auto* device = self->command_processor_.GetVulkanDevice();
-  device->functions().vkDestroyPipeline(device->device(), (VkPipeline)handle, nullptr);
-}
-
-void VulkanPipelineCache::ProcessDeferredDestructions() {
-  xe_pipeline_retire_collect(retirement_pool_,
-      command_processor_.GetCompletedSubmission(), SIZE_MAX,
-      &DestroyRetiredPipeline, this);
+  XELOGI("Pipeline created for VS {:016X}, PS {:016X}", vertex_hash,
+         pixel_hash);
+  xe_pipeline_publish(&creation_arguments.pipeline->publication,
+                      (uint64_t)pipeline);
 }
 
 void VulkanPipelineCache::InitializeShaderStorage(
@@ -2390,7 +2087,7 @@ void VulkanPipelineCache::InitializeShaderStorage(
     size_t pipelines_ps_not_found = 0;
     size_t pipelines_ps_translation_missing = 0;
     size_t pipelines_render_pass_failed = 0;
-    size_t pipelines_layout_failed = 0;
+    size_t pipelines_deferred = 0;
     size_t pipelines_requirements_not_met = 0;
 
     PipelineStoredDescription pipeline_stored_description;
@@ -2464,38 +2161,6 @@ void VulkanPipelineCache::InitializeShaderStorage(
         continue;
       }
 
-      // Get pipeline layout.
-      const PipelineLayoutProvider* pipeline_layout =
-          command_processor_.GetPipelineLayout(
-              pixel_shader
-                  ? pixel_shader->GetTextureBindingsAfterTranslation().size()
-                  : 0,
-              pixel_shader
-                  ? pixel_shader->GetSamplerBindingsAfterTranslation().size()
-                  : 0,
-              vertex_shader->GetTextureBindingsAfterTranslation().size(),
-              vertex_shader->GetSamplerBindingsAfterTranslation().size());
-      if (!pipeline_layout) {
-        ++pipelines_layout_failed;
-        continue;
-      }
-
-      // Get geometry shader if needed.
-      VkShaderModule geometry_shader = VK_NULL_HANDLE;
-      if (pipeline_description.geometry_shader !=
-          PipelineGeometryShader::kNone) {
-        GeometryShaderKey geometry_shader_key;
-        GuestSpirvShaderCache::GetGeometryShaderKey(
-            pipeline_description.geometry_shader,
-            vertex_translation->modification(),
-            pixel_translation ? pixel_translation->modification() : 0,
-            geometry_shader_key);
-        geometry_shader = GetGeometryShader(geometry_shader_key);
-        if (geometry_shader == VK_NULL_HANDLE) {
-          continue;
-        }
-      }
-
       // Get tessellation shaders if needed.
       VkShaderModule tessellation_vertex_shader = VK_NULL_HANDLE;
       VkShaderModule tessellation_control_shader = VK_NULL_HANDLE;
@@ -2516,8 +2181,7 @@ void VulkanPipelineCache::InitializeShaderStorage(
       }
 
       // Create the pipeline entry.
-      Pipeline* const pipeline =
-          pipelines_.Emplace(pipeline_description, pipeline_layout);
+      Pipeline* const pipeline = pipelines_.Emplace(pipeline_description);
       if (!pipeline) {
         break;
       }
@@ -2526,31 +2190,26 @@ void VulkanPipelineCache::InitializeShaderStorage(
       creation_arguments.pipeline = pipeline;
       creation_arguments.vertex_shader = vertex_translation;
       creation_arguments.pixel_shader = pixel_translation;
-      creation_arguments.geometry_shader = geometry_shader;
       creation_arguments.tessellation_vertex_shader =
           tessellation_vertex_shader;
       creation_arguments.tessellation_control_shader =
           tessellation_control_shader;
       creation_arguments.render_pass = render_pass;
       creation_arguments.render_pass_key = pipeline_description.render_pass_key;
-      if (creation_queue_.has_threads()) {
-        // Nothing is drawing these yet, so they publish as they are built, and
-        // come after all that something does draw.
-        xe_pipeline_queue(&creation_arguments.pipeline->publication, true);
-        creation_queue_.PushWarmup(creation_arguments);
-      } else {
-        // No creation threads - create synchronously.
-        EnsurePipelineCreated(creation_arguments);
+      // Nothing is drawing these yet, so they publish as they are built, and
+      // come after all that something does draw. One there is no room for is
+      // created when it is drawn.
+      xe_pipeline_queue(&pipeline->publication, XE_PIPELINE_WARMUP);
+      if (!creation_queue_.TryPush(creation_arguments, XE_PIPELINE_WARMUP)) {
+        ++pipelines_deferred;
+        continue;
       }
 
       ++pipelines_created;
     }
 
-    if (creation_queue_.has_threads()) {
-      if (blocking) {
-        // Blocking mode: wait for all pipelines to be created.
-        creation_queue_.AwaitCompletion();
-      }
+    if (blocking) {
+      creation_queue_.AwaitCompletion();
     }
 
     XELOGI("Pipeline cache: {} created, {} already exist, {} total in {} ms",
@@ -2559,15 +2218,15 @@ void VulkanPipelineCache::InitializeShaderStorage(
 
     if (pipelines_vs_not_found || pipelines_vs_translation_missing ||
         pipelines_ps_not_found || pipelines_ps_translation_missing ||
-        pipelines_render_pass_failed || pipelines_layout_failed ||
+        pipelines_render_pass_failed || pipelines_deferred ||
         pipelines_requirements_not_met) {
       XELOGI(
           "Pipeline cache skipped: {} VS not found, {} VS translation missing, "
           "{} PS not found, {} PS translation missing, {} render pass failed, "
-          "{} layout failed, {} requirements not met",
+          "{} without room, {} requirements not met",
           pipelines_vs_not_found, pipelines_vs_translation_missing,
           pipelines_ps_not_found, pipelines_ps_translation_missing,
-          pipelines_render_pass_failed, pipelines_layout_failed,
+          pipelines_render_pass_failed, pipelines_deferred,
           pipelines_requirements_not_met);
     }
   }

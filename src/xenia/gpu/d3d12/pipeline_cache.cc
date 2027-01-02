@@ -60,10 +60,8 @@ namespace shaders {
 #include "xenia/gpu/shaders/bytecode/d3d12_dxil/discrete_quad_4cp_hs.h"
 #include "xenia/gpu/shaders/bytecode/d3d12_dxil/discrete_triangle_1cp_hs.h"
 #include "xenia/gpu/shaders/bytecode/d3d12_dxil/discrete_triangle_3cp_hs.h"
-#include "xenia/gpu/shaders/bytecode/d3d12_dxil/placeholder_ps.h"
 #include "xenia/gpu/shaders/bytecode/d3d12_dxil/tessellation_adaptive_vs.h"
 #include "xenia/gpu/shaders/bytecode/d3d12_dxil/tessellation_indexed_vs.h"
-#include "xenia/gpu/shaders/bytecode/d3d12_dxil/ucode_interpreter_vs.h"
 }  // namespace shaders
 
 PipelineCache::PipelineCache(D3D12CommandProcessor& command_processor,
@@ -85,7 +83,6 @@ PipelineCache::~PipelineCache() {
 
 bool PipelineCache::Initialize() {
   if (!native_settled_ready_) return false;
-  if (!retirement_pool_) retirement_pool_ = xe_pipeline_retire_new(16384);
   // Shared guest feature/modification settings; native stages read raw ucode.
   if (!guest_shader_cache_.Initialize()) {
     return false;
@@ -131,12 +128,9 @@ bool PipelineCache::Initialize() {
     options.depth_write_mask = SpirvShaderTranslator::kSysFlag_FSIDepthWrite;
     options.stencil_mask = SpirvShaderTranslator::kSysFlag_FSIStencilTest;
     options.depth_function_shift = SpirvShaderTranslator::kSysFlag_FSIDepthPassIfLess_Shift;
+    options.guest_linkage = 1;
     if (!xe_dxil_build_rov_depth_set(&options, native_rov_depth_pixel_shaders_)) {
       XELOGE("Failed to generate native ROV depth-only pixel shaders");
-      return false;
-    }
-    options.guest_linkage = 1;
-    if (!xe_dxil_build_rov_depth_set(&options, native_guest_rov_depth_pixel_shaders_)) {
       return false;
     }
   }
@@ -174,14 +168,9 @@ void PipelineCache::Shutdown() {
 
   xe_dxil_depth_only_set_free(native_depth_only_pixel_shaders_);
   xe_dxil_rov_depth_set_free(native_rov_depth_pixel_shaders_);
-  xe_dxil_rov_depth_set_free(native_guest_rov_depth_pixel_shaders_);
 
   // Shut down the persistent shader / pipeline storage.
   ShutdownShaderStorage();
-
-  // Creators are joined and the GPU is idle in the upstream shutdown order.
-  xe_pipeline_retire_free(retirement_pool_, &DestroyRetiredPipeline, nullptr);
-  retirement_pool_ = nullptr;
 
   // Destroy all pipelines.
   current_pipeline_ = nullptr;
@@ -272,7 +261,7 @@ void PipelineCache::InitializeShaderStorage(const xe::HostPath& cache_root,
     size_t pipelines_vs_translation_missing = 0;
     size_t pipelines_ps_not_found = 0;
     size_t pipelines_ps_translation_missing = 0;
-    size_t pipelines_root_sig_failed = 0;
+    size_t pipelines_deferred = 0;
     PipelineStoredDescription pipeline_stored_description;
     size_t record_index;
     for (record_index = 0; record_index < pipeline_record_count; ++record_index) {
@@ -351,38 +340,24 @@ void PipelineCache::InitializeShaderStorage(const xe::HostPath& cache_root,
       std::memcpy(&new_pipeline->description, &native_runtime_description,
                   sizeof(native_runtime_description));
       COUNT_profile_set("gpu/pipeline_cache/pipelines", pipelines_.count());
-      if (creation_queue_.has_threads()) {
-        // Creation thread builds the Native DXIL off the main thread (the
-        // deferred block in EnsurePipelineShadersTranslated), then the PSO.
-        // Nothing is drawing these yet, so they publish as they are built, and
-        // come after all that something does draw.
-        xe_pipeline_queue(&new_pipeline->publication, true);
-        creation_queue_.PushWarmup(new_pipeline);
-      } else {
-        // No creation threads: build the DXIL + create the PSO here.
-        if (BuildNativePipelineDxil(
-                new_pipeline->description.native_vertex_translation,
-                new_pipeline->description.native_pixel_translation,
-                new_pipeline->description)) {
-          StoreCreatedPipeline(new_pipeline, CreateD3D12Pipeline(new_pipeline->description));
-        } else {
-          StoreCreatedPipeline(new_pipeline, nullptr);
-        }
+      // A creator builds the DXIL too. Nothing is drawing these yet, so they
+      // publish as they are built, and come after all that something does draw.
+      // One there is no room for is created when it is drawn.
+      xe_pipeline_queue(&new_pipeline->publication, XE_PIPELINE_WARMUP);
+      if (!creation_queue_.TryPush(new_pipeline, XE_PIPELINE_WARMUP)) {
+        ++pipelines_deferred;
+        continue;
       }
       ++pipelines_created;
     }
 
-    if (creation_queue_.has_threads()) {
-      if (blocking) {
-        // Blocking mode: help drain the queue on this thread, then let
-        // the extra threads go and wait for the ones that
-        // are still finishing a pipeline they popped. This ensures all cached
-        // pipelines are fully created before the game starts, populating the
-        // driver's shader cache.
-        creation_queue_.DrainOnCallingThread(nullptr);
-        creation_queue_.SetThreadCount(creation_thread_original_count);
-        creation_queue_.AwaitCompletion();
-      }
+    if (blocking) {
+      // Help with the queue on this thread, then let the extra threads go and
+      // wait for those that are still finishing a pipeline, so that all are
+      // created, and in the driver's shader cache, before the game starts.
+      creation_queue_.DrainOnCallingThread(nullptr);
+      creation_queue_.SetThreadCount(creation_thread_original_count);
+      creation_queue_.AwaitCompletion();
     }
 
     XELOGI(
@@ -391,13 +366,13 @@ void PipelineCache::InitializeShaderStorage(const xe::HostPath& cache_root,
         pipeline_record_count);
     if (pipelines_vs_not_found || pipelines_vs_translation_missing ||
         pipelines_ps_not_found || pipelines_ps_translation_missing ||
-        pipelines_root_sig_failed) {
+        pipelines_deferred) {
       XELOGI(
           "Pipeline cache skipped: {} VS not found, {} VS translation missing, "
-          "{} PS not found, {} PS translation missing, {} root sig failed",
+          "{} PS not found, {} PS translation missing, {} without room",
           pipelines_vs_not_found, pipelines_vs_translation_missing,
           pipelines_ps_not_found, pipelines_ps_translation_missing,
-          pipelines_root_sig_failed);
+          pipelines_deferred);
     }
     XELOGI("Pipeline creation took {} milliseconds",
            (xe_clock_ns() - pipeline_creation_start_) / 1000000);
@@ -414,57 +389,20 @@ void PipelineCache::ShutdownShaderStorage() {
 
 void PipelineCache::EndSubmission() {
   storage_writer_.RequestFlush();
-  // Release placeholder pipelines the GPU is now done with.
-  ProcessDeferredDestructions();
-  // Don't wait for pipeline creation - let background threads work
-  // asynchronously, with a placeholder pipeline meanwhile. This avoids
-  // frame-time spikes from blocking on pipeline creation.
 }
 
-void PipelineCache::DestroyRetiredPipeline(void*, uint64_t handle) {
-  reinterpret_cast<ID3D12PipelineState*>(uintptr_t(handle))->Release();
-}
-
-void PipelineCache::ProcessDeferredDestructions() {
-  xe_pipeline_retire_collect(retirement_pool_,
-      command_processor_.GetCompletedSubmission(), SIZE_MAX,
-      &DestroyRetiredPipeline, nullptr);
-}
-
-bool PipelineCache::IsCreatingPipelines() { return creation_queue_.IsBusy(); }
-
-void PipelineCache::PromotePipeline(Pipeline* pipeline) {
-  if (xe_pipeline_promote(&pipeline->publication) &&
-      !creation_queue_.TryPush(pipeline)) {
+void PipelineCache::PromotePipeline(Pipeline* pipeline, int who) {
+  if (xe_pipeline_promote(&pipeline->publication, who) &&
+      !creation_queue_.TryPush(pipeline, who)) {
+    // The next draw asks again.
     xe_pipeline_promote_failed(&pipeline->publication);
   }
 }
 
-void PipelineCache::AwaitPipelineCompletion() {
-  creation_queue_.AwaitCompletion();
-}
-
-ID3D12PipelineState* PipelineCache::AwaitD3D12PipelineByHandle(void* handle) {
-  ID3D12PipelineState* pipeline = GetD3D12PipelineByHandle(handle);
-  if (pipeline != nullptr) {
-    return pipeline;
-  }
-  creation_queue_.AwaitPending(&xe_pipeline_is_pending,
-      &static_cast<Pipeline*>(handle)->publication);
-  return GetD3D12PipelineByHandle(handle);
-}
-
-ID3D12PipelineState* PipelineCache::AwaitRealD3D12PipelineByHandle(
-    void* handle) {
-  // A non-null, non-placeholder state is already the real pipeline.
-  if (GetD3D12PipelineByHandle(handle) != nullptr &&
-      !IsPlaceholderPipeline(handle)) {
-    return GetD3D12PipelineByHandle(handle);
-  }
-  // Keep later compilation jobs out of this draw dependency.
-  creation_queue_.AwaitPending(&xe_pipeline_is_pending,
-      &static_cast<Pipeline*>(handle)->publication);
-  return GetD3D12PipelineByHandle(handle);
+void PipelineCache::AwaitPipeline(const void* handle) {
+  creation_queue_.AwaitPending(
+      &xe_pipeline_is_pending,
+      &static_cast<const Pipeline*>(handle)->publication);
 }
 
 SpirvShader* PipelineCache::LoadShader(xenos::ShaderType shader_type,
@@ -554,13 +492,6 @@ Shader::Translation* PipelineCache::EnsureGuestTranslation(
   return shader.GetOrCreateTranslation(spirv_modification);
 }
 
-// Native compilation does not mark the SPIR-V translation as complete. Consult
-// its own cache before choosing an interpreter or dropping a cached VS draw.
-bool PipelineCache::IsGuestVertexReady(const Shader::Translation& translation) {
-  assert_true(dynamic_cast<const D3D12Shader::D3D12Translation*>(&translation));
-  return static_cast<const D3D12Shader::D3D12Translation&>(translation)
-      .native_snapshot().binary != nullptr;
-}
 namespace {
 // The thread that builds a translation, until it returns.
 struct NativeBuild {
@@ -808,18 +739,6 @@ const XeDxilShaderBinary* PipelineCache::GetGuestNativePixelDxil(
   if (native.PublishNativeBinary(binary.get())) return binary.release();
   return static_cast<const XeDxilShaderBinary*>(native.native_snapshot().binary);
 }
-SpirvShader* PipelineCache::GetGuestShader(uint64_t ucode_hash) {
-  SpirvShader* const* const shader = shaders_.Find(ucode_hash);
-  if (!shader) {
-    return nullptr;
-  }
-  // The bindings may still be translating on a creation thread (deferred pixel
-  // shader). Only expose the shader once they are published, so draw-thread
-  // readers (texture mask, bindless index buffers) never see partial bindings -
-  // until then the draw uses the no-PS placeholder, which needs none.
-  return (*shader)->bindings_ready() ? *shader : nullptr;
-}
-
 const XeDxilShaderBinary* PipelineCache::GetGuestNativeGeometryDxil(GeometryShaderKey key) {
   return static_cast<const XeDxilShaderBinary*>(xe_ready_owned_get(
       &native_geometry_dxil_cache_, key.key, &CreateNativeGeometryDxil,
@@ -901,39 +820,20 @@ bool PipelineCache::ConfigurePipeline(
     uint32_t normalized_color_mask, bool apply_polygon_offset_in_shader,
     bool zpd_total, bool viz_survey,
     uint32_t bound_depth_and_color_render_target_bits,
-    const uint32_t* bound_depth_and_color_render_target_formats,
-    bool use_interpreter, void** pipeline_handle_out,
-    ID3D12RootSignature** root_signature_out) {
+    const uint32_t* bound_depth_and_color_render_target_formats, bool awaited,
+    void** pipeline_handle_out) {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
 
   assert_not_null(pipeline_handle_out);
-  assert_not_null(root_signature_out);
 
-  // Ensure shaders are translated - needed now for GetCurrentStateDescription.
   // Edge flags are not supported yet (because polygon primitives are not).
   assert_true(register_file_.Get<reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                   xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
               register_file_.Get<reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                   xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
   assert_false(register_file_.Get<reg::SQ_PROGRAM_CNTL>().gen_index_vtx);
-
-  // Check if we should use async pipeline creation.
-  // When enabled, defer shader translation and pipeline creation to background.
-  // Only use async when there's a pixel shader - VS-only pipelines are fast
-  // to compile and don't benefit from async (vertex shaders are small).
-  // A VIZ survey is an exception: it can be left out without being missed, and
-  // is until the pipeline is there, with no placeholder.
-  bool defer_survey = viz_survey;
-  bool use_async = cvars::async_shader_compilation &&
-                   creation_queue_.has_threads() &&
-                   (pixel_shader != nullptr || defer_survey) &&
-                   xe_pipeline_retire_available(retirement_pool_) != 0;
-  // An immediate hot-swap placeholder pipeline needs the real vertex shader and
-  // a root signature that does not depend on the (not-yet-translated) pixel
-  // shader, which the only one there is does not.
-  bool use_placeholder = use_async;
 
   // D3D12 produces plain vertex or tessellation domain host vertex shader
   // types. Point, rect and quad expansion is the built-in geometry shader. Both
@@ -971,53 +871,43 @@ bool PipelineCache::ConfigurePipeline(
   }
   PipelineDescription& description = runtime_description.description;
 
-  // The ucode interpreter placeholder additionally defers the vertex shader:
-  // instead of translating it here it rasterizes with the interpreter VS while
-  // the creation thread builds both real shaders. Plain vertex shaders only
-  // (the interpreter does not tessellate).
-  bool make_interpreter =
-      use_interpreter && use_placeholder && !viz_survey &&
-      host_vs_type == Shader::HostVertexShaderType::kVertex &&
-      description.geometry_shader == PipelineGeometryShader::kNone;
-  // A draw the interpreter can't stand in for whose VS isn't translated yet has
-  // no placeholder. With async_shader_skip_draws, defer both shaders to the
-  // creation thread and skip the draw until the real pipeline is ready, instead
-  // of translating the VS inline on the draw thread.
-  bool defer_without_placeholder =
-      use_placeholder && !make_interpreter &&
-      (defer_survey || !IsGuestVertexReady(*vertex_shader));
-  // Both cases build both shaders on the creation thread (the interpreter
-  // behind a placeholder, the skip case behind nothing).
-  bool defer_both = make_interpreter || defer_without_placeholder;
-
-  // The canonical SPIR-V modifications, also used to key the SpirvShader DXIL.
-  uint64_t vertex_spirv_modification = 0;
-  uint64_t pixel_spirv_modification = 0;
-
-  // Native vertex and host-target pixel compilation is attempted first.
-  // Remaining paths use Native; geometry is generated directly as DXIL.
-  // modification() is the canonical SPIR-V modification (computed by the
-  // command processor). The guest shaders are translated with it directly.
-  SpirvShaderTranslator::Modification vs_modification(
-      vertex_shader->modification());
-  // Tessellation: the guest vertex shader becomes the domain shader (the host
-  // vertex/hull shaders are the precompiled tessellation_*_vs / *_hs).
-  Shader::HostVertexShaderType host_vertex_shader_type =
-      vs_modification.vertex.host_vertex_shader_type;
-  bool is_tess_eval =
-      Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
-  vertex_spirv_modification = vertex_shader->modification();
-  Shader::Translation* pixel_ps_translation = nullptr;
-  if (pixel_shader != nullptr) {
-    pixel_spirv_modification = pixel_shader->modification();
-    // Create the PS metadata handle now. Native DXIL emission happens on a
-    // creation thread (async) or just below (sync).
-    pixel_ps_translation = EnsureGuestTranslation(
-        static_cast<SpirvShader&>(pixel_shader->shader()),
-        pixel_spirv_modification);
+  // One whose creation ahead of time failed is rebuilt below. Only this thread
+  // touches the map, so the creators can flag but not act.
+  const int who = awaited ? XE_PIPELINE_AWAITED : XE_PIPELINE_DRAWN;
+  Pipeline* new_pipeline =
+      current_pipeline_ &&
+              current_pipeline_->description.description == description
+          ? current_pipeline_
+          : pipelines_.Find(description);
+  const bool rebuild_pipeline = new_pipeline && new_pipeline->wants_rebuild();
+  if (new_pipeline && !rebuild_pipeline) {
+    PromotePipeline(new_pipeline, who);
+    current_pipeline_ = new_pipeline;
+    *pipeline_handle_out = new_pipeline;
+    return true;
   }
-  // Persist the guest ucode so the storage reload can rebuild these Native
-  // shaders (translated at the then-current resolution) before first draw.
+
+  // The creators build the DXIL from the ucode, and the pipeline. Until it is
+  // there the draws that can do without are left out.
+  runtime_description.root_signature =
+      command_processor_.GetNativeRootSignature();
+  runtime_description.native_vertex_translation =
+      EnsureGuestTranslation(static_cast<SpirvShader&>(vertex_shader->shader()),
+                             vertex_shader->modification());
+  if (!runtime_description.native_vertex_translation) {
+    return false;
+  }
+  if (pixel_shader != nullptr) {
+    runtime_description.native_pixel_translation = EnsureGuestTranslation(
+        static_cast<SpirvShader&>(pixel_shader->shader()),
+        pixel_shader->modification());
+    if (!runtime_description.native_pixel_translation) {
+      return false;
+    }
+  }
+
+  // The ucode is stored too, for the pipelines from the storage to be built at
+  // the resolution of that time.
   if (storage_writer_.is_active()) {
     if (vertex_shader->shader().try_set_ucode_storage_index(
             storage_writer_.storage_index())) {
@@ -1029,100 +919,8 @@ bool PipelineCache::ConfigurePipeline(
       storage_writer_.QueueShaderWrite(&pixel_shader->shader());
     }
   }
-  runtime_description.root_signature =
-      command_processor_.GetNativeRootSignature();
-
-  if (defer_both) {
-    // Defer BOTH shaders to the creation thread. Create the (untranslated)
-    // translation objects; the creation thread builds their DXIL via the
-    // BuildNativePipelineDxil warm-up branch (keyed on native_vertex_translation).
-    // The interpreter rasterizes via a placeholder meanwhile; the skip case has
-    // no placeholder and the draw is dropped until the real pipeline is ready.
-    runtime_description.native_vertex_translation =
-        EnsureGuestTranslation(
-            static_cast<SpirvShader&>(vertex_shader->shader()),
-            vertex_spirv_modification);
-    runtime_description.native_pixel_translation = pixel_ps_translation;
-    if (!runtime_description.native_vertex_translation) {
-      return false;
-    }
-  } else {
-    // Build the vertex shader for the live draw and its placeholder. Native
-    // generation needs no intermediate IR; native generation publishes texture
-    // bindings. Pixel conversion and PSO creation may run asynchronously.
-    runtime_description.native_vertex_dxil = GetGuestNativeVertexDxil(
-        *vertex_shader);
-    if (!runtime_description.native_vertex_dxil) {
-      XELOGE("native_dxil: guest vertex/domain generation failed; skipping draw");
-      return false;
-    }
-    if (is_tess_eval && !NativeTessellationHosts(
-        description.primitive_topology_type_or_tessellation_mode,host_vertex_shader_type,
-        runtime_description.native_tess_host_vs,runtime_description.native_tess_host_hs)) return false;
-    if (pixel_shader == nullptr) {
-      // Depth-only: CreateD3D12Pipeline supplies native depth-only DXIL
-      // (ROV path) or no pixel shader (host render target path). No pixel DXIL
-      // translated here.
-    } else if (use_async) {
-      // Defer native pixel shader generation and PSO creation to
-      // a creation thread.
-      runtime_description.native_pixel_translation = pixel_ps_translation;
-    } else {
-      runtime_description.native_pixel_dxil = GetGuestNativePixelDxil(
-          *pixel_ps_translation);
-      if (!runtime_description.native_pixel_dxil) {
-        XELOGE(
-            "native_dxil: guest pixel shader {:016X} translation failed; "
-            "skipping draw",
-            pixel_shader->shader().ucode_data_hash());
-        return false;
-      }
-    }
-  }
-  // Built-in geometry shader (point/rect/quad expansion). Produced now on the
-  // main thread so the placeholder pipeline can rasterize the expanded
-  // primitive.
-  if (description.geometry_shader != PipelineGeometryShader::kNone) {
-    GeometryShaderKey gs_key;
-    if (GetGeometryShaderKey(
-            description.geometry_shader, vertex_shader->modification(),
-            pixel_shader ? pixel_shader->modification() : uint64_t(0),
-            gs_key)) {
-      runtime_description.native_geometry_dxil = GetGuestNativeGeometryDxil(gs_key);
-    }
-    if (!runtime_description.native_geometry_dxil) {
-      XELOGE(
-          "native_dxil: built-in geometry shader translation failed; "
-          "skipping draw");
-      return false;
-    }
-  }
-
-  if (current_pipeline_ != nullptr &&
-      current_pipeline_->description.description == description &&
-      !current_pipeline_->wants_rebuild()) {
-    PromotePipeline(current_pipeline_);
-    *pipeline_handle_out = current_pipeline_;
-    *root_signature_out = current_pipeline_->description.root_signature;
-    return true;
-  }
-
-  // Find an existing pipeline in the cache.
-  // A warm-up entry whose creation failed is rebuilt below instead of returned.
-  // Only this thread touches the map, so creation threads can flag but not act.
-  Pipeline* new_pipeline = pipelines_.Find(description);
-  const bool rebuild_pipeline = new_pipeline && new_pipeline->wants_rebuild();
-  if (new_pipeline && !rebuild_pipeline) {
-    PromotePipeline(new_pipeline);
-    current_pipeline_ = new_pipeline;
-    *pipeline_handle_out = new_pipeline;
-    *root_signature_out = new_pipeline->description.root_signature;
-    return true;
-  }
 
   if (rebuild_pipeline) {
-    // Already there. The description built above replaces the
-    // one whose DXIL never arrived, so the rebuild uses live state.
     XELOGW("Rebuilding pipeline that failed to create (VS {:016X}, PS {:016X})",
            vertex_shader->shader().ucode_data_hash(),
            pixel_shader ? pixel_shader->shader().ucode_data_hash() : 0);
@@ -1137,57 +935,9 @@ bool PipelineCache::ConfigurePipeline(
   }
   std::memcpy(&new_pipeline->description, &runtime_description,
               sizeof(runtime_description));
-
-  if (use_async) {
-    // Queue for background thread. A real-VS placeholder has its VS translated
-    // already so only the PS is left pending; the interpreter and skip cases
-    // defer both via native_*_translation (BuildNativePipelineDxil warm-up branch).
-    new_pipeline->pending_vertex_shader =
-        (use_placeholder && !defer_both) ? nullptr : vertex_shader;
-    new_pipeline->pending_pixel_shader = pixel_shader;
-    // The skip case (defer_without_placeholder) intentionally creates no
-    // placeholder - state stays null and the draw is dropped until ready.
-    if (use_placeholder && !defer_without_placeholder) {
-      // Create a placeholder pipeline now so the draw can proceed immediately -
-      // real VS + no-op PS, or (interpreter) the ucode interpreter VS + no-op/
-      // debug PS with both real shaders deferred. The creation thread swaps in
-      // the real pipeline when translation finishes.
-      new_pipeline->retirement = xe_pipeline_retire_reserve(retirement_pool_);
-      assert_not_null(new_pipeline->retirement);
-      ID3D12PipelineState* placeholder_state = CreateD3D12Pipeline(
-          runtime_description, make_interpreter
-                                   ? PipelinePlaceholderMode::kInterpreter
-                                   : PipelinePlaceholderMode::kRealVertex);
-      if (!placeholder_state) {
-        xe_pipeline_retire_cancel(new_pipeline->retirement);
-        new_pipeline->retirement = nullptr;
-      }
-      // Published before state so a draw that loads the placeholder out of
-      // state always sees it here too, and pins this concrete PSO rather than
-      // the swappable handle - the real pipeline must never run against
-      // bindings built for the placeholder.
-      xe_pipeline_placeholder_store(&new_pipeline->publication,
-          (uint64_t)(uintptr_t)(placeholder_state));
-      xe_pipeline_flag_store(&new_pipeline->publication, XE_PIPELINE_INTERPRETER,
-          make_interpreter && placeholder_state != nullptr);
-      xe_pipeline_handle_store(&new_pipeline->publication,
-          (uint64_t)(uintptr_t)(placeholder_state));
-      xe_pipeline_flag_store(&new_pipeline->publication, XE_PIPELINE_PLACEHOLDER,
-          placeholder_state != nullptr);
-      if (make_interpreter && placeholder_state != nullptr) {
-        XELOGI(
-            "VS interpreter placeholder created (interpreter VS + no-op PS): "
-            "VS {:016X}, PS {:016X}",
-            vertex_shader->shader().ucode_data_hash(),
-            pixel_shader ? pixel_shader->shader().ucode_data_hash() : 0);
-      }
-    }
-    xe_pipeline_queue(&new_pipeline->publication, false);
-    creation_queue_.Push(new_pipeline);
-  } else {
-    // Sync mode or no creation threads: create synchronously.
-    xe_pipeline_handle_store(&new_pipeline->publication,
-        (uint64_t)(uintptr_t)(CreateD3D12Pipeline(runtime_description)));
+  xe_pipeline_queue(&new_pipeline->publication, who);
+  if (!creation_queue_.TryPush(new_pipeline, who)) {
+    xe_pipeline_promote_failed(&new_pipeline->publication);
   }
 
   // Native pipelines persist too: their SPIR-V modifications are stored so the
@@ -1200,7 +950,6 @@ bool PipelineCache::ConfigurePipeline(
 
   current_pipeline_ = new_pipeline;
   *pipeline_handle_out = new_pipeline;
-  *root_signature_out = runtime_description.root_signature;
   return true;
 }
 
@@ -1686,25 +1435,9 @@ bool PipelineCache::GetGeometryShaderKey(
   return true;
 }
 
-void PipelineCache::EnsurePipelineShadersTranslated(Pipeline* pipeline) {
-  PipelineRuntimeDescription& desc = pipeline->description;
-  if (desc.native_vertex_translation && !desc.native_vertex_dxil) {
-    BuildNativePipelineDxil(desc.native_vertex_translation,desc.native_pixel_translation,desc);
-  } else if (pipeline->pending_pixel_shader && desc.native_pixel_translation && !desc.native_pixel_dxil) {
-    desc.native_pixel_dxil = GetGuestNativePixelDxil(
-        *desc.native_pixel_translation);
-  }
-  pipeline->pending_pixel_shader = nullptr;
-  pipeline->pending_vertex_shader = nullptr;
-}
 ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
-    const PipelineRuntimeDescription& runtime_description,
-    PipelinePlaceholderMode placeholder_mode) {
+    const PipelineRuntimeDescription& runtime_description) {
   const PipelineDescription& description = runtime_description.description;
-  bool as_interpreter =
-      placeholder_mode == PipelinePlaceholderMode::kInterpreter;
-  // Both placeholder variants substitute the no-op (or debug) pixel shader.
-  bool as_placeholder = placeholder_mode != PipelinePlaceholderMode::kNone;
 
   if (runtime_description.pixel_shader != nullptr) {
     XELOGGPU("Creating graphics pipeline with VS {:016X}, PS {:016X}",
@@ -1769,12 +1502,7 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
       // Fallback vertex shaders are not needed on Direct3D 12.
       return nullptr;
     }
-    if (as_interpreter) {
-      // Interpreter placeholder: the guest VS is deferred, so rasterize with
-      // the ucode interpreter VS (reads the guest ucode from shared memory).
-      state_desc.VS.pShaderBytecode = shaders::ucode_interpreter_vs;
-      state_desc.VS.BytecodeLength = sizeof(shaders::ucode_interpreter_vs);
-    } else if (runtime_description.native_vertex_dxil) {
+    if (runtime_description.native_vertex_dxil) {
       state_desc.VS.pShaderBytecode = runtime_description.native_vertex_dxil->data;
       state_desc.VS.BytecodeLength = runtime_description.native_vertex_dxil->size;
     } else {
@@ -1805,8 +1533,9 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
   // Pixel shader.
   auto use_rov_depth_only_pixel_shader = [&]() {
     const XeDxilShaderBinary& bytecode =
-        (as_interpreter ? native_rov_depth_pixel_shaders_ : native_guest_rov_depth_pixel_shaders_)[size_t(description.guest_msaa_samples)]
-                                      [description.counting_depth_only ? 1 : 0];
+        native_rov_depth_pixel_shaders_[size_t(description.guest_msaa_samples)]
+                                       [description.counting_depth_only ? 1
+                                                                        : 0];
     if (!bytecode.data) {
       XELOGE("Native ROV depth-only shader is unavailable");
       return false;
@@ -1815,25 +1544,11 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     state_desc.PS.BytecodeLength = bytecode.size;
     return true;
   };
-  if (as_placeholder) {
-    // Hot-swap placeholder: the real pixel shader is not translated yet, so
-    // rasterize without writing color. The flat-grey debug shader may stand in
-    // on the host render target path to make the interim geometry visible.
-    if (edram_rov_used) {
-      // Color and depth both go through the pixel shader here, so the no-op
-      // would draw nothing at all. Write depth like a depth-only draw.
-      if (!use_rov_depth_only_pixel_shader()) return nullptr;
-    } else {
-      state_desc.PS.pShaderBytecode = shaders::placeholder_ps;
-      state_desc.PS.BytecodeLength = sizeof(shaders::placeholder_ps);
-    }
-  } else if (runtime_description.pixel_shader != nullptr) {
+  if (runtime_description.pixel_shader != nullptr) {
     if (runtime_description.native_pixel_dxil) {
       state_desc.PS.pShaderBytecode = runtime_description.native_pixel_dxil->data;
       state_desc.PS.BytecodeLength = runtime_description.native_pixel_dxil->size;
     } else {
-      // Committed to the native path but the pixel DXIL is unavailable - fail
-      // (the draw keeps the no-op placeholder).
       XELOGE("native_dxil: missing pixel DXIL for {:016X}",
              runtime_description.pixel_shader->shader().ucode_data_hash());
       return nullptr;
@@ -2074,11 +1789,7 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
         }
         blend_desc.BlendOpAlpha = kBlendOpMap[uint32_t(rt.blend_op_alpha)];
       }
-      // Not writing an output leaves the target undefined, not unchanged.
-      blend_desc.RenderTargetWriteMask =
-          state_desc.PS.pShaderBytecode == shaders::placeholder_ps
-              ? 0
-              : rt.write_mask;
+      blend_desc.RenderTargetWriteMask = rt.write_mask;
     }
   }
 
@@ -2102,8 +1813,9 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
   // Create the D3D12 pipeline state object.
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
   ID3D12PipelineState* state;
-  HRESULT hr =
-      XE_DRAW_CALL((as_placeholder ? XE_DRAW_PLACEHOLDER : XE_DRAW_GUEST_PIPELINE), XE_DRAW_GRAPHICS_PSO, device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)));
+  HRESULT hr = XE_DRAW_CALL(
+      XE_DRAW_GUEST_PIPELINE, XE_DRAW_GRAPHICS_PSO,
+      device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)));
   if (FAILED(hr)) {
     if (runtime_description.pixel_shader != nullptr) {
       XELOGE(
@@ -2136,34 +1848,20 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
 
 ID3D12PipelineState* PipelineCache::CreateQueuedPipeline(
     Pipeline* pipeline) {
-  // Build the deferred DXIL off the main thread.
-  EnsurePipelineShadersTranslated(pipeline);
-  return CreateD3D12Pipeline(pipeline->description);
+  PipelineRuntimeDescription& description = pipeline->description;
+  return BuildNativePipelineDxil(description.native_vertex_translation,
+                                 description.native_pixel_translation,
+                                 description)
+             ? CreateD3D12Pipeline(description)
+             : nullptr;
 }
 
 void PipelineCache::StoreCreatedPipeline(Pipeline* pipeline,
                                          ID3D12PipelineState* state) {
   if (state != nullptr) {
-    // Swap in the real pipeline. If a placeholder was in use, defer its
-    // destruction until the GPU has passed the submissions that may reference
-    // it. Without a placeholder the old value is null and this is a plain
-    // store.
-    ID3D12PipelineState* old_state =
-        reinterpret_cast<ID3D12PipelineState*>(static_cast<uintptr_t>(xe_pipeline_handle_exchange(&pipeline->publication,
-            (uint64_t)(uintptr_t)(state))));
-    xe_pipeline_flag_store(&pipeline->publication, XE_PIPELINE_PLACEHOLDER, false);
-    if (old_state != nullptr) {
-      const int transferred = xe_pipeline_retire_transfer(
-          &pipeline->retirement, (uint64_t)(uintptr_t)old_state,
-          command_processor_.GetCurrentSubmission());
-      assert_true(transferred);
-    }
-    xe_pipeline_flag_store(&pipeline->publication, XE_PIPELINE_PENDING, false);
+    xe_pipeline_publish(&pipeline->publication, uint64_t(uintptr_t(state)));
     return;
   }
-  // Real creation failed. Keep any placeholder in use, but stop reporting it as
-  // a placeholder so occlusion-query awaits do not block forever.
-  xe_pipeline_flag_store(&pipeline->publication, XE_PIPELINE_PLACEHOLDER, false);
   XELOGE("Pipeline creation failed (VS {:016X}, PS {:016X})",
          pipeline->description.vertex_shader
              ? pipeline->description.vertex_shader->shader().ucode_data_hash()

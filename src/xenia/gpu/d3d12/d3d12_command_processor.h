@@ -263,12 +263,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
                                           uint32_t size_bytes,
                                           bool whole_range = false);
 
-  // Returns a pipeline with deferred creation by its handle. May return nullptr
-  // if failed to create the pipeline.
-  ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) const {
-    return pipeline_cache_->GetD3D12PipelineByHandle(handle);
-  }
-
   // Sets the current cached values to external ones. This is for cache
   // invalidation primarily. A submission must be open.
   void SetExternalPipeline(ID3D12PipelineState* pipeline);
@@ -435,11 +429,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
   // clearing and stopping capturing. Returns whether the submission was done
   // successfully, if it has failed, leaves it open.
   bool EndSubmission(bool is_swap);
-  // Checks if ending a submission right now would not cause potentially more
-  // delay than it would reduce by making the GPU start working earlier - such
-  // as when there are unfinished graphics pipeline creation requests that would
-  // need to be fulfilled before actually submitting the command list.
-  bool CanEndSubmissionImmediately() const;
   bool AwaitAllQueueOperationsCompletion() {
     CheckSubmissionCompletion(GetCurrentSubmission());
     return GetCompletedSubmission() + 1u >= GetCurrentSubmission();
@@ -467,8 +456,7 @@ class D3D12CommandProcessor final : public CommandProcessor {
       const draw_util::ViewportInfo& viewport_info,
       reg::RB_DEPTHCONTROL normalized_depth_control,
       uint32_t normalized_color_mask,
-      const draw_util::HostDepthPolygonOffset* host_depth_polygon_offset,
-      bool interpreter_placeholder);
+      const draw_util::HostDepthPolygonOffset* host_depth_polygon_offset);
   // Resolves a sampler to its index in the bindless sampler heap for the Native
   // path, allocating and writing the descriptor on first use. Returns
   // UINT32_MAX if the heap is full, so the caller switches to a fresh heap and
@@ -753,11 +741,7 @@ class D3D12CommandProcessor final : public CommandProcessor {
   bool ff_blend_factor_update_needed_;
   bool ff_stencil_ref_update_needed_;
 
-  // Currently bound pipeline, either a graphics pipeline from the pipeline
-  // cache (with potentially deferred creation - current_external_pipeline_ is
-  // nullptr in this case) or a non-Xenos graphics or compute pipeline
-  // (current_guest_pipeline_ is nullptr in this case).
-  void* current_guest_pipeline_;
+  // Currently bound pipeline, a guest one or not, graphics or compute.
   ID3D12PipelineState* current_external_pipeline_;
 
   // Currently bound graphics root signature.
@@ -789,12 +773,6 @@ class D3D12CommandProcessor final : public CommandProcessor {
   SpirvShaderTranslator::SystemConstants native_system_constants_[2];
   xe_snapshot_pair native_system_constants_state_ = {
       &native_system_constants_[0], &native_system_constants_[1], 0};
-  // Whether the vertex float constant buffer currently holds the full 256
-  // float4 register file (for a ucode interpreter placeholder draw) rather than
-  // the packed subset, so it is invalidated when switching between the two
-  // layouts.
-  bool native_float_constants_vertex_full_ = false;
-
   // Current primitive topology.
   D3D_PRIMITIVE_TOPOLOGY primitive_topology_;
 

@@ -11,12 +11,14 @@
 #define XENIA_GPU_PIPELINE_CREATION_QUEUE_H_
 
 #include <cstddef>
+#include <iterator>
 #include <new>
 #include <type_traits>
 #include <utility>
 #include <rthreads/rthreads.h>
 #include "libretro/core_job_pool.h"
 #include "libretro/core_completion.h"
+#include "libretro/core_pipeline_publication.h"
 
 namespace xe {
 namespace gpu {
@@ -53,12 +55,21 @@ class PipelineCreationQueue {
     store_ = store;
     context_factory_ = context_factory;
     claim_ = claim;
-    pool_ = xe_job_pool_new(4096, sizeof(Request), thread_name, &Run<false>,
-        &Discard, &NewContext, &FreeContext, &Idle, this);
-    warmup_pool_ = xe_job_pool_new(4096, sizeof(Request), thread_name,
-        &Run<true>, &Discard, nullptr, nullptr, nullptr, this);
-    if (!pool_ || !warmup_pool_) throw std::bad_alloc();
-    xe_job_pool_set_lower(pool_, warmup_pool_);
+    pool_ = pools_[XE_PIPELINE_AWAITED] = xe_job_pool_new(
+        64, sizeof(Request), thread_name, &Run<XE_PIPELINE_AWAITED>, &Discard,
+        &NewContext, &FreeContext, &Idle, this);
+    pools_[XE_PIPELINE_DRAWN] = xe_job_pool_new(
+        4096, sizeof(Request), thread_name, &Run<XE_PIPELINE_DRAWN>, &Discard,
+        nullptr, nullptr, nullptr, this);
+    pools_[XE_PIPELINE_WARMUP] = xe_job_pool_new(
+        16384, sizeof(Request), thread_name, &Run<XE_PIPELINE_WARMUP>, &Discard,
+        nullptr, nullptr, nullptr, this);
+    for (xe_job_pool* pool : pools_)
+      if (!pool) throw std::bad_alloc();
+    xe_job_pool_reserve(pool_);
+    xe_job_pool_set_lower(pool_, pools_[XE_PIPELINE_DRAWN]);
+    xe_job_pool_set_lower(pools_[XE_PIPELINE_DRAWN],
+                          pools_[XE_PIPELINE_WARMUP]);
   }
 
   // Join creators before the backend destroys entries. Every completed handle
@@ -71,21 +82,27 @@ class PipelineCreationQueue {
     xe_job_pool_clear(pool_);
   }
   bool has_threads() const { return thread_count() != 0; }
-  size_t thread_count() const { return xe_job_pool_threads(pool_); }
+  // Without the one that is there only for what a draw waits for.
+  size_t thread_count() const {
+    const size_t threads = xe_job_pool_threads(pool_);
+    return threads ? threads - 1 : 0;
+  }
   void SetThreadCount(size_t count) {
     if (!pool_ && !count) return;
-    if (!xe_job_pool_set_threads(pool_, count)) throw std::bad_alloc();
+    if (!xe_job_pool_set_threads(pool_, count ? count + 1 : 0))
+      throw std::bad_alloc();
   }
-  void Push(const TRequest& request) { PushRequest(pool_, request); }
-  void Push(TRequest&& request) { PushRequest(pool_, std::move(request)); }
-  // For later: taken only when nothing else is asked for.
-  void PushWarmup(const TRequest& request) {
-    PushRequest(warmup_pool_, request);
+  // For who of XE_PIPELINE_WARMUP and up: those for a later one go first.
+  // False, with the request left as it is, if there is no room. Never waits.
+  template <typename U>
+  bool TryPush(U&& request, int who) {
+    xe_job_pool* const pool = pools_[who];
+    void* slot = xe_job_pool_try_begin(pool);
+    if (!slot) return false;
+    new (slot) Request(std::forward<U>(request));
+    xe_job_pool_commit(pool);
+    return true;
   }
-  // Optional specialization only: no workers/full storage returns false before
-  // constructing or moving a request. Callers must retain a ready correct path.
-  bool TryPush(const TRequest& request) { return TryPushRequest(request); }
-  bool TryPush(TRequest&& request) { return TryPushRequest(std::move(request)); }
   bool IsBusy() { return has_threads() && xe_job_pool_busy(pool_); }
   void Notify() { xe_job_pool_notify(pool_); }
   void AwaitCompletion() {
@@ -117,23 +134,6 @@ class PipelineCreationQueue {
       static_assert(std::is_nothrow_constructible<TRequest, U&&>::value);
     }
   };
-  template <typename U>
-  bool TryPushRequest(U&& request) {
-    if (!has_threads()) return false;
-    void* slot = xe_job_pool_try_begin(pool_);
-    if (!slot) return false;
-    new (slot) Request(std::forward<U>(request));
-    xe_job_pool_commit(pool_);
-    return true;
-  }
-  template <typename U>
-  void PushRequest(xe_job_pool* pool, U&& request) {
-    // The GPU thread (or paused initialization) is the sole producer. Wait for
-    // reusable storage without holding any lock a compilation worker needs.
-    void* slot = xe_job_pool_begin(pool);
-    new (slot) Request(std::forward<U>(request));
-    xe_job_pool_commit(pool);
-  }
   void ReleasePending() {
     if (!pool_) return;
     xe_job_pool_set_threads(pool_, 0);
@@ -141,12 +141,13 @@ class PipelineCreationQueue {
     xe_job_pool_arm_idle(pool_, 0);
   }
   void FreePools() {
-    xe_job_pool_free(pool_);
-    xe_job_pool_free(warmup_pool_);
+    for (size_t who = std::size(pools_); who--;) {
+      xe_job_pool_free(pools_[who]);
+      pools_[who] = nullptr;
+    }
     pool_ = nullptr;
-    warmup_pool_ = nullptr;
   }
-  template <bool warmup>
+  template <int who>
   static void Run(void* opaque, void* payload, void* context, uint64_t lease) {
     auto* self = static_cast<PipelineCreationQueue*>(opaque);
     auto* job = static_cast<Request*>(payload);
@@ -161,7 +162,7 @@ class PipelineCreationQueue {
       self->store_(self->opaque_, job->request, handle);
     }
     job->~Request();
-    xe_job_pool_finish(warmup ? self->warmup_pool_ : self->pool_, lease);
+    xe_job_pool_finish(self->pools_[who], lease);
   }
   static void Discard(void*, void* payload) {
     static_cast<Request*>(payload)->~Request();
@@ -192,7 +193,9 @@ class PipelineCreationQueue {
   Claim claim_ = nullptr;
   xe_completion completion_;
   xe_job_pool* pool_ = nullptr;
-  xe_job_pool* warmup_pool_ = nullptr;
+  // By who a request is for. The workers are of pool_, the one they go to
+  // first.
+  xe_job_pool* pools_[XE_PIPELINE_AWAITED + 1] = {};
 };
 
 }  // namespace gpu

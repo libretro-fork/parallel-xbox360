@@ -153,6 +153,25 @@ static void test_strict(void) {
 }
 
 /* Against a plain list, with more reports than the queue has. */
+/* A report with a draw left out of it is not one of nothing seen. */
+static void test_missed(void) {
+  unsigned strict;
+  for (strict = 0; strict < 2; ++strict) {
+    xe_zpd_report *report;
+    start(strict != 0, true);
+    xe_zpd_event(&zpd, 0x100, false);
+    xe_zpd_missed(&zpd);
+    xe_zpd_missed(&zpd);
+    CHECK(zpd.current.delta.z_pass == 1);
+    xe_zpd_event(&zpd, 0x200, false);
+    report = xe_zpd_at(&zpd, zpd.count - 1);
+    CHECK(report->delta.z_pass == 1 && !zpd.current.delta.z_pass);
+    zpd.current.delta.z_pass = 7;
+    xe_zpd_missed(&zpd);
+    CHECK(zpd.current.delta.z_pass == 7);
+  }
+}
+
 static void test_full(void) {
   uint32_t i;
   uint64_t handle = 0;
@@ -206,6 +225,7 @@ static void test_random(void) {
 }
 
 int main(void) {
+  test_missed();
   test_counts();
   test_fast();
   test_strict();

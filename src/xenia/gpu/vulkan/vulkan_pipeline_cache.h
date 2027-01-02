@@ -11,7 +11,6 @@
 #define XENIA_GPU_VULKAN_VULKAN_PIPELINE_STATE_CACHE_H_
 
 #include "libretro/core_pipeline_publication.h"
-#include "libretro/core_pipeline_retire.h"
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -29,6 +28,7 @@
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/shader_storage.h"
+#include "xenia/gpu/spirv_builder.h"
 #include "xenia/gpu/spirv_shader_translator.h"
 #include "libretro/core_descriptor_scratch.h"
 #include "xenia/gpu/vulkan/vulkan_render_target_cache.h"
@@ -57,14 +57,9 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
   struct Pipeline {
     xe_pipeline_publication publication{};
-    xe_pipeline_retire_slot* retirement = nullptr;
-    // Owned by the command processor; layout is published before its handle.
+    // Owned by the command processor; a creator stores it before the handle.
     retro_atomic_ptr_t pipeline_layout{nullptr};
-    explicit Pipeline(const PipelineLayoutProvider* provider) {
-      xe_pipeline_publication_init(&publication);
-      retro_atomic_store_relaxed_ptr(&pipeline_layout,
-          const_cast<PipelineLayoutProvider*>(provider));
-    }
+    Pipeline() { xe_pipeline_publication_init(&publication); }
     Pipeline(const Pipeline&) = delete;
     Pipeline& operator=(const Pipeline&) = delete;
   };
@@ -85,9 +80,7 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   void ShutdownShaderStorage();
 
   void EndSubmission();
-  bool IsCreatingPipelines();
-  // A draw waits for its own publication; null drains all jobs for maintenance.
-  void AwaitPipelineCompletion(Pipeline* pipeline = nullptr);
+  void AwaitPipeline(const Pipeline* pipeline);
 
   VulkanShader* LoadShader(xenos::ShaderType shader_type,
                            const uint32_t* host_address, uint32_t dword_count);
@@ -108,38 +101,20 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
       uint32_t normalized_color_mask,
       bool apply_polygon_offset_in_shader) const;
 
-  // The ucode interpreter placeholder defers translation by not calling this on
-  // the draw thread; the creation thread calls it (passing its own worker
-  // translator, since the shared one is single-threaded). nullptr uses the
-  // shared translator.
+  // For creators, each with a translator of its own.
   bool EnsureShadersTranslated(VulkanShader::VulkanTranslation* vertex_shader,
                                VulkanShader::VulkanTranslation* pixel_shader,
-                               SpirvShaderTranslator* translator = nullptr);
-  // use_interpreter requests the ucode interpreter VS placeholder for a new,
-  // untranslated vertex shader (falls back to normal translation if the async
-  // placeholder path can't be taken for this draw).
+                               SpirvShaderTranslator& translator);
+  // Finds the pipeline for the state, or asks the creators for it. Nothing is
+  // compiled here. |awaited| for one that the draw will wait for.
   bool ConfigurePipeline(
       VulkanShader::VulkanTranslation* vertex_shader,
       VulkanShader::VulkanTranslation* pixel_shader,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
       reg::RB_DEPTHCONTROL normalized_depth_control,
       uint32_t normalized_color_mask,
-      VulkanRenderTargetCache::RenderPassKey render_pass_key,
-      bool use_interpreter, bool zpd_total, bool viz_survey,
-      Pipeline** pipeline_out);
-
-  // True while this draw must be fed the ucode interpreter's inputs (full float
-  // constants + ucode location). False once hot-swapped to the real VS.
-  static bool IsInterpreterPlaceholder(const Pipeline* pipeline) {
-    const unsigned mask = XE_PIPELINE_INTERPRETER | XE_PIPELINE_PLACEHOLDER;
-    return (xe_pipeline_flags_load(&pipeline->publication) & mask) == mask;
-  }
-
-  // Whether ConfigurePipeline will create the pipeline asynchronously (so the
-  // draw thread must not translate shaders itself). Matches the use_async
-  // condition inside ConfigurePipeline. has_pixel_shader because the async
-  // placeholder path needs a pixel shader.
-  bool CanCreatePipelineAsync(bool has_pixel_shader) const;
+      VulkanRenderTargetCache::RenderPassKey render_pass_key, bool zpd_total,
+      bool viz_survey, bool awaited, Pipeline** pipeline_out);
 
  private:
   // PipelineGeometryShader and GeometryShaderKey come from
@@ -289,7 +264,6 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
     Pipeline* pipeline;
     VulkanShader::VulkanTranslation* vertex_shader;
     VulkanShader::VulkanTranslation* pixel_shader;
-    VkShaderModule geometry_shader;
     // Tessellation shaders (only used when tessellation is active).
     VkShaderModule tessellation_vertex_shader;   // VS for passing data to TCS.
     VkShaderModule tessellation_control_shader;  // TCS (hull shader).
@@ -298,9 +272,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
     VulkanRenderTargetCache::RenderPassKey render_pass_key;
   };
 
-  // Can be called from multiple threads. use_try_claim atomically claims the
-  // translation so concurrent callers (draw thread + creation threads)
-  // translate it exactly once, the losers waiting for the winner.
+  // Can be called from multiple threads, which translate each once: the losers
+  // wait for the winner.
   bool TranslateAnalyzedShader(SpirvShaderTranslator& translator,
                                VulkanShader::VulkanTranslation& translation,
                                bool use_try_claim = false);
@@ -309,14 +282,12 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   void TranslateShadersForStorage(const StoredTranslations& translations_needed,
                                   bool edram_fsi_used);
 
-  // Guest graphics pipeline layout for the given (translated) shaders. Binding
-  // counts come from translation, so untranslated shaders yield the minimal
-  // no-texture layout used by the interpreter placeholder. Compiler callers
-  // supply exclusive bindings scratch; null is for the GPU/paused owner.
+  // Guest graphics pipeline layout for the given translated shaders. A creator
+  // has bindings scratch of its own.
   const PipelineLayoutProvider* GetGuestGraphicsPipelineLayout(
       const VulkanShader::VulkanTranslation* vertex_shader,
       const VulkanShader::VulkanTranslation* pixel_shader,
-      xe_descriptor_scratch* bindings = nullptr);
+      xe_descriptor_scratch* bindings);
 
   void WritePipelineRenderTargetDescription(
       reg::RB_BLENDCONTROL blend_control, uint32_t write_mask,
@@ -333,7 +304,10 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   // Whether the pipeline for the given description is supported by the device.
   bool ArePipelineRequirementsMet(const PipelineDescription& description) const;
 
-  VkShaderModule GetGeometryShader(GeometryShaderKey key);
+  struct CreationContext;
+  // For the creator to destroy when it has the pipeline. Null if it failed.
+  VkShaderModule CreateGeometryShader(GeometryShaderKey key,
+                                      CreationContext& context) const;
 
   bool precise_interpolation_supported() const;
 
@@ -355,44 +329,14 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   VkShaderModule GetTessellationVertexShader(
       PipelineTessellationMode mode) const;
 
-  // Can be called from creation threads - all needed data must be fully set up
-  // at the point of the call: shaders must be translated, pipeline layout and
-  // render pass objects must be available.
-  // If fragment_shader_override is not VK_NULL_HANDLE, it is used instead of
-  // the pixel shader from creation_arguments (for placeholder pipelines).
-  // vertex_shader_override, if not VK_NULL_HANDLE, is used instead of the
-  // translated vertex shader module (for the ucode interpreter placeholder,
-  // whose guest VS is intentionally not translated yet).
-  // If out_unpublished_pipeline is given, the pipeline is returned through it
-  // instead of swapped into the entry, for a caller that publishes it later.
-  // Set on every path, VK_NULL_HANDLE when there is nothing new to publish.
-  bool EnsurePipelineCreated(
-      const PipelineCreationArguments& creation_arguments,
-      VkShaderModule fragment_shader_override = VK_NULL_HANDLE,
-      VkShaderModule vertex_shader_override = VK_NULL_HANDLE,
-      VkPipeline* out_unpublished_pipeline = nullptr);
+  // For creators. The shaders have to be translated, and the layout to be in
+  // the entry. Null if it failed.
+  VkPipeline CreatePipeline(const PipelineCreationArguments& creation_arguments,
+                            VkShaderModule geometry_shader);
 
-  // Swaps a created pipeline (or a failure, a null handle) into its entry.
+  // Publishes a created pipeline, or a failure for a null handle.
   void StoreCreatedPipeline(const PipelineCreationArguments& creation_arguments,
-                            VkPipeline pipeline, bool creating_placeholder);
-
-  // The pixel shader a placeholder pipeline rasterizes with. The no-op one
-  // draws nothing on the FSI path, where depth goes through the pixel shader.
-  VkShaderModule GetPlaceholderFragmentShader(
-      const PipelineCreationArguments& creation_arguments) const;
-
-  // Creates a placeholder pipeline using the placeholder pixel shader.
-  // Used for pipeline hot-swap to reduce stutter.
-  bool EnsurePipelineCreatedWithPlaceholder(
-      const PipelineCreationArguments& creation_arguments) {
-    return EnsurePipelineCreated(
-        creation_arguments, GetPlaceholderFragmentShader(creation_arguments));
-  }
-
-  // Creates a placeholder pipeline that rasterizes the guest geometry via the
-  // ucode interpreter VS while the real VS+PS compile in the background.
-  bool EnsurePipelineCreatedWithInterpreterPlaceholder(
-      const PipelineCreationArguments& creation_arguments);
+                            VkPipeline pipeline);
 
   VulkanCommandProcessor& command_processor_;
   const RegisterFile& register_file_;
@@ -413,14 +357,6 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
   // Ucode hash -> shader.
   xe::KeyTable<uint64_t, VulkanShader*> shaders_;
-
-  // Exclusively used by command-thread geometry creation (preload runs on that
-  // thread or while it is paused). vkCreateShaderModule consumes the words inline.
-  xe_spv_arena geometry_instruction_arena_ = {};
-  xe_spv_binary geometry_shader_code_ = {};
-  // Geometry shaders for Xenos primitive types not supported by Vulkan.
-  // Stores VK_NULL_HANDLE if failed to create.
-  xe::KeyTable<GeometryShaderKey, VkShaderModule> geometry_shaders_;
 
   // Empty depth-only pixel shader for writing to depth buffer using fragment
   // shader interlock when no Xenos pixel shader provided.
@@ -444,14 +380,6 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   VkShaderModule zpd_total_depth_only_fragment_shader_ = VK_NULL_HANDLE;
   VkShaderModule zpd_total_float24_truncate_fragment_shader_ = VK_NULL_HANDLE;
   VkShaderModule zpd_total_float24_round_fragment_shader_ = VK_NULL_HANDLE;
-
-  // Placeholder pixel shader for pipeline hot-swap to reduce stutter.
-  // Outputs transparent black while the real shader compiles in background.
-  VkShaderModule placeholder_pixel_shader_ = VK_NULL_HANDLE;
-
-  // Ucode interpreter vertex shader - interprets a guest VS's ucode to render
-  // its real geometry while the real VS translates+compiles in the background.
-  VkShaderModule ucode_interpreter_vs_ = VK_NULL_HANDLE;
 
   // Tessellation shaders.
   // Vertex shaders for tessellation - pass indices/factors to TCS.
@@ -483,30 +411,30 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   // Previously used pipeline, to avoid lookups if the state wasn't changed.
   Pipeline* last_pipeline_ = nullptr;
 
-  // Each worker owns reusable translator and descriptor-layout scratch.
+  // What each creator has for itself and uses again.
   struct CreationContext {
     std::unique_ptr<SpirvShaderTranslator> translator;
     xe_descriptor_scratch bindings{};
-    ~CreationContext() { xe_descriptor_scratch_free(&bindings); }
+    xe_spv_arena geometry_arena{};
+    xe_spv_binary geometry_code{};
+    ~CreationContext() {
+      xe_descriptor_scratch_free(&bindings);
+      xe_spv_arena_close(&geometry_arena);
+      xe_spv_binary_close(&geometry_code);
+    }
   };
+  static CreationContext* NewCreationContext(void* opaque);
 
   // Builds one queued pipeline on a creation thread. VK_NULL_HANDLE if it
   // failed.
   VkPipeline CreateQueuedPipeline(
       const PipelineCreationArguments& creation_arguments,
-      CreationContext* context);
+      CreationContext& context);
 
   // For asynchronous creation.
   PipelineCreationQueue<PipelineCreationArguments, VkPipeline,
                         CreationContext>
       creation_queue_;
-  // Deferred destruction of pipelines.
-  // Pipelines are only destroyed after the GPU submission that might reference
-  // them has completed (tracked via submission numbers from command processor).
-  void ProcessDeferredDestructions();
-  xe_pipeline_retire_pool* retirement_pool_ = nullptr;
-  static void DestroyRetiredPipeline(void* opaque, uint64_t handle);
-
   // Shader and pipeline storage.
   uint32_t shader_storage_title_id_ = 0;
 

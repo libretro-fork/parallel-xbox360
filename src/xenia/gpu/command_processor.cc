@@ -762,6 +762,13 @@ void CommandProcessor::OnVIZSurveyDraw(bool measured) {
   }
 }
 
+void CommandProcessor::OnDrawLeftOut(bool survey) {
+  OnVIZSurveyDraw(false);
+  if (!survey && active_segment_.report_measuring()) {
+    xe_zpd_missed(&zpd_);
+  }
+}
+
 void CommandProcessor::SyncVIZEnabled() {
   const bool enabled = cvars::occlusion_query_viz;
   if (viz_.enabled == enabled) {

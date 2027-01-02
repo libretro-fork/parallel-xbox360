@@ -12,7 +12,6 @@
 
 #include "libretro/core_pipeline_publication.h"
 #include "libretro/core_ready_owned.h"
-#include "libretro/core_pipeline_retire.h"
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -70,11 +69,7 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
   void ShutdownShaderStorage();
 
   void EndSubmission();
-  bool IsCreatingPipelines();
-  // Waits for any pipeline creation needed by the current draw path to finish
-  // before state is consumed. This was added so strict ZPD query paths stop
-  // racing pipeline compilation and then blocking work on incomplete state.
-  void AwaitPipelineCompletion();
+  void AwaitPipeline(const void* handle);
 
   SpirvShader* LoadShader(xenos::ShaderType shader_type,
                           const uint32_t* host_address, uint32_t dword_count);
@@ -106,7 +101,6 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
   // Shared guest feature/modification settings only; D3D12 never emits SPIR-V.
   std::unique_ptr<SpirvShaderTranslator> CreateTranslator() const override;
   bool precise_interpolation_supported() const;
-  bool IsGuestVertexReady(const Shader::Translation& translation);
   bool depth_float24_round() const override {
     return render_target_cache_.depth_float24_round();
   }
@@ -115,11 +109,8 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
   }
   const XeDxilShaderBinary* GetGuestNativeVertexDxil(Shader::Translation& translation);
   const XeDxilShaderBinary* GetGuestNativePixelDxil(Shader::Translation& translation);
-  // Returns the guest SpirvShader for a ucode hash once its bindings are
-  // published (bindings_ready), or nullptr. Its texture/sampler bindings define
-  // the order the Native DXIL expects in the bindless index buffers.
-  SpirvShader* GetGuestShader(uint64_t ucode_hash);
-
+  // Finds the pipeline for the state, or asks the creators for it. Nothing is
+  // compiled here. |awaited| for one that the draw will wait for.
   // If draw_util::IsRasterizationPotentiallyDone is false, the pixel shader
   // MUST be made nullptr BEFORE calling this!
   bool ConfigurePipeline(
@@ -130,55 +121,13 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
       bool zpd_total, bool viz_survey,
       uint32_t bound_depth_and_color_render_target_bits,
       const uint32_t* bound_depth_and_color_render_targets_formats,
-      bool use_interpreter, void** pipeline_handle_out,
-      ID3D12RootSignature** root_signature_out);
+      bool awaited, void** pipeline_handle_out);
 
-  // Returns a pipeline with deferred creation by its handle. May return nullptr
-  // if failed to create the pipeline or still being created asynchronously.
-  // While async creation is in progress this may be a placeholder pipeline
-  // (real vertex shader, no-op pixel shader) that the creation thread swaps for
-  // the real one when ready - check IsPlaceholderPipeline if that matters.
-  static ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) {
-    return
-        reinterpret_cast<ID3D12PipelineState*>(static_cast<uintptr_t>(xe_pipeline_handle_load(&(reinterpret_cast<const
-        Pipeline*>(handle))->publication)));
-  }
-  bool IsPlaceholderPipeline(void* handle) const {
-    return xe_pipeline_flag_load(&(reinterpret_cast<const Pipeline*>(handle))->publication,
-        XE_PIPELINE_PLACEHOLDER);
-  }
-  // Whether the real pipeline is still being created, so awaiting it can help.
-  bool IsPipelineCreationPending(void* handle) const {
-    return xe_pipeline_flag_load(&(reinterpret_cast<const Pipeline*>(handle))->publication,
-        XE_PIPELINE_PENDING);
-  }
-  // Loads the current pipeline state once and reports whether it is a
-  // placeholder, and whether that placeholder is the ucode interpreter one.
-  // A placeholder draw must bind this concrete PSO instead of the swappable
-  // handle: the handle is resolved again when the deferred command list is
-  // replayed, so a real pipeline hot-swapped in meanwhile would run against
-  // bindings built for the placeholder - an empty bindless texture/sampler
-  // index buffer for the still-translating pixel shader, and (interpreter) the
-  // full-256 float constants the real VS doesn't use.
-  static ID3D12PipelineState* GetD3D12PipelineForDraw(
-      void* handle, bool* is_placeholder_out,
-      bool* is_interpreter_placeholder_out) {
-    const Pipeline* pipeline = reinterpret_cast<const Pipeline*>(handle);
-    const xe_pipeline_draw draw = xe_pipeline_for_draw(&pipeline->publication);
-    *is_placeholder_out = draw.placeholder != 0;
-    *is_interpreter_placeholder_out = draw.interpreter != 0;
-    return reinterpret_cast<ID3D12PipelineState*>(static_cast<uintptr_t>(draw.handle));
-  }
-  ID3D12PipelineState* AwaitD3D12PipelineByHandle(void* handle);
-  // Waits until the real (non-placeholder) pipeline for the handle is ready,
-  // returning it (or nullptr if its creation failed). Needed by occlusion
-  // queries, where the no-op placeholder would skip the guest shader's pixel
-  // kills and miscount.
-  ID3D12PipelineState* AwaitRealD3D12PipelineByHandle(void* handle);
-
-  ID3D12RootSignature* GetRootSignatureByHandle(void* handle) const {
-    return reinterpret_cast<const Pipeline*>(handle)
-        ->description.root_signature;
+  // Null while it is being created, or if that failed.
+  static ID3D12PipelineState* GetD3D12PipelineByHandle(const void* handle) {
+    return reinterpret_cast<ID3D12PipelineState*>(
+        uintptr_t(xe_pipeline_handle_load(
+            &reinterpret_cast<const Pipeline*>(handle)->publication)));
   }
 
  private:
@@ -337,12 +286,8 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
     const XeDxilShaderBinary* native_pixel_dxil = nullptr;
     D3D12_SHADER_BYTECODE native_tess_host_vs = {};
     D3D12_SHADER_BYTECODE native_tess_host_hs = {};
-    // Guest compilation handles deferred to a creation thread. Native stages
-    // read ucode directly. Point
-    // into a SpirvShader's Translation in shaders_ (never erased). The
-    // live draw path defers only the pixel shader (the vertex DXIL is built
-    // synchronously for the placeholder). The storage warm-up defers both via
-    // native_vertex_translation, since there is no placeholder to satisfy.
+    // What a creator builds the native stages of, from the ucode. Point into a
+    // SpirvShader's Translation in shaders_ (never erased).
     Shader::Translation* native_vertex_translation = nullptr;
     Shader::Translation* native_pixel_translation = nullptr;
     // Native DXIL for the built-in geometry shader (primitive expansion). When
@@ -411,19 +356,8 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
   // Keyed by GeometryShaderKey. Returns nullptr on failure. Thread safe.
   const XeDxilShaderBinary* GetGuestNativeGeometryDxil(GeometryShaderKey key);
 
-  // Hot-swap placeholder PSO variants, built with the fixed (bindless) Native
-  // root signature so the pixel (and, for the interpreter, vertex) shader need
-  // not be translated yet.
-  enum class PipelinePlaceholderMode {
-    kNone,         // Real vertex shader + real pixel shader.
-    kRealVertex,   // Real vertex shader + no-op pixel shader.
-    kInterpreter,  // Ucode interpreter vertex shader + no-op/debug pixel
-                   // shader.
-  };
   ID3D12PipelineState* CreateD3D12Pipeline(
-      const PipelineRuntimeDescription& runtime_description,
-      PipelinePlaceholderMode placeholder_mode =
-          PipelinePlaceholderMode::kNone);
+      const PipelineRuntimeDescription& runtime_description);
 
   D3D12CommandProcessor& command_processor_;
   const RegisterFile& register_file_;
@@ -444,10 +378,8 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
   xe_ready_cache native_geometry_dxil_cache_{};
   static void* CreateNativeGeometryDxil(void*, uint64_t key) noexcept;
   static void DestroyNativeGeometryDxil(void* binary) noexcept;
-  // Native ROV depth-only shaders: the optional interpreter uses legacy linkage;
-  // guest vertex/domain/geometry stages use the fixed shared linkage.
+  // Native ROV depth-only shaders, with the linkage of the guest stages.
   XeDxilShaderBinary native_rov_depth_pixel_shaders_[3][2] = {};
-  XeDxilShaderBinary native_guest_rov_depth_pixel_shaders_[3][2] = {};
 
   // Ucode hash -> shader.
   xe::KeyTable<uint64_t, SpirvShader*> shaders_;
@@ -458,19 +390,11 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
 
   friend struct PipelinePublicationTest;
   struct Pipeline {
-    // Concrete handles and packed control flags use C89 common atomics.
-    // Draws pin the loaded handle; flags alone cannot identify its placeholder.
     xe_pipeline_publication publication{};
-    xe_pipeline_retire_slot* retirement = nullptr;
     Pipeline() { xe_pipeline_publication_init(&publication); }
     Pipeline(const Pipeline&) = delete;
     Pipeline& operator=(const Pipeline&) = delete;
     PipelineRuntimeDescription description;
-    // For background creation: stores the untranslated shaders.
-    // Background thread translates both VS and PS together, then creates the
-    // pipeline. Set to nullptr after translation is done.
-    Shader::Translation* pending_vertex_shader{nullptr};
-    Shader::Translation* pending_pixel_shader{nullptr};
     // Built speculatively by the storage warm-up, not by a draw. Cleared on
     // rebuild, which is what limits it to one attempt. A live pipeline that
     // fails is a real failure and is never retried.
@@ -481,13 +405,9 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
     }
   };
 
-  // A draw needs it: if it is from the storage and still in line behind all the
-  // others there, asks for it once more, ahead of them.
-  void PromotePipeline(Pipeline* pipeline);
-
-  // Generate deferred native stages on the calling creation/processor thread.
-  void EnsurePipelineShadersTranslated(
-      Pipeline* pipeline);
+  // One that is still in line behind others that can wait longer is asked for
+  // once more, ahead of them.
+  void PromotePipeline(Pipeline* pipeline, int who);
 
   // All previously generated pipelines by their descriptions. Only the command
   // thread looks one up or adds one. The creation threads use the entries they
@@ -515,12 +435,6 @@ class PipelineCache : public GuestSpirvShaderCache::Host {
   PipelineCreationQueue<Pipeline*, ID3D12PipelineState*, uint8_t>
       creation_queue_;
 
-  // Placeholder pipelines replaced by their real counterpart on a creation
-  // thread, paired with the submission they may still be referenced by. Real
-  // releases happen in ProcessDeferredDestructions once the GPU has passed it.
-  void ProcessDeferredDestructions();
-  xe_pipeline_retire_pool* retirement_pool_ = nullptr;
-  static void DestroyRetiredPipeline(void* opaque, uint64_t handle);
 };
 inline bool PipelineCache::PipelineDescription::operator==(
     const PipelineDescription& other) const {

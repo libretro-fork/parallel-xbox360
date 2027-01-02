@@ -255,14 +255,14 @@ static void lower_test(struct lower_state *state)
       xe_job_pool_arm_idle(state->pool, 1);
       for (i = 0; i < JOBS; ++i) {
          xe_pipeline_publication_init(&state->pipelines[i]);
-         xe_pipeline_queue(&state->pipelines[i], 1);
+         xe_pipeline_queue(&state->pipelines[i], XE_PIPELINE_WARMUP);
          lower_submit(state->lower, i);
          if (i % 7 == 0) {
             unsigned draw = i - i / 7 % 512;
             if (draw > i) draw = i;
-            if (xe_pipeline_promote(&state->pipelines[draw])) {
+            if (xe_pipeline_promote(&state->pipelines[draw], XE_PIPELINE_DRAWN)) {
                lower_submit(state->pool, draw); ++twice;
-               CHECK(!xe_pipeline_promote(&state->pipelines[draw]));
+               CHECK(!xe_pipeline_promote(&state->pipelines[draw], XE_PIPELINE_DRAWN));
                if (i % 3 == 0) {
                   xe_job_pool_await_pending(state->pool, xe_pipeline_is_pending, &state->pipelines[draw]);
                   CHECK(xe_pipeline_handle_load(&state->pipelines[draw]) == draw + 1);
@@ -278,7 +278,7 @@ static void lower_test(struct lower_state *state)
       xe_job_pool_await(state->pool);
       for (i = 0; i < JOBS; ++i) {
          CHECK(retro_atomic_load_acquire_int(&state->made[i]) == 1);
-         CHECK(!xe_pipeline_flags_load(&state->pipelines[i]));
+         CHECK(!(xe_pipeline_flags_load(&state->pipelines[i]) & ~XE_PIPELINE_FOR_MASK));
       }
       CHECK(xe_job_pool_set_threads(state->pool, 0));
       CHECK(retro_atomic_load_acquire_int(&state->idle) > 0);

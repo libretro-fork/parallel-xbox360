@@ -500,10 +500,6 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // clearing and stopping capturing. Returns whether the submission was done
   // successfully, if it has failed, leaves it open.
   bool EndSubmission(bool is_swap);
-  // Checks if ending a submission right now would not cause potentially more
-  // delay than it would reduce - such as when there are unfinished graphics
-  // pipeline creation requests.
-  bool CanEndSubmissionImmediately() const;
   bool AwaitAllQueueOperationsCompletion() {
     CheckSubmissionCompletionAndDeviceLoss(GetCurrentSubmission());
     return !submission_open_ &&
@@ -575,9 +571,7 @@ class VulkanCommandProcessor final : public CommandProcessor {
       uint32_t normalized_color_mask,
       const draw_util::HostDepthPolygonOffset* host_depth_polygon_offset);
   bool UpdateBindings(const VulkanShader* vertex_shader,
-                      const VulkanShader* pixel_shader,
-                      bool interpreter_placeholder = false,
-                      bool placeholder_pixel_shader = false);
+                      const VulkanShader* pixel_shader);
   // Allocates a descriptor set and fills one or two VkWriteDescriptorSet
   // structure instances (for images and samplers).
   // The descriptor set layout must be the one for the given is_vertex,
@@ -976,10 +970,6 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // Float constant usage masks of the last draw call.
   uint64_t current_float_constant_map_vertex_[4];
   uint64_t current_float_constant_map_pixel_[4];
-  // True if the vertex float constant buffer holds the full unpacked 256 float
-  // constants for the ucode interpreter rather than a shader's packed subset.
-  // Used to invalidate the binding when switching interpreter <-> normal.
-  bool float_constants_vertex_are_full_ = false;
 
   // System shader constants, including user clip planes and tessellation
   // constants.

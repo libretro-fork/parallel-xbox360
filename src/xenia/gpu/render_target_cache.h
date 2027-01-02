@@ -228,8 +228,8 @@ class RenderTargetCache {
   // Records the render target the last update draws into (the first bound
   // color one, else depth) as drawn in `frame`, and returns whether it was also
   // drawn in one of the kDrawTargetRecurringFrames frames before - telling a
-  // pass redrawn every frame from a one-off render to a texture, for async
-  // pipeline stand-ins. True with no render target, as nothing is kept then.
+  // pass redrawn every frame from a one-off render to a texture, for what
+  // draws can be left out. True with no render target, as nothing is kept then.
   static constexpr uint64_t kDrawTargetRecurringFrames = 4;
   bool TrackLastUpdateDrawTarget(uint64_t frame);
   // Whether the last update's render target is at most

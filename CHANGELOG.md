@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Draws do not compile pipelines any more, on Vulkan and on Direct3D 12. Worker threads make all of a title's.
+  - The stand-ins that were drawn until a pipeline was ready are gone. The GPU thread made them itself: in Dead or Alive 4 without a shader cache it stood still for 24 seconds in all for them, up to 1.6 at a time. What used to be black or invisible until its pipeline was ready is left out until then, so more is missing the first time that a title is played.
+  - A draw with depth only waits for the worker, where it compiled before. What a draw waits for goes ahead of all other pipelines and has a worker of its own, so the waits came to 9 seconds where they were 15.
+  - To read an occlusion query does not wait until every pipeline that was asked for is made. On Direct3D 12 a draw in a query does not wait for its pipeline either, unless the queries are set to be exact. One that is left out counts as seen, here and on Vulkan.
+  - More than 4,096 pipelines in the cache do not hold up the start of a title.
 - The kernel's global lock is not held through what takes long. In Dead or Alive 4 every thread that needed it could stand still for up to half a second. The longest that it is held in a fight is about 10 ms now, and it is taken 3,000 times a second where it was 4,000 to 6,700.
   - A title that says it is about to write where a resolve went (`PhysicalHeap::Protect`) waits for the GPU without the lock. It held it for 480 ms. So does one that allocates at an address.
   - What goes with the last handle of an object goes after the lock was given back (`ObjectTable::ReleaseHandle`), and the host frees what a deleted file had without it. That was 120 ms for one of several hundred megabytes.

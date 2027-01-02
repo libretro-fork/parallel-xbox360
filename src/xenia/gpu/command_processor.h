@@ -101,9 +101,6 @@ class CommandProcessor {
 
   Shader* active_vertex_shader() const { return active_vertex_shader_; }
   Shader* active_pixel_shader() const { return active_pixel_shader_; }
-  uint32_t active_vertex_shader_ucode_address() const {
-    return active_vertex_shader_ucode_address_;
-  }
 
   virtual bool Initialize();
   virtual void Shutdown();
@@ -348,6 +345,13 @@ class CommandProcessor {
   // an active ID, or left out while it is. Measured only if it ran inside a
   // segment carrying the ID.
   void OnVIZSurveyDraw(bool measured);
+  // A draw had no pipeline yet. What counts it takes it as seen.
+  void OnDrawLeftOut(bool survey);
+  // Whether the draws of an occlusion report have to be counted as they are,
+  // and so be waited for.
+  bool AwaitsMeasuredPipelines() const {
+    return zpd_mode_ == ZPDMode::kStrict && active_segment_.report_measuring();
+  }
   // Whether a draw with a VIZ token runs. If it does, viz_.predicate is set
   // when the backend has to predicate it. Memexport and copy draws pass
   // through untouched, since a cull or a predicate would lose their side
@@ -460,10 +464,6 @@ class CommandProcessor {
 
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;
-  // Guest physical address the active vertex shader's ucode was loaded from,
-  // for reading it back from shared memory (the ucode interpreter placeholder).
-  // 0 if unknown (loaded immediately, embedded in the command buffer).
-  uint32_t active_vertex_shader_ucode_address_ = 0;
 
   std::unique_ptr<xe_pause_gate, decltype(&xe_pause_gate_free)> pause_gate_{nullptr, xe_pause_gate_free};
 

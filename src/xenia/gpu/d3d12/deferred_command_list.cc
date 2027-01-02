@@ -332,13 +332,6 @@ void DeferredCommandList::ExecutePage(
           command_list->SetPipelineState(current_pipeline_state);
         }
       } break;
-      case Command::kSetPipelineStateHandle: {
-        current_pipeline_state = PipelineCache::GetD3D12PipelineByHandle(
-            *reinterpret_cast<void* const*>(stream));
-        if (current_pipeline_state) {
-          command_list->SetPipelineState(current_pipeline_state);
-        }
-      } break;
       case Command::kD3DSetSamplePositions: {
         if (command_list_1 != nullptr) {
           auto& args =

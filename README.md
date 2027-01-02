@@ -6,9 +6,9 @@ Draw-side Vulkan and D3D12 pipeline waits now observe the requested pipeline's
 publication instead of draining the whole worker queue. This reuses existing
 notifications and borrows stable publication state without adding allocation,
 locks or copies. Publication ordering and GPU-completion retirement are retained;
-startup and strict submission-wide waits still drain when requested. The required
-pipeline can still block its draw, and placeholder/fallback correctness and
-large-shader compile stalls remain unfinished cold-play work.
+startup still drains when requested. The required pipeline can still block its
+draw, and an accurate fallback and large-shader compile stalls remain unfinished
+cold-play work.
 
 The separate raw control-flow prototype can resume bounded GPU dispatches using
 generation-owned reusable state. Unwritten registers borrow immutable input;
@@ -47,9 +47,9 @@ Native D3D12 vertex/domain and pixel bytecode now belongs to each exact shader t
 
 Pipeline worker callbacks use function pointers and a borrowed backend owner, removing three std::function wrappers from the C++ lifetime adapter. Request payloads still use their existing reusable C89 slots through publication. Worker contexts are destroyed after worker joins. GNU x64 adapter metadata shrinks from 144 to 80 bytes; measured synthetic throughput is mixed. See [callback ownership checks](tools/tests/pipeline_callbacks_results.txt).
 
-Vulkan and D3D12 retire replaced placeholder pipelines through reserved C89 records and a libretro-common MPSC handoff, removing retirement mutexes and growing/temporary vectors. GPU completion still gates destruction. The cold pool costs 512 KiB per active backend; exhausted reservations select synchronous creation before shader preparation. Native entry metadata grows by one pointer. See [retirement checks and limits](tools/tests/pipeline_retire_results.txt).
+The pipelines of a title are created by worker threads alone, on Vulkan and D3D12: shader translation, geometry shaders, the layout and the pipeline itself. A draw finds its pipeline or asks for it and never compiles. Until it is there the draw is left out, if it belongs to a pass that is redrawn every frame; an occlusion report then counts as if a sample had passed. A draw whose result is not redone (a target not drawn lately, a small one, memory export), a depth-only one, and every draw with "Async Shader Compilation" off waits for the worker. Requests go by who they are for (`core_pipeline_publication.h`): one that is waited for goes before those of draws that are left out, and those before the ones from the disk cache. One worker is there only for those that are waited for, so that none of them waits for a long one of the others.
 
-Vulkan and D3D12 pipeline entries now use a C89 libretro-common publication record with full-width handles and packed control flags. Draws retain the concrete handle/placeholder comparison, and native retirement still follows submission completion. D3D12 warm-up failure grants a retry only after atomically clearing pending, preventing the old creator from clearing a new retry's bit; synchronous warm-up failures use the same path. See [pipeline publication checks](tools/tests/pipeline_publication_results.txt).
+Vulkan and D3D12 pipeline entries now use a C89 libretro-common publication record with full-width handles and packed control flags. D3D12 warm-up failure grants a retry only after atomically clearing pending, preventing the old creator from clearing a new retry's bit. See [pipeline publication checks](tools/tests/pipeline_publication_results.txt).
 
 Vulkan shader translation no longer builds unused texture/sampler layout UIDs. Their registry had no readers, yet hashed/compared and copied binding arrays into a growing vector/map under a mutex. The registry, copies, mutex and per-shader once flag/UID fields are removed. Actual shader binding metadata and the command processor's Vulkan pipeline-layout cache remain unchanged. See [layout registry audit](tools/tests/layout_uid_removal_results.txt).
 
@@ -715,9 +715,10 @@ The bounded `xe_draw_stats_snapshot` API is for external test harnesses. Reset
 only while producers are quiescent; snapshots are individually atomic counters,
 not a transactional view. Unknown roles fail the contract gate conservatively.
 The queue also offers nonblocking `TryPush` with ownership retained on rejection.
-The renderer still uses blocking admission: adopting the new API requires a
-ready accurate fallback first. Existing inline compilation, compilation waits,
-no-op pixel stand-ins and skipped draws remain defects. These tests do not
+The renderer uses only that. No draw creates a pipeline of the title itself, and
+none has a stand-in without its colors any more. Waits for a pipeline, skipped
+draws and the pipelines that copy between render targets, which are still created
+when first needed, remain defects. These tests do not
 establish cold-play smoothness or correct fallback coverage. See
 [component coverage](tools/tests/draw_contract_results.txt).
 

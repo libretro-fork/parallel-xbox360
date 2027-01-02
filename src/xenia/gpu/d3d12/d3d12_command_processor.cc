@@ -327,7 +327,6 @@ void D3D12CommandProcessor::ReleaseScratchGPUBuffer(
 void D3D12CommandProcessor::SetExternalPipeline(ID3D12PipelineState* pipeline) {
   if (current_external_pipeline_ != pipeline) {
     current_external_pipeline_ = pipeline;
-    current_guest_pipeline_ = nullptr;
     deferred_command_list_.D3DSetPipelineState(pipeline);
   }
 }
@@ -1830,8 +1829,7 @@ void D3D12CommandProcessor::OnPrimaryBufferEnd() {
   PumpQueryResolves();
   PumpPendingRetire();
 
-  if (cvars::submit_on_primary_buffer_end && submission_open_ &&
-      CanEndSubmissionImmediately()) {
+  if (cvars::submit_on_primary_buffer_end && submission_open_) {
     EndSubmission(false);
   }
 }
@@ -2280,19 +2278,21 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                     normalized_color_mask, *vertex_shader)) {
     return false;
   }
-  // An async pipeline stand-in (a placeholder, or skipping the draw) is only
-  // fine for a pass redrawn every frame. Wait for the real pipeline instead for
-  // a render target not drawn recently (maybe a one-off render to a texture), a
-  // small one (generated data) or memexport, whose output isn't redone.
+  // A draw may only be left out, while the creators make its pipeline, of a pass
+  // redrawn every frame. Wait for the pipeline instead for a render target not
+  // drawn recently (maybe a one-off render to a texture), a small one (generated
+  // data) or memexport, whose output isn't redone, and for a depth-only one,
+  // which decides what others show. A survey counts as seen without the draw.
   bool draw_target_recurring =
       render_target_cache_->TrackLastUpdateDrawTarget(frame_current_);
   bool draw_target_small = render_target_cache_->IsLastUpdateDrawTargetSmall();
-  bool stand_in_allowed =
-      draw_target_recurring && !draw_target_small && !memexport_used;
+  const bool await_pipeline =
+      !viz_survey && (!cvars::async_shader_compilation || !pixel_shader ||
+                      !draw_target_recurring || draw_target_small ||
+                      memexport_used || AwaitsMeasuredPipelines());
 
-  // Create the pipeline (for this, need the actually used render target formats
-  // from the render target cache), translating the shaders - doing this now to
-  // obtain the used textures.
+  // Get the pipeline (for this, need the actually used render target formats
+  // from the render target cache).
   Shader::Translation* vertex_shader_translation =
       vertex_shader->GetOrCreateTranslation(vertex_shader_modification.value);
   Shader::Translation* pixel_shader_translation =
@@ -2311,110 +2311,52 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   } else {
     bound_depth_and_color_render_target_bits = 0;
   }
-  // The ucode interpreter can rasterize a not-yet-translated vertex shader
-  // while its real shaders compile in the background (mirrors the Vulkan path).
-  // Eligible only for plain non-expanded vertex shaders with no textures /
-  // subroutines / memexport / loops, which the interpreter core handles.
-  bool use_interpreter =
-      !pipeline_cache_->IsGuestVertexReady(*vertex_shader_translation) &&
-      active_vertex_shader_ucode_address() != 0 &&
-      primitive_processing_result.host_vertex_shader_type ==
-          Shader::HostVertexShaderType::kVertex &&
-      primitive_processing_result.host_primitive_type !=
-          xenos::PrimitiveType::kPointList &&
-      primitive_processing_result.host_primitive_type !=
-          xenos::PrimitiveType::kRectangleList &&
-      primitive_processing_result.host_primitive_type !=
-          xenos::PrimitiveType::kQuadList &&
-      !vertex_shader->texture_fetches().count &&
-      !vertex_shader->uses_subroutine_calls() &&
-      vertex_shader->memexport_eM_written() == 0 &&
-      vertex_shader->constant_register_map().loop_bitmap == 0;
   void* pipeline_handle;
-  ID3D12RootSignature* root_signature;
   if (!pipeline_cache_->ConfigurePipeline(
           vertex_shader_translation, pixel_shader_translation,
           primitive_processing_result, normalized_depth_control,
           normalized_color_mask, apply_host_depth_polygon_offset, zpd_hybrid,
           viz_survey, bound_depth_and_color_render_target_bits,
-          bound_depth_and_color_render_target_formats, use_interpreter,
-          &pipeline_handle, &root_signature)) {
+          bound_depth_and_color_render_target_formats, await_pipeline,
+          &pipeline_handle)) {
     return false;
   }
 
-  if (cvars::async_shader_compilation) {
-    if (zpd_hybrid &&
-        pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
-      // The counting pipeline isn't ready - draw without counting rather than
-      // stall, and re-configure for the plain modification.
-      zpd_hybrid = false;
-      pixel_shader_modification = pixel_shader_modification_without_zpd;
-      if (pixel_shader) {
-        pixel_shader_translation = pixel_shader->GetOrCreateTranslation(
-            pixel_shader_modification.value);
-      }
-      if (!pipeline_cache_->ConfigurePipeline(
-              vertex_shader_translation, pixel_shader_translation,
-              primitive_processing_result, normalized_depth_control,
-              normalized_color_mask, apply_host_depth_polygon_offset, false,
-              viz_survey, bound_depth_and_color_render_target_bits,
-              bound_depth_and_color_render_target_formats, use_interpreter,
-              &pipeline_handle, &root_signature)) {
-        return false;
-      }
-    }
-    if (viz_survey) {
-      // Counts for no report, and as seen if it is left out below.
-    } else if (active_segment_.report_measuring()) {
-      // Occlusion-query draws need the real pixel shader - the no-op
-      // placeholder skips the guest shader's pixel kills and would miscount.
-      // Wait for it.
-      if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) ==
-              nullptr ||
-          pipeline_cache_->IsPlaceholderPipeline(pipeline_handle)) {
-        if (pipeline_cache_->AwaitRealD3D12PipelineByHandle(pipeline_handle) ==
-            nullptr) {
-          XELOGE(
-              "IssueDraw: Pipeline unavailable after await for active query "
-              "draw VS={:016X} PS={:016X}",
-              vertex_shader ? vertex_shader->ucode_data_hash() : 0,
-              pixel_shader ? pixel_shader->ucode_data_hash() : 0);
-          return false;
-        }
-      }
-    } else if (!stand_in_allowed &&
-               pipeline_cache_->IsPipelineCreationPending(pipeline_handle)) {
-      pipeline_cache_->AwaitRealD3D12PipelineByHandle(pipeline_handle);
-    }
-    if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
-      XE_DRAW_EVENT(XE_DRAW_PLACEHOLDER, XE_DRAW_MISSING_DRAW);
-      // No pipeline and no placeholder available (async_shader_skip_draws with
-      // no interpreter stand-in or a failed placeholder) - skip
-      // the draw until the real pipeline is ready.
-      XELOGI(
-          "Skipping draw - pipeline not ready: VS {:016X} mod {:016X}, PS "
-          "{:016X} mod {:016X}",
-          vertex_shader->ucode_data_hash(), vertex_shader_modification.value,
-          pixel_shader ? pixel_shader->ucode_data_hash() : 0,
+  if (zpd_hybrid && !await_pipeline &&
+      pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
+    // The counting pipeline isn't ready - draw without counting, and
+    // re-configure for the plain modification.
+    zpd_hybrid = false;
+    pixel_shader_modification = pixel_shader_modification_without_zpd;
+    if (pixel_shader) {
+      pixel_shader_translation = pixel_shader->GetOrCreateTranslation(
           pixel_shader_modification.value);
-      OnVIZSurveyDraw(false);
-      return true;
+    }
+    if (!pipeline_cache_->ConfigurePipeline(
+            vertex_shader_translation, pixel_shader_translation,
+            primitive_processing_result, normalized_depth_control,
+            normalized_color_mask, apply_host_depth_polygon_offset, false,
+            viz_survey, bound_depth_and_color_render_target_bits,
+            bound_depth_and_color_render_target_formats, false,
+            &pipeline_handle)) {
+      return false;
     }
   }
-  // The interpreter reads the guest ucode from shared memory by its program
-  // address. A cached interpreter placeholder reused for an inline
-  // (IM_LOAD_IMMEDIATE, address 0) shader can't be fed, so skip until the real
-  // pipeline is ready rather than interpret from address 0.
-  if (active_vertex_shader_ucode_address() == 0) {
-    bool is_placeholder = false;
-    bool is_interpreter_placeholder = false;
-    pipeline_cache_->GetD3D12PipelineForDraw(pipeline_handle, &is_placeholder,
-                                             &is_interpreter_placeholder);
-    if (is_interpreter_placeholder) {
-      XE_DRAW_EVENT(XE_DRAW_PLACEHOLDER, XE_DRAW_MISSING_DRAW);
-      OnVIZSurveyDraw(false);
-      return true;
-    }
+  if (await_pipeline) {
+    pipeline_cache_->AwaitPipeline(pipeline_handle);
+  }
+  ID3D12PipelineState* const pipeline_state =
+      pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle);
+  if (pipeline_state == nullptr) {
+    XE_DRAW_EVENT(XE_DRAW_GUEST_PIPELINE, XE_DRAW_MISSING_DRAW);
+    XELOGI(
+        "Skipping draw - pipeline not ready: VS {:016X} mod {:016X}, PS "
+        "{:016X} mod {:016X}",
+        vertex_shader->ucode_data_hash(), vertex_shader_modification.value,
+        pixel_shader ? pixel_shader->ucode_data_hash() : 0,
+        pixel_shader_modification.value);
+    OnDrawLeftOut(viz_survey);
+    return true;
   }
 
   // Push debug marker with Xbox 360 draw context for PIX/RenderDoc annotation.
@@ -2436,32 +2378,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
            : 0);
   texture_cache_->RequestTextures(used_texture_mask);
 
-  // Bind the pipeline after configuring it and doing everything that may bind
-  // other pipelines. For a placeholder, pin the concrete PSO instead of the
-  // swappable handle: the handle is resolved again when the deferred command
-  // list is replayed, so a real pipeline hot-swapped in before the submission
-  // would run against the bindings uploaded below for the placeholder - an
-  // empty bindless index buffer for the still-translating pixel shader, and
-  // (interpreter) full-256 float constants in place of the packed layout the
-  // real vertex shader reads.
-  bool placeholder_pipeline = false;
-  bool interpreter_placeholder = false;
-  ID3D12PipelineState* draw_pipeline_state =
-      pipeline_cache_->GetD3D12PipelineForDraw(
-          pipeline_handle, &placeholder_pipeline, &interpreter_placeholder);
-  if (placeholder_pipeline) {
-    XE_DRAW_EVENT(XE_DRAW_PLACEHOLDER, XE_DRAW_INCORRECT_STAND_IN);
-    if (current_external_pipeline_ != draw_pipeline_state) {
-      deferred_command_list_.D3DSetPipelineState(draw_pipeline_state);
-      current_external_pipeline_ = draw_pipeline_state;
-      current_guest_pipeline_ = nullptr;
-    }
-  } else if (current_guest_pipeline_ != pipeline_handle) {
-    deferred_command_list_.SetPipelineStateHandle(
-        reinterpret_cast<void*>(pipeline_handle));
-    current_guest_pipeline_ = pipeline_handle;
-    current_external_pipeline_ = nullptr;
-  }
+  // Bind the pipeline after doing everything that may bind other pipelines.
+  SetExternalPipeline(pipeline_state);
 
   // Get dynamic rasterizer state. Using the resolution scale of this draw,
   // which may be 1x1 because of draw_resolution_scale_threshold.
@@ -2535,8 +2453,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           primitive_polygonal, primitive_processing_result, viewport_info,
           normalized_depth_control, normalized_color_mask,
           apply_host_depth_polygon_offset ? &host_depth_polygon_offset
-                                          : nullptr,
-          interpreter_placeholder)) {
+                                          : nullptr)) {
     return false;
   }
   // Must not call anything that can change the descriptor heap from now on!
@@ -2702,8 +2619,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
 
   // Draw.
-  // A placeholder does not cover what the real pipeline would.
-  OnVIZSurveyDraw(!placeholder_pipeline);
+  OnVIZSurveyDraw(true);
   if (primitive_processing_result.index_buffer_type ==
       PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
     if (!memexport_used) {
@@ -3246,8 +3162,7 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     submission_open_ = true;
 
     // Start a new deferred command list - will submit it to the real one in the
-    // end of the submission (when async pipeline creation requests are
-    // fulfilled).
+    // end of the submission.
     deferred_command_list_.Reset();
 
     // Resume the active query segment.
@@ -3258,7 +3173,6 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     ff_scissor_update_needed_ = true;
     ff_blend_factor_update_needed_ = true;
     ff_stencil_ref_update_needed_ = true;
-    current_guest_pipeline_ = nullptr;
     current_external_pipeline_ = nullptr;
     current_graphics_root_signature_ = nullptr;
     current_graphics_root_up_to_date_ = 0;
@@ -3449,10 +3363,6 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
   return true;
 }
 
-bool D3D12CommandProcessor::CanEndSubmissionImmediately() const {
-  return !submission_open_ || !pipeline_cache_->IsCreatingPipelines();
-}
-
 bool D3D12CommandProcessor::EnsureWritableCommandAllocator() {
   CommandAllocator* owner;
   ID3D12CommandAllocator* command_allocator;
@@ -3610,8 +3520,7 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
     const draw_util::ViewportInfo& viewport_info,
     reg::RB_DEPTHCONTROL normalized_depth_control,
     uint32_t normalized_color_mask,
-    const draw_util::HostDepthPolygonOffset* host_depth_polygon_offset,
-    bool interpreter_placeholder) {
+    const draw_util::HostDepthPolygonOffset* host_depth_polygon_offset) {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
@@ -3697,17 +3606,6 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
   sc.vertex_index_endian = primitive_processing_result.host_shader_index_endian;
   sc.vertex_base_index = regs.Get<int32_t>(XE_GPU_REG_VGT_INDX_OFFSET);
   sc.vertex_index_count = primitive_processing_result.host_draw_vertex_count;
-
-  // Interpreter placeholder: tell the interpreter VS where the guest ucode is
-  // (dword base + CF instruction count) and make that shared memory resident.
-  if (interpreter_placeholder) {
-    uint32_t ucode_address = active_vertex_shader_ucode_address();
-    sc.interpreter_ucode_base_dwords = ucode_address >> 2;
-    sc.interpreter_cf_instr_count = vertex_shader->cf_pair_index_bound() * 2;
-    shared_memory_->RequestRange(
-        ucode_address,
-        uint32_t(vertex_shader->ucode_dword_count()) * sizeof(uint32_t));
-  }
 
   // Host normalized device coordinates.
   for (uint32_t i = 0; i < 3; ++i) {
@@ -3812,14 +3710,10 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
   // render targets), sampling black. The host swizzle is baked into the D3D12
   // SRV (image_view_format_swizzle is set), so texture_swizzles stays zero.
   // The used-texture mask comes from the guest shaders' bindings, gathered
-  // during Native SPIR-V translation. Only read once published (bindings_ready).
-  uint32_t used_texture_mask = 0;
-  if (vertex_shader->bindings_ready()) {
-    used_texture_mask |= vertex_shader->GetUsedTextureMaskAfterTranslation();
-  }
-  if (pixel_shader && pixel_shader->bindings_ready()) {
-    used_texture_mask |= pixel_shader->GetUsedTextureMaskAfterTranslation();
-  }
+  // during the translation.
+  const uint32_t used_texture_mask =
+      vertex_shader->GetUsedTextureMaskAfterTranslation() |
+      (pixel_shader ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
   {
     uint32_t textures_remaining = used_texture_mask;
     uint32_t texture_index;
@@ -3917,13 +3811,6 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
       }
     }
   }
-  // The interpreter placeholder needs the full 256 float4 register file (it
-  // indexes every constant by raw register index), a different layout than the
-  // packed subset, so invalidate the buffer when switching between them.
-  if (interpreter_placeholder != native_float_constants_vertex_full_) {
-    native_float_constants_vertex_full_ = interpreter_placeholder;
-    cbuffer_binding_float_vertex_.up_to_date = false;
-  }
   uint32_t float_count_pixel = 0;
   if (pixel_shader) {
     const Shader::ConstantRegisterMap& float_map_pixel =
@@ -3945,7 +3832,7 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
 
   if (!cbuffer_binding_float_vertex_.up_to_date) {
     uint32_t upload_count =
-        interpreter_placeholder ? 256u : std::max(float_count_vertex, 1u);
+        std::max(float_count_vertex, 1u);
     uint8_t* mapping = constant_buffer_pool_->Request(
         frame_current_, sizeof(float) * 4 * upload_count,
         D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, nullptr, nullptr,
@@ -3953,23 +3840,16 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
     if (!mapping) {
       return false;
     }
-    if (interpreter_placeholder) {
-      // The interpreter indexes all 256 float4 constants by raw register index,
-      // so upload the whole contiguous register file.
-      std::memcpy(mapping, &regs[XE_GPU_REG_SHADER_CONSTANT_000_X],
-                  sizeof(float) * 4 * 256);
-    } else {
-      for (uint32_t i = 0; i < 4; ++i) {
-        uint64_t entry = float_map_vertex.float_bitmap[i];
-        uint32_t index;
-        while (xe::bit_scan_forward(entry, &index)) {
-          entry = xe::clear_lowest_bit(entry);
-          std::memcpy(
-              mapping,
-              &regs[XE_GPU_REG_SHADER_CONSTANT_000_X + (i << 8) + (index << 2)],
-              4 * sizeof(float));
-          mapping += 4 * sizeof(float);
-        }
+    for (uint32_t i = 0; i < 4; ++i) {
+      uint64_t entry = float_map_vertex.float_bitmap[i];
+      uint32_t index;
+      while (xe::bit_scan_forward(entry, &index)) {
+        entry = xe::clear_lowest_bit(entry);
+        std::memcpy(
+            mapping,
+            &regs[XE_GPU_REG_SHADER_CONSTANT_000_X + (i << 8) + (index << 2)],
+            4 * sizeof(float));
+        mapping += 4 * sizeof(float);
       }
     }
     cbuffer_binding_float_vertex_.up_to_date = true;
@@ -4140,13 +4020,9 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
     size_t texture_count = 0, sampler_count = 0;
     std::span<const SpirvShader::TextureBinding> spirv_textures;
     std::span<const SpirvShader::SamplerBinding> spirv_samplers;
-    // Only read the bindings once published (bindings_ready), so the deferred
-    // pixel shader's still-translating bindings are never read partially.
-    const SpirvShader* spirv_shader =
-        (shader && shader->bindings_ready()) ? shader : nullptr;
-    if (spirv_shader) {
-      spirv_textures = spirv_shader->GetTextureBindingsAfterTranslation();
-      spirv_samplers = spirv_shader->GetSamplerBindingsAfterTranslation();
+    if (shader) {
+      spirv_textures = shader->GetTextureBindingsAfterTranslation();
+      spirv_samplers = shader->GetSamplerBindingsAfterTranslation();
       texture_count = spirv_textures.size();
       sampler_count = spirv_samplers.size();
     }
@@ -4492,15 +4368,12 @@ bool D3D12CommandProcessor::AwaitQueryResolve(uint64_t report_handle,
                                               uint64_t wait_for_submission) {
   assert_not_zero(wait_for_submission);
 
-  // Resolve is still pending. Wait for async pipeline creation to finish.
+  // The resolve is still in the open submission.
   if (wait_for_submission >= GetCurrentSubmission()) {
     if (!submission_open_) {
       return false;
     }
-    if (!CanEndSubmissionImmediately()) {
-      pipeline_cache_->AwaitPipelineCompletion();
-    }
-    if (!CanEndSubmissionImmediately() || !EndSubmission(false)) {
+    if (!EndSubmission(false)) {
       return false;
     }
   }

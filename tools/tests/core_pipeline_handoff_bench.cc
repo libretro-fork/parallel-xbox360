@@ -55,7 +55,7 @@ template <typename T> static void measure(const char* label, unsigned workers) {
       for (size_t i = 0; i < count; ++i) {
         T request;
         fill(request, next++);
-        queue.Push(request);
+        while (!queue.TryPush(request, XE_PIPELINE_DRAWN)) {}
       }
       queue.AwaitCompletion();
       uint64_t elapsed = xe_bench_time() - start;

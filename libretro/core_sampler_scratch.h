@@ -52,8 +52,7 @@ static INLINE int xe_sampler_matches(const xe_sampler_stage *stage) {
 static INLINE void xe_sampler_commit(xe_sampler_stage *stage) {
   stage->written = stage->current;
 }
-/* Zero descriptors may be intentional for a placeholder shader. Nonzero lists
- * must have been collected before async bindings became visible to this draw. */
+/* A shader may have none. Others have to be those that this draw collected. */
 static INLINE int xe_sampler_descriptor_count_valid(const xe_sampler_stage *stage, size_t count) {
   return !count || count == stage->buffers[stage->current].count;
 }

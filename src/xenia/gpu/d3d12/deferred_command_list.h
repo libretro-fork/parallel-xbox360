@@ -490,12 +490,6 @@ class DeferredCommandList {
     arg = pipeline_state;
   }
 
-  void SetPipelineStateHandle(void* pipeline_state_handle) {
-    auto& arg = *reinterpret_cast<void**>(
-        WriteCommand(Command::kSetPipelineStateHandle, sizeof(void*)));
-    arg = pipeline_state_handle;
-  }
-
   void D3DSetSamplePositions(UINT num_samples_per_pixel, UINT num_pixels,
                              const D3D12_SAMPLE_POSITION* sample_positions) {
     auto& args = *reinterpret_cast<D3DSetSamplePositionsArguments*>(
@@ -580,7 +574,6 @@ class DeferredCommandList {
     kD3DSetGraphicsRootUnorderedAccessView,
     kSetDescriptorHeaps,
     kD3DSetPipelineState,
-    kSetPipelineStateHandle,
     kD3DSetSamplePositions,
     kD3DWriteBufferImmediate,
     kBeginDebugMarker,

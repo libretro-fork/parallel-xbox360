@@ -44,7 +44,7 @@ static void retry_test(void) {
   thread=sthread_create(creator,NULL);CHECK(thread);
   for(i=1;i<=20000;++i) {
     xe_pipeline_publication_init(&state);
-    xe_pipeline_flag_store(&state,XE_PIPELINE_PENDING|XE_PIPELINE_PLACEHOLDER|XE_PIPELINE_INTERPRETER,1);
+    xe_pipeline_flag_store(&state,XE_PIPELINE_PENDING|XE_PIPELINE_QUEUED,1);
     retro_atomic_store_release_int(&request,(int)i);retro_eventcount_notify(&changed);
     start=cpu_features_get_time_usec();
     while(!xe_pipeline_flag_load(&state,XE_PIPELINE_FAILED)) {
@@ -54,7 +54,7 @@ static void retry_test(void) {
       retro_eventcount_commit_wait_timeout(&changed,key,2000000-elapsed);
     }
     CHECK(payload==i);
-    CHECK(xe_pipeline_flags_load(&state)==(XE_PIPELINE_FAILED|XE_PIPELINE_INTERPRETER));
+    CHECK(xe_pipeline_flags_load(&state)==(XE_PIPELINE_FAILED|XE_PIPELINE_QUEUED));
     /* Begin a retry as soon as failure is visible, before creator returns. */
     xe_pipeline_flag_store(&state,XE_PIPELINE_PENDING,1);
     retro_atomic_store_release_int(&ack,(int)i);retro_eventcount_notify(&changed);wait_value(&done,i);
@@ -63,47 +63,39 @@ static void retry_test(void) {
   sthread_join(thread);concurrent_phase=0;retro_eventcount_free(&changed);
 }
 static void requests(void) {
-  xe_pipeline_publication p;xe_pipeline_publication_init(&p);
-  CHECK(!xe_pipeline_promote(&p) && !xe_pipeline_claim(&p));
-  /* What a draw asked for: no second request. */
-  xe_pipeline_queue(&p,0);CHECK(xe_pipeline_is_pending(&p) && !xe_pipeline_promote(&p));
+  xe_pipeline_publication p;int who;
+  xe_pipeline_publication_init(&p);
+  CHECK(!xe_pipeline_promote(&p,XE_PIPELINE_AWAITED) && !xe_pipeline_claim(&p));
+  /* No second request for the same, and none for who can wait longer. */
+  xe_pipeline_queue(&p,XE_PIPELINE_DRAWN);
+  CHECK(xe_pipeline_is_pending(&p) && !xe_pipeline_promote(&p,XE_PIPELINE_DRAWN) && !xe_pipeline_promote(&p,XE_PIPELINE_WARMUP));
+  CHECK(xe_pipeline_promote(&p,XE_PIPELINE_AWAITED) && !xe_pipeline_promote(&p,XE_PIPELINE_AWAITED) && !xe_pipeline_promote(&p,XE_PIPELINE_DRAWN));
   CHECK(xe_pipeline_claim(&p) && !xe_pipeline_claim(&p) && xe_pipeline_is_pending(&p));
-  /* Ahead of time: one more, or again if there was no room for it. */
-  xe_pipeline_publication_init(&p);xe_pipeline_queue(&p,1);
-  CHECK(xe_pipeline_promote(&p) && !xe_pipeline_promote(&p));
-  xe_pipeline_promote_failed(&p);CHECK(xe_pipeline_promote(&p));
-  CHECK(xe_pipeline_claim(&p) && !xe_pipeline_claim(&p));
-  /* Begun meanwhile: nothing is left to ask for. */
-  xe_pipeline_promote_failed(&p);CHECK(!xe_pipeline_promote(&p));
-  xe_pipeline_publish_failure(&p);CHECK(!xe_pipeline_is_pending(&p));
-  /* A retry is a request of its own; one left of the first may serve it. */
-  xe_pipeline_queue(&p,0);CHECK(xe_pipeline_claim(&p) && !xe_pipeline_claim(&p));
-  xe_pipeline_publication_init(&p);xe_pipeline_queue(&p,1);
-  CHECK(xe_pipeline_claim(&p) && !xe_pipeline_promote(&p));
+  for(who=XE_PIPELINE_DRAWN;who<=XE_PIPELINE_AWAITED;++who) {
+    /* Ahead of time: one more, or again if there was no room for it. */
+    xe_pipeline_publication_init(&p);xe_pipeline_queue(&p,XE_PIPELINE_WARMUP);
+    CHECK(xe_pipeline_promote(&p,who) && !xe_pipeline_promote(&p,who));
+    xe_pipeline_promote_failed(&p);CHECK(xe_pipeline_promote(&p,who));
+    CHECK(xe_pipeline_claim(&p) && !xe_pipeline_claim(&p));
+    /* Begun meanwhile: nothing is left to ask for. */
+    xe_pipeline_promote_failed(&p);CHECK(!xe_pipeline_promote(&p,who));
+    xe_pipeline_publish_failure(&p);CHECK(!xe_pipeline_is_pending(&p));
+    /* A retry is a request of its own; one left of the first may serve it. */
+    xe_pipeline_queue(&p,who);CHECK(xe_pipeline_claim(&p) && !xe_pipeline_claim(&p));
+  }
 }
 static void transitions(void) {
-  xe_pipeline_publication p;xe_pipeline_draw draw,saved;unsigned mask,bit;
-  for(mask=0;mask<16;++mask) {
-    xe_pipeline_publication_init(&p);draw=xe_pipeline_for_draw(&p);
-    CHECK(!draw.handle && !draw.placeholder && !draw.interpreter);
-    xe_pipeline_flag_store(&p,mask,1);CHECK(xe_pipeline_flags_load(&p)==mask);
-    xe_pipeline_placeholder_store(&p,UINT64_C(0x1234567800001000));
-    xe_pipeline_handle_store(&p,UINT64_C(0x1234567800001000));
-    draw=xe_pipeline_for_draw(&p);CHECK(draw.placeholder && draw.interpreter==!!(mask&XE_PIPELINE_INTERPRETER));
-    saved=draw;
-    CHECK(xe_pipeline_handle_exchange(&p,UINT64_C(0xfedcba9800002000))==saved.handle);
-    draw=xe_pipeline_for_draw(&p);CHECK(draw.handle==UINT64_C(0xfedcba9800002000) && !draw.placeholder && !draw.interpreter);
-    CHECK(saved.placeholder && saved.handle==UINT64_C(0x1234567800001000));
-    for(bit=1;bit<=8;bit<<=1) {
-      xe_pipeline_flag_store(&p,bit,1);CHECK(xe_pipeline_flag_load(&p,bit));
-      xe_pipeline_flag_store(&p,bit,0);CHECK(!xe_pipeline_flag_load(&p,bit));
-    }
-    xe_pipeline_handle_store(&p,xe_pipeline_placeholder_load(&p));
-    xe_pipeline_flag_store(&p,XE_PIPELINE_PLACEHOLDER|XE_PIPELINE_INTERPRETER|XE_PIPELINE_PENDING,1);
-    xe_pipeline_publish_failure(&p);draw=xe_pipeline_for_draw(&p);
-    CHECK(draw.placeholder && draw.interpreter); /* Physical fallback remains. */
-    CHECK(xe_pipeline_flags_load(&p)==(XE_PIPELINE_FAILED|XE_PIPELINE_INTERPRETER));
-  }
+  xe_pipeline_publication p;
+  xe_pipeline_publication_init(&p);
+  CHECK(!xe_pipeline_handle_load(&p) && !xe_pipeline_is_pending(&p));
+  xe_pipeline_queue(&p,XE_PIPELINE_DRAWN);CHECK(xe_pipeline_claim(&p));
+  CHECK(xe_pipeline_is_pending(&p) && !xe_pipeline_handle_load(&p));
+  xe_pipeline_publish(&p,UINT64_C(0xfedcba9800002000));
+  CHECK(!xe_pipeline_is_pending(&p) && !xe_pipeline_flag_load(&p,XE_PIPELINE_FAILED));
+  CHECK(xe_pipeline_handle_load(&p)==UINT64_C(0xfedcba9800002000));
+  xe_pipeline_publication_init(&p);xe_pipeline_queue(&p,XE_PIPELINE_WARMUP);
+  xe_pipeline_publish_failure(&p);
+  CHECK(!xe_pipeline_is_pending(&p) && xe_pipeline_flag_load(&p,XE_PIPELINE_FAILED) && !xe_pipeline_handle_load(&p));
 }
 static retro_atomic_int_t flag_phase,flags_set,flags_cleared;
 static void flag_writer(void *opaque) {
@@ -134,23 +126,20 @@ static void independent_flags(void) {
 void *xe_pipeline_native_new(unsigned);
 void xe_pipeline_native_free(unsigned,void *);
 xe_pipeline_publication *xe_pipeline_native_state(unsigned,void *);
-uint64_t xe_pipeline_native_draw(unsigned,void *,unsigned *);
+uint64_t xe_pipeline_native_draw(unsigned,void *);
 int xe_pipeline_native_noncopyable(unsigned);
 unsigned xe_pipeline_native_size(unsigned);
 static void native_tests(void) {
-  unsigned backend,flags,first=0;void *entry;xe_pipeline_publication *p;
+  unsigned backend,first=0;void *entry;xe_pipeline_publication *p;
 #ifdef XE_PIPELINE_VULKAN_ONLY
   first=1;
 #endif
   for(backend=first;backend<2;++backend) {
     entry=xe_pipeline_native_new(backend);CHECK(entry);p=xe_pipeline_native_state(backend,entry);
-    CHECK(!xe_pipeline_native_draw(backend,entry,&flags) && !flags);
-    xe_pipeline_flag_store(p,XE_PIPELINE_PLACEHOLDER|XE_PIPELINE_INTERPRETER|XE_PIPELINE_PENDING,1);
-    xe_pipeline_placeholder_store(p,4096);xe_pipeline_handle_store(p,4096);
-    CHECK(xe_pipeline_native_draw(backend,entry,&flags)==4096 && flags==3);
+    CHECK(!xe_pipeline_native_draw(backend,entry));
     CHECK(xe_pipeline_native_noncopyable(backend));
-    CHECK(xe_pipeline_handle_exchange(p,8192)==4096);
-    CHECK(xe_pipeline_native_draw(backend,entry,&flags)==8192 && !flags);
+    xe_pipeline_queue(p,XE_PIPELINE_DRAWN);CHECK(!xe_pipeline_native_draw(backend,entry));
+    xe_pipeline_publish(p,8192);CHECK(xe_pipeline_native_draw(backend,entry)==8192);
     printf("native backend %u entry %u bytes; publication %lu bytes\n",backend,xe_pipeline_native_size(backend),(unsigned long)sizeof(*p));
     xe_pipeline_native_free(backend,entry);
   }
@@ -161,6 +150,6 @@ int main(void) {
 #ifdef XE_PIPELINE_NATIVE_TEST
   native_tests();
 #endif
-  puts("PASS: concrete placeholder snapshots, 64-bit handles, copy/publication 20000 immediate warm-up retries and four independent flag writers");
+  puts("PASS: requests by who they are for, 64-bit handles, 20000 immediate warm-up retries and four independent flag writers");
   return 0;
 }
