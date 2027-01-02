@@ -8,6 +8,7 @@
  */
 
 #include "xenia/gpu/render_target_cache.h"
+#include "libretro/core_edram_shapes.h"
 #include "libretro/core_gpu_retire.h"
 #include "libretro/core_gpu_resolve_scan.h"
 
@@ -1593,6 +1594,8 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(
     if (render_target) {
       assert_not_zero(next_resource_identity_);
       render_target->identity_ = next_resource_identity_++;
+      AddRenderTargetShape(XE_EDRAM_SHAPE(key.msaa_samples, key.resource_format,
+                                          key.is_depth, key.scale_native));
     }
     uint32_t width = key.GetWidth();
     uint32_t height =

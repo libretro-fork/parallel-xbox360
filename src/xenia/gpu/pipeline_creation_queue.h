@@ -42,7 +42,8 @@ class PipelineCreationQueue {
   // The owner is borrowed until workers join; no callback owns a capture.
   void Initialize(const char* thread_name, void* opaque, Creator creator,
                   Store store, ContextFactory context_factory,
-                  Claim claim = nullptr) {
+                  Claim claim = nullptr, size_t drawn_capacity = 4096,
+                  size_t warmup_capacity = 16384) {
     // Reinitialization follows Shutdown; release the previous cold owners.
     ReleasePending();
     FreePools();
@@ -59,11 +60,11 @@ class PipelineCreationQueue {
         64, sizeof(Request), thread_name, &Run<XE_PIPELINE_AWAITED>, &Discard,
         &NewContext, &FreeContext, &Idle, this);
     pools_[XE_PIPELINE_DRAWN] = xe_job_pool_new(
-        4096, sizeof(Request), thread_name, &Run<XE_PIPELINE_DRAWN>, &Discard,
-        nullptr, nullptr, nullptr, this);
+        drawn_capacity, sizeof(Request), thread_name, &Run<XE_PIPELINE_DRAWN>,
+        &Discard, nullptr, nullptr, nullptr, this);
     pools_[XE_PIPELINE_WARMUP] = xe_job_pool_new(
-        16384, sizeof(Request), thread_name, &Run<XE_PIPELINE_WARMUP>, &Discard,
-        nullptr, nullptr, nullptr, this);
+        warmup_capacity, sizeof(Request), thread_name, &Run<XE_PIPELINE_WARMUP>,
+        &Discard, nullptr, nullptr, nullptr, this);
     for (xe_job_pool* pool : pools_)
       if (!pool) throw std::bad_alloc();
     xe_job_pool_reserve(pool_);

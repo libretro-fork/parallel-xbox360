@@ -10,7 +10,6 @@
 #ifndef XENIA_GPU_D3D12_D3D12_RENDER_TARGET_CACHE_H_
 #define XENIA_GPU_D3D12_D3D12_RENDER_TARGET_CACHE_H_
 
-#include "libretro/core_resolve_pipeline_cache.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -32,6 +31,7 @@
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/dxil/transfer_rectangle.h"
 #include "xenia/gpu/edram_dump_shader.h"
+#include "xenia/gpu/edram_pipelines.h"
 #include "xenia/gpu/edram_transfer_shader.h"
 #include "xenia/gpu/render_target_cache.h"
 #include "xenia/gpu/xenos.h"
@@ -536,14 +536,17 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   static_assert(alignof(DumpInvocation) <= alignof(std::max_align_t));
   static_assert(sizeof(DumpInvocation) < sizeof(ResolveCopyDumpRectangle) + sizeof(EdramDumpShaderKey));
 
-  // Returns:
-  // - A pointer to 1 pipeline for writing color or depth (or stencil via
-  //   SV_StencilRef).
-  // - A pointer to 8 pipelines for writing stencil by discarding samples
-  //   depending on whether they have one bit set, from 1 << 0 to 1 << 7.
-  // - Null if failed to create.
-  ID3D12PipelineState* const* GetOrCreateTransferPipelines(
-      EdramTransferShaderKey key);
+  void AddRenderTargetShape(uint32_t shape) override;
+  void InitializeEdramPipelines();
+  // One of the color transfers that are there from the start, or null.
+  ID3D12PipelineState* FindPreparedColorTransfer(EdramTransferShaderKey key,
+                                                 bool* numeric_identity,
+                                                 unsigned* identity_view) const;
+  // Creators', for edram_pipelines_. Color or depth, or stencil with it, has
+  // one pipeline. Stencil alone has 8, each for the samples with one bit of it.
+  bool CreateTransferPipelines(EdramTransferShaderKey key,
+                               ID3D12PipelineState** pipelines) const;
+  ID3D12PipelineState* CreateDumpPipeline(EdramDumpShaderKey key) const;
 
   // Do ownership transfers for render targets - each render target / vector may
   // be null / empty in case there's nothing to do for them.
@@ -560,8 +563,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   // first depth, then color.
   void SetCommandListRenderTargets(
       RenderTarget* const* depth_and_color_render_targets);
-
-  ID3D12PipelineState* GetOrCreateDumpPipeline(EdramDumpShaderKey key);
 
   // Assigns temporary sort and SRV descriptor indices to the render targets of
   // dump_rectangles_ and uploads their descriptors to a shader-visible heap.
@@ -682,10 +683,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   // One per transfer mode - the mode is what fixes the shader's bindings.
   ID3D12RootSignature*
       transfer_root_signatures_[size_t(EdramTransferMode::kCount)] = {};
-  xe::KeyTable<EdramTransferShaderKey, ID3D12PipelineState*>
-      transfer_pipelines_;
-  xe::KeyTable<EdramTransferShaderKey, std::array<ID3D12PipelineState*, 8>>
-      transfer_stencil_bit_pipelines_;
+  struct EdramPipelineContext {};
+  EdramPipelines<ID3D12PipelineState*, 8, EdramPipelineContext>
+      edram_pipelines_;
 
   // Temporary storage for PerformTransfersAndResolveClears.
   // At most one disjoint transfer per EDRAM tile, encoded once for color/depth
@@ -699,9 +699,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
 
   ID3D12RootSignature* dump_root_signature_color_ = nullptr;
   ID3D12RootSignature* dump_root_signature_depth_ = nullptr;
-  // Compute pipelines for copying host render target contents to the EDRAM
-  // buffer. May be null if failed to create.
-  xe_resolve_pipeline_cache dump_pipelines_ = {};
 
   // Parameter 0 - 2 root constants (red, green).
   ID3D12RootSignature* uint32_rtv_clear_root_signature_ = nullptr;

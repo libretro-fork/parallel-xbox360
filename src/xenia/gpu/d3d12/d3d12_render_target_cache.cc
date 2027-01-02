@@ -892,6 +892,8 @@ bool D3D12RenderTargetCache::Initialize() {
             reinterpret_cast<LPCWSTR>(uint32_rtv_clear_pipeline_name.c_str()));
       }
     }
+
+    InitializeEdramPipelines();
   } else if (path_ == Path::kPixelShaderInterlock) {
     // Pixel shader interlock (rasterizer-ordered view).
 
@@ -1021,33 +1023,11 @@ void D3D12RenderTargetCache::Shutdown(bool from_destructor) {
   }
   ui::d3d12::util::ReleaseAndNull(uint32_rtv_clear_root_signature_);
 
-  uint32_t dump_cursor = 0;
-  uint64_t dump_handle;
-  while (xe_resolve_pipeline_next(&dump_pipelines_, &dump_cursor, &dump_handle)) {
-    if (dump_handle) ((ID3D12PipelineState*)(uintptr_t)dump_handle)->Release();
-  }
-  xe_resolve_pipeline_reset(&dump_pipelines_);
+  edram_pipelines_.Shutdown(
+      [](ID3D12PipelineState* pipeline) { pipeline->Release(); });
   ui::d3d12::util::ReleaseAndNull(dump_root_signature_depth_);
   ui::d3d12::util::ReleaseAndNull(dump_root_signature_color_);
 
-  uint32_t cursor = 0;
-  while (const std::array<ID3D12PipelineState*, 8>* const pipelines =
-             transfer_stencil_bit_pipelines_.Next(cursor)) {
-    for (ID3D12PipelineState* transfer_pipeline : *pipelines) {
-      if (transfer_pipeline) {
-        transfer_pipeline->Release();
-      }
-    }
-  }
-  transfer_stencil_bit_pipelines_.Clear();
-  cursor = 0;
-  while (ID3D12PipelineState* const* const transfer_pipeline =
-             transfer_pipelines_.Next(cursor)) {
-    if (*transfer_pipeline) {
-      (*transfer_pipeline)->Release();
-    }
-  }
-  transfer_pipelines_.Clear();
   for (size_t i = 0; i < xe::countof(transfer_root_signatures_); ++i) {
     ui::d3d12::util::ReleaseAndNull(transfer_root_signatures_[i]);
   }
@@ -2195,29 +2175,77 @@ D3D12RenderTargetCache::GetTransferRootSignatureInfo(
   return info;
 }
 
-ID3D12PipelineState* const*
-D3D12RenderTargetCache::GetOrCreateTransferPipelines(
-    EdramTransferShaderKey key) {
+void D3D12RenderTargetCache::AddRenderTargetShape(uint32_t shape) {
+  edram_pipelines_.AddShape(shape);
+}
+
+void D3D12RenderTargetCache::InitializeEdramPipelines() {
+  decltype(edram_pipelines_)::Host host = {};
+  host.opaque = this;
+  host.create = [](void* opaque, uint32_t key, uint64_t,
+                   ID3D12PipelineState** pipelines, EdramPipelineContext&) {
+    const auto& cache = *static_cast<const D3D12RenderTargetCache*>(opaque);
+    constexpr uint32_t kDump = decltype(edram_pipelines_)::kDumpKeyBits;
+    if (key >= kDump) {
+      EdramDumpShaderKey dump_key;
+      dump_key.key = key & ~kDump;
+      pipelines[0] = cache.CreateDumpPipeline(dump_key);
+      return pipelines[0] != nullptr;
+    }
+    EdramTransferShaderKey transfer_key;
+    transfer_key.key = key;
+    return cache.CreateTransferPipelines(transfer_key, pipelines);
+  };
+  host.new_context = [](void*) { return new EdramPipelineContext(); };
+  host.other = [](void* opaque, EdramTransferShaderKey key) {
+    bool numeric_identity;
+    unsigned identity_view;
+    return static_cast<const D3D12RenderTargetCache*>(opaque)
+               ->FindPreparedColorTransfer(key, &numeric_identity,
+                                           &identity_view) != nullptr;
+  };
+  host.stencil_bits = !use_stencil_reference_output_;
+  for (uint32_t i = 0; i < 2; ++i) {
+    host.host_depth_different[i] =
+        IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat(i));
+  }
+  host.scaled = draw_resolution_scale_x() > 1 || draw_resolution_scale_y() > 1;
+  edram_pipelines_.Initialize("D3D12 EDRAM", host, 1);
+}
+
+ID3D12PipelineState* D3D12RenderTargetCache::FindPreparedColorTransfer(
+    EdramTransferShaderKey key, bool* numeric_identity,
+    unsigned* identity_view) const {
+  const auto source =
+      xenos::ColorRenderTargetFormat(key.source_resource_format);
+  const auto dest = xenos::ColorRenderTargetFormat(key.dest_resource_format);
+  bool source_uint, dest_uint;
+  GetColorOwnershipTransferDXGIFormat(source, &source_uint);
+  GetColorOwnershipTransferDXGIFormat(dest, &dest_uint);
+  *identity_view = 0;
+  *numeric_identity = !source_uint && !dest_uint &&
+                      xe_transfer_identity_class(
+                          unsigned(source), unsigned(dest),
+                          gamma_render_target_as_unorm16_, identity_view);
+  if (source_uint && dest_uint) {
+    return xe_transfer_uint_d3d12_get(
+        &uint_transfer_pipelines_, unsigned(dest),
+        unsigned(key.dest_msaa_samples), unsigned(key.source_msaa_samples),
+        key.dest_scale_native, key.source_scale_native);
+  }
+  if (*numeric_identity) {
+    return xe_transfer_identity_d3d12_get(
+        &identity_transfer_pipelines_, *identity_view,
+        unsigned(key.dest_msaa_samples), unsigned(key.source_msaa_samples),
+        key.dest_scale_native, key.source_scale_native);
+  }
+  return nullptr;
+}
+
+bool D3D12RenderTargetCache::CreateTransferPipelines(
+    EdramTransferShaderKey key, ID3D12PipelineState** pipelines) const {
   const EdramTransferModeInfo& mode = kEdramTransferModes[size_t(key.mode)];
   bool dest_is_stencil_bit = (mode.output == EdramTransferOutput::kStencilBit);
-
-  if (dest_is_stencil_bit) {
-    if (const std::array<ID3D12PipelineState*, 8>* const existing =
-            transfer_stencil_bit_pipelines_.Find(key)) {
-      return (*existing)[0] ? existing->data() : nullptr;
-    }
-    if (!transfer_stencil_bit_pipelines_.Reserve()) {
-      return nullptr;
-    }
-  } else {
-    if (ID3D12PipelineState* const* const existing =
-            transfer_pipelines_.Find(key)) {
-      return *existing ? existing : nullptr;
-    }
-    if (!transfer_pipelines_.Reserve()) {
-      return nullptr;
-    }
-  }
 
   xenos::ColorRenderTargetFormat dest_color_format =
       xenos::ColorRenderTargetFormat(key.dest_resource_format);
@@ -2263,14 +2291,9 @@ D3D12RenderTargetCache::GetOrCreateTransferPipelines(
   XeDxilShaderBinary pixel_shader_dxil = {};
   if (!xe_dxil_build_edram_transfer(&options, &pixel_shader_dxil)) {
     XELOGE("D3D12RenderTargetCache: Failed to generate native ownership transfer shader 0x{:08X}", key.key);
-    if (dest_is_stencil_bit) {
-      transfer_stencil_bit_pipelines_.Add(key, {});
-    } else {
-      transfer_pipelines_.Add(key, nullptr);
-    }
-    return nullptr;
+    return false;
   }
-  ID3D12PipelineState* const* pipelines;
+  bool created = true;
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
   D3D12_INPUT_ELEMENT_DESC pipeline_input_element_desc;
   pipeline_input_element_desc.SemanticName = "POSITION";
@@ -2314,26 +2337,22 @@ D3D12RenderTargetCache::GetOrCreateTransferPipelines(
     pipeline_desc.DepthStencilState.BackFace =
         pipeline_desc.DepthStencilState.FrontFace;
     pipeline_desc.DSVFormat = GetDepthDSVDXGIFormat(dest_depth_format);
-    // Even if creation fails, still store the null pointers not to try to
-    // create again.
-    std::array<ID3D12PipelineState*, 8>& stencil_bit_pipelines =
-        *transfer_stencil_bit_pipelines_.Add(key, {});
-    bool stencil_pipelines_created = true;
     for (uint32_t i = 0; i < 8; ++i) {
       pipeline_desc.DepthStencilState.StencilWriteMask = UINT8(1) << i;
-      if (SUCCEEDED(XE_DRAW_CALL(XE_DRAW_UTILITY_PIPELINE, XE_DRAW_GRAPHICS_PSO, device->CreateGraphicsPipelineState(
-              &pipeline_desc, IID_PPV_ARGS(&stencil_bit_pipelines[i]))))) {
+      if (SUCCEEDED(
+              XE_DRAW_CALL(XE_DRAW_UTILITY_PIPELINE, XE_DRAW_GRAPHICS_PSO,
+                           device->CreateGraphicsPipelineState(
+                               &pipeline_desc, IID_PPV_ARGS(&pipelines[i]))))) {
         continue;
       }
-      stencil_pipelines_created = false;
+      created = false;
+      pipelines[i] = nullptr;
       for (uint32_t j = 0; j < i; ++j) {
-        stencil_bit_pipelines[j]->Release();
-        stencil_bit_pipelines[j] = nullptr;
+        pipelines[j]->Release();
+        pipelines[j] = nullptr;
       }
       break;
     }
-    pipelines =
-        stencil_pipelines_created ? stencil_bit_pipelines.data() : nullptr;
   } else {
     if (dest_is_color) {
       pipeline_desc.BlendState.RenderTarget[0].RenderTargetWriteMask =
@@ -2365,23 +2384,19 @@ D3D12RenderTargetCache::GetOrCreateTransferPipelines(
       }
       pipeline_desc.DSVFormat = GetDepthDSVDXGIFormat(dest_depth_format);
     }
-    ID3D12PipelineState* pipeline;
-    if (FAILED(XE_DRAW_CALL(XE_DRAW_UTILITY_PIPELINE, XE_DRAW_GRAPHICS_PSO, device->CreateGraphicsPipelineState(&pipeline_desc,
-                                                   IID_PPV_ARGS(&pipeline))))) {
-      pipeline = nullptr;
+    if (FAILED(
+            XE_DRAW_CALL(XE_DRAW_UTILITY_PIPELINE, XE_DRAW_GRAPHICS_PSO,
+                         device->CreateGraphicsPipelineState(
+                             &pipeline_desc, IID_PPV_ARGS(&pipelines[0]))))) {
+      pipelines[0] = nullptr;
+      created = false;
     }
-    // Even if creation fails, still store the null pointer not to try to create
-    // again.
-    // Return a pointer to the persistent location.
-    ID3D12PipelineState*& inserted_pipeline =
-        *transfer_pipelines_.Add(key, pipeline);
-    pipelines = inserted_pipeline ? &inserted_pipeline : nullptr;
   }
   // TODO(Triang3l): Pipeline state name debug names (lots of variables - but
   // not very important since everything can be derived from the bindings and
   // outputs in a debugger).
 
-  if (!pipelines) {
+  if (!created) {
     const char* source_format_name =
         source_is_color
             ? xenos::GetColorRenderTargetFormatName(source_color_format)
@@ -2410,7 +2425,7 @@ D3D12RenderTargetCache::GetOrCreateTransferPipelines(
     }
   }
   xe_dxil_shader_binary_free(&pixel_shader_dxil);
-  return pipelines;
+  return created;
 }
 
 bool D3D12RenderTargetCache::UploadTemporaryDescriptors() {
@@ -3121,25 +3136,10 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             !transfer_shader_key.value_convert && !host_depth_source_d3d12_rt &&
             !dest_rt_key.is_depth && !source_d3d12_rt.key().is_depth) {
           const RenderTargetKey source_key = source_d3d12_rt.key();
-          bool source_uint, dest_uint;
-          GetColorOwnershipTransferDXGIFormat(source_key.GetColorFormat(), &source_uint);
-          GetColorOwnershipTransferDXGIFormat(dest_rt_key.GetColorFormat(), &dest_uint);
-          unsigned identity_view = 0;
-          const bool numeric_identity = !source_uint && !dest_uint &&
-              xe_transfer_identity_class(unsigned(source_key.GetColorFormat()),
-                  unsigned(dest_rt_key.GetColorFormat()),
-                  gamma_render_target_as_unorm16_, &identity_view);
-          ID3D12PipelineState* ready = source_uint && dest_uint
-              ? xe_transfer_uint_d3d12_get(&uint_transfer_pipelines_,
-                    unsigned(dest_rt_key.GetColorFormat()),
-                    unsigned(dest_rt_key.msaa_samples), unsigned(source_key.msaa_samples),
-                    dest_rt_key.scale_native, source_key.scale_native)
-              : numeric_identity
-                  ? xe_transfer_identity_d3d12_get(&identity_transfer_pipelines_,
-                        identity_view, unsigned(dest_rt_key.msaa_samples),
-                        unsigned(source_key.msaa_samples),
-                        dest_rt_key.scale_native, source_key.scale_native)
-                  : nullptr;
+          unsigned identity_view;
+          bool numeric_identity;
+          ID3D12PipelineState* const ready = FindPreparedColorTransfer(
+              transfer_shader_key, &numeric_identity, &identity_view);
           if (ready) {
             xe_transfer_address_key address = {};
             address.dest_msaa = unsigned(dest_rt_key.msaa_samples);
@@ -3194,7 +3194,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
           }
         }
         ID3D12PipelineState* const* transfer_pipelines =
-            GetOrCreateTransferPipelines(transfer_shader_key);
+            edram_pipelines_.Get(transfer_shader_key);
         if (!transfer_pipelines) {
           continue;
         }
@@ -3612,12 +3612,8 @@ void D3D12RenderTargetCache::SetCommandListRenderTargets(
   }
 }
 
-ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(
-    EdramDumpShaderKey key) {
-  if (key.key >= XE_RESOLVE_PIPELINE_CAPACITY) return nullptr;
-  uint64_t cached;
-  if (xe_resolve_pipeline_get(&dump_pipelines_, key.key, &cached)) return (ID3D12PipelineState*)(uintptr_t)cached;
-
+ID3D12PipelineState* D3D12RenderTargetCache::CreateDumpPipeline(
+    EdramDumpShaderKey key) const {
   XeDxilEdramDumpOptions options;
   XeDxilShaderBinary binary;
   bool source_uint = false;
@@ -3661,13 +3657,6 @@ ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(
   } else {
     XELOGE("D3D12RenderTargetCache: Failed to generate or create render target "
            "dump pipeline for {}-sample format {}", sample_count, format_name);
-  }
-  // Even if creation fails, still store the null pointer not to try to create
-  // again.
-  if (!xe_resolve_pipeline_put(&dump_pipelines_, key.key, (uint64_t)(uintptr_t)pipeline)) {
-    if (pipeline) pipeline->Release();
-    return xe_resolve_pipeline_get(&dump_pipelines_, key.key, &cached) ?
-        (ID3D12PipelineState*)(uintptr_t)cached : nullptr;
   }
   return pipeline;
 }
@@ -3731,7 +3720,7 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
     pipeline_key.native_layout = uint32_t(!copy_dest_scaled);
     pipeline_key.direct_resolve = 1;
     pipeline_key.direct_resolve_3d = copy_shader_constants.dest_relative.dest_info.copy_dest_array;
-    if (!GetOrCreateDumpPipeline(pipeline_key)) {
+    if (!edram_pipelines_.Get(pipeline_key)) {
       return false;
     }
     void* slot = xe_gpu_worklist_append(&dump_invocations_);
@@ -3825,7 +3814,7 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
     auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(rectangle.render_target);
     RenderTargetKey rt_key = d3d12_rt.key();
     EdramDumpShaderKey pipeline_key = invocation.pipeline_key;
-    ID3D12PipelineState* pipeline = GetOrCreateDumpPipeline(pipeline_key);
+    ID3D12PipelineState* pipeline = edram_pipelines_.Get(pipeline_key);
     assert_not_null(pipeline);
     command_processor_.SetExternalPipeline(pipeline);
 
@@ -4075,7 +4064,7 @@ void D3D12RenderTargetCache::DumpRenderTargets(uint32_t dump_base,
     auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(rectangle.render_target);
     RenderTargetKey rt_key = d3d12_rt.key();
     EdramDumpShaderKey pipeline_key = invocation.pipeline_key;
-    ID3D12PipelineState* pipeline = GetOrCreateDumpPipeline(pipeline_key);
+    ID3D12PipelineState* pipeline = edram_pipelines_.Get(pipeline_key);
     if (!pipeline) {
       continue;
     }

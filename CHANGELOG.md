@@ -4,6 +4,7 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The pipelines that move render targets to each other's in EDRAM and that copy them out are not made by the GPU thread any more, on Vulkan and on Direct3D 12. They were made at their first use. Worker threads have them ready when a title has render targets that can need them, and those that nearly every title needs from the start. In Dead or Alive 4 they are all there when they are used.
 - Draws do not compile pipelines any more, on Vulkan and on Direct3D 12. Worker threads make all of a title's.
   - The stand-ins that were drawn until a pipeline was ready are gone. The GPU thread made them itself: in Dead or Alive 4 without a shader cache it stood still for 24 seconds in all for them, up to 1.6 at a time. What used to be black or invisible until its pipeline was ready is left out until then, so more is missing the first time that a title is played.
   - A draw with depth only waits for the worker, where it compiled before. What a draw waits for goes ahead of all other pipelines and has a worker of its own, so the waits came to 9 seconds where they were 15.

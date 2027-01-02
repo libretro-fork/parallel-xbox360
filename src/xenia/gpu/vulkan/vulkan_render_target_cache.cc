@@ -119,17 +119,24 @@ VulkanRenderTargetCache::VulkanRenderTargetCache(
   assert_true(ready);
 }
 
+VulkanRenderTargetCache::EdramPipelineContext::EdramPipelineContext() {
+  // Only to have them from the start: both grow when they have to.
+  xe_spv_binary_reserve(&code, 16384);
+  xe_spv_arena_reserve(&arena, 2048);
+  xe_spv_arena_reserve_objects(&arena, sizeof(spv::Block), 64,
+                               sizeof(spv::Function), 32);
+}
+
+VulkanRenderTargetCache::EdramPipelineContext::~EdramPipelineContext() {
+  xe_spv_binary_close(&code);
+  const bool arena_closed = xe_spv_arena_close(&arena) != 0;
+  assert_true(arena_closed);
+  (void)arena_closed;
+}
+
 VulkanRenderTargetCache::~VulkanRenderTargetCache() { Shutdown(true); }
 
 bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
-  // Cold reserve; unusually large modules may grow this retained high-water mark.
-  if (!xe_spv_binary_reserve(&helper_shader_code_, 16384) ||
-      !xe_spv_arena_reserve(&helper_instruction_arena_, 2048) ||
-      !xe_spv_arena_reserve_objects(&helper_instruction_arena_,
-          sizeof(spv::Block), 64, sizeof(spv::Function), 32)) {
-    Shutdown();
-    return false;
-  }
   if (!xe_gpu_worklist_init(&dump_rectangles_, kResolveWorkCapacity,
           sizeof(ResolveCopyDumpRectangle)) ||
       !xe_gpu_worklist_init(&dump_invocations_, kResolveWorkCapacity,
@@ -683,9 +690,13 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
       }
     }
 
-    if (!InitializeUintTransferPipelines() ||
-        !InitializeIdentityTransferPipelines() ||
-        !InitializeColorTransferPipelines()) {
+    EdramPipelineContext initialization_context;
+    initialization_context_ = &initialization_context;
+    const bool transfers_prepared = InitializeUintTransferPipelines() &&
+                                    InitializeIdentityTransferPipelines() &&
+                                    InitializeColorTransferPipelines();
+    initialization_context_ = nullptr;
+    if (!transfers_prepared) {
       XELOGE("Unable to prepare ownership transfer pipelines");
       Shutdown();
       return false;
@@ -747,6 +758,8 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
       Shutdown();
       return false;
     }
+
+    InitializeEdramPipelines();
   } else if (path_ == Path::kPixelShaderInterlock) {
     // Pixel (fragment) shader interlock.
 
@@ -911,10 +924,6 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
 }
 
 void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
-  xe_spv_binary_close(&helper_shader_code_);
-  const bool arena_closed = xe_spv_arena_close(&helper_instruction_arena_) != 0;
-  assert_true(arena_closed);
-  (void)arena_closed;
   for (auto& transfers : clear_transfers_)
     xe_gpu_worklist_close(&transfers);
   xe_gpu_worklist_close(&current_transfer_invocations_);
@@ -956,12 +965,9 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyRenderPass, device,
                                          fsi_render_pass_);
 
-  uint32_t dump_cursor = 0;
-  uint64_t dump_handle;
-  while (xe_resolve_pipeline_next(&dump_pipelines_, &dump_cursor, &dump_handle)) {
-    if (dump_handle) dfn.vkDestroyPipeline(device, (VkPipeline)dump_handle, nullptr);
-  }
-  xe_resolve_pipeline_reset(&dump_pipelines_);
+  edram_pipelines_.Shutdown([&](VkPipeline pipeline) {
+    dfn.vkDestroyPipeline(device, pipeline, nullptr);
+  });
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
                                          dump_pipeline_layout_depth_);
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
@@ -985,25 +991,6 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
       xe_transfer_color_vk_close(&color_transfer_pipelines_, &color_ops) != 0;
   assert_true(color_closed);
   (void)color_closed;
-  cursor = 0;
-  while (const std::array<VkPipeline, 4>* const pipelines =
-             transfer_pipelines_.Next(cursor)) {
-    for (VkPipeline transfer_pipeline : *pipelines) {
-      // May be null to prevent recreation attempts.
-      if (transfer_pipeline != VK_NULL_HANDLE) {
-        dfn.vkDestroyPipeline(device, transfer_pipeline, nullptr);
-      }
-    }
-  }
-  transfer_pipelines_.Clear();
-  cursor = 0;
-  while (const VkShaderModule* const transfer_shader =
-             transfer_shaders_.Next(cursor)) {
-    if (*transfer_shader != VK_NULL_HANDLE) {
-      dfn.vkDestroyShaderModule(device, *transfer_shader, nullptr);
-    }
-  }
-  transfer_shaders_.Clear();
   for (size_t i = 0; i < size_t(EdramTransferPipelineLayoutIndex::kCount);
        ++i) {
     ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
@@ -2556,7 +2543,7 @@ bool VulkanRenderTargetCache::InitializeUintTransferPipelines() {
   }
   UintTransferOps(&ops);
   return xe_transfer_uint_vk_init(&uint_transfer_pipelines_, &config, &ops,
-                                 &helper_shader_code_) != 0;
+                                  &initialization_context_->code) != 0;
 }
 
 void VulkanRenderTargetCache::IdentityTransferOps(
@@ -2638,7 +2625,8 @@ bool VulkanRenderTargetCache::InitializeIdentityTransferPipelines() {
   }
   IdentityTransferOps(&ops);
   return xe_transfer_identity_vk_init(&identity_transfer_pipelines_, &config,
-                                     &ops, &helper_shader_code_) != 0;
+                                      &ops,
+                                      &initialization_context_->code) != 0;
 }
 
 void VulkanRenderTargetCache::ColorTransferOps(
@@ -2689,11 +2677,12 @@ bool VulkanRenderTargetCache::InitializeColorTransferPipelines() {
     if (!config.passes[f]) return false;
   }
   ColorTransferOps(&ops);
-  return xe_transfer_color_vk_init(&color_transfer_pipelines_, &config,
-                                   &ops, &helper_shader_code_) != 0;
+  return xe_transfer_color_vk_init(&color_transfer_pipelines_, &config, &ops,
+                                   &initialization_context_->code) != 0;
 }
 
-bool VulkanRenderTargetCache::BuildTransferShader(EdramTransferShaderKey key) {
+bool VulkanRenderTargetCache::BuildTransferShader(
+    EdramTransferShaderKey key, EdramPipelineContext& context) const {
   const auto* vulkan_device = command_processor_.GetVulkanDevice();
   const EdramTransferModeInfo& mode = kEdramTransferModes[size_t(key.mode)];
   const EdramTransferPipelineLayoutInfo& pipeline_layout_info =
@@ -2726,8 +2715,8 @@ bool VulkanRenderTargetCache::BuildTransferShader(EdramTransferShaderKey key) {
       depth_float24_convert_in_pixel_shader();
   options.no_discard_stencil = false;
 
-  return BuildEdramTransferShaderSpirv(key, options, helper_shader_code_,
-                                       &helper_instruction_arena_);
+  return BuildEdramTransferShaderSpirv(key, options, context.code,
+                                       &context.arena);
 }
 
 int VulkanRenderTargetCache::EmitPreparedColorTransfer(
@@ -2735,7 +2724,8 @@ int VulkanRenderTargetCache::EmitPreparedColorTransfer(
     unsigned source_native, xe_spv_binary* output) {
   auto* cache = static_cast<VulkanRenderTargetCache*>(context);
   EdramTransferShaderKey key;
-  if (output != &cache->helper_shader_code_) return 0;
+  EdramPipelineContext* const prepared = cache->initialization_context_;
+  if (!prepared || output != &prepared->code) return 0;
   key.mode = EdramTransferMode::kColorToColor;
   key.source_resource_format = source;
   key.dest_resource_format = dest;
@@ -2743,80 +2733,150 @@ int VulkanRenderTargetCache::EmitPreparedColorTransfer(
   key.source_scale_native = source_native;
   // Keep C-owned partial pipeline cleanup on every allocation failure.
   try {
-    return cache->BuildTransferShader(key) ? 1 : 0;
+    return cache->BuildTransferShader(key, *prepared) ? 1 : 0;
   } catch (...) {
     return 0;
   }
 }
 
-VkShaderModule VulkanRenderTargetCache::GetTransferShader(
-    EdramTransferShaderKey key) {
-  if (const VkShaderModule* const existing = transfer_shaders_.Find(key)) {
-    return *existing;
-  }
-  if (!transfer_shaders_.Reserve()) {
-    return VK_NULL_HANDLE;
-  }
-
-  const ui::vulkan::VulkanDevice* const vulkan_device =
-      command_processor_.GetVulkanDevice();
-
-  const bool generated = BuildTransferShader(key);
-
-  // Create the shader module, and store the handle even if creation fails not
-  // to try to create it again later.
-  VkShaderModule shader_module = generated ? ui::vulkan::util::CreateShaderModule(
-      vulkan_device, helper_shader_code_.words,
-      sizeof(uint32_t) * helper_shader_code_.count) : VK_NULL_HANDLE;
-  if (shader_module == VK_NULL_HANDLE) {
-    XELOGE(
-        "VulkanRenderTargetCache: Failed to create the render target ownership "
-        "transfer shader 0x{:08X}",
-        key.key);
-  }
-  transfer_shaders_.Add(key, shader_module);
-  return shader_module;
+void VulkanRenderTargetCache::AddRenderTargetShape(uint32_t shape) {
+  edram_pipelines_.AddShape(shape);
 }
 
-VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
-    TransferPipelineKey key) {
-  if (const std::array<VkPipeline, 4>* const existing =
-          transfer_pipelines_.Find(key)) {
-    return (*existing)[0] != VK_NULL_HANDLE ? existing->data() : nullptr;
+void VulkanRenderTargetCache::InitializeEdramPipelines() {
+  const ui::vulkan::VulkanDevice* const vulkan_device =
+      command_processor_.GetVulkanDevice();
+  decltype(edram_pipelines_)::Host host = {};
+  host.opaque = this;
+  host.create = &CreateEdramPipelines;
+  host.new_context = [](void*) { return new EdramPipelineContext(); };
+  if (!vulkan_device->properties().dynamicRendering) {
+    host.pass = [](void* opaque, uint32_t key) {
+      EdramTransferShaderKey shader_key;
+      shader_key.key = key;
+      return uint64_t(static_cast<VulkanRenderTargetCache*>(opaque)
+                          ->GetHostRenderTargetsRenderPass(
+                              GetTransferRenderPassKey(shader_key)));
+    };
   }
-  if (!transfer_pipelines_.Reserve()) {
-    return nullptr;
+  host.other = [](void* opaque, EdramTransferShaderKey key) {
+    return static_cast<VulkanRenderTargetCache*>(opaque)
+               ->FindPreparedColorTransfer(key)
+               .pipelines != nullptr;
+  };
+  host.stencil_bits =
+      !vulkan_device->extensions().ext_EXT_shader_stencil_export;
+  for (uint32_t i = 0; i < 2; ++i) {
+    host.host_depth_different[i] =
+        IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat(i));
   }
+  host.scaled = draw_resolution_scale_x() > 1 || draw_resolution_scale_y() > 1;
+  edram_pipelines_.Initialize("Vulkan EDRAM", host, 1);
+}
 
+VulkanRenderTargetCache::RenderPassKey
+VulkanRenderTargetCache::GetTransferRenderPassKey(EdramTransferShaderKey key) {
+  RenderPassKey render_pass_key;
+  render_pass_key.msaa_samples = key.dest_msaa_samples;
+  if (kEdramTransferModes[size_t(key.mode)].output ==
+      EdramTransferOutput::kColor) {
+    render_pass_key.depth_and_color_used = 0b1 << 1;
+    render_pass_key.color_0_view_format =
+        xenos::ColorRenderTargetFormat(key.dest_resource_format);
+    render_pass_key.color_rts_use_transfer_formats = 1;
+  } else {
+    render_pass_key.depth_and_color_used = 0b1;
+    render_pass_key.depth_format =
+        xenos::DepthRenderTargetFormat(key.dest_resource_format);
+  }
+  return render_pass_key;
+}
+
+VulkanRenderTargetCache::PreparedColorTransfer
+VulkanRenderTargetCache::FindPreparedColorTransfer(
+    EdramTransferShaderKey key) const {
+  PreparedColorTransfer prepared = {};
+  const auto source =
+      xenos::ColorRenderTargetFormat(key.source_resource_format);
+  const auto dest = xenos::ColorRenderTargetFormat(key.dest_resource_format);
+  const unsigned source_msaa = unsigned(key.source_msaa_samples);
+  const unsigned dest_msaa = unsigned(key.dest_msaa_samples);
+  bool source_uint, dest_uint;
+  GetColorOwnershipTransferVulkanFormat(source, &source_uint);
+  GetColorOwnershipTransferVulkanFormat(dest, &dest_uint);
+  prepared.numeric_identity =
+      !source_uint && !dest_uint &&
+      xe_transfer_identity_class(unsigned(source), unsigned(dest),
+                                 gamma_render_target_as_unorm16_,
+                                 &prepared.identity_view);
+  if (source_uint && dest_uint) {
+    prepared.pipelines = xe_transfer_uint_vk_get(
+        &uint_transfer_pipelines_, unsigned(dest), dest_msaa, source_msaa,
+        key.dest_scale_native, key.source_scale_native);
+  } else if (prepared.numeric_identity) {
+    prepared.pipelines = xe_transfer_identity_vk_get(
+        &identity_transfer_pipelines_, prepared.identity_view, dest_msaa,
+        source_msaa, key.dest_scale_native, key.source_scale_native);
+  }
+  // The smaller families first, and this one for the others of one sample.
+  if (!prepared.pipelines && !dest_msaa && !source_msaa) {
+    prepared.generic = true;
+    prepared.pipelines = xe_transfer_color_vk_get(
+        &color_transfer_pipelines_, unsigned(source), unsigned(dest),
+        key.dest_scale_native, key.source_scale_native);
+  }
+  return prepared;
+}
+
+bool VulkanRenderTargetCache::CreateEdramPipelines(
+    void* opaque, uint32_t key, uint64_t pass, VkPipeline* pipelines,
+    EdramPipelineContext& context) {
+  const auto& cache = *static_cast<const VulkanRenderTargetCache*>(opaque);
+  constexpr uint32_t kDump = decltype(edram_pipelines_)::kDumpKeyBits;
+  if (key >= kDump) {
+    EdramDumpShaderKey dump_key;
+    dump_key.key = key & ~kDump;
+    pipelines[0] = cache.CreateDumpPipeline(dump_key, context);
+    return pipelines[0] != VK_NULL_HANDLE;
+  }
+  EdramTransferShaderKey transfer_key;
+  transfer_key.key = key;
+  return cache.CreateTransferPipelines(transfer_key, VkRenderPass(pass),
+                                       pipelines, context);
+}
+
+bool VulkanRenderTargetCache::CreateTransferPipelines(
+    EdramTransferShaderKey key, VkRenderPass render_pass, VkPipeline* pipelines,
+    EdramPipelineContext& context) const {
   const ui::vulkan::VulkanDevice* const vulkan_device =
       command_processor_.GetVulkanDevice();
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
   const ui::vulkan::VulkanDevice::Properties& device_properties =
       vulkan_device->properties();
+  const RenderPassKey render_pass_key = GetTransferRenderPassKey(key);
 
   bool use_dynamic_rendering = device_properties.dynamicRendering;
+  if (!use_dynamic_rendering && render_pass == VK_NULL_HANDLE) return false;
 
-  VkRenderPass render_pass = VK_NULL_HANDLE;
-  if (!use_dynamic_rendering) {
-    render_pass = GetHostRenderTargetsRenderPass(key.render_pass_key);
-    if (render_pass == VK_NULL_HANDLE) {
-      transfer_pipelines_.Add(key, {});
-      return nullptr;
-    }
-  }
-
-  VkShaderModule fragment_shader_module = GetTransferShader(key.shader_key);
+  // Needed for no longer than the pipelines take to be made.
+  const VkShaderModule fragment_shader_module =
+      BuildTransferShader(key, context)
+          ? ui::vulkan::util::CreateShaderModule(
+                vulkan_device, context.code.words,
+                sizeof(uint32_t) * context.code.count)
+          : VK_NULL_HANDLE;
   if (fragment_shader_module == VK_NULL_HANDLE) {
-    transfer_pipelines_.Add(key, {});
-    return nullptr;
+    XELOGE(
+        "VulkanRenderTargetCache: Failed to create the render target ownership "
+        "transfer shader 0x{:08X}",
+        key.key);
+    return false;
   }
 
-  const EdramTransferModeInfo& mode =
-      kEdramTransferModes[size_t(key.shader_key.mode)];
+  const EdramTransferModeInfo& mode = kEdramTransferModes[size_t(key.mode)];
 
-  uint32_t dest_sample_count = uint32_t(1)
-                               << uint32_t(key.shader_key.dest_msaa_samples);
+  uint32_t dest_sample_count = uint32_t(1) << uint32_t(key.dest_msaa_samples);
   bool dest_is_masked_sample =
       dest_sample_count > 1 && !device_properties.sampleRateShading;
 
@@ -2964,11 +3024,11 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
   color_blend_state.sType =
       VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
   color_blend_state.attachmentCount =
-      32 - xe::lzcnt(key.render_pass_key.depth_and_color_used >> 1);
+      32 - xe::lzcnt(render_pass_key.depth_and_color_used >> 1);
   color_blend_state.pAttachments = color_blend_attachments;
   if (mode.output == EdramTransferOutput::kColor) {
     assert_true(device_properties.independentBlend);
-    color_blend_attachments[key.shader_key.dest_color_rt_index].colorWriteMask =
+    color_blend_attachments[key.dest_color_rt_index].colorWriteMask =
         VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
   }
@@ -2999,17 +3059,17 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
     pipeline_rendering_create_info.viewMask = 0;
 
     // Transfers target a single attachment - either depth or color.
-    if (key.render_pass_key.depth_and_color_used & 0b1) {
+    if (render_pass_key.depth_and_color_used & 0b1) {
       // Depth attachment.
       depth_attachment_format =
-          GetDepthVulkanFormat(key.render_pass_key.depth_format);
+          GetDepthVulkanFormat(render_pass_key.depth_format);
       stencil_attachment_format = depth_attachment_format;
       pipeline_rendering_create_info.colorAttachmentCount = 0;
       pipeline_rendering_create_info.pColorAttachmentFormats = nullptr;
     } else {
       // Color attachment (transfers use transfer formats).
       color_attachment_format = GetColorOwnershipTransferVulkanFormat(
-          key.render_pass_key.color_0_view_format);
+          render_pass_key.color_0_view_format);
       pipeline_rendering_create_info.colorAttachmentCount = 1;
       pipeline_rendering_create_info.pColorAttachmentFormats =
           &color_attachment_format;
@@ -3020,7 +3080,6 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
         stencil_attachment_format;
   }
 
-  std::array<VkPipeline, 4> pipelines{};
   VkGraphicsPipelineCreateInfo pipeline_create_info;
   pipeline_create_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
   pipeline_create_info.pNext =
@@ -3052,9 +3111,9 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
     XELOGE(
         "VulkanRenderTargetCache: Failed to create the render target ownership "
         "transfer pipeline for render pass 0x{:08X}, shader 0x{:08X}",
-        key.render_pass_key.key, key.shader_key.key);
-    transfer_pipelines_.Add(key, {});
-    return nullptr;
+        render_pass_key.key, key.key);
+    dfn.vkDestroyShaderModule(device, fragment_shader_module, nullptr);
+    return false;
   }
   if (dest_is_masked_sample) {
     assert_true(multisample_state.pSampleMask == &sample_mask);
@@ -3078,16 +3137,17 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
             "VulkanRenderTargetCache: Failed to create the render target "
             "ownership transfer pipeline for render pass 0x{:08X}, shader "
             "0x{:08X}, sample {}",
-            key.render_pass_key.key, key.shader_key.key, i);
+            render_pass_key.key, key.key, i);
         for (uint32_t j = 0; j < i; ++j) {
           dfn.vkDestroyPipeline(device, pipelines[j], nullptr);
         }
-        transfer_pipelines_.Add(key, {});
-        return nullptr;
+        dfn.vkDestroyShaderModule(device, fragment_shader_module, nullptr);
+        return false;
       }
     }
   }
-  return transfer_pipelines_.Add(key, pipelines)->data();
+  dfn.vkDestroyShaderModule(device, fragment_shader_module, nullptr);
+  return true;
 }
 
 void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
@@ -3775,39 +3835,12 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
             !host_depth_source_vulkan_rt && !dest_rt_key.is_depth &&
             !source_vulkan_rt.key().is_depth) {
           const RenderTargetKey source_key = source_vulkan_rt.key();
-          bool source_uint, dest_uint;
-          GetColorOwnershipTransferVulkanFormat(source_key.GetColorFormat(),
-                                                &source_uint);
-          GetColorOwnershipTransferVulkanFormat(dest_rt_key.GetColorFormat(),
-                                                &dest_uint);
-          unsigned identity_view = 0;
-          const bool numeric_identity = !source_uint && !dest_uint &&
-              xe_transfer_identity_class(unsigned(source_key.GetColorFormat()),
-                  unsigned(dest_rt_key.GetColorFormat()),
-                  gamma_render_target_as_unorm16_, &identity_view);
-          const VkPipeline* ready = source_uint && dest_uint
-              ? xe_transfer_uint_vk_get(&uint_transfer_pipelines_,
-                    unsigned(dest_rt_key.GetColorFormat()),
-                    unsigned(dest_rt_key.msaa_samples),
-                    unsigned(source_key.msaa_samples),
-                    dest_rt_key.scale_native, source_key.scale_native)
-              : numeric_identity
-                  ? xe_transfer_identity_vk_get(&identity_transfer_pipelines_,
-                        identity_view, unsigned(dest_rt_key.msaa_samples),
-                        unsigned(source_key.msaa_samples),
-                        dest_rt_key.scale_native, source_key.scale_native)
-                  : nullptr;
-          // Preserve the smaller raw/identity banks first. The generic bank
-          // covers remaining typed color pairs without first-use creation.
-          const bool generic_color = !ready &&
-              dest_rt_key.msaa_samples == xenos::MsaaSamples::k1X &&
-              source_key.msaa_samples == xenos::MsaaSamples::k1X;
-          if (generic_color) {
-            ready = xe_transfer_color_vk_get(&color_transfer_pipelines_,
-                unsigned(source_key.GetColorFormat()),
-                unsigned(dest_rt_key.GetColorFormat()),
-                dest_rt_key.scale_native, source_key.scale_native);
-          }
+          const PreparedColorTransfer prepared =
+              FindPreparedColorTransfer(transfer_shader_key);
+          const VkPipeline* const ready = prepared.pipelines;
+          const unsigned identity_view = prepared.identity_view;
+          const bool numeric_identity = prepared.numeric_identity;
+          const bool generic_color = prepared.generic;
           if (ready) {
             xe_transfer_address_key address = {};
             address.dest_msaa = unsigned(dest_rt_key.msaa_samples);
@@ -3897,8 +3930,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           }
         }
 
-        const VkPipeline* transfer_pipelines = GetTransferPipelines(
-            TransferPipelineKey(transfer_render_pass_key, transfer_shader_key));
+        const VkPipeline* transfer_pipelines =
+            edram_pipelines_.Get(transfer_shader_key);
         if (!transfer_pipelines) {
           continue;
         }
@@ -4201,11 +4234,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
   command_processor_.PopDebugMarker();
 }
 
-VkPipeline VulkanRenderTargetCache::GetDumpPipeline(EdramDumpShaderKey key) {
-  if (key.key >= XE_RESOLVE_PIPELINE_CAPACITY) return VK_NULL_HANDLE;
-  uint64_t cached;
-  if (xe_resolve_pipeline_get(&dump_pipelines_, key.key, &cached)) return (VkPipeline)cached;
-
+VkPipeline VulkanRenderTargetCache::CreateDumpPipeline(
+    EdramDumpShaderKey key, EdramPipelineContext& context) const {
   EdramDumpShaderOptions shader_options;
   shader_options.spirv_version = spirv_version_;
   // The direct resolve variants bind the destination where the dumps bind the
@@ -4222,17 +4252,16 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(EdramDumpShaderKey key) {
   shader_options.depth_float24_round = depth_float24_round();
   shader_options.depth_float24_convert_in_pixel_shader =
       depth_float24_convert_in_pixel_shader();
-  const bool generated =
-      BuildEdramDumpShaderSpirv(key, shader_options, helper_shader_code_,
-                                 &helper_instruction_arena_);
+  const bool generated = BuildEdramDumpShaderSpirv(
+      key, shader_options, context.code, &context.arena);
 
-  // Create the pipeline, and store the handle even if creation fails not to try
-  // to create it again later.
-  VkPipeline pipeline = generated ? ui::vulkan::util::CreateComputePipeline(
-      command_processor_.GetVulkanDevice(),
-      key.is_depth ? dump_pipeline_layout_depth_ : dump_pipeline_layout_color_,
-      helper_shader_code_.words, sizeof(uint32_t) * helper_shader_code_.count)
-      : VK_NULL_HANDLE;
+  VkPipeline pipeline =
+      generated ? ui::vulkan::util::CreateComputePipeline(
+                      command_processor_.GetVulkanDevice(),
+                      key.is_depth ? dump_pipeline_layout_depth_
+                                   : dump_pipeline_layout_color_,
+                      context.code.words, sizeof(uint32_t) * context.code.count)
+                : VK_NULL_HANDLE;
   if (pipeline == VK_NULL_HANDLE) {
     XELOGE(
         "VulkanRenderTargetCache: Failed to create a render target {} pipeline "
@@ -4242,13 +4271,6 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(EdramDumpShaderKey key) {
         key.is_depth
             ? xenos::GetDepthRenderTargetFormatName(key.GetDepthFormat())
             : xenos::GetColorRenderTargetFormatName(key.GetColorFormat()));
-  }
-  if (!xe_resolve_pipeline_put(&dump_pipelines_, key.key, (uint64_t)pipeline)) {
-    if (pipeline) {
-      const auto* device = command_processor_.GetVulkanDevice();
-      device->functions().vkDestroyPipeline(device->device(), pipeline, nullptr);
-    }
-    return xe_resolve_pipeline_get(&dump_pipelines_, key.key, &cached) ? (VkPipeline)cached : VK_NULL_HANDLE;
   }
   return pipeline;
 }
@@ -4301,7 +4323,7 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
     pipeline_key.native_layout = uint32_t(!copy_dest_scaled);
     pipeline_key.direct_resolve = 1;
     pipeline_key.direct_resolve_3d = copy_shader_constants.dest_relative.dest_info.copy_dest_array;
-    if (GetDumpPipeline(pipeline_key) == VK_NULL_HANDLE) {
+    if (edram_pipelines_.Get(pipeline_key) == VK_NULL_HANDLE) {
       return false;
     }
     void* slot = xe_gpu_worklist_append(&dump_invocations_);
@@ -4441,7 +4463,7 @@ bool VulkanRenderTargetCache::DirectResolveRenderTargets(
         *static_cast<VulkanRenderTarget*>(rectangle.render_target);
     RenderTargetKey rt_key = vulkan_rt.key();
     command_processor_.BindExternalComputePipeline(
-        GetDumpPipeline(invocation.pipeline_key));
+        edram_pipelines_.Get(invocation.pipeline_key));
 
     VkPipelineLayout pipeline_layout = rt_key.is_depth
                                            ? dump_pipeline_layout_depth_
@@ -4811,7 +4833,7 @@ void VulkanRenderTargetCache::DumpRenderTargets(uint32_t dump_base,
         *static_cast<VulkanRenderTarget*>(rectangle.render_target);
     RenderTargetKey rt_key = vulkan_rt.key();
     EdramDumpShaderKey pipeline_key = invocation.pipeline_key;
-    VkPipeline pipeline = GetDumpPipeline(pipeline_key);
+    VkPipeline pipeline = edram_pipelines_.Get(pipeline_key);
     if (!pipeline) {
       continue;
     }

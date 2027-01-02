@@ -10,7 +10,6 @@
 #ifndef XENIA_GPU_VULKAN_VULKAN_RENDER_TARGET_CACHE_H_
 #define XENIA_GPU_VULKAN_VULKAN_RENDER_TARGET_CACHE_H_
 
-#include "libretro/core_resolve_pipeline_cache.h"
 #include "libretro/core_gpu_retire.h"
 #include "libretro/core_gpu_transfer.h"
 #include <array>
@@ -24,6 +23,7 @@
 #include "xenia/base/key_table.h"
 #include "xenia/base/xxhash.h"
 #include "xenia/gpu/edram_dump_shader.h"
+#include "xenia/gpu/edram_pipelines.h"
 #include "xenia/gpu/edram_transfer_shader.h"
 #include "xenia/gpu/render_target_cache.h"
 #include "xenia/gpu/vulkan/vulkan_shared_memory.h"
@@ -503,29 +503,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     void Reset() { std::memset(this, 0, sizeof(*this)); }
   };
 
-  struct TransferPipelineKey {
-    RenderPassKey render_pass_key;
-    EdramTransferShaderKey shader_key;
-
-    TransferPipelineKey(RenderPassKey render_pass_key,
-                        EdramTransferShaderKey shader_key)
-        : render_pass_key(render_pass_key), shader_key(shader_key) {}
-
-    bool operator==(const TransferPipelineKey& other_key) const {
-      return render_pass_key == other_key.render_pass_key &&
-             shader_key == other_key.shader_key;
-    }
-    bool operator!=(const TransferPipelineKey& other_key) const {
-      return !(*this == other_key);
-    }
-    bool operator<(const TransferPipelineKey& other_key) const {
-      if (render_pass_key != other_key.render_pass_key) {
-        return render_pass_key < other_key.render_pass_key;
-      }
-      return shader_key < other_key.shader_key;
-    }
-  };
-
   struct TransferInvocation : xe_gpu_transfer_ref {
     TransferInvocation(const Transfer& transfer,
                        const EdramTransferShaderKey& shader_key,
@@ -647,21 +624,50 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       RenderPassKey render_pass_key, uint32_t pitch_tiles_at_32bpp,
       const RenderTarget* const* depth_and_color_render_targets);
 
+  // What a creator of transfer and dump pipelines has to itself.
+  struct EdramPipelineContext {
+    xe_spv_binary code = {};
+    xe_spv_arena arena = {};
+    EdramPipelineContext();
+    ~EdramPipelineContext();
+  };
+
   bool InitializeUintTransferPipelines();
   bool InitializeColorTransferPipelines();
   void ColorTransferOps(xe_transfer_color_vk_ops* ops) const;
-  bool BuildTransferShader(EdramTransferShaderKey key);
+  // On any thread.
+  bool BuildTransferShader(EdramTransferShaderKey key,
+                           EdramPipelineContext& context) const;
   static int EmitPreparedColorTransfer(void* context, unsigned source,
       unsigned dest, unsigned dest_native, unsigned source_native,
       xe_spv_binary* output);
   void UintTransferOps(xe_transfer_uint_vk_ops* ops) const;
   bool InitializeIdentityTransferPipelines();
   void IdentityTransferOps(xe_transfer_identity_vk_ops* ops) const;
-  VkShaderModule GetTransferShader(EdramTransferShaderKey key);
-  // With sample-rate shading, returns a pointer to one pipeline. Without
-  // sample-rate shading, returns a pointer to as many pipelines as there are
-  // samples. If there was a failure to create a pipeline, returns nullptr.
-  VkPipeline const* GetTransferPipelines(TransferPipelineKey key);
+
+  // One of the color transfers that are there from the start.
+  struct PreparedColorTransfer {
+    const VkPipeline* pipelines;  // null if it is not
+    bool numeric_identity;
+    bool generic;
+    unsigned identity_view;
+  };
+  PreparedColorTransfer FindPreparedColorTransfer(
+      EdramTransferShaderKey key) const;
+
+  void AddRenderTargetShape(uint32_t shape) override;
+  void InitializeEdramPipelines();
+  static RenderPassKey GetTransferRenderPassKey(EdramTransferShaderKey key);
+  // Creators', for edram_pipelines_.
+  static bool CreateEdramPipelines(void* opaque, uint32_t key, uint64_t pass,
+                                   VkPipeline* pipelines,
+                                   EdramPipelineContext& context);
+  // With sample rate shading one, and one for each sample without.
+  bool CreateTransferPipelines(EdramTransferShaderKey key,
+                               VkRenderPass render_pass, VkPipeline* pipelines,
+                               EdramPipelineContext& context) const;
+  VkPipeline CreateDumpPipeline(EdramDumpShaderKey key,
+                                EdramPipelineContext& context) const;
 
   // Do ownership transfers for render targets - each render target / vector may
   // be null / empty in case there's nothing to do for them.
@@ -674,7 +680,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       const uint64_t* render_target_resolve_clear_values = nullptr,
       const Transfer::Rectangle* resolve_clear_rectangle = nullptr);
 
-  VkPipeline GetDumpPipeline(EdramDumpShaderKey key);
 
   // Writes contents of the host render targets within those same rectangles
   // straight into shared memory in the destination's guest texture layout,
@@ -741,24 +746,15 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   xe_transfer_color_vk_bank color_transfer_pipelines_ = {};
   VkPipelineLayout transfer_pipeline_layouts_[size_t(
       EdramTransferPipelineLayoutIndex::kCount)] = {};
-  // VK_NULL_HANDLE if failed to create.
-  xe::KeyTable<EdramTransferShaderKey, VkShaderModule> transfer_shaders_;
-  // With sample-rate shading, one pipeline per entry. Without sample-rate
-  // shading, one pipeline per sample per entry. VK_NULL_HANDLE if failed to
-  // create.
-  xe::KeyTable<TransferPipelineKey, std::array<VkPipeline, 4>>
-      transfer_pipelines_;
+
+  // A transfer has one without sample rate shading for each sample.
+  EdramPipelines<VkPipeline, 4, EdramPipelineContext> edram_pipelines_;
 
   VkPipelineLayout dump_pipeline_layout_color_ = VK_NULL_HANDLE;
   VkPipelineLayout dump_pipeline_layout_depth_ = VK_NULL_HANDLE;
-  // Compute pipelines for copying host render target contents to the EDRAM
-  // buffer. VK_NULL_HANDLE if failed to create.
-  xe_resolve_pipeline_cache dump_pipelines_ = {};
 
-  // GPU-command-thread owned. Vulkan consumes words synchronously; no borrowed
-  // word pointer survives shader/pipeline creation. Reused across both helpers.
-  xe_spv_binary helper_shader_code_ = {};
-  xe_spv_arena helper_instruction_arena_ = {};
+  // While Initialize prepares the color transfers only.
+  EdramPipelineContext* initialization_context_ = nullptr;
 
   // Temporary storage for Resolve.
   xe_gpu_worklist clear_transfers_[2] = {};

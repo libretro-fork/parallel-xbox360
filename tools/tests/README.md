@@ -1992,6 +1992,11 @@ C89. No graphics device or core gameplay is launched. See gpu_tasks_results.txt.
 
 Pipeline completion ownership
 -----------------------------
+`run_edram_pipelines_tests.sh` / `.cmd`: the pipelines of render target transfers
+and dumps are made on workers only, those for each pair of shapes that a title has
+without being used first. What Dead or Alive 4 uses is there. One that is waited
+for goes past a long one; failed ones, and closing with most not begun.
+
 `run_job_pool_tests.sh` now includes the C89 generation-latch fixture and the
 production native queue adapter. `run_job_pool_tests.cmd` runs the same three
 fixtures with MSVC. They also check the order that requests are taken in by who

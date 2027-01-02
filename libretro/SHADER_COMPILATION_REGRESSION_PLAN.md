@@ -1091,3 +1091,21 @@ Dead or Alive 4, Vulkan on lavapipe, without any cache, GPU thread:
 With a warm cache nothing differs. Still open: a ready and accurate fallback,
 without which draws are left out and some are waited for, and the pipelines that
 copy to and from EDRAM, which are created at their first use (12 in 0.2 s).
+
+Transfer and dump pipelines on workers (2027-01-02)
+
+They depend on the formats and samples of two render targets, about 2,500
+combinations, of which a title has few. `src/xenia/gpu/edram_pipelines.h` asks for
+the pairs of shapes that a title has as soon as it has both. Dead or Alive 4,
+Vulkan on lavapipe, without any cache: the GPU thread creates no pipeline of any
+kind and waits for none of these. Workers made 150, and 12 were used. Those of
+resolves are made for every format at the start: a new render target is often
+resolved in the frame that it is first drawn to.
+Not foreseen, so always waited for: a transfer to depth with the host's depth
+from a third render target.
+
+A single guest pipeline takes lavapipe 50 to 80 s. While it runs code like that
+for the first time the software GPU itself stands still, and with it the title.
+That is not a wait in this core.
+
+Still open: a ready and accurate fallback for guest pipelines.

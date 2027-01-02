@@ -613,6 +613,8 @@ class RenderTargetCache {
                                  xenos::MsaaSamples msaa_samples) const;
 
   virtual RenderTarget* CreateRenderTarget(RenderTargetKey key) = 0;
+  // There is one like this now, see libretro/core_edram_shapes.h.
+  virtual void AddRenderTargetShape(uint32_t shape) {}
   // ClearCache may retire an orphan until submitted GPU references complete.
   // Shutdown's DestroyAllRenderTargets is called only after GPU quiescence.
   virtual void RetireCachedRenderTarget(RenderTarget* target) { delete target; }
