@@ -223,6 +223,7 @@ void SpirvShaderTranslator::Reset() {
   builder_.reset();
 
   uniform_float_constants_ = spv::NoResult;
+  main_texture_uniforms_.count = 0;
 
   // Vertex shader inputs.
   input_vertex_index_ = spv::NoResult;
@@ -390,6 +391,10 @@ void SpirvShaderTranslator::StartTranslation() {
       type_float4_, builder_->makeUintConstant(6), sizeof(float) * 4);
   builder_->addDecoration(type_float4_array_6, spv::DecorationArrayStride,
                           sizeof(float) * 4);
+  spv::Id type_float4_array_128 = builder_->makeArrayType(
+      type_float4_, builder_->makeUintConstant(128), sizeof(float) * 4);
+  builder_->addDecoration(type_float4_array_128, spv::DecorationArrayStride,
+                          sizeof(float) * 4);
   const SystemConstant system_constants[] = {
       {"flags", offsetof(SystemConstants, flags), type_uint_},
       {"vertex_index_load_address",
@@ -465,6 +470,8 @@ void SpirvShaderTranslator::StartTranslation() {
       {"texture_integer_scale_bits",
        offsetof(SystemConstants, texture_integer_scale_bits),
        type_uint4_array_8},
+      {"texture_conversion", offsetof(SystemConstants, texture_conversion),
+       type_float4_array_128},
   };
   id_scratch_.count = 0;
   ScratchReserve(&id_scratch_, xe::countof(system_constants));
@@ -1241,6 +1248,7 @@ void SpirvShaderTranslator::ProcessLabel(uint32_t cf_index) {
   }
   function.addBlock(new_case);
   builder_->setBuildPoint(new_case);
+  main_texture_uniforms_.count = 0;
 }
 
 void SpirvShaderTranslator::ProcessExecInstructionBegin(
@@ -1355,6 +1363,7 @@ void SpirvShaderTranslator::ProcessLoopStartInstruction(
   skip_block.addPredecessor(&head_block);
   body_block.addPredecessor(&head_block);
   builder_->setBuildPoint(&skip_block);
+  main_texture_uniforms_.count = 0;
   AppendMainLoopIncoming(builder_->makeIntConstant(int(instr.loop_skip_address)));
   builder_->createBranch(main_loop_continue_);
   builder_->setBuildPoint(&body_block);
@@ -1423,6 +1432,7 @@ void SpirvShaderTranslator::ProcessLoopEndInstruction(
 
   // Continue case.
   builder_->setBuildPoint(&continue_block);
+  main_texture_uniforms_.count = 0;
   // Store the loop count with 1 subtracted.
   builder_->createStore(builder_->createCompositeInsert(
                             loop_count, loop_count_stack_old, type_uint4_, 0),
@@ -1462,6 +1472,7 @@ void SpirvShaderTranslator::ProcessLoopEndInstruction(
 
   // Break case.
   builder_->setBuildPoint(&break_block);
+  main_texture_uniforms_.count = 0;
   // Pop the current loop off the loop counter and the relative address stacks -
   // move YZW to XYZ and set W to 0.
   id_scratch_.count = 0;
@@ -1509,6 +1520,7 @@ void SpirvShaderTranslator::ProcessCallInstruction(
   AppendMainLoopIncoming(builder_->makeIntConstant(int(instr.target_address)));
   builder_->createBranch(main_loop_continue_);
   builder_->setBuildPoint(&after);
+  main_texture_uniforms_.count = 0;
 }
 
 void SpirvShaderTranslator::ProcessReturnInstruction(
@@ -1529,6 +1541,7 @@ void SpirvShaderTranslator::ProcessReturnInstruction(
   AppendMainLoopIncoming(builder_->createUnaryOp(spv::OpBitcast,type_int_,target));
   builder_->createBranch(main_loop_continue_);
   builder_->setBuildPoint(&after);
+  main_texture_uniforms_.count = 0;
 }
 
 void SpirvShaderTranslator::ProcessJumpInstruction(
@@ -1632,6 +1645,7 @@ void SpirvShaderTranslator::EnsureBuildPointAvailable() {
   spv::Block& new_block = builder_->makeNewBlock();
   new_block.setUnreachable();
   builder_->setBuildPoint(&new_block);
+  main_texture_uniforms_.count = 0;
 }
 
 void SpirvShaderTranslator::ResetUcodeInvocationStateInMain() {
@@ -4028,6 +4042,7 @@ void SpirvShaderTranslator::CloseInstructionPredication() {
   inner_block.getParent().addBlock(cf_instruction_predicate_merge_);
   builder_->setBuildPoint(cf_instruction_predicate_merge_);
   cf_instruction_predicate_merge_ = nullptr;
+  main_texture_uniforms_.count = 0;
 }
 
 void SpirvShaderTranslator::CloseExecConditionals() {
@@ -4042,6 +4057,7 @@ void SpirvShaderTranslator::CloseExecConditionals() {
     inner_block.getParent().addBlock(cf_exec_conditional_merge_);
     builder_->setBuildPoint(cf_exec_conditional_merge_);
     cf_exec_conditional_merge_ = nullptr;
+    main_texture_uniforms_.count = 0;
   }
   // Nothing relies on the predicate value being unchanged now.
   cf_exec_predicate_written_ = false;
@@ -4876,7 +4892,7 @@ spv::Id SpirvShaderTranslator::PWLGammaToLinear(
   bool is_vector = builder_->isVectorType(value_type);
   assert_true(is_vector || builder_->isFloatType(value_type));
   int num_components = builder_->getNumTypeComponents(value_type);
-  assert_true(num_components < 4);
+  assert_true(num_components <= 4);
   spv::Id bool_type = is_vector ? builder_->makeVectorType(
                                       builder_->makeBoolType(), num_components)
                                 : builder_->makeBoolType();
@@ -4957,7 +4973,7 @@ spv::Id SpirvShaderTranslator::LinearToPWLGamma(
   bool is_vector = builder_->isVectorType(value_type);
   assert_true(is_vector || builder_->isFloatType(value_type));
   int num_components = builder_->getNumTypeComponents(value_type);
-  assert_true(num_components < 4);
+  assert_true(num_components <= 4);
   spv::Id bool_type = is_vector ? builder_->makeVectorType(
                                       builder_->makeBoolType(), num_components)
                                 : builder_->makeBoolType();

@@ -359,6 +359,19 @@ void TextureCache::RequestTextures(uint32_t used_texture_mask) {
           GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(binding.key));
       binding.integer_scale_bits =
           GetIntegerScaleBits(fetch, binding.swizzled_signs);
+      // Both words are 0 in a new binding, where `scale` is too.
+      if (binding.integer_scale_bits != old_integer_scale_bits ||
+          ((binding.conversion_words[0] ^ fetch.dword_3) &
+           XE_TEXTURE_CONVERSION_WORD3) ||
+          ((binding.conversion_words[1] ^ fetch.dword_4) &
+           XE_TEXTURE_CONVERSION_WORD4) ||
+          !binding.conversion.scale[0]) {
+        binding.conversion_words[0] = fetch.dword_3;
+        binding.conversion_words[1] = fetch.dword_4;
+        xe_texture_conversion_set(&binding.conversion,
+                                  binding.integer_scale_bits, fetch.dword_3,
+                                  fetch.dword_4);
+      }
 
       // Check if need to load the unsigned and the signed versions of the
       // texture (if the format is emulated with different host bit

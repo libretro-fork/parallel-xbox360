@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
     memset(&layout,0,sizeof(layout)); memset(&textures,0,sizeof(textures)); memset(&instruction,0,sizeof(instruction));
     instruction.opcode = 1; instruction.dimension = config == 11 || config == 12 ? 3 : config == 13 ? 0 : config >= 14 ? 2 : 1; instruction.computed_lod = instruction.register_gradients = config == 12 || config == 15;
     if (!xe_dxil_texture_layout_add(&layout,&instruction,0)) return 1;
-    textures.layout = &layout; textures.system_constants_bytes = 256; textures.signs_word = 40; textures.integer_scale_word = 48;
+    textures.layout = &layout; textures.system_constants_bytes = 256; textures.signs_word = 40; textures.integer_scale_word = 48; textures.conversion_word = 16;
     options.textures = &textures;
     if (config == 11 || config == 12) { words[11] = 3u<<14; if (config == 12) { words[10] |= 1u<<28; words[11] |= 1; } }
     if (config == 14 || config == 15) { words[11] = 2u<<14; if (config == 15) { words[10] |= 1u<<28; words[11] |= 1; } }

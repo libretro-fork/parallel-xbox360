@@ -25,7 +25,9 @@
 #include "libretro/core_spv_export_cases.h"
 #include "libretro/core_spv_plan.h"
 #include "libretro/core_float_rtz_emit.h"
+#include "libretro/core_texture_conversion.h"
 #include "libretro/core_texture_lanes.h"
+#include "libretro/core_texture_uniforms.h"
 #include "libretro/core_spv_bindings.h"
 #include "xenia/gpu/spirv_builder.h"
 #include "xenia/gpu/xenos.h"
@@ -49,7 +51,7 @@ class SpirvShaderTranslator : public ShaderTranslator {
     // version number! Backends add it to their dated
     // PipelineDescription::kVersion, so bumping either one is enough. Only
     // ever raise it, a reverted layout change needs another bump.
-    static constexpr uint32_t kVersion = 26;
+    static constexpr uint32_t kVersion = 27;
 
     enum class DepthStencilMode : uint32_t {
       kNoModifiers,
@@ -438,7 +440,16 @@ class SpirvShaderTranslator : public ShaderTranslator {
     // At the very tail (std140 uint4 [35]), not to disturb the
     // xenos_draw.glsli tessellation offsets.
     uint32_t texture_integer_scale_bits[32];
+
+    // Only up to the last texture of the draw is there for the shaders, see
+    // SystemConstantsSize.
+    xe_texture_conversion texture_conversion[32];
   };
+  static size_t SystemConstantsSize(uint32_t used_texture_mask) {
+    return offsetof(SystemConstants, texture_conversion) +
+           sizeof(xe_texture_conversion) *
+               xe_texture_conversion_count(used_texture_mask);
+  }
 
   // xenos_draw.glsli reads these tessellation fields from the system constants
   // UBO at these fixed std140 offsets. Keep them in sync.
@@ -962,9 +973,47 @@ class SpirvShaderTranslator : public ShaderTranslator {
                                  xenos::TextureFilter min_filter,
                                  xenos::TextureFilter mip_filter,
                                  xenos::AnisoFilter aniso_filter);
-  spv::Id TextureLaneOffsets(const xe_texture_lanes& lanes,unsigned extra);
-  void ApplyTextureIntegerScale(spv::Id result[4],spv::Id packed,
-      uint32_t used_components,bool allows_point_sampling);
+  // What the components used of a texture have for signs.
+  struct TextureSigns {
+    // Anything but unsigned.
+    spv::Id any;
+    // Which of the two bindings are needed.
+    spv::Id any_unsigned;
+    spv::Id any_signed;
+    // Of each signed component, the lower bit of its sign in the word.
+    spv::Id signed_bits;
+  };
+  TextureSigns GetTextureSigns(uint32_t fetch_constant,
+                               spv::Id swizzled_signs_word,
+                               uint32_t used_components);
+  spv::Id LoadTextureScaleBits(uint32_t fetch_constant);
+  // One of the four vectors of an xe_texture_conversion.
+  spv::Id LoadTextureConversion(uint32_t fetch_constant, uint32_t vector);
+  spv::Id GetTextureLodFactor(uint32_t fetch_constant, uint32_t factor);
+  spv::Id SelectTextureLanes(spv::Id vector, const xe_texture_lanes& lanes);
+  spv::Id DecodeTextureSigns(uint32_t fetch_constant,
+                             const xe_texture_lanes& lanes, spv::Id value,
+                             spv::Id value_signed, spv::Id swizzled_signs_word);
+  // result * (round ? roundEven(x * scale) : x * scale)
+  struct TextureScale {
+    spv::Id scale;
+    spv::Id result;
+    spv::Id round;
+  };
+  TextureScale GetTextureScale(uint32_t fetch_constant,
+                               const xe_texture_lanes& lanes,
+                               uint32_t used_components,
+                               bool allows_point_sampling);
+  spv::Id ApplyTextureScale(const xe_texture_lanes& lanes, spv::Id value,
+                            const TextureScale& scale);
+  // From samples with the guest swizzle, or from `result` if they are
+  // spv::NoResult, to `result`.
+  void ConvertTextureResult(uint32_t fetch_constant, uint32_t used_components,
+                            bool allows_point_sampling,
+                            const TextureSigns& signs,
+                            spv::Id swizzled_signs_word,
+                            spv::Id sample_unsigned, spv::Id sample_signed,
+                            spv::Id result[4]);
   spv::Id SampleTextureValue(
       spv::Builder::TextureParameters& texture_parameters,
       spv::ImageOperandsMask image_operands_mask, spv::Id image,
@@ -1255,11 +1304,14 @@ class SpirvShaderTranslator : public ShaderTranslator {
     kSystemConstantTessellationVertexIndexOffset,
     kSystemConstantTessellationVertexIndexMinMax,
     kSystemConstantTextureIntegerScaleBits,
+    // As float4[32 * 4].
+    kSystemConstantTextureConversion,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;
   spv::Id uniform_bool_loop_constants_;
   spv::Id uniform_fetch_constants_;
+  xe_texture_uniforms main_texture_uniforms_ = {};
 
   spv::Id buffers_shared_memory_;
   spv::Id buffer_edram_;

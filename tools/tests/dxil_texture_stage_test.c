@@ -1,6 +1,7 @@
 /* Native guest 2D fetch policy, driven by real descriptor indices. C89. */
 #include "guest_texture_stage.h"
 #include "guest_resources.h"
+#include "../../libretro/core_texture_conversion.h"
 #include <dxil_module.h>
 #include <dxil_function.h>
 #include <stdio.h>
@@ -60,7 +61,7 @@ int main(int argc, char **argv) {
   XeDxilTextureLayout layout; XeDxilTextureStageOptions options; XeDxilTextureStage *stage = NULL;
   XeDxilTextureInstruction instruction; XeDxilTextureOperands operands; struct dxil_module *m;
   XeDxilValue constants, output, result[4], value;
-  uint32_t words[64], golden[8]; float texture[80], coords[2] = {.125f,.125f}, ddx[2] = {.25f,0}, ddy[2] = {0,.25f}, u, v, lod = 0, bias = 0, exponent = 1, source, half, scale, offset;
+  uint32_t words[128], golden[8]; float texture[80], coords[2] = {.125f,.125f}, ddx[2] = {.25f,0}, ddy[2] = {0,.25f}, u, v, lod = 0, bias = 0, exponent = 1, source, half, scale, offset;
   float center_delta[2] = {0,0}; unsigned center_valid = 0, resolved = 0, scale_enabled = 0, sx = 1, sy = 1;
   unsigned test, i, j, current_block = 0, sign, signs = 0, int_bits = 1u<<26, linear = 0, level, width = 8, normalized = 0, integer = 0;
   int status = 1;
@@ -123,6 +124,7 @@ int main(int argc, char **argv) {
     words[48] = resolved ? 2 : 0;
   }
   words[16] = signs<<8; words[33] = int_bits;
+  xe_texture_conversion_set((xe_texture_conversion *)(words+80),int_bits,words[9],words[10]);
   for (i = 0; i < 16; ++i) for (j = 0; j < 4; ++j) texture[i*4+j] = (float)((i*13+j*37)%256)/255;
   if (width == 4) for (i = 0; i < 64; ++i) texture[i] = (float)((i*3+1)%16)/15;
   for (i = 0; i < 4; ++i) for (j = 0; j < 4; ++j) texture[64+i*4+j] = signs == 0x55 || signs == 0xe4 ? (float)(-64+(int)i*32+(int)j*8)/127 : (float)(20+i*4+j)/255;
@@ -178,7 +180,7 @@ int main(int argc, char **argv) {
   if (!xe_dxil_shader_bindless(shader) || xe_dxil_shader_resource(shader,1,DXIL_RESOURCE_KIND_RAW_BUFFER,0,0,1,0) != 0 ||
       xe_dxil_shader_resource(shader,2,DXIL_RESOURCE_KIND_CBUFFER,31,1,1,sizeof(words)) != 0 || !xe_dxil_texture_layout_add(&layout,&instruction,0)) goto done;
   output = xe_dxil_resource_handle(&alu,1,0,0); constants = xe_dxil_resource_handle(&alu,2,0,1);
-  options.layout = &layout; options.system_constants_bytes = sizeof(words); options.signs_word = 16; options.integer_scale_word = 32;
+  options.layout = &layout; options.system_constants_bytes = sizeof(words); options.signs_word = 16; options.integer_scale_word = 32; options.conversion_word = 64;
   options.texture_scale_x = sx; options.texture_scale_y = sy; options.scale_resolved_offsets = scale_enabled; options.resolved_word = test == 51 ? 100000 : 48;
   stage = xe_dxil_texture_stage_create(shader,constants,constants,&options); if (!stage) goto done;
   operands.coordinate_count = test >= 30 && test <= 44 && test != 32 && test != 33 && test != 44 ? 1 : 2; operands.result_components = 15; operands.lod = dxil_module_get_float_const(m,lod);

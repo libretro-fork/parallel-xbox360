@@ -15,6 +15,8 @@ typedef struct XeDxilTextureLayout {
 typedef struct XeDxilTextureStageOptions {
   const XeDxilTextureLayout *layout;
   unsigned pixel_shader, system_constants_bytes, signs_word, integer_scale_word;
+  /* Of 32 xe_texture_conversion, at a vector boundary. */
+  unsigned conversion_word;
   unsigned texture_scale_x, texture_scale_y, scale_resolved_offsets, resolved_word;
 } XeDxilTextureStageOptions;
 typedef struct XeDxilTextureStage XeDxilTextureStage;

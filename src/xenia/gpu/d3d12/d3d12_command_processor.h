@@ -771,6 +771,7 @@ class D3D12CommandProcessor final : public CommandProcessor {
   // GPU-thread CPU snapshots, never borrowed UPLOAD mappings. Build into the
   // inactive slot and swap pointers instead of copying a vector shadow.
   SpirvShaderTranslator::SystemConstants native_system_constants_[2];
+  size_t native_system_constants_size_ = 0;
   xe_snapshot_pair native_system_constants_state_ = {
       &native_system_constants_[0], &native_system_constants_[1], 0};
   // Current primitive topology.

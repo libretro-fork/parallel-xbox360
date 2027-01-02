@@ -553,6 +553,8 @@ XeDxilTextureStageOptions NativeTextureOptions(const XeDxilTextureLayout& layout
   options.system_constants_bytes = sizeof(SpirvShaderTranslator::SystemConstants);
   options.signs_word = offsetof(SpirvShaderTranslator::SystemConstants,texture_swizzled_signs)/4;
   options.integer_scale_word = offsetof(SpirvShaderTranslator::SystemConstants,texture_integer_scale_bits)/4;
+  options.conversion_word =
+      offsetof(SpirvShaderTranslator::SystemConstants, texture_conversion) / 4;
   options.texture_scale_x = scale_x; options.texture_scale_y = scale_y;
   options.scale_resolved_offsets = true;
   options.resolved_word = offsetof(SpirvShaderTranslator::SystemConstants,textures_resolved)/4;

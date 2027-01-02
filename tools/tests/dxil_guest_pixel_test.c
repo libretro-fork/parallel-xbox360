@@ -113,7 +113,7 @@ int main(int argc, char **argv) {
     texture_instruction.opcode = variant >= 32 ? 17 : 1; texture_instruction.dimension = variant == 32 || variant == 36 ? 1 : variant == 34 ? 3 : variant >= 28 ? 2 : variant >= 26 ? 3 : variant >= 23 ? 0 : 1; texture_instruction.constant_index = 1; texture_instruction.computed_lod = variant == 22 || variant == 25 || variant == 27 || variant == 29 || variant == 31 || variant >= 32;
     if (!xe_dxil_texture_layout_add(&texture_layout,&texture_instruction,1)) return 1;
     texture_options.layout = &texture_layout; texture_options.pixel_shader = 1; texture_options.system_constants_bytes = 256;
-    texture_options.signs_word = 32; texture_options.integer_scale_word = 40; o.textures = &texture_options;
+    texture_options.signs_word = 32; texture_options.integer_scale_word = 40; texture_options.conversion_word = 32; o.textures = &texture_options;
     if (variant == 22) o.precise_interpolation = 1;
   }
   if (argc == 4) {
@@ -121,7 +121,7 @@ int main(int argc, char **argv) {
     rop_config = (unsigned)strtoul(argv[3],NULL,10); if ((rop_config&3) > 2) return 2;
     memset(&rop,0,sizeof(rop)); o.rop = &rop; o.system_constants_bytes = 512;
     o.depth_mode = 0; o.count_coverage = 0; o.native_2x = 0;
-    if (o.textures) { texture_options.system_constants_bytes = 512; texture_options.signs_word = 80; texture_options.integer_scale_word = 88; texture_options.resolved_word = 79; texture_options.texture_scale_x = rop_config&4 ? 2 : 1; texture_options.texture_scale_y = rop_config&4 ? 3 : 1; texture_options.scale_resolved_offsets = 1; }
+    if (o.textures) { texture_options.system_constants_bytes = 512; texture_options.signs_word = 80; texture_options.integer_scale_word = 88; texture_options.conversion_word = 96; texture_options.resolved_word = 79; texture_options.texture_scale_x = rop_config&4 ? 2 : 1; texture_options.texture_scale_y = rop_config&4 ? 3 : 1; texture_options.scale_resolved_offsets = 1; }
     o.blend_rgb_factor = o.blend_alpha_factor = 1;
     rop.depth.msaa = rop_config&3;
     rop.depth.scale_x = rop_config&4 ? 2 : 1; rop.depth.scale_y = rop_config&4 ? 3 : 1;

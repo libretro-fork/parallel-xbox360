@@ -1,5 +1,6 @@
 /* Native volume and stacked-array policies, independent numeric oracle. C89. */
 #include "guest_texture_stage.h"
+#include "../../libretro/core_texture_conversion.h"
 #include "guest_resources.h"
 #include <dxil_module.h>
 #include <dxil_function.h>
@@ -19,7 +20,7 @@ int main(int argc,char **argv) {
   XeDxilTextureLayout layout; XeDxilTextureStageOptions options; XeDxilTextureStage *stage = NULL;
   XeDxilTextureInstruction instruction; XeDxilTextureOperands operands; struct dxil_module *m;
   XeDxilValue constants, output, result[4], value;
-  uint32_t words[64], golden[8]; float texture[320], coords[3] = {.375f,.625f,.625f}, dx[3] = {0,0,0}, dy[3] = {0,0,0};
+  uint32_t words[128], golden[8]; float texture[320], coords[3] = {.375f,.625f,.625f}, dx[3] = {0,0,0}, dy[3] = {0,0,0};
   float z, weight = 0, expected, scale = 1; unsigned test, kind, stack, mip, layer, size, depth, x, y, j, a, b, offset = 0, level = 0, current_block = 0, linear = 0;
   int status = 1;
   if (argc != 3) return 2;
@@ -71,7 +72,8 @@ int main(int argc,char **argv) {
   m = xe_dxil_shader_module(shader); xe_dxil_alu_init(&alu,m); io.current_block = &current_block;
   if (!xe_dxil_shader_bindless(shader) || xe_dxil_shader_resource(shader,1,DXIL_RESOURCE_KIND_RAW_BUFFER,0,0,1,0)!=0 || xe_dxil_shader_resource(shader,2,DXIL_RESOURCE_KIND_CBUFFER,31,1,1,sizeof(words))!=0 || !xe_dxil_texture_layout_add(&layout,&instruction,0)) goto done;
   output = xe_dxil_resource_handle(&alu,1,0,0); constants = xe_dxil_resource_handle(&alu,2,0,1);
-  options.layout = &layout; options.system_constants_bytes = sizeof(words); options.signs_word = 32; options.integer_scale_word = 40;
+  options.layout = &layout; options.system_constants_bytes = sizeof(words); options.signs_word = 32; options.integer_scale_word = 40; options.conversion_word = 64;
+  xe_texture_conversion_set((xe_texture_conversion *)(words+96),words[42],words[15],words[16]);
   stage = xe_dxil_texture_stage_create(shader,constants,constants,&options); if (!stage) goto done;
   operands.coordinate_count = 3; operands.result_components = 15; operands.lod = dxil_module_get_float_const(m,1);
   for(j=0;j<3;++j) { operands.coordinates[j] = dxil_module_get_float_const(m,coords[j]); operands.ddx[j] = dxil_module_get_float_const(m,dx[j]); operands.ddy[j] = dxil_module_get_float_const(m,dy[j]); }

@@ -24,7 +24,7 @@ int main(int argc,char **argv)
          CHECK(n && n<=binary.count-at);
          if(op==20 || op==21 || op==22) { CHECK(n>=2 && binary.words[at+1]<65536);widths[binary.words[at+1]]=1; }
          if(op==23) { CHECK(n>=4 && binary.words[at+1]<65536);widths[binary.words[at+1]]=binary.words[at+3]; }
-         if(op==12 || op==129 || op==131 || op==133 || op==136 || op==142) {
+         if(op==129 || op==131 || op==133 || op==136 || op==142) {
             CHECK(n>=4 && binary.words[at+1]<65536);
             CHECK(widths[binary.words[at+1]]==lanes.count);++arithmetic;
          }

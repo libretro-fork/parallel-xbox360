@@ -6167,7 +6167,19 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
                texture_integer_scale_bits;
       system_constants_.texture_integer_scale_bits[texture_index] =
           texture_integer_scale_bits;
+      const xe_texture_conversion& texture_conversion =
+          texture_cache_->GetActiveTextureConversion(texture_index);
+      if (std::memcmp(&system_constants_.texture_conversion[texture_index],
+                      &texture_conversion, sizeof(texture_conversion))) {
+        system_constants_.texture_conversion[texture_index] =
+            texture_conversion;
+        dirty = true;
+      }
     }
+    // What the buffer has is enough for a draw with fewer textures.
+    system_constants_size_ =
+        SpirvShaderTranslator::SystemConstantsSize(used_texture_mask);
+    dirty |= system_constants_size_ > system_constants_size_bound_;
   }
 
   // Texture host swizzle in the shader.
@@ -6375,8 +6387,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
       if (!mapping) {
         return false;
       }
-      std::memcpy(mapping, &system_constants_,
-                  sizeof(SpirvShaderTranslator::SystemConstants));
+      std::memcpy(mapping, &system_constants_, system_constants_size_);
+      system_constants_size_bound_ = system_constants_size_;
     }
     // Vertex shader float constants.
     if (!(current_constant_buffers_up_to_date_ &

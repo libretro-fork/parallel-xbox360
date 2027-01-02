@@ -18,6 +18,7 @@
 
 #include "libretro/core_page_extents.h"
 #include "libretro/core_pointer_unique.h"
+#include "libretro/core_texture_conversion.h"
 #include "libretro/core_texture_dirty.h"
 #include "libretro/core_texture_memo.h"
 #include "xenia/base/assert.h"
@@ -156,6 +157,17 @@ class TextureCache {
     const TextureBinding* binding =
         GetValidTextureBinding(fetch_constant_index);
     return binding ? binding->integer_scale_bits : 0;
+  }
+  // For the shaders, as `GetActiveIntegerScaleBits` and the exponents say.
+  const xe_texture_conversion& GetActiveTextureConversion(
+      uint32_t fetch_constant_index) const {
+    static const xe_texture_conversion kNone = {{1.0f, 1.0f, 1.0f, 1.0f},
+                                                {1.0f, 1.0f, 1.0f, 1.0f},
+                                                {1.0f, 1.0f},
+                                                {1.0f, 1.0f, 1.0f, 1.0f}};
+    const TextureBinding* binding =
+        GetValidTextureBinding(fetch_constant_index);
+    return binding ? binding->conversion : kNone;
   }
   bool IsActiveTextureResolutionScaled(uint32_t fetch_constant_index) const {
     const TextureBinding* binding =
@@ -543,6 +555,9 @@ class TextureCache {
     // Packed integer scale, 6 bits per component.
     // Bit 24 for normalized values.
     uint32_t integer_scale_bits;
+    // Words 3 and 4 of the fetch constant that `conversion` is from.
+    uint32_t conversion_words[2];
+    xe_texture_conversion conversion;
     // Destination swizzle merged with guest to host format swizzle.
     uint32_t host_swizzle;
     // Packed TextureSign values, 2 bit per each component, with guest-side

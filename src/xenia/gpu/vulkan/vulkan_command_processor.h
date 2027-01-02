@@ -977,6 +977,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // System shader constants, including user clip planes and tessellation
   // constants.
   SpirvShaderTranslator::SystemConstants system_constants_;
+  // How much of it the draw uses, and how much is in the buffer bound.
+  size_t system_constants_size_ = 0;
+  size_t system_constants_size_bound_ = 0;
 
   // Host viewport of the previous draw, reused while the inputs it was derived
   // from stay the same.

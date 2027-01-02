@@ -2528,3 +2528,8 @@ requires `CONTROL_COLD_STORAGE allocations=1 capacity_words=16384`, including
 non-Vulkan unit runs. The allocation hook counts requests, not physical copied
 bytes: realloc can grow in place. Timed primary payloads stay unchanged and all
 existing gates remain. See `minmax_results.txt`; no retail fluidity is certified.
+
+`core_texture_conversion_test.c`, in `run_base_tests.sh`, holds the scale that the
+CPU gives shaders for a texture against the guest's conversion step by step, with
+exact bits, and checks the names that fetches share. `run_texture_scale_tests.sh`
+does the same to what shaders make of it.

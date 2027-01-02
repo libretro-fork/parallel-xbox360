@@ -1,5 +1,6 @@
 /* Native domain adapter / fixed host tessellation fixture. MSVC C89. */
 #include "guest_vertex_stage.h"
+#include "../../libretro/core_texture_conversion.h"
 #include <dxil_module.h>
 #include <dxil_function.h>
 #include <stdio.h>
@@ -50,7 +51,7 @@ int main(int argc, char **argv) {
     memset(&layout,0,sizeof(layout)); memset(&textures,0,sizeof(textures)); memset(&instruction,0,sizeof(instruction));
     instruction.opcode = 1; instruction.dimension = 1;
     if (!xe_dxil_texture_layout_add(&layout,&instruction,0)) return 1;
-    textures.layout = &layout; textures.system_constants_bytes = sizeof(system); textures.signs_word = 140; textures.integer_scale_word = 148; o.textures = &textures;
+    textures.layout = &layout; textures.system_constants_bytes = sizeof(system); textures.signs_word = 140; textures.integer_scale_word = 148; textures.conversion_word = 176; o.textures = &textures;
     o.program.register_count = 16;
     slot = 3+slots*3; words[0] |= 1u<<(16+slots*2); ++slots;
     words[slot] = 1|(15u<<12)|(36u<<26); words[slot+1] = 1672; words[slot+2] = 1u<<14;
@@ -68,6 +69,7 @@ int main(int argc, char **argv) {
   if (slots > 6) {
     words[1] = 0x1000|(((slots-6)<<12|7u)<<16); words[2] = 0x20000000;
   }
+  xe_texture_conversion_set((xe_texture_conversion *)(system+176),0,0,0);
   system[0] = 32; system[4] = system[5] = system[6] = bits(1);
   system[128] = system[129] = bits(mode ? 2.0f : 1.0f); system[133] = 17; system[135] = 0xffffff;
   constants[2] = bits(.5f); constants[3] = bits(1);

@@ -15,6 +15,7 @@
 #include <string.h>
 #include <math.h>
 #include "shader_compile_bench.h"
+#include "../../libretro/core_texture_conversion.h"
 
 static void *read_binary(const char *path, size_t *size) {
   FILE *file = fopen(path, "rb");
@@ -181,6 +182,7 @@ int main(int argc, char **argv) {
   if (config >= 9 && config < 16 && config != 17) {
     words[4] = 1u<<6; if (config == 14 || config == 15) words[5] = 2u<<9;
     words = (uint32_t *)((unsigned char *)mapped+256); words[48] = 1u<<26;
+    xe_texture_conversion_set((xe_texture_conversion *)(words+16),words[48],0,1u<<6);
     words = (uint32_t *)((unsigned char *)mapped+1280); words[0] = words[4] = 0; words[2] = words[6] = 1;
   }
   ID3D12Resource_Unmap(upload,0,NULL); mapped = NULL;

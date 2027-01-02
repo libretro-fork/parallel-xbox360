@@ -4,6 +4,7 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Texture fetches are smaller in the shaders, on Vulkan and on Direct3D 12. Each one worked out again how the format of its texture is to be rounded and scaled, and had branches for the signs of each component. The CPU does that now once for a texture, and the shader has a branch for everything but plain unsigned textures. Pictures do not change. In Dead or Alive 4 the pixel shaders are 27% smaller, a blur of 16 fetches is half the size, and the pipelines of its start took 12.2 seconds to compile where they took 14.0 (software renderer). Pipeline caches are made anew once.
 - Less is missing while pipelines are compiled, the first time that a title is played. In Dead or Alive 4 without a cache 17,000 to 19,000 draws were left out, where it was 77,000 to 111,000 (software renderer, one thread that compiles). With many threads there is less to gain.
   - What a worker takes next is what the most draws are left out for now, for the work it is to compile. It was the one that was asked for first, which may not have been on the screen any more. On Vulkan and on Direct3D 12.
   - On Vulkan 1.3 culling, winding, strips and fans, depth and stencil tests are set by draws and are not part of pipelines any more: 127 in Dead or Alive 4 where there were 161. Not with the drivers of Qualcomm and Arm. Pipeline caches stay as they are.

@@ -1125,3 +1125,19 @@ Two runs of the result: 17,226 and 18,571, and 35 waits of 2.9 and 3.4 s in all.
 Runs differ in what is fought where, so only the replay compares like with like.
 With many workers what is left is the time that one pipeline takes. Blending is
 still part of pipelines: it would take 127 down to 94, but is not in Vulkan 1.3.
+
+Texture fetches (2027-01-02)
+
+A fetch was about 400 SPIR-V instructions, most of them to work out from the fetch
+constant what does not change between pixels. Of Dead or Alive 4's draws 99.5% have
+only unsigned components, while nearly all have a fixed point format and a bias of
+the level of detail. So the signs are one branch for all components, and the rest is
+worked out by the CPU (`core_texture_conversion.h`). Variants of shaders for plain
+textures would be smaller still, but a title that changes the sign of a texture
+would compile again in the middle of play.
+
+  pixel shaders of 71 pipelines      2,610 KB -> 1,912 KB
+  the largest, a blur of 16 fetches    136 KB ->    63 KB
+  those pipelines, best of three       14.0 s ->   12.1 s
+
+Without round toward zero in the GPU, vertex shaders are still four fifths of it.

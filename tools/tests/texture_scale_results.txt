@@ -1,3 +1,26 @@
+One scale for a texture (2027-01-02)
+
+What the sections below describe as vector math in each fetch is two vectors from
+the CPU now (libretro/core_texture_conversion.h), and the signs are decoded in one
+branch for all components. The fixtures call the production ConvertTextureResult
+with the constants in buffers, twice, where the second has the names of the first.
+
+  core_texture_conversion_test   21,537,792 values, all fields, both number formats,
+                                 point and not, exponents -32 to 31: the same bits as
+                                 the steps of the guest. All 1,024 biases of the level.
+  GPU_TESTS=1                    23,040 cases, 92,160 components on lavapipe, against
+                                 a C89 model of the steps with signs and exponents.
+  dxil_texture_*_stage_test      vkd3d-proton on lavapipe: 109 of 114 fetches have the
+                                 golden bits. The other 5 are filtered, and differ
+                                 as they did before, by lavapipe's weights.
+
+One value is rounded once less than before: integer formats with a component of one
+bit and the biased sign, x - 1 where it was (2 * x - 1) * .5 - .5.
+
+Dead or Alive 4, Vulkan on lavapipe, 71 pipelines with a pixel shader that are made
+at the start, best of three: 14.0 s -> 12.1 s, pixel shaders 2,610 KB -> 1,912 KB.
+Most of the time is in vertex shaders. Frames per second are the same within noise.
+
 Live-component texture format conversion (0191,2026-11-08)
 Parent3deb915fa
 

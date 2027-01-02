@@ -167,6 +167,10 @@ cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_
 if not "%errorlevel%"=="0" goto fail
 %OUT%\raster-state-check.exe
 if not "%errorlevel%"=="0" goto fail
+cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_texture_conversion_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\texture-conversion-check.exe
+if not "%errorlevel%"=="0" goto fail
+%OUT%\texture-conversion-check.exe
+if not "%errorlevel%"=="0" goto fail
 cl /nologo /TC /MD /O2 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /I. /Ilibretro /Ithird_party/libretro-common/include tools/tests/core_query_slots_test.c /Fo%OUT%\ /Fd%OUT%\tests.pdb /Fe%OUT%\query-slots-check.exe
 if not "%errorlevel%"=="0" goto fail
 %OUT%\query-slots-check.exe

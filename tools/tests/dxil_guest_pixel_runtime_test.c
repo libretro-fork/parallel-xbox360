@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../libretro/core_texture_conversion.h"
 
 static void *read_binary(const char *path, size_t *size) {
   FILE *file = fopen(path, "rb");
@@ -228,6 +229,7 @@ int main(int argc, char **argv) {
     if (lod_query) indices[5] = 1;
     if (lod_query == 5) ((uint32_t *)mapped)[32] = 0x5500;
     indices[0] = indices[4] = 1; indices[2] = indices[6] = 2; ((uint32_t *)mapped)[41] = 1u<<26;
+    xe_texture_conversion_set((xe_texture_conversion *)((uint32_t *)mapped+48),1u<<26,0,1u<<6);
     ((uint32_t *)mapped)[768/4+8] = sampled >= 5 && sampled <= 6 ? 16383 : sampled == 4 ? 3u : 3u|(3u<<13); ((uint32_t *)mapped)[768/4+10] = 1u<<6;
     if (sampled >= 9) { ((uint32_t *)mapped)[768/4+8] = sampled < 11 ? 3u|(3u<<11)|(3u<<22) : 3u|(3u<<13)|(3u<<26); ((uint32_t *)mapped)[768/4+11] = (sampled < 11 ? 2u : 1u)<<9; }
   }

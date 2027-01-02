@@ -940,275 +940,306 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
       data_is_3d_needed = true;
     }
     spv::Id data_is_3d = spv::NoResult;
-    if (data_is_3d_needed) {
-      // Get the data dimensionality from the bits 9:10 of the fetch constant
-      // word 5.
-      id_scratch_.count = 0;
-      ScratchPush(&id_scratch_, const_int_0_);
-      ScratchPush(&id_scratch_, builder_->makeIntConstant(
-          int((fetch_constant_word_0_index + 5) >> 2)));
-      ScratchPush(&id_scratch_, builder_->makeIntConstant(
-          int((fetch_constant_word_0_index + 5) & 3)));
-      spv::Id fetch_constant_word_5 =
-          builder_->createLoad(builder_->createAccessChainView(
-                                   spv::StorageClassUniform,
-                                   uniform_fetch_constants_, xe_spv_scratch_view(&id_scratch_)),
-                               spv::NoPrecision);
-      spv::Id data_dimension = builder_->createTriOp(
-          spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_5,
-          builder_->makeUintConstant(9), builder_->makeUintConstant(2));
-      data_is_3d = builder_->createBinOp(
-          spv::OpIEqual, type_bool_, data_dimension,
-          builder_->makeUintConstant(
-              static_cast<unsigned int>(xenos::DataDimension::k3D)));
-    }
     spv::Id size[3] = {};
     // For 1D textures, we need to save the original uint size before it gets
     // converted to float, so we can check if the texture is "wide" (> 8192).
     spv::Id size_1d_width_minus_1_uint = spv::NoResult;
-    if (size_needed_components) {
-      // Get the size from the fetch constant word 2.
-      id_scratch_.count = 0;
-      ScratchPush(&id_scratch_, const_int_0_);
-      ScratchPush(&id_scratch_, builder_->makeIntConstant(
-          int((fetch_constant_word_0_index + 2) >> 2)));
-      ScratchPush(&id_scratch_, builder_->makeIntConstant(
-          int((fetch_constant_word_0_index + 2) & 3)));
-      spv::Id fetch_constant_word_2 =
-          builder_->createLoad(builder_->createAccessChainView(
-                                   spv::StorageClassUniform,
-                                   uniform_fetch_constants_, xe_spv_scratch_view(&id_scratch_)),
-                               spv::NoPrecision);
-      switch (coordinate_dimension) {
-        case xenos::FetchOpDimension::k1D: {
-          if (size_needed_components & 0b1) {
-            size[0] = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
-                const_uint_0_,
-                builder_->makeUintConstant(xenos::kTexture1DMaxWidthLog2));
-            // Save the uint value for wide 1D texture detection later.
-            size_1d_width_minus_1_uint = size[0];
-          }
-          assert_zero(size_needed_components & 0b110);
-        } break;
-        case xenos::FetchOpDimension::k2D:
-        case xenos::FetchOpDimension::kCube: {
-          if (size_needed_components & 0b1) {
-            size[0] = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
-                const_uint_0_,
-                builder_->makeUintConstant(
-                    xenos::kTexture2DCubeMaxWidthHeightLog2));
-          }
-          if (size_needed_components & 0b10) {
-            spv::Id width_height_bit_count = builder_->makeUintConstant(
-                xenos::kTexture2DCubeMaxWidthHeightLog2);
-            size[1] = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
-                width_height_bit_count, width_height_bit_count);
-          }
-          if (instr.dimension == xenos::FetchOpDimension::k1D) {
-            // tfetch1D promoted to 2D because of a 2-component source swizzle.
-            // The promotion is static (swizzle-only), so the fetch constant
-            // may still be an actual 1D texture - select the size
-            // interpretation by the runtime dimension (word 5, bits 9-10), and
-            // keep the 24-bit width for the wide 1D remap below, which
-            // performs its own runtime dimension check.
-            assert_true((size_needed_components & 0b11) == 0b11);
-            id_scratch_.count = 0;
-            ScratchPush(&id_scratch_, const_int_0_);
-            ScratchPush(&id_scratch_, builder_->makeIntConstant(
-                int((fetch_constant_word_0_index + 5) >> 2)));
-            ScratchPush(&id_scratch_, builder_->makeIntConstant(
-                int((fetch_constant_word_0_index + 5) & 3)));
-            spv::Id fetch_constant_word_5_promoted = builder_->createLoad(
-                builder_->createAccessChainView(spv::StorageClassUniform,
-                                            uniform_fetch_constants_,
-                                            xe_spv_scratch_view(&id_scratch_)),
-                spv::NoPrecision);
-            spv::Id constant_is_1d = builder_->createBinOp(
-                spv::OpIEqual, type_bool_,
-                builder_->createTriOp(spv::OpBitFieldUExtract, type_uint_,
-                                      fetch_constant_word_5_promoted,
-                                      builder_->makeUintConstant(9),
-                                      builder_->makeUintConstant(2)),
-                builder_->makeUintConstant(
-                    static_cast<unsigned int>(xenos::DataDimension::k1D)));
-            spv::Id width_1d_minus_1 = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
-                const_uint_0_,
-                builder_->makeUintConstant(xenos::kTexture1DMaxWidthLog2));
-            // Height 1 (stored as 0) if actually 1D - the host texture is a
-            // single row unless wide, and the wide remap overwrites Y.
-            size[0] =
-                builder_->createTriOp(spv::OpSelect, type_uint_, constant_is_1d,
-                                      width_1d_minus_1, size[0]);
-            size[1] =
-                builder_->createTriOp(spv::OpSelect, type_uint_, constant_is_1d,
-                                      const_uint_0_, size[1]);
-            size_1d_width_minus_1_uint = width_1d_minus_1;
-          }
-          assert_zero(size_needed_components & 0b100);
-        } break;
-        case xenos::FetchOpDimension::k3DOrStacked: {
-          if (size_needed_components & 0b1) {
-            spv::Id size_3d =
-                builder_->createTriOp(spv::OpBitFieldUExtract, type_uint_,
-                                      fetch_constant_word_2, const_uint_0_,
-                                      builder_->makeUintConstant(
-                                          xenos::kTexture3DMaxWidthHeightLog2));
-            spv::Id size_2d = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
-                const_uint_0_,
-                builder_->makeUintConstant(
-                    xenos::kTexture2DCubeMaxWidthHeightLog2));
-            assert_true(data_is_3d != spv::NoResult);
-            size[0] = builder_->createTriOp(spv::OpSelect, type_uint_,
-                                            data_is_3d, size_3d, size_2d);
-          }
-          if (size_needed_components & 0b10) {
-            spv::Id width_height_bit_count_3d =
-                builder_->makeUintConstant(xenos::kTexture3DMaxWidthHeightLog2);
-            spv::Id size_3d = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
-                width_height_bit_count_3d, width_height_bit_count_3d);
-            spv::Id width_height_bit_count_2d = builder_->makeUintConstant(
-                xenos::kTexture2DCubeMaxWidthHeightLog2);
-            spv::Id size_2d = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
-                width_height_bit_count_2d, width_height_bit_count_2d);
-            assert_true(data_is_3d != spv::NoResult);
-            size[1] = builder_->createTriOp(spv::OpSelect, type_uint_,
-                                            data_is_3d, size_3d, size_2d);
-          }
-          if (size_needed_components & 0b100) {
-            spv::Id size_3d = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
-                builder_->makeUintConstant(xenos::kTexture3DMaxWidthHeightLog2 *
-                                           2),
-                builder_->makeUintConstant(xenos::kTexture3DMaxDepthLog2));
-            spv::Id size_2d = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
-                builder_->makeUintConstant(
-                    xenos::kTexture2DCubeMaxWidthHeightLog2 * 2),
-                builder_->makeUintConstant(xenos::kTexture2DMaxStackDepthLog2));
-            assert_true(data_is_3d != spv::NoResult);
-            size[2] = builder_->createTriOp(spv::OpSelect, type_uint_,
-                                            data_is_3d, size_3d, size_2d);
-          }
-        } break;
-      }
-      // HZB reducers in 555308B6 and 5553080B lock the sampler to one mip
-      // and address it with unnormalized coordinates. Those coordinates are
-      // in the locked mip's grid, but the denominator below was always the
-      // base level size, so each reduction after the first read garbage.
-      // Limit this to 2D unnormalized fetches with a locked mip. This changes
-      // only the denominator.
-      spv::Id selected_mip_level = spv::NoResult;
-      spv::Id selected_mip_locked = spv::NoResult;
-      bool selected_mip_grid_possible =
-          instr.opcode == ucode::FetchOpcode::kTextureFetch &&
-          instr.dimension == xenos::FetchOpDimension::k2D &&
-          instr.attributes.unnormalized_coordinates;
-      if (selected_mip_grid_possible) {
-        // Word 4 has MipMinLevel in bits 2:5 and MipMaxLevel in bits 6:9.
-        id_scratch_.count = 0;
-        ScratchPush(&id_scratch_, const_int_0_);
-        ScratchPush(&id_scratch_, builder_->makeIntConstant(
-            int((fetch_constant_word_0_index + 4) >> 2)));
-        ScratchPush(&id_scratch_, builder_->makeIntConstant(
-            int((fetch_constant_word_0_index + 4) & 3)));
-        spv::Id fetch_constant_word_4_mips =
-            builder_->createLoad(builder_->createAccessChainView(
-                                     spv::StorageClassUniform,
-                                     uniform_fetch_constants_, xe_spv_scratch_view(&id_scratch_)),
-                                 spv::NoPrecision);
-        selected_mip_level = builder_->createTriOp(
-            spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_4_mips,
-            builder_->makeUintConstant(2), builder_->makeUintConstant(4));
-        spv::Id mip_max_level = builder_->createTriOp(
-            spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_4_mips,
-            builder_->makeUintConstant(6), builder_->makeUintConstant(4));
-        selected_mip_locked = builder_->createBinOp(
-            spv::OpIEqual, type_bool_, selected_mip_level, mip_max_level);
-      }
-      {
-        uint32_t size_remaining_components = size_needed_components;
-        uint32_t size_component_index;
-        while (xe::bit_scan_forward(size_remaining_components,
-                                    &size_component_index)) {
-          size_remaining_components &= ~(UINT32_C(1) << size_component_index);
-          spv::Id& size_component_ref = size[size_component_index];
-          // Fetch constants store size minus 1 - add 1.
-          size_component_ref =
-              builder_->createBinOp(spv::OpIAdd, type_uint_, size_component_ref,
-                                    builder_->makeUintConstant(1));
-          if (selected_mip_locked != spv::NoResult) {
-            // max(size >> mip, 1) for non-pow2 textures. Scaling stays
-            // unchanged.
-            spv::Id selected_mip_size = builder_->createBinBuiltinCall(
-                type_uint_, ext_inst_glsl_std_450_, GLSLstd450UMax,
-                builder_->createBinOp(spv::OpShiftRightLogical, type_uint_,
-                                      size_component_ref, selected_mip_level),
-                builder_->makeUintConstant(1));
-            size_component_ref = builder_->createTriOp(
-                spv::OpSelect, type_uint_, selected_mip_locked,
-                selected_mip_size, size_component_ref);
-          }
-          // Convert the size to float for multiplication or division.
-          size_component_ref = builder_->createUnaryOp(
-              spv::OpConvertUToF, type_float_, size_component_ref);
-        }
-      }
-    }
-
-    // Check if this texture is from a resolution-scaled resolve operation.
+    // Whether this texture is from a resolution-scaled resolve operation.
     // This affects both size and offset calculations.
     spv::Id is_texture_resolved = spv::NoResult;
-    if ((draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1)) {
-      // Load textures_resolved from system constants.
-      id_scratch_.count = 0;
-      ScratchPush(&id_scratch_,
-          builder_->makeIntConstant(kSystemConstantTexturesResolved));
-      spv::Id textures_resolved =
-          builder_->createLoad(builder_->createAccessChainView(
-                                   spv::StorageClassUniform,
-                                   uniform_system_constants_, xe_spv_scratch_view(&id_scratch_)),
-                               spv::NoPrecision);
-      // Check if this texture is resolved:
-      // (textures_resolved >> fetch_constant_index) & 1
-      assert_true(fetch_constant_index < 32);
-      is_texture_resolved = builder_->createBinOp(
-          spv::OpINotEqual, type_bool_,
-          builder_->createBinOp(
-              spv::OpBitwiseAnd, type_uint_, textures_resolved,
-              builder_->makeUintConstant(UINT32_C(1) << fetch_constant_index)),
-          const_uint_0_);
-    }
+    // HZB reducers in 555308B6 and 5553080B lock the sampler to one mip
+    // and address it with unnormalized coordinates. Those coordinates are
+    // in the locked mip's grid, but the denominator below was always the
+    // base level size, so each reduction after the first read garbage.
+    // Limit this to 2D unnormalized fetches with a locked mip. This changes
+    // only the denominator.
+    bool selected_mip_grid_possible =
+        instr.opcode == ucode::FetchOpcode::kTextureFetch &&
+        instr.dimension == xenos::FetchOpDimension::k2D &&
+        instr.attributes.unnormalized_coordinates;
+    uint32_t size_key = xe_texture_uniforms_key(
+        XE_TEXTURE_UNIFORMS_SIZE, fetch_constant_index,
+        size_needed_components | (uint32_t(data_is_3d_needed) << 3) |
+            (uint32_t(selected_mip_grid_possible) << 4) |
+            (uint32_t(instr.dimension) << 5) |
+            (uint32_t(coordinate_dimension) << 7));
+    const uint32_t* size_shared =
+        xe_texture_uniforms_find(&main_texture_uniforms_, size_key);
+    if (size_shared) {
+      data_is_3d = size_shared[0];
+      size[0] = size_shared[1];
+      size[1] = size_shared[2];
+      size[2] = size_shared[3];
+      size_1d_width_minus_1_uint = size_shared[4];
+      is_texture_resolved = size_shared[5];
+    } else {
+      if (data_is_3d_needed) {
+        // Get the data dimensionality from the bits 9:10 of the fetch constant
+        // word 5.
+        id_scratch_.count = 0;
+        ScratchPush(&id_scratch_, const_int_0_);
+        ScratchPush(&id_scratch_, builder_->makeIntConstant(int(
+                                      (fetch_constant_word_0_index + 5) >> 2)));
+        ScratchPush(&id_scratch_, builder_->makeIntConstant(int(
+                                      (fetch_constant_word_0_index + 5) & 3)));
+        spv::Id fetch_constant_word_5 = builder_->createLoad(
+            builder_->createAccessChainView(spv::StorageClassUniform,
+                                            uniform_fetch_constants_,
+                                            xe_spv_scratch_view(&id_scratch_)),
+            spv::NoPrecision);
+        spv::Id data_dimension = builder_->createTriOp(
+            spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_5,
+            builder_->makeUintConstant(9), builder_->makeUintConstant(2));
+        data_is_3d = builder_->createBinOp(
+            spv::OpIEqual, type_bool_, data_dimension,
+            builder_->makeUintConstant(
+                static_cast<unsigned int>(xenos::DataDimension::k3D)));
+      }
+      if (size_needed_components) {
+        // Get the size from the fetch constant word 2.
+        id_scratch_.count = 0;
+        ScratchPush(&id_scratch_, const_int_0_);
+        ScratchPush(&id_scratch_, builder_->makeIntConstant(int(
+                                      (fetch_constant_word_0_index + 2) >> 2)));
+        ScratchPush(&id_scratch_, builder_->makeIntConstant(int(
+                                      (fetch_constant_word_0_index + 2) & 3)));
+        spv::Id fetch_constant_word_2 = builder_->createLoad(
+            builder_->createAccessChainView(spv::StorageClassUniform,
+                                            uniform_fetch_constants_,
+                                            xe_spv_scratch_view(&id_scratch_)),
+            spv::NoPrecision);
+        switch (coordinate_dimension) {
+          case xenos::FetchOpDimension::k1D: {
+            if (size_needed_components & 0b1) {
+              size[0] = builder_->createTriOp(
+                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
+                  const_uint_0_,
+                  builder_->makeUintConstant(xenos::kTexture1DMaxWidthLog2));
+              // Save the uint value for wide 1D texture detection later.
+              size_1d_width_minus_1_uint = size[0];
+            }
+            assert_zero(size_needed_components & 0b110);
+          } break;
+          case xenos::FetchOpDimension::k2D:
+          case xenos::FetchOpDimension::kCube: {
+            if (size_needed_components & 0b1) {
+              size[0] = builder_->createTriOp(
+                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
+                  const_uint_0_,
+                  builder_->makeUintConstant(
+                      xenos::kTexture2DCubeMaxWidthHeightLog2));
+            }
+            if (size_needed_components & 0b10) {
+              spv::Id width_height_bit_count = builder_->makeUintConstant(
+                  xenos::kTexture2DCubeMaxWidthHeightLog2);
+              size[1] = builder_->createTriOp(
+                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
+                  width_height_bit_count, width_height_bit_count);
+            }
+            if (instr.dimension == xenos::FetchOpDimension::k1D) {
+              // tfetch1D promoted to 2D because of a 2-component source
+              // swizzle. The promotion is static (swizzle-only), so the fetch
+              // constant may still be an actual 1D texture - select the size
+              // interpretation by the runtime dimension (word 5, bits 9-10),
+              // and keep the 24-bit width for the wide 1D remap below, which
+              // performs its own runtime dimension check.
+              assert_true((size_needed_components & 0b11) == 0b11);
+              id_scratch_.count = 0;
+              ScratchPush(&id_scratch_, const_int_0_);
+              ScratchPush(&id_scratch_,
+                          builder_->makeIntConstant(
+                              int((fetch_constant_word_0_index + 5) >> 2)));
+              ScratchPush(&id_scratch_,
+                          builder_->makeIntConstant(
+                              int((fetch_constant_word_0_index + 5) & 3)));
+              spv::Id fetch_constant_word_5_promoted = builder_->createLoad(
+                  builder_->createAccessChainView(
+                      spv::StorageClassUniform, uniform_fetch_constants_,
+                      xe_spv_scratch_view(&id_scratch_)),
+                  spv::NoPrecision);
+              spv::Id constant_is_1d = builder_->createBinOp(
+                  spv::OpIEqual, type_bool_,
+                  builder_->createTriOp(spv::OpBitFieldUExtract, type_uint_,
+                                        fetch_constant_word_5_promoted,
+                                        builder_->makeUintConstant(9),
+                                        builder_->makeUintConstant(2)),
+                  builder_->makeUintConstant(
+                      static_cast<unsigned int>(xenos::DataDimension::k1D)));
+              spv::Id width_1d_minus_1 = builder_->createTriOp(
+                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
+                  const_uint_0_,
+                  builder_->makeUintConstant(xenos::kTexture1DMaxWidthLog2));
+              // Height 1 (stored as 0) if actually 1D - the host texture is a
+              // single row unless wide, and the wide remap overwrites Y.
+              size[0] = builder_->createTriOp(spv::OpSelect, type_uint_,
+                                              constant_is_1d, width_1d_minus_1,
+                                              size[0]);
+              size[1] =
+                  builder_->createTriOp(spv::OpSelect, type_uint_,
+                                        constant_is_1d, const_uint_0_, size[1]);
+              size_1d_width_minus_1_uint = width_1d_minus_1;
+            }
+            assert_zero(size_needed_components & 0b100);
+          } break;
+          case xenos::FetchOpDimension::k3DOrStacked: {
+            if (size_needed_components & 0b1) {
+              spv::Id size_3d = builder_->createTriOp(
+                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
+                  const_uint_0_,
+                  builder_->makeUintConstant(
+                      xenos::kTexture3DMaxWidthHeightLog2));
+              spv::Id size_2d = builder_->createTriOp(
+                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
+                  const_uint_0_,
+                  builder_->makeUintConstant(
+                      xenos::kTexture2DCubeMaxWidthHeightLog2));
+              assert_true(data_is_3d != spv::NoResult);
+              size[0] = builder_->createTriOp(spv::OpSelect, type_uint_,
+                                              data_is_3d, size_3d, size_2d);
+            }
+            if (size_needed_components & 0b10) {
+              spv::Id width_height_bit_count_3d = builder_->makeUintConstant(
+                  xenos::kTexture3DMaxWidthHeightLog2);
+              spv::Id size_3d = builder_->createTriOp(
+                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
+                  width_height_bit_count_3d, width_height_bit_count_3d);
+              spv::Id width_height_bit_count_2d = builder_->makeUintConstant(
+                  xenos::kTexture2DCubeMaxWidthHeightLog2);
+              spv::Id size_2d = builder_->createTriOp(
+                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
+                  width_height_bit_count_2d, width_height_bit_count_2d);
+              assert_true(data_is_3d != spv::NoResult);
+              size[1] = builder_->createTriOp(spv::OpSelect, type_uint_,
+                                              data_is_3d, size_3d, size_2d);
+            }
+            if (size_needed_components & 0b100) {
+              spv::Id size_3d = builder_->createTriOp(
+                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
+                  builder_->makeUintConstant(
+                      xenos::kTexture3DMaxWidthHeightLog2 * 2),
+                  builder_->makeUintConstant(xenos::kTexture3DMaxDepthLog2));
+              spv::Id size_2d = builder_->createTriOp(
+                  spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_2,
+                  builder_->makeUintConstant(
+                      xenos::kTexture2DCubeMaxWidthHeightLog2 * 2),
+                  builder_->makeUintConstant(
+                      xenos::kTexture2DMaxStackDepthLog2));
+              assert_true(data_is_3d != spv::NoResult);
+              size[2] = builder_->createTriOp(spv::OpSelect, type_uint_,
+                                              data_is_3d, size_3d, size_2d);
+            }
+          } break;
+        }
+        spv::Id selected_mip_level = spv::NoResult;
+        spv::Id selected_mip_locked = spv::NoResult;
+        if (selected_mip_grid_possible) {
+          // Word 4 has MipMinLevel in bits 2:5 and MipMaxLevel in bits 6:9.
+          id_scratch_.count = 0;
+          ScratchPush(&id_scratch_, const_int_0_);
+          ScratchPush(&id_scratch_,
+                      builder_->makeIntConstant(
+                          int((fetch_constant_word_0_index + 4) >> 2)));
+          ScratchPush(&id_scratch_,
+                      builder_->makeIntConstant(
+                          int((fetch_constant_word_0_index + 4) & 3)));
+          spv::Id fetch_constant_word_4_mips = builder_->createLoad(
+              builder_->createAccessChainView(
+                  spv::StorageClassUniform, uniform_fetch_constants_,
+                  xe_spv_scratch_view(&id_scratch_)),
+              spv::NoPrecision);
+          selected_mip_level = builder_->createTriOp(
+              spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_4_mips,
+              builder_->makeUintConstant(2), builder_->makeUintConstant(4));
+          spv::Id mip_max_level = builder_->createTriOp(
+              spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_4_mips,
+              builder_->makeUintConstant(6), builder_->makeUintConstant(4));
+          selected_mip_locked = builder_->createBinOp(
+              spv::OpIEqual, type_bool_, selected_mip_level, mip_max_level);
+        }
+        {
+          uint32_t size_remaining_components = size_needed_components;
+          uint32_t size_component_index;
+          while (xe::bit_scan_forward(size_remaining_components,
+                                      &size_component_index)) {
+            size_remaining_components &= ~(UINT32_C(1) << size_component_index);
+            spv::Id& size_component_ref = size[size_component_index];
+            // Fetch constants store size minus 1 - add 1.
+            size_component_ref = builder_->createBinOp(
+                spv::OpIAdd, type_uint_, size_component_ref,
+                builder_->makeUintConstant(1));
+            if (selected_mip_locked != spv::NoResult) {
+              // max(size >> mip, 1) for non-pow2 textures. Scaling stays
+              // unchanged.
+              spv::Id selected_mip_size = builder_->createBinBuiltinCall(
+                  type_uint_, ext_inst_glsl_std_450_, GLSLstd450UMax,
+                  builder_->createBinOp(spv::OpShiftRightLogical, type_uint_,
+                                        size_component_ref, selected_mip_level),
+                  builder_->makeUintConstant(1));
+              size_component_ref = builder_->createTriOp(
+                  spv::OpSelect, type_uint_, selected_mip_locked,
+                  selected_mip_size, size_component_ref);
+            }
+            // Convert the size to float for multiplication or division.
+            size_component_ref = builder_->createUnaryOp(
+                spv::OpConvertUToF, type_float_, size_component_ref);
+          }
+        }
+      }
 
-    // Scale the size for resolution-scaled textures.
-    // When a texture is from a resolve operation (scaled), its actual host
-    // dimensions are larger than the guest dimensions in the fetch constant.
-    // The size must be scaled so that coordinate normalization and offset
-    // calculations use the correct host dimensions.
-    if (is_texture_resolved != spv::NoResult && size_needed_components) {
-      if (size[0] != spv::NoResult && draw_resolution_scale_x_ > 1) {
-        spv::Id scaled_size_x = builder_->createNoContractionBinOp(
-            spv::OpFMul, type_float_, size[0],
-            builder_->makeFloatConstant(float(draw_resolution_scale_x_)));
-        size[0] =
-            builder_->createTriOp(spv::OpSelect, type_float_,
-                                  is_texture_resolved, scaled_size_x, size[0]);
+      if ((draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1)) {
+        // Load textures_resolved from system constants.
+        id_scratch_.count = 0;
+        ScratchPush(&id_scratch_,
+                    builder_->makeIntConstant(kSystemConstantTexturesResolved));
+        spv::Id textures_resolved = builder_->createLoad(
+            builder_->createAccessChainView(spv::StorageClassUniform,
+                                            uniform_system_constants_,
+                                            xe_spv_scratch_view(&id_scratch_)),
+            spv::NoPrecision);
+        // Check if this texture is resolved:
+        // (textures_resolved >> fetch_constant_index) & 1
+        assert_true(fetch_constant_index < 32);
+        is_texture_resolved = builder_->createBinOp(
+            spv::OpINotEqual, type_bool_,
+            builder_->createBinOp(
+                spv::OpBitwiseAnd, type_uint_, textures_resolved,
+                builder_->makeUintConstant(UINT32_C(1)
+                                           << fetch_constant_index)),
+            const_uint_0_);
       }
-      if (size[1] != spv::NoResult && draw_resolution_scale_y_ > 1) {
-        spv::Id scaled_size_y = builder_->createNoContractionBinOp(
-            spv::OpFMul, type_float_, size[1],
-            builder_->makeFloatConstant(float(draw_resolution_scale_y_)));
-        size[1] =
-            builder_->createTriOp(spv::OpSelect, type_float_,
-                                  is_texture_resolved, scaled_size_y, size[1]);
+
+      // Scale the size for resolution-scaled textures.
+      // When a texture is from a resolve operation (scaled), its actual host
+      // dimensions are larger than the guest dimensions in the fetch constant.
+      // The size must be scaled so that coordinate normalization and offset
+      // calculations use the correct host dimensions.
+      if (is_texture_resolved != spv::NoResult && size_needed_components) {
+        if (size[0] != spv::NoResult && draw_resolution_scale_x_ > 1) {
+          spv::Id scaled_size_x = builder_->createNoContractionBinOp(
+              spv::OpFMul, type_float_, size[0],
+              builder_->makeFloatConstant(float(draw_resolution_scale_x_)));
+          size[0] = builder_->createTriOp(spv::OpSelect, type_float_,
+                                          is_texture_resolved, scaled_size_x,
+                                          size[0]);
+        }
+        if (size[1] != spv::NoResult && draw_resolution_scale_y_ > 1) {
+          spv::Id scaled_size_y = builder_->createNoContractionBinOp(
+              spv::OpFMul, type_float_, size[1],
+              builder_->makeFloatConstant(float(draw_resolution_scale_y_)));
+          size[1] = builder_->createTriOp(spv::OpSelect, type_float_,
+                                          is_texture_resolved, scaled_size_y,
+                                          size[1]);
+        }
+        // Z size is not scaled (depth/layers don't change with resolution).
       }
-      // Z size is not scaled (depth/layers don't change with resolution).
+      const uint32_t size_ids[] = {data_is_3d,
+                                   size[0],
+                                   size[1],
+                                   size[2],
+                                   size_1d_width_minus_1_uint,
+                                   is_texture_resolved};
+      xe_texture_uniforms_add(&main_texture_uniforms_, size_key, size_ids,
+                              uint32_t(xe::countof(size_ids)));
     }
 
     // FIXME(Triang3l): Mip lerp factor needs to be calculated, and the
@@ -1788,107 +1819,29 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
         // kTextureFetch.
         assert_true(instr.opcode == ucode::FetchOpcode::kTextureFetch);
 
-        // Extract the signedness for each component of the swizzled result, and
-        // get which bindings (unsigned and signed) are needed.
-        spv::Id swizzled_signs[4] = {};
-        spv::Id result_is_signed[4] = {};
-        spv::Id is_all_signed = spv::NoResult;
-        spv::Id is_any_signed = spv::NoResult;
-        spv::Id const_uint_2 = builder_->makeUintConstant(2);
-        spv::Id const_uint_sign_signed =
-            builder_->makeUintConstant(uint32_t(xenos::TextureSign::kSigned));
-        {
-          uint32_t result_remaining_components = used_result_nonzero_components;
-          uint32_t result_component_index;
-          while (xe::bit_scan_forward(result_remaining_components,
-                                      &result_component_index)) {
-            result_remaining_components &=
-                ~(UINT32_C(1) << result_component_index);
-            spv::Id result_component_sign = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint_, swizzled_signs_word,
-                builder_->makeUintConstant(swizzled_signs_word_offset +
-                                           2 * result_component_index),
-                const_uint_2);
-            swizzled_signs[result_component_index] = result_component_sign;
-            spv::Id is_component_signed = builder_->createBinOp(
-                spv::OpIEqual, type_bool_, result_component_sign,
-                const_uint_sign_signed);
-            result_is_signed[result_component_index] = is_component_signed;
-            if (is_all_signed != spv::NoResult) {
-              is_all_signed =
-                  builder_->createBinOp(spv::OpLogicalAnd, type_bool_,
-                                        is_all_signed, is_component_signed);
-            } else {
-              is_all_signed = is_component_signed;
-            }
-            if (is_any_signed != spv::NoResult) {
-              is_any_signed =
-                  builder_->createBinOp(spv::OpLogicalOr, type_bool_,
-                                        is_any_signed, is_component_signed);
-            } else {
-              is_any_signed = is_component_signed;
-            }
-          }
-        }
-        spv::Id is_any_unsigned = builder_->createUnaryOp(
-            spv::OpLogicalNot, type_bool_, is_all_signed);
+        // Which bindings (unsigned and signed) are needed.
+        TextureSigns signs =
+            GetTextureSigns(fetch_constant_index, swizzled_signs_word,
+                            used_result_nonzero_components);
+        bool signs_exclusive =
+            xe::bit_count(used_result_nonzero_components) == 1;
 
-        // Load the fetch constant word 3, needed for result exponent biasing.
-        // exp_adjust is in word 3, bits 13:18 (6-bit signed).
-        id_scratch_.count = 0;
-        ScratchPush(&id_scratch_, const_int_0_);
-        ScratchPush(&id_scratch_, builder_->makeIntConstant(
-            int((fetch_constant_word_0_index + 3) >> 2)));
-        ScratchPush(&id_scratch_, builder_->makeIntConstant(
-            int((fetch_constant_word_0_index + 3) & 3)));
-        spv::Id fetch_constant_word_3_signed = builder_->createUnaryOp(
-            spv::OpBitcast, type_int_,
-            builder_->createLoad(builder_->createAccessChainView(
-                                     spv::StorageClassUniform,
-                                     uniform_fetch_constants_, xe_spv_scratch_view(&id_scratch_)),
-                                 spv::NoPrecision));
-
-        // Load the fetch constant word 4, needed unconditionally for LOD
-        // biasing, and conditionally for stacked texture filtering.
-        id_scratch_.count = 0;
-        ScratchPush(&id_scratch_, const_int_0_);
-        ScratchPush(&id_scratch_, builder_->makeIntConstant(
-            int((fetch_constant_word_0_index + 4) >> 2)));
-        ScratchPush(&id_scratch_, builder_->makeIntConstant(
-            int((fetch_constant_word_0_index + 4) & 3)));
-        spv::Id fetch_constant_word_4 =
-            builder_->createLoad(builder_->createAccessChainView(
-                                     spv::StorageClassUniform,
-                                     uniform_fetch_constants_, xe_spv_scratch_view(&id_scratch_)),
-                                 spv::NoPrecision);
-        spv::Id fetch_constant_word_4_signed = builder_->createUnaryOp(
-            spv::OpBitcast, type_int_, fetch_constant_word_4);
-
-        // Accumulate the explicit LOD (or LOD bias) sources (in D3D11.3
-        // specification order: specified LOD + sampler LOD bias + instruction
-        // LOD bias).
-        // Fetch constant LOD (bits 12:21 of the word 4).
-        spv::Id lod = builder_->createNoContractionBinOp(
-            spv::OpFMul, type_float_,
-            builder_->createUnaryOp(
-                spv::OpConvertSToF, type_float_,
-                builder_->createTriOp(spv::OpBitFieldSExtract, type_int_,
-                                      fetch_constant_word_4_signed,
-                                      builder_->makeUintConstant(12),
-                                      builder_->makeUintConstant(10))),
-            builder_->makeFloatConstant(1.0f / 32.0f));
-        // Register LOD.
-        if (instr.attributes.use_register_lod) {
-          lod = builder_->createNoContractionBinOp(
-              spv::OpFAdd, type_float_,
-              builder_->createLoad(var_main_tfetch_lod_, spv::NoPrecision),
-              lod);
-        }
-        // Instruction LOD bias.
-        if (instr.attributes.lod_bias) {
-          lod = builder_->createNoContractionBinOp(
-              spv::OpFAdd, type_float_, lod,
-              builder_->makeFloatConstant(instr.attributes.lod_bias));
+        // Load the fetch constant word 4, needed for stacked texture filtering.
+        spv::Id fetch_constant_word_4 = spv::NoResult;
+        if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+          id_scratch_.count = 0;
+          ScratchPush(&id_scratch_, const_int_0_);
+          ScratchPush(&id_scratch_,
+                      builder_->makeIntConstant(
+                          int((fetch_constant_word_0_index + 4) >> 2)));
+          ScratchPush(&id_scratch_,
+                      builder_->makeIntConstant(
+                          int((fetch_constant_word_0_index + 4) & 3)));
+          fetch_constant_word_4 = builder_->createLoad(
+              builder_->createAccessChainView(
+                  spv::StorageClassUniform, uniform_fetch_constants_,
+                  xe_spv_scratch_view(&id_scratch_)),
+              spv::NoPrecision);
         }
 
         // Cube and 3D auto-LOD without register gradients use implicit LOD +
@@ -1901,26 +1854,33 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
             (instr.dimension == xenos::FetchOpDimension::kCube ||
              instr.dimension == xenos::FetchOpDimension::k3DOrStacked);
 
-        if (use_lod_bias) {
+        // The LOD bias of the fetch constant comes from the CPU, with the
+        // per-axis gradient exponent biases (LodBiasH/V) where they apply (see
+        // xe_texture_conversion). getCompTexLOD returns the raw queried LOD, so
+        // neither bias is folded into it.
+        // In D3D11.3 specification order: specified LOD + sampler LOD bias +
+        // instruction LOD bias.
+        spv::Id lod_register =
+            instr.attributes.use_register_lod
+                ? builder_->createLoad(var_main_tfetch_lod_, spv::NoPrecision)
+                : spv::NoResult;
+        spv::Id lod = spv::NoResult;
+        if (!use_computed_lod || use_lod_bias) {
           // The per-axis gradient exponent biases can't be applied to the
           // host's implicit gradients, so we approximate them by adding the
           // greater of the two to the LOD bias. Scaling both gradients by 2^n
           // shifts the computed LOD by n, so this is exact whenever both biases
           // are equal, and biases a blurrier mip rather than a shimmering one.
-          spv::Id grad_exp_adjust_max = builder_->createBinBuiltinCall(
-              type_int_, ext_inst_glsl_std_450_, GLSLstd450SMax,
-              builder_->createTriOp(spv::OpBitFieldSExtract, type_int_,
-                                    fetch_constant_word_4_signed,
-                                    builder_->makeUintConstant(22),
-                                    builder_->makeUintConstant(5)),
-              builder_->createTriOp(spv::OpBitFieldSExtract, type_int_,
-                                    fetch_constant_word_4_signed,
-                                    builder_->makeUintConstant(27),
-                                    builder_->makeUintConstant(5)));
-          lod = builder_->createNoContractionBinOp(
-              spv::OpFAdd, type_float_, lod,
-              builder_->createUnaryOp(spv::OpConvertSToF, type_float_,
-                                      grad_exp_adjust_max));
+          lod = GetTextureLodFactor(fetch_constant_index, use_lod_bias ? 3 : 2);
+          if (lod_register != spv::NoResult) {
+            lod = builder_->createNoContractionBinOp(spv::OpFAdd, type_float_,
+                                                     lod_register, lod);
+          }
+          if (instr.attributes.lod_bias) {
+            lod = builder_->createNoContractionBinOp(
+                spv::OpFAdd, type_float_, lod,
+                builder_->makeFloatConstant(instr.attributes.lod_bias));
+          }
         }
         // Calculate the gradients for sampling the texture if needed.
         // 2D vectors for k1D (because 1D images are emulated as 2D arrays),
@@ -1928,31 +1888,28 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
         // 3D vectors for k3DOrStacked, kCube.
         spv::Id gradients_h = spv::NoResult, gradients_v = spv::NoResult;
         if (use_computed_lod && !use_lod_bias) {
-          // Per-axis gradient exponent biases (LodBiasH/V) from word 4: h in
-          // bits 22:26, v in bits 27:31. Applied here in the sample path like
-          // the fetch-constant LOD bias (getCompTexLOD returns the raw queried
-          // LOD, so neither bias is folded into it). Zero (the common case) is
-          // a no-op.
-          spv::Id grad_exp_adjust_h = builder_->createUnaryOp(
-              spv::OpConvertSToF, type_float_,
-              builder_->createTriOp(spv::OpBitFieldSExtract, type_int_,
-                                    fetch_constant_word_4_signed,
-                                    builder_->makeUintConstant(22),
-                                    builder_->makeUintConstant(5)));
-          spv::Id grad_exp_adjust_v = builder_->createUnaryOp(
-              spv::OpConvertSToF, type_float_,
-              builder_->createTriOp(spv::OpBitFieldSExtract, type_int_,
-                                    fetch_constant_word_4_signed,
-                                    builder_->makeUintConstant(27),
-                                    builder_->makeUintConstant(5)));
-          spv::Id lod_gradient_scale_h = builder_->createUnaryBuiltinCall(
-              type_float_, ext_inst_glsl_std_450_, GLSLstd450Exp2,
-              builder_->createNoContractionBinOp(spv::OpFAdd, type_float_, lod,
-                                                 grad_exp_adjust_h));
-          spv::Id lod_gradient_scale_v = builder_->createUnaryBuiltinCall(
-              type_float_, ext_inst_glsl_std_450_, GLSLstd450Exp2,
-              builder_->createNoContractionBinOp(spv::OpFAdd, type_float_, lod,
-                                                 grad_exp_adjust_v));
+          spv::Id lod_gradient_scale_h =
+              GetTextureLodFactor(fetch_constant_index, 0);
+          spv::Id lod_gradient_scale_v =
+              GetTextureLodFactor(fetch_constant_index, 1);
+          if (lod_register != spv::NoResult || instr.attributes.lod_bias) {
+            spv::Id instruction_scale = builder_->makeFloatConstant(
+                std::exp2(instr.attributes.lod_bias));
+            if (lod_register != spv::NoResult) {
+              instruction_scale = builder_->createNoContractionBinOp(
+                  spv::OpFMul, type_float_,
+                  builder_->createUnaryBuiltinCall(
+                      type_float_, ext_inst_glsl_std_450_, GLSLstd450Exp2,
+                      lod_register),
+                  instruction_scale);
+            }
+            lod_gradient_scale_h = builder_->createNoContractionBinOp(
+                spv::OpFMul, type_float_, lod_gradient_scale_h,
+                instruction_scale);
+            lod_gradient_scale_v = builder_->createNoContractionBinOp(
+                spv::OpFMul, type_float_, lod_gradient_scale_v,
+                instruction_scale);
+          }
           switch (coordinate_dimension) {
             case xenos::FetchOpDimension::k1D: {
               spv::Id gradient_h_x, gradient_v_x;
@@ -2112,29 +2069,38 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
           }
         }
 
-        id_scratch_.count = 0;
-        ScratchPush(&id_scratch_,
-            builder_->makeIntConstant(kSystemConstantTextureIntegerScaleBits));
-        ScratchPush(&id_scratch_,
-            builder_->makeIntConstant(int32_t(fetch_constant_index >> 2)));
-        ScratchPush(&id_scratch_,
-            builder_->makeIntConstant(int32_t(fetch_constant_index & 3)));
-        spv::Id integer_scale_bits_packed = builder_->createLoad(
-            builder_->createAccessChainView(spv::StorageClassUniform,
-                                        uniform_system_constants_,
-                                        xe_spv_scratch_view(&id_scratch_)),
-            spv::NoPrecision);
         if (point_snap) {
           // Point sampled fetch constant uses the texel center in host texels
           // for a resolution scaled texture (the size already is) instead of
           // the epsilon. Branching as the snapping is only needed for point
           // sampled fetch constants and is uniform.
-          spv::Id snap = builder_->createBinOp(
-              spv::OpINotEqual, type_bool_,
-              builder_->createBinOp(
-                  spv::OpBitwiseAnd, type_uint_, integer_scale_bits_packed,
-                  builder_->makeUintConstant(UINT32_C(1) << 26)),
-              const_uint_0_);
+          spv::Id snap;
+          spv::Id epsilon[2];
+          uint32_t snap_key = xe_texture_uniforms_key(XE_TEXTURE_UNIFORMS_SNAP,
+                                                      fetch_constant_index, 0);
+          const uint32_t* snap_shared =
+              xe_texture_uniforms_find(&main_texture_uniforms_, snap_key);
+          if (snap_shared) {
+            snap = snap_shared[0];
+            epsilon[0] = snap_shared[1];
+            epsilon[1] = snap_shared[2];
+          } else {
+            snap = builder_->createBinOp(
+                spv::OpINotEqual, type_bool_,
+                builder_->createBinOp(
+                    spv::OpBitwiseAnd, type_uint_,
+                    LoadTextureScaleBits(fetch_constant_index),
+                    builder_->makeUintConstant(XE_TEXTURE_CONVERSION_POINT)),
+                const_uint_0_);
+            for (uint32_t i = 0; i < 2; ++i) {
+              epsilon[i] = builder_->createNoContractionBinOp(
+                  spv::OpFDiv, type_float_,
+                  builder_->makeFloatConstant(kTextureCoordEpsilon), size[i]);
+            }
+            const uint32_t snap_ids[] = {snap, epsilon[0], epsilon[1]};
+            xe_texture_uniforms_add(&main_texture_uniforms_, snap_key, snap_ids,
+                                    uint32_t(xe::countof(snap_ids)));
+          }
           SpirvBuilder::IfBuilder if_snap(
               snap, spv::SelectionControlDontFlattenMask, *builder_);
           spv::Id coordinates_snapped[2];
@@ -2211,11 +2177,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
           spv::Id coordinates_epsilon[2];
           for (uint32_t i = 0; i < 2; ++i) {
             coordinates_epsilon[i] = builder_->createNoContractionBinOp(
-                spv::OpFAdd, type_float_, coordinates[i],
-                builder_->createNoContractionBinOp(
-                    spv::OpFDiv, type_float_,
-                    builder_->makeFloatConstant(kTextureCoordEpsilon),
-                    size[i]));
+                spv::OpFAdd, type_float_, coordinates[i], epsilon[i]);
           }
           if_snap.makeEndIf();
           for (uint32_t i = 0; i < 2; ++i) {
@@ -2259,8 +2221,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
                 type_float3_, xe_spv_scratch_view(&id_scratch_));
             SampleTexture(texture_parameters, image_operands_mask,
                           image_3d_unsigned, image_3d_signed, sampler,
-                          is_any_unsigned, is_any_signed,
-                          is_all_signed == is_any_signed,
+                          signs.any_unsigned, signs.any_signed, signs_exclusive,
                           sample_result_unsigned_3d, sample_result_signed_3d);
           }
           if_data_is_3d.makeBeginElse();
@@ -2393,8 +2354,7 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
             SampleTexture(
                 texture_parameters, image_operands_mask,
                 image_2d_array_or_cube_unsigned, image_2d_array_or_cube_signed,
-                sampler, is_any_unsigned, is_any_signed,
-                is_all_signed == is_any_signed,
+                sampler, signs.any_unsigned, signs.any_signed, signs_exclusive,
                 sample_result_unsigned_stacked, sample_result_signed_stacked);
             // Sample the second layer if linear filtering is potentially needed
             // (conditionally or unconditionally, depending on whether the
@@ -2434,8 +2394,8 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
               SampleTexture(
                   texture_parameters, image_operands_mask,
                   image_2d_array_or_cube_unsigned,
-                  image_2d_array_or_cube_signed, sampler, is_any_unsigned,
-                  is_any_signed, is_all_signed == is_any_signed,
+                  image_2d_array_or_cube_signed, sampler, signs.any_unsigned,
+                  signs.any_signed, signs_exclusive,
                   sample_result_unsigned_stacked_filtered,
                   sample_result_signed_stacked_filtered, layer_lerp_factor,
                   sample_result_unsigned_stacked, sample_result_signed_stacked);
@@ -2498,10 +2458,9 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
               builder_->createCompositeConstructView(type_float3_, xe_spv_scratch_view(&id_scratch_));
           SampleTexture(texture_parameters, image_operands_mask,
                         image_2d_array_or_cube_unsigned,
-                        image_2d_array_or_cube_signed, sampler, is_any_unsigned,
-                        is_any_signed, is_all_signed == is_any_signed,
-                        sample_result_unsigned,
-                        sample_result_signed);
+                        image_2d_array_or_cube_signed, sampler,
+                        signs.any_unsigned, signs.any_signed, signs_exclusive,
+                        sample_result_unsigned, sample_result_signed);
         }
 
         // Swizzle the result components manually if needed, to `result`.
@@ -2569,7 +2528,15 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
                   spv::OpSelect, type_float4_,
                   builder_->smearScalar(
                       spv::NoPrecision,
-                      result_is_signed[result_component_index], type_bool4_),
+                      builder_->createBinOp(
+                          spv::OpINotEqual, type_bool_,
+                          builder_->createBinOp(
+                              spv::OpBitwiseAnd, type_uint_, signs.signed_bits,
+                              builder_->makeUintConstant(
+                                  UINT32_C(1) << (swizzled_signs_word_offset +
+                                                  2 * result_component_index))),
+                          const_uint_0_),
+                      type_bool4_),
                   sample_result_signed, sample_result_unsigned);
               // Bit 0 - X or Y, Z or W, 0 or 1.
               spv::Id swizzle_x_or_y = builder_->createTriOp(
@@ -2602,176 +2569,19 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
           }
         }
 
-        // Apply the signednesses to all the needed components. If swizzling is
-        // done in the shader rather than via the image view, unsigned or signed
-        // source has already been selected into `result` - only need to bias or
-        // to gamma-correct.
-        spv::Id const_float_2 = builder_->makeFloatConstant(2.0f);
-        spv::Id const_float_minus_1 = builder_->makeFloatConstant(-1.0f);
-        {
-          uint32_t result_remaining_components = used_result_nonzero_components;
-          uint32_t result_component_index;
-          while (xe::bit_scan_forward(result_remaining_components,
-                                      &result_component_index)) {
-            result_remaining_components &=
-                ~(UINT32_C(1) << result_component_index);
-            spv::Id sample_result_component_unsigned =
-                features_.image_view_format_swizzle
-                    ? builder_->createCompositeExtract(sample_result_unsigned,
-                                                       type_float_,
-                                                       result_component_index)
-                    : result[result_component_index];
-            spv::Block& block_sign_head = *builder_->getBuildPoint();
-            spv::Block* block_sign_signed = features_.image_view_format_swizzle
-                                                ? &builder_->makeNewBlock()
-                                                : nullptr;
-            spv::Block& block_sign_unsigned_biased = builder_->makeNewBlock();
-            spv::Block& block_sign_gamma_start = builder_->makeNewBlock();
-            spv::Block& block_sign_merge = builder_->makeNewBlock();
-            builder_->createSelectionMerge(
-                &block_sign_merge, spv::SelectionControlDontFlattenMask);
-            {
-              std::unique_ptr<spv::Instruction> sign_switch_op =
-                  builder_->makeInstruction(spv::OpSwitch);
-              sign_switch_op->addIdOperand(
-                  swizzled_signs[result_component_index]);
-              // Make unsigned (do nothing, take the unsigned component in the
-              // phi) the default, and also, if unsigned or signed has already
-              // been selected in swizzling, make signed the default to since
-              // it, just like unsigned, doesn't need any transformations.
-              sign_switch_op->addIdOperand(block_sign_merge.getId());
-              if (block_sign_signed) {
-                sign_switch_op->addImmediateOperand(
-                    uint32_t(xenos::TextureSign::kSigned));
-                sign_switch_op->addIdOperand(block_sign_signed->getId());
-              }
-              sign_switch_op->addImmediateOperand(
-                  uint32_t(xenos::TextureSign::kUnsignedBiased));
-              sign_switch_op->addIdOperand(block_sign_unsigned_biased.getId());
-              sign_switch_op->addImmediateOperand(
-                  uint32_t(xenos::TextureSign::kGamma));
-              sign_switch_op->addIdOperand(block_sign_gamma_start.getId());
-              builder_->getBuildPoint()->addInstruction(
-                  std::move(sign_switch_op));
-            }
-            if (block_sign_signed) {
-              block_sign_signed->addPredecessor(&block_sign_head);
-            }
-            block_sign_unsigned_biased.addPredecessor(&block_sign_head);
-            block_sign_gamma_start.addPredecessor(&block_sign_head);
-            block_sign_merge.addPredecessor(&block_sign_head);
-            // Signed.
-            spv::Id sample_result_component_signed =
-                sample_result_component_unsigned;
-            if (block_sign_signed) {
-              builder_->setBuildPoint(block_sign_signed);
-              sample_result_component_signed = builder_->createCompositeExtract(
-                  sample_result_signed, type_float_, result_component_index);
-              builder_->createBranch(&block_sign_merge);
-            }
-            // Unsigned biased.
-            builder_->setBuildPoint(&block_sign_unsigned_biased);
-            // Decode as signed offset binary: (n - 2^(w - 1)) / (2^(w - 1) - 1)
-            // This maps 128 to zero for 8 bit components, avoiding the 1/255
-            // bias of 2 * u - 1. Leave the result unclamped until num_format is
-            // applied, and keep 2 * u - 1 when the width is unknown or 1 bit.
-            spv::Id biased_width_minus_1 = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint_, integer_scale_bits_packed,
-                builder_->makeUintConstant(6 * result_component_index),
-                builder_->makeUintConstant(4));
-            spv::Id biased_half = builder_->createUnaryOp(
-                spv::OpConvertUToF, type_float_,
-                builder_->createBinOp(spv::OpShiftLeftLogical, type_uint_,
-                                      builder_->makeUintConstant(1),
-                                      biased_width_minus_1));
-            spv::Id biased_exact = builder_->createNoContractionBinOp(
-                spv::OpFSub, type_float_,
-                builder_->createNoContractionBinOp(
-                    spv::OpFMul, type_float_, sample_result_component_unsigned,
-                    builder_->createNoContractionBinOp(
-                        spv::OpFSub, type_float_,
-                        builder_->createNoContractionBinOp(
-                            spv::OpFMul, type_float_, biased_half,
-                            const_float_2),
-                        const_float_1_)),
-                biased_half);
-            biased_exact = builder_->createNoContractionBinOp(
-                spv::OpFDiv, type_float_, biased_exact,
-                builder_->createNoContractionBinOp(
-                    spv::OpFSub, type_float_, biased_half, const_float_1_));
-            spv::Id sample_result_component_unsigned_biased =
-                builder_->createNoContractionBinOp(
-                    spv::OpFMul, type_float_, sample_result_component_unsigned,
-                    const_float_2);
-            sample_result_component_unsigned_biased =
-                builder_->createNoContractionBinOp(
-                    spv::OpFAdd, type_float_,
-                    sample_result_component_unsigned_biased,
-                    const_float_minus_1);
-            sample_result_component_unsigned_biased = builder_->createTriOp(
-                spv::OpSelect, type_float_,
-                builder_->createBinOp(spv::OpINotEqual, type_bool_,
-                                      biased_width_minus_1, const_uint_0_),
-                biased_exact, sample_result_component_unsigned_biased);
-            builder_->createBranch(&block_sign_merge);
-            // Gamma.
-            builder_->setBuildPoint(&block_sign_gamma_start);
-            spv::Id sample_result_component_gamma =
-                SpirvShaderTranslator::PWLGammaToLinear(
-                    builder_.get(), sample_result_component_unsigned, false,
-                    ext_inst_glsl_std_450_);
-            // Get the current build point for the phi operation not to assume
-            // that it will be the same as before PWLGammaToLinear.
-            spv::Block& block_sign_gamma_end = *builder_->getBuildPoint();
-            builder_->createBranch(&block_sign_merge);
-            // Merge.
-            builder_->setBuildPoint(&block_sign_merge);
-            {
-              std::unique_ptr<spv::Instruction> sign_phi_op =
-                  builder_->makeInstruction(builder_->getUniqueId(),
-                                                     type_float_, spv::OpPhi);
-              if (block_sign_signed) {
-                sign_phi_op->addIdOperand(sample_result_component_signed);
-                sign_phi_op->addIdOperand(block_sign_signed->getId());
-              }
-              sign_phi_op->addIdOperand(
-                  sample_result_component_unsigned_biased);
-              sign_phi_op->addIdOperand(block_sign_unsigned_biased.getId());
-              sign_phi_op->addIdOperand(sample_result_component_gamma);
-              sign_phi_op->addIdOperand(block_sign_gamma_end.getId());
-              sign_phi_op->addIdOperand(sample_result_component_unsigned);
-              sign_phi_op->addIdOperand(block_sign_head.getId());
-              result[result_component_index] = sign_phi_op->getResultId();
-              builder_->getBuildPoint()->addInstruction(std::move(sign_phi_op));
-            }
-          }
-        }
-
-        // Conversion is componentwise; do not build dead four-lane work.
-        ApplyTextureIntegerScale(result,integer_scale_bits_packed,
-            used_result_nonzero_components,instr.AllowsPointSampling(use_computed_lod));
-
-        // Apply the exponent bias from the bits 13:18 of the fetch constant
-        // word 3.
-        spv::Id result_exponent_bias = builder_->createBinBuiltinCall(
-            type_float_, ext_inst_glsl_std_450_, GLSLstd450Ldexp,
-            const_float_1_,
-            builder_->createTriOp(spv::OpBitFieldSExtract, type_int_,
-                                  fetch_constant_word_3_signed,
-                                  builder_->makeUintConstant(13),
-                                  builder_->makeUintConstant(6)));
-        {
-          uint32_t result_remaining_components = used_result_nonzero_components;
-          uint32_t result_component_index;
-          while (xe::bit_scan_forward(result_remaining_components,
-                                      &result_component_index)) {
-            result_remaining_components &=
-                ~(UINT32_C(1) << result_component_index);
-            result[result_component_index] = builder_->createNoContractionBinOp(
-                spv::OpFMul, type_float_, result[result_component_index],
-                result_exponent_bias);
-          }
-        }
+        // Apply the signednesses to all the needed components, and everything
+        // the fetch constant says about the numbers. If swizzling is done in
+        // the shader rather than via the image view, unsigned or signed source
+        // has already been selected into `result`.
+        ConvertTextureResult(
+            fetch_constant_index, used_result_nonzero_components,
+            instr.AllowsPointSampling(use_computed_lod), signs,
+            swizzled_signs_word,
+            features_.image_view_format_swizzle ? sample_result_unsigned
+                                                : spv::NoResult,
+            features_.image_view_format_swizzle ? sample_result_signed
+                                                : spv::NoResult,
+            result);
       }
     }
   }
@@ -2895,276 +2705,332 @@ size_t SpirvShaderTranslator::FindOrAddSamplerBinding(
   return new_sampler_binding_index;
 }
 
-spv::Id SpirvShaderTranslator::TextureLaneOffsets(
-    const xe_texture_lanes& lanes,unsigned extra) {
-  spv::Id offsets[4];
-  for(unsigned i=0;i<lanes.count;++i)
-    offsets[i]=builder_->makeUintConstant(lanes.component[i]*6+extra);
-  if(lanes.count==1)return offsets[0];
-  return builder_->makeCompositeConstantView(type_uint_vectors_[lanes.count-1],
-      xe_spv_words_view(offsets,lanes.count));
+SpirvShaderTranslator::TextureSigns SpirvShaderTranslator::GetTextureSigns(
+    uint32_t fetch_constant, spv::Id swizzled_signs_word,
+    uint32_t used_components) {
+  TextureSigns signs;
+  uint32_t key = xe_texture_uniforms_key(XE_TEXTURE_UNIFORMS_SIGNS,
+                                         fetch_constant, used_components);
+  const uint32_t* shared =
+      xe_texture_uniforms_find(&main_texture_uniforms_, key);
+  if (shared) {
+    signs.any = shared[0];
+    signs.any_unsigned = shared[1];
+    signs.any_signed = shared[2];
+    signs.signed_bits = shared[3];
+    return signs;
+  }
+  // All of the components at once, with 2 bits for each.
+  uint32_t low_bits = 0;
+  for (uint32_t i = 0; i < 4; ++i) {
+    low_bits |= ((used_components >> i) & 1) << (2 * i);
+  }
+  low_bits <<= 8 * (fetch_constant & 3);
+  static_assert(uint32_t(xenos::TextureSign::kUnsigned) == 0 &&
+                uint32_t(xenos::TextureSign::kSigned) == 1);
+  spv::Id low_bits_id = builder_->makeUintConstant(low_bits);
+  signs.any = builder_->createBinOp(
+      spv::OpINotEqual, type_bool_,
+      builder_->createBinOp(spv::OpBitwiseAnd, type_uint_, swizzled_signs_word,
+                            builder_->makeUintConstant(low_bits * 3)),
+      const_uint_0_);
+  // The low bit without the high one.
+  signs.signed_bits = builder_->createBinOp(
+      spv::OpBitwiseAnd, type_uint_,
+      builder_->createBinOp(
+          spv::OpBitwiseAnd, type_uint_, swizzled_signs_word,
+          builder_->createUnaryOp(
+              spv::OpNot, type_uint_,
+              builder_->createBinOp(spv::OpShiftRightLogical, type_uint_,
+                                    swizzled_signs_word,
+                                    builder_->makeUintConstant(1)))),
+      low_bits_id);
+  signs.any_signed = builder_->createBinOp(spv::OpINotEqual, type_bool_,
+                                           signs.signed_bits, const_uint_0_);
+  signs.any_unsigned = builder_->createBinOp(spv::OpINotEqual, type_bool_,
+                                             signs.signed_bits, low_bits_id);
+  const uint32_t ids[] = {signs.any, signs.any_unsigned, signs.any_signed,
+                          signs.signed_bits};
+  xe_texture_uniforms_add(&main_texture_uniforms_, key, ids,
+                          uint32_t(xe::countof(ids)));
+  return signs;
 }
 
-void SpirvShaderTranslator::ApplyTextureIntegerScale(spv::Id result[4],
-    spv::Id integer_scale_bits_packed,uint32_t used_components,
-    bool allows_point_sampling) {
+spv::Id SpirvShaderTranslator::LoadTextureScaleBits(uint32_t fetch_constant) {
+  id_scratch_.count = 0;
+  ScratchPush(&id_scratch_, builder_->makeIntConstant(
+                                kSystemConstantTextureIntegerScaleBits));
+  ScratchPush(&id_scratch_,
+              builder_->makeIntConstant(int(fetch_constant >> 2)));
+  ScratchPush(&id_scratch_, builder_->makeIntConstant(int(fetch_constant & 3)));
+  return builder_->createLoad(
+      builder_->createAccessChainView(spv::StorageClassUniform,
+                                      uniform_system_constants_,
+                                      xe_spv_scratch_view(&id_scratch_)),
+      spv::NoPrecision);
+}
+
+spv::Id SpirvShaderTranslator::LoadTextureConversion(uint32_t fetch_constant,
+                                                     uint32_t vector) {
+  id_scratch_.count = 0;
+  ScratchPush(&id_scratch_,
+              builder_->makeIntConstant(kSystemConstantTextureConversion));
+  ScratchPush(&id_scratch_,
+              builder_->makeIntConstant(int(fetch_constant * 4 + vector)));
+  return builder_->createLoad(
+      builder_->createAccessChainView(spv::StorageClassUniform,
+                                      uniform_system_constants_,
+                                      xe_spv_scratch_view(&id_scratch_)),
+      spv::NoPrecision);
+}
+
+spv::Id SpirvShaderTranslator::GetTextureLodFactor(uint32_t fetch_constant,
+                                                   uint32_t factor) {
+  uint32_t key =
+      xe_texture_uniforms_key(XE_TEXTURE_UNIFORMS_LOD, fetch_constant, factor);
+  const uint32_t* shared =
+      xe_texture_uniforms_find(&main_texture_uniforms_, key);
+  if (shared) {
+    return shared[0];
+  }
+  spv::Id value = builder_->createCompositeExtract(
+      LoadTextureConversion(fetch_constant, 2), type_float_, factor);
+  xe_texture_uniforms_add(&main_texture_uniforms_, key, &value, 1);
+  return value;
+}
+
+spv::Id SpirvShaderTranslator::SelectTextureLanes(
+    spv::Id vector, const xe_texture_lanes& lanes) {
+  if (lanes.count == 1) {
+    return builder_->createCompositeExtract(vector, type_float_,
+                                            lanes.component[0]);
+  }
+  if (lanes.count == 4) {
+    return vector;
+  }
+  return builder_->createRvalueSwizzleView(
+      spv::NoPrecision, type_float_vectors_[lanes.count - 1], vector,
+      xe_spv_words_view(lanes.component, lanes.count));
+}
+
+spv::Id SpirvShaderTranslator::DecodeTextureSigns(uint32_t fetch_constant,
+                                                  const xe_texture_lanes& lanes,
+                                                  spv::Id value,
+                                                  spv::Id value_signed,
+                                                  spv::Id swizzled_signs_word) {
+  spv::Id type_float = type_float_vectors_[lanes.count - 1];
+  spv::Id type_uint = type_uint_vectors_[lanes.count - 1];
+  spv::Id type_bool = type_bool_vectors_[lanes.count - 1];
+  auto floats = [&](float constant) {
+    return builder_->smearFloatConstant(constant, type_float);
+  };
+  auto select = [&](spv::Id condition, spv::Id yes, spv::Id no) {
+    return builder_->createTriOp(spv::OpSelect, type_float, condition, yes, no);
+  };
+  auto compare = [&](spv::Op op, spv::Id a, spv::Id b) {
+    return builder_->createBinOp(op, type_bool, a, b);
+  };
+  auto binary = [&](spv::Op op, spv::Id a, spv::Id b) {
+    return builder_->createNoContractionBinOp(op, type_float, a, b);
+  };
+  spv::Id sign_bits[4][4];
+  for (unsigned i = 0; i < lanes.count; ++i) {
+    uint32_t offset = 8 * (fetch_constant & 3) + 2 * lanes.component[i];
+    for (uint32_t sign = 0; sign < 4; ++sign) {
+      sign_bits[sign][i] = builder_->makeUintConstant(
+          sign ? sign << offset : UINT32_C(3) << offset);
+    }
+  }
+  auto sign_vector = [&](uint32_t sign) {
+    return lanes.count == 1 ? sign_bits[sign][0]
+                            : builder_->makeCompositeConstantView(
+                                  type_uint, xe_spv_words_view(sign_bits[sign],
+                                                               lanes.count));
+  };
+  // Left where they are in the word, the constants are vectors.
+  spv::Id signs = builder_->createBinOp(
+      spv::OpBitwiseAnd, type_uint,
+      builder_->smearScalar(spv::NoPrecision, swizzled_signs_word, type_uint),
+      sign_vector(0));
+  auto is_sign = [&](xenos::TextureSign sign) {
+    return compare(spv::OpIEqual, signs, sign_vector(uint32_t(sign)));
+  };
+  if (value_signed != spv::NoResult) {
+    value = select(is_sign(xenos::TextureSign::kSigned), value_signed, value);
+  }
+  // Unsigned biased. Decode as signed offset binary:
+  // (n - 2^(w - 1)) / (2^(w - 1) - 1)
+  // This maps 128 to zero for 8 bit components, avoiding the 1/255 bias of
+  // 2 * u - 1, which is for when the width is unknown or 1 bit. See
+  // xe_texture_conversion::half.
+  spv::Id half =
+      SelectTextureLanes(LoadTextureConversion(fetch_constant, 3), lanes);
+  spv::Id half_abs = builder_->createUnaryBuiltinCall(
+      type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs, half);
+  spv::Id value_twice = binary(spv::OpFMul, value, floats(2.0f));
+  spv::Id biased =
+      binary(spv::OpFDiv,
+             binary(spv::OpFSub,
+                    binary(spv::OpFMul, value,
+                           binary(spv::OpFSub,
+                                  binary(spv::OpFMul, half_abs, floats(2.0f)),
+                                  floats(1.0f))),
+                    half_abs),
+             binary(spv::OpFSub, half_abs, floats(1.0f)));
+  biased = select(compare(spv::OpFOrdEqual, half_abs, floats(1.0f)),
+                  binary(spv::OpFAdd, value_twice, floats(-1.0f)), biased);
+  // Clamp normalized unsigned-biased components to -1. Post-filtering
+  // clamping can put mixtures with a stored value of 0 up to one
+  // component code below the result of clamping each texel before.
+  // TODO(boma): Guest clamping needs to be verified on real hardware.
+  biased = select(
+      compare(spv::OpFOrdLessThan, half, floats(0.0f)),
+      builder_->createBinBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                     GLSLstd450FMax, biased, floats(-1.0f)),
+      biased);
+  biased = select(compare(spv::OpFOrdEqual, half, floats(0.0f)),
+                  binary(spv::OpFAdd, value, floats(-1.0f)), biased);
+  spv::Id gamma =
+      PWLGammaToLinear(builder_.get(), value, false, ext_inst_glsl_std_450_);
+  return select(
+      is_sign(xenos::TextureSign::kGamma), gamma,
+      select(is_sign(xenos::TextureSign::kUnsignedBiased), biased, value));
+}
+
+void SpirvShaderTranslator::ConvertTextureResult(
+    uint32_t fetch_constant, uint32_t used_components,
+    bool allows_point_sampling, const TextureSigns& signs,
+    spv::Id swizzled_signs_word, spv::Id sample_unsigned, spv::Id sample_signed,
+    spv::Id result[4]) {
   xe_texture_lanes lanes;
-  if(!xe_texture_lanes_init(&lanes,used_components))throw std::bad_alloc();
-  spv::Id compact_float_type=type_float_vectors_[lanes.count-1];
-  spv::Id compact_uint_type=type_uint_vectors_[lanes.count-1];
-  spv::Id compact_bool_type=type_bool_vectors_[lanes.count-1];
-  spv::Id compact_uint_zero=lanes.count==1 ? const_uint_0_ :
-      builder_->makeCompositeConstantRepeat(compact_uint_type,const_uint_0_,lanes.count);
-  spv::Op scale_opcode=lanes.count==1 ? spv::OpFMul : spv::OpVectorTimesScalar;
-  spv::Id const_float_minus_1=builder_->makeFloatConstant(-1.0f);
-  spv::Id selected[4];
-  for(unsigned i=0;i<lanes.count;++i)selected[i]=result[lanes.component[i]];
-  spv::Id integer_scale_result = lanes.count==1 ? selected[0] :
-      builder_->createCompositeConstructView(compact_float_type,
-          xe_spv_words_view(selected,lanes.count));
+  if (!xe_texture_lanes_init(&lanes, used_components)) {
+    throw std::bad_alloc();
+  }
+  spv::Id type_float = type_float_vectors_[lanes.count - 1];
+  spv::Id value;
+  if (sample_unsigned != spv::NoResult) {
+    value = SelectTextureLanes(sample_unsigned, lanes);
+  } else if (lanes.count == 1) {
+    value = result[lanes.component[0]];
+  } else {
+    spv::Id selected[4];
+    for (unsigned i = 0; i < lanes.count; ++i) {
+      selected[i] = result[lanes.component[i]];
+    }
+    value = builder_->createCompositeConstructView(
+        type_float, xe_spv_words_view(selected, lanes.count));
+  }
+  // Most textures are all unsigned.
   {
-    // Uniform early out. Zero means leave the sample alone.
-    // Bit 26 is the coordinate snap, not a scale.
-    spv::Id integer_scale_active = builder_->createBinOp(
+    SpirvBuilder::IfBuilder if_signs(
+        signs.any, spv::SelectionControlDontFlattenMask, *builder_);
+    spv::Id decoded =
+        DecodeTextureSigns(fetch_constant, lanes, value,
+                           sample_signed != spv::NoResult
+                               ? SelectTextureLanes(sample_signed, lanes)
+                               : spv::NoResult,
+                           swizzled_signs_word);
+    if_signs.makeEndIf();
+    value = if_signs.createMergePhi(decoded, value);
+  }
+  TextureScale scale = GetTextureScale(fetch_constant, lanes, used_components,
+                                       allows_point_sampling);
+  value = ApplyTextureScale(lanes, value, scale);
+  for (unsigned i = 0; i < lanes.count; ++i) {
+    result[lanes.component[i]] =
+        lanes.count == 1
+            ? value
+            : builder_->createCompositeExtract(value, type_float_, i);
+  }
+}
+
+SpirvShaderTranslator::TextureScale SpirvShaderTranslator::GetTextureScale(
+    uint32_t fetch_constant, const xe_texture_lanes& lanes,
+    uint32_t used_components, bool allows_point_sampling) {
+  TextureScale out;
+  uint32_t key = xe_texture_uniforms_key(
+      XE_TEXTURE_UNIFORMS_RESULT, fetch_constant,
+      used_components | (uint32_t(allows_point_sampling) << 4));
+  const uint32_t* shared =
+      xe_texture_uniforms_find(&main_texture_uniforms_, key);
+  if (shared) {
+    out.scale = shared[0];
+    out.result = shared[1];
+    out.round = shared[2];
+    return out;
+  }
+  spv::Id type_float = type_float_vectors_[lanes.count - 1];
+  spv::Id type_bool = type_bool_vectors_[lanes.count - 1];
+  out.scale =
+      SelectTextureLanes(LoadTextureConversion(fetch_constant, 0), lanes);
+  spv::Id result =
+      SelectTextureLanes(LoadTextureConversion(fetch_constant, 1), lanes);
+  out.round =
+      builder_->createBinOp(spv::OpFOrdLessThan, type_bool, result,
+                            builder_->smearFloatConstant(0.0f, type_float));
+  out.result = builder_->createUnaryBuiltinCall(
+      type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs, result);
+  if (!allows_point_sampling) {
+    // The instruction has the filter of its own, while what is there is for
+    // that of the fetch constant: only normalized components are rounded, and
+    // all to 16 fraction bits.
+    spv::Id normalized = builder_->createBinOp(
         spv::OpINotEqual, type_bool_,
         builder_->createBinOp(
-            spv::OpBitwiseAnd, type_uint_, integer_scale_bits_packed,
-            builder_->makeUintConstant((UINT32_C(1) << 26) - 1)),
+            spv::OpBitwiseAnd, type_uint_, LoadTextureScaleBits(fetch_constant),
+            builder_->makeUintConstant(XE_TEXTURE_CONVERSION_NORMALIZED)),
         const_uint_0_);
-    SpirvBuilder::IfBuilder if_integer_scale(
-        integer_scale_active, spv::SelectionControlMaskNone, *builder_);
-    spv::Id integer_scale_result_converted;
-    {
-      spv::Id normalized = builder_->createBinOp(
-          spv::OpINotEqual, type_bool_,
-          builder_->createBinOp(
-              spv::OpBitwiseAnd, type_uint_, integer_scale_bits_packed,
-              builder_->makeUintConstant(UINT32_C(1) << 24)),
-          builder_->makeUintConstant(0));
-      SpirvBuilder::IfBuilder if_normalized(
-          normalized, spv::SelectionControlMaskNone, *builder_);
-      spv::Id normalized_result = integer_scale_result;
-      if (allows_point_sampling) {
-        // Reconstruct point sampled 4 to 7 bit unsigned components
-        // using the guest conversion (see GetIntegerScaleBits).
-        spv::Id has_grid = builder_->createBinOp(
-            spv::OpINotEqual, type_bool_,
-            builder_->createBinOp(
-                spv::OpBitwiseAnd, type_uint_, integer_scale_bits_packed,
-                builder_->makeUintConstant((UINT32_C(1) << 24) - 1)),
-            const_uint_0_);
-        SpirvBuilder::IfBuilder if_grid(
-            has_grid, spv::SelectionControlMaskNone, *builder_);
-        spv::Id grid_offsets=TextureLaneOffsets(lanes,0);
-        spv::Id lane_bits = builder_->createBinOp(
-            spv::OpBitwiseAnd, compact_uint_type,
-            builder_->createBinOp(
-                spv::OpShiftRightLogical, compact_uint_type,
-                builder_->smearScalar(spv::NoPrecision,
-                                      integer_scale_bits_packed,
-                                      compact_uint_type),
-                grid_offsets),
-            builder_->smearScalar(spv::NoPrecision,
-                                  builder_->makeUintConstant(0x3F),
-                                  compact_uint_type));
-        spv::Id width = builder_->createBinOp(
-            spv::OpBitwiseAnd, compact_uint_type, lane_bits,
-            builder_->smearScalar(spv::NoPrecision,
-                                  builder_->makeUintConstant(0xF),
-                                  compact_uint_type));
-        spv::Id pow2_width = builder_->createUnaryOp(
-            spv::OpConvertUToF, compact_float_type,
-            builder_->createBinOp(
-                spv::OpShiftLeftLogical, compact_uint_type,
-                builder_->smearScalar(spv::NoPrecision,
-                                      builder_->makeUintConstant(2),
-                                      compact_uint_type),
-                width));
-        // The texel n from the host's n / (2^w - 1).
-        spv::Id texel = builder_->createUnaryBuiltinCall(
-            compact_float_type, ext_inst_glsl_std_450_, GLSLstd450RoundEven,
-            builder_->createNoContractionBinOp(
-                spv::OpFMul, compact_float_type, integer_scale_result,
-                builder_->createNoContractionBinOp(
-                    spv::OpFSub, compact_float_type, pow2_width,
-                    const_float_vectors_1_[lanes.count-1])));
-        // n * (2^w + 1) / 2^(2w), where the packed component field
-        // is 1 to 15 (unsigned with a nonzero width field).
-        spv::Id snapped = builder_->createTriOp(
-            spv::OpSelect, compact_float_type,
-            builder_->createBinOp(
-                spv::OpULessThan, compact_bool_type,
-                builder_->createBinOp(
-                    spv::OpISub, compact_uint_type, lane_bits,
-                    builder_->smearScalar(spv::NoPrecision,
-                                          builder_->makeUintConstant(1),
-                                          compact_uint_type)),
-                builder_->smearScalar(spv::NoPrecision,
-                                      builder_->makeUintConstant(15),
-                                      compact_uint_type)),
-            builder_->createNoContractionBinOp(
-                spv::OpFDiv, compact_float_type,
-                builder_->createNoContractionBinOp(
-                    spv::OpFMul, compact_float_type, texel,
-                    builder_->createNoContractionBinOp(
-                        spv::OpFAdd, compact_float_type, pow2_width,
-                        const_float_vectors_1_[lanes.count-1])),
-                builder_->createNoContractionBinOp(
-                    spv::OpFMul, compact_float_type, pow2_width, pow2_width)),
-            integer_scale_result);
-        if_grid.makeEndIf();
-        normalized_result =
-            if_grid.createMergePhi(snapped, integer_scale_result);
-      }
-      // Only round unsigned normalized components to 16 fractional bits.
-      spv::Id rounded_result = builder_->createNoContractionBinOp(
-          scale_opcode, compact_float_type, normalized_result,
-          builder_->makeFloatConstant(65536.0f));
-      rounded_result = builder_->createUnaryBuiltinCall(
-          compact_float_type, ext_inst_glsl_std_450_, GLSLstd450RoundEven,
-          rounded_result);
-      rounded_result = builder_->createNoContractionBinOp(
-          scale_opcode, compact_float_type, rounded_result,
-          builder_->makeFloatConstant(1.0f / 65536.0f));
-      spv::Id sign_offsets=TextureLaneOffsets(lanes,4);
-      spv::Id lane_signs = builder_->createBinOp(
-          spv::OpBitwiseAnd, compact_uint_type,
-          builder_->createBinOp(
-              spv::OpShiftRightLogical, compact_uint_type,
-              builder_->smearScalar(spv::NoPrecision,
-                                    integer_scale_bits_packed,
-                                    compact_uint_type),
-              sign_offsets),
-          builder_->smearScalar(spv::NoPrecision,
-                                builder_->makeUintConstant(3),
-                                compact_uint_type));
-      normalized_result = builder_->createTriOp(
-          spv::OpSelect, compact_float_type,
-          builder_->createBinOp(spv::OpIEqual, compact_bool_type, lane_signs,
-                                compact_uint_zero),
-          rounded_result, normalized_result);
-      // Clamp normalized unsigned-biased components to -1. Post-filtering
-      // clamping can put mixtures with a stored value of 0 up to one
-      // component code below the result of clamping each texel before.
-      // TODO(boma): Guest clamping needs to be verified on real hardware.
-      normalized_result = builder_->createTriOp(
-          spv::OpSelect, compact_float_type,
-          builder_->createBinOp(
-              spv::OpIEqual, compact_bool_type, lane_signs,
-              builder_->smearScalar(
-                  spv::NoPrecision,
-                  builder_->makeUintConstant(
-                      uint32_t(xenos::TextureSign::kUnsignedBiased)),
-                  compact_uint_type)),
-          builder_->createBinBuiltinCall(
-              compact_float_type, ext_inst_glsl_std_450_, GLSLstd450FMax,
-              normalized_result,
-              builder_->smearScalar(spv::NoPrecision, const_float_minus_1,
-                                    compact_float_type)),
-          normalized_result);
-      if_normalized.makeBeginElse();
-      spv::Id const_uint_1 = builder_->makeUintConstant(1);
-      spv::Id scale_offsets=TextureLaneOffsets(lanes,0);
-      spv::Id scale_bits = builder_->createBinOp(
-          spv::OpShiftRightLogical, compact_uint_type,
-          builder_->smearScalar(spv::NoPrecision,
-                                integer_scale_bits_packed, compact_uint_type),
-          scale_offsets);
-      scale_bits = builder_->createBinOp(
-          spv::OpBitwiseAnd, compact_uint_type, scale_bits,
-          builder_->smearScalar(spv::NoPrecision,
-                                builder_->makeUintConstant(0x3F),
-                                compact_uint_type));
-      spv::Id compact_uint_one = builder_->smearScalar(
-          spv::NoPrecision, const_uint_1, compact_uint_type);
-      // Restore integer values with 2^w - 1 for unsigned components
-      // and 2^(w - 1) - 1 for signed and unsigned-biased.
-      spv::Id scale_shift = builder_->createBinOp(
-          spv::OpIAdd, compact_uint_type,
-          builder_->createBinOp(
-              spv::OpBitwiseAnd, compact_uint_type, scale_bits,
-              builder_->smearScalar(spv::NoPrecision,
-                                    builder_->makeUintConstant(0xF),
-                                    compact_uint_type)),
-          compact_uint_one);
-      // Signed (1) and biased (2) take one off the shift.
-      spv::Id scale_halved = builder_->createBinOp(
-          spv::OpULessThan, compact_bool_type,
-          builder_->createBinOp(
-              spv::OpISub, compact_uint_type,
-              builder_->createBinOp(
-                  spv::OpShiftRightLogical, compact_uint_type, scale_bits,
-                  builder_->smearScalar(spv::NoPrecision,
-                                        builder_->makeUintConstant(4),
-                                        compact_uint_type)),
-              compact_uint_one),
-          builder_->smearScalar(spv::NoPrecision,
-                                builder_->makeUintConstant(2),
-                                compact_uint_type));
-      scale_shift = builder_->createBinOp(
-          spv::OpISub, compact_uint_type, scale_shift,
-          builder_->createTriOp(spv::OpSelect, compact_uint_type, scale_halved,
-                                compact_uint_one, compact_uint_zero));
-      spv::Id scale_uint = builder_->createBinOp(
-          spv::OpISub, compact_uint_type,
-          builder_->createBinOp(spv::OpShiftLeftLogical, compact_uint_type,
-                                compact_uint_one, scale_shift),
-          compact_uint_one);
-      // For 1 bit unsigned-biased components, use a scale of 0.5 and
-      // an offset of -0.5 to recover -1 and 0.
-      spv::Id scale_float = builder_->createUnaryOp(
-          spv::OpConvertUToF, compact_float_type, scale_uint);
-      spv::Id compact_float_half = builder_->smearScalar(
-          spv::NoPrecision, builder_->makeFloatConstant(0.5f),
-          compact_float_type);
-      spv::Id scale_offset = builder_->createNoContractionBinOp(
-          spv::OpFSub, compact_float_type,
-          builder_->createBinBuiltinCall(
-              compact_float_type, ext_inst_glsl_std_450_, GLSLstd450FMin,
-              scale_float, compact_float_half),
-          compact_float_half);
-      scale_float = builder_->createBinBuiltinCall(
-          compact_float_type, ext_inst_glsl_std_450_, GLSLstd450FMax,
-          scale_float, compact_float_half);
-      spv::Id scaled_result = builder_->createNoContractionBinOp(
-          spv::OpFAdd, compact_float_type,
-          builder_->createNoContractionBinOp(spv::OpFMul, compact_float_type,
-                                             integer_scale_result,
-                                             scale_float),
-          scale_offset);
-      if (allows_point_sampling) {
-        // Host decode precision varies since NVIDIA bit replication turns
-        // 1/31 into 8/255, giving a scaled value of 0.9725. Point
-        // sampling gives the guest an integer texel value, while
-        // filtering keeps the fractional result.
-        spv::Id point_sampled = builder_->createBinOp(
-            spv::OpINotEqual, type_bool_,
-            builder_->createBinOp(
-                spv::OpBitwiseAnd, type_uint_, integer_scale_bits_packed,
-                builder_->makeUintConstant(UINT32_C(1) << 26)),
-            const_uint_0_);
-        scaled_result = builder_->createTriOp(
-            spv::OpSelect, compact_float_type,
-            builder_->smearScalar(spv::NoPrecision, point_sampled,
-                                  compact_bool_type),
-            builder_->createUnaryBuiltinCall(
-                compact_float_type, ext_inst_glsl_std_450_, GLSLstd450RoundEven,
-                scaled_result),
-            scaled_result);
-      }
-      if_normalized.makeEndIf();
-      integer_scale_result_converted =
-          if_normalized.createMergePhi(normalized_result, scaled_result);
-    }
-    if_integer_scale.makeEndIf();
-    // Keep the original result when the scale branch is skipped.
-    integer_scale_result = if_integer_scale.createMergePhi(
-        integer_scale_result_converted, integer_scale_result);
+    out.round = builder_->createBinOp(
+        spv::OpLogicalAnd, type_bool, out.round,
+        builder_->smearScalar(spv::NoPrecision, normalized, type_bool));
+    out.scale = builder_->createTriOp(
+        spv::OpSelect, type_float, out.round,
+        builder_->smearFloatConstant(65536.0f, type_float), out.scale);
+    // exp_adjust is in word 3, bits 13:18 (6-bit signed).
+    uint32_t word_3_index = 6 * fetch_constant + 3;
+    id_scratch_.count = 0;
+    ScratchPush(&id_scratch_, const_int_0_);
+    ScratchPush(&id_scratch_,
+                builder_->makeIntConstant(int(word_3_index >> 2)));
+    ScratchPush(&id_scratch_, builder_->makeIntConstant(int(word_3_index & 3)));
+    spv::Id exponent = builder_->createTriOp(
+        spv::OpBitFieldSExtract, type_int_,
+        builder_->createUnaryOp(
+            spv::OpBitcast, type_int_,
+            builder_->createLoad(
+                builder_->createAccessChainView(
+                    spv::StorageClassUniform, uniform_fetch_constants_,
+                    xe_spv_scratch_view(&id_scratch_)),
+                spv::NoPrecision)),
+        builder_->makeUintConstant(13), builder_->makeUintConstant(6));
+    spv::Id rounded_result = builder_->createBinBuiltinCall(
+        type_float_, ext_inst_glsl_std_450_, GLSLstd450Ldexp,
+        builder_->makeFloatConstant(1.0f / 65536.0f), exponent);
+    out.result = builder_->createTriOp(
+        spv::OpSelect, type_float, out.round,
+        builder_->smearScalar(spv::NoPrecision, rounded_result, type_float),
+        out.result);
   }
+  const uint32_t ids[] = {out.scale, out.result, out.round};
+  xe_texture_uniforms_add(&main_texture_uniforms_, key, ids,
+                          uint32_t(xe::countof(ids)));
+  return out;
+}
 
-  for(unsigned i=0;i<lanes.count;++i)
-    result[lanes.component[i]]=lanes.count==1 ? integer_scale_result :
-        builder_->createCompositeExtract(integer_scale_result,type_float_,i);
+spv::Id SpirvShaderTranslator::ApplyTextureScale(const xe_texture_lanes& lanes,
+                                                 spv::Id value,
+                                                 const TextureScale& scale) {
+  // See xe_texture_conversion.
+  spv::Id type_float = type_float_vectors_[lanes.count - 1];
+  value = builder_->createNoContractionBinOp(spv::OpFMul, type_float, value,
+                                             scale.scale);
+  value = builder_->createTriOp(
+      spv::OpSelect, type_float, scale.round,
+      builder_->createUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                       GLSLstd450RoundEven, value),
+      value);
+  return builder_->createNoContractionBinOp(spv::OpFMul, type_float, value,
+                                            scale.result);
 }
 
 spv::Id SpirvShaderTranslator::SampleTextureValue(

@@ -1,5 +1,6 @@
 /* Independent full-EDRAM guest pixel expectations. MSVC C89; BSD license. */
 #include "dxil_render_color_reference.h"
+#include "../../libretro/core_texture_conversion.h"
 #include <stdio.h>
 #include <stdlib.h>
 static int write_file(const char *path, const char *suffix, const void *data, size_t bytes) {
@@ -57,7 +58,10 @@ int main(int argc, char **argv) {
     if (scenario == 7) { constants[0] |= 1u<<22; constants[0] &= ~(7u<<18); constants[0] |= 7u<<18; }
   }
   if (query == 2 && scenario == 10) constants[7] = color_bits(4);
-  if (query >= 4) constants[89] = 1u<<26;
+  if (query >= 4) {
+    constants[89] = 1u<<26;
+    xe_texture_conversion_set((xe_texture_conversion *)(constants+112),constants[89],0,0);
+  }
   constants[100] = scenario; constants[101] = query; constants[102] = formats[(((config>>3)&15)%12+3)%12];
   if (scenario >= 1141) { constants[0] &= ~(7u<<18); constants[0] |= 7u<<18; }
   if (scenario == 1141) constants[0] |= 1u<<10;

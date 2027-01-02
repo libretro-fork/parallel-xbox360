@@ -3548,7 +3548,12 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
   SpirvShaderTranslator::SystemConstants& sc =
       *static_cast<SpirvShaderTranslator::SystemConstants*>(
           native_system_constants_state_.candidate);
-  std::memset(&sc, 0, sizeof(sc));
+  const uint32_t used_texture_mask =
+      vertex_shader->GetUsedTextureMaskAfterTranslation() |
+      (pixel_shader ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
+  const size_t system_constants_size =
+      SpirvShaderTranslator::SystemConstantsSize(used_texture_mask);
+  std::memset(&sc, 0, system_constants_size);
   sc.zpd_fsi_counter_index = UINT32_MAX;
 
   auto pa_cl_vte_cntl = regs.Get<reg::PA_CL_VTE_CNTL>();
@@ -3712,9 +3717,6 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
   // SRV (image_view_format_swizzle is set), so texture_swizzles stays zero.
   // The used-texture mask comes from the guest shaders' bindings, gathered
   // during the translation.
-  const uint32_t used_texture_mask =
-      vertex_shader->GetUsedTextureMaskAfterTranslation() |
-      (pixel_shader ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
   {
     uint32_t textures_remaining = used_texture_mask;
     uint32_t texture_index;
@@ -3725,6 +3727,8 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
           << (8 * (texture_index & 3));
       sc.texture_integer_scale_bits[texture_index] =
           texture_cache_->GetActiveIntegerScaleBits(texture_index);
+      sc.texture_conversion[texture_index] =
+          texture_cache_->GetActiveTextureConversion(texture_index);
     }
   }
 
@@ -3780,18 +3784,25 @@ bool D3D12CommandProcessor::UpdateBindingsNative(
   // Derived constants have no per-register invalidation. Compare cacheable CPU
   // slots and commit the generated slot without copying a shadow. Failed GPU
   // requests leave the binding invalid so identical later draws retry upload.
-  if (xe_snapshot_pair_commit(&native_system_constants_state_, sizeof(sc))) {
+  // Only as much of a slot as its draw uses is filled and comparable.
+  if (native_system_constants_size_ != system_constants_size) {
+    native_system_constants_state_.valid = 0;
+    native_system_constants_size_ = system_constants_size;
+  }
+  if (xe_snapshot_pair_commit(&native_system_constants_state_,
+                              system_constants_size)) {
     cbuffer_binding_system_.up_to_date = false;
   }
   if (!cbuffer_binding_system_.up_to_date) {
     uint8_t* mapping = constant_buffer_pool_->Request(
-        frame_current_, sizeof(sc),
+        frame_current_, system_constants_size,
         D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, nullptr, nullptr,
         &cbuffer_binding_system_.address);
     if (!mapping) {
       return false;
     }
-    std::memcpy(mapping, native_system_constants_state_.active, sizeof(sc));
+    std::memcpy(mapping, native_system_constants_state_.active,
+                system_constants_size);
     cbuffer_binding_system_.up_to_date = true;
     current_graphics_root_up_to_date_ &=
         ~(uint32_t(1) << kRootParameter_Native_SystemConstants);
